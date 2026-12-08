@@ -3786,6 +3786,166 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     painted_troy_gallery: "/images/covers/the-rape-of-lucrece.jpg",
     default: "/images/covers/the-rape-of-lucrece.jpg"
   },
+  'little-dorrit': {
+    alpine_palazzo_venice: "/images/covers/little-dorrit.jpg",
+    bleeding_heart_yard: "/images/covers/little-dorrit.jpg",
+    circumlocution_office: "/images/covers/little-dorrit.jpg",
+    clennam_london_house: "/images/covers/little-dorrit.jpg",
+    marshalsea_courtyard: "/images/covers/little-dorrit.jpg",
+    default: "/images/covers/little-dorrit.jpg"
+  },
+  'hard-times': {
+    bounderby_bank_mansion: "/images/covers/hard-times.jpg",
+    coketown_cotton_mills: "/images/covers/hard-times.jpg",
+    coketown_schoolroom: "/images/covers/hard-times.jpg",
+    slearys_circus_tent: "/images/covers/hard-times.jpg",
+    stone_lodge_parlour: "/images/covers/hard-times.jpg",
+    default: "/images/covers/hard-times.jpg"
+  },
+  'our-mutual-friend': {
+    boffins_bower_mounds: "/images/covers/our-mutual-friend.jpg",
+    river_lock_meadow: "/images/covers/our-mutual-friend.jpg",
+    six_jolly_fellowship_porters: "/images/covers/our-mutual-friend.jpg",
+    thames_night_river: "/images/covers/our-mutual-friend.jpg",
+    veneerings_london_salon: "/images/covers/our-mutual-friend.jpg",
+    default: "/images/covers/our-mutual-friend.jpg"
+  },
+  'the-pickwick-papers': {
+    dingley_dell_manor: "/images/covers/the-pickwick-papers.jpg",
+    english_country_road: "/images/covers/the-pickwick-papers.jpg",
+    fleet_debtors_prison: "/images/covers/the-pickwick-papers.jpg",
+    guildhall_courtroom: "/images/covers/the-pickwick-papers.jpg",
+    london_coaching_inn: "/images/covers/the-pickwick-papers.jpg",
+    default: "/images/covers/the-pickwick-papers.jpg"
+  },
+  'nicholas-nickleby': {
+    cheeryble_city_square: "/images/covers/nicholas-nickleby.jpg",
+    dotheboys_hall_yorkshire: "/images/covers/nicholas-nickleby.jpg",
+    london_counting_house: "/images/covers/nicholas-nickleby.jpg",
+    portsmouth_theatre_stage: "/images/covers/nicholas-nickleby.jpg",
+    west_end_drawing_room: "/images/covers/nicholas-nickleby.jpg",
+    default: "/images/covers/nicholas-nickleby.jpg"
+  },
+  'the-cossacks': {
+    caucasus_pheasant_forest: "/images/covers/the-cossacks.jpg",
+    moscow_winter_posthouse: "/images/covers/the-cossacks.jpg",
+    terek_cossack_stanitsa: "/images/covers/the-cossacks.jpg",
+    terek_frontier_outpost: "/images/covers/the-cossacks.jpg",
+    vineyard_harvest_lane: "/images/covers/the-cossacks.jpg",
+    default: "/images/covers/the-cossacks.jpg"
+  },
+  'the-house-of-the-dead': {
+    convict_winter_barracks: "/images/covers/the-house-of-the-dead.jpg",
+    irtysh_river_worksite: "/images/covers/the-house-of-the-dead.jpg",
+    prison_hospital_ward: "/images/covers/the-house-of-the-dead.jpg",
+    siberian_prison_courtyard: "/images/covers/the-house-of-the-dead.jpg",
+    steaming_prison_bathhouse: "/images/covers/the-house-of-the-dead.jpg",
+    default: "/images/covers/the-house-of-the-dead.jpg"
+  },
+  'the-kingdom-of-god-is-within-you': {
+    imperial_barracks_square: "/images/covers/the-kingdom-of-god-is-within-you.jpg",
+    moscow_cathedral_nave: "/images/covers/the-kingdom-of-god-is-within-you.jpg",
+    peasant_village_crossroads: "/images/covers/the-kingdom-of-god-is-within-you.jpg",
+    russian_birch_countryside: "/images/covers/the-kingdom-of-god-is-within-you.jpg",
+    yasnaya_polyana_study: "/images/covers/the-kingdom-of-god-is-within-you.jpg",
+    default: "/images/covers/the-kingdom-of-god-is-within-you.jpg"
+  },
+  'poor-folk': {
+    barbara_attic_chamber: "/images/covers/poor-folk.jpg",
+    chancery_copying_office: "/images/covers/poor-folk.jpg",
+    makar_kitchen_alcove: "/images/covers/poor-folk.jpg",
+    neva_island_promenade: "/images/covers/poor-folk.jpg",
+    petersburg_tenement_courtyard: "/images/covers/poor-folk.jpg",
+    default: "/images/covers/poor-folk.jpg"
+  },
+  'the-gambler': {
+    grand_hotel_suite: "/images/covers/the-gambler.jpg",
+    parisian_boulevard_salon: "/images/covers/the-gambler.jpg",
+    roulettenberg_casino_hall: "/images/covers/the-gambler.jpg",
+    schlangenberg_mountain_path: "/images/covers/the-gambler.jpg",
+    spa_promenade_gardens: "/images/covers/the-gambler.jpg",
+    default: "/images/covers/the-gambler.jpg"
+  },
+  'in-our-time': {
+    big_two_hearted_river: "/images/covers/in-our-time.jpg",
+    european_front_road: "/images/covers/in-our-time.jpg",
+    italian_rain_hotel: "/images/covers/in-our-time.jpg",
+    michigan_pine_lake: "/images/covers/in-our-time.jpg",
+    spanish_bullring_sand: "/images/covers/in-our-time.jpg",
+    default: "/images/covers/in-our-time.jpg"
+  },
+  'men-without-women': {
+    alpine_valley_inn: "/images/covers/men-without-women.jpg",
+    ebro_railway_station: "/images/covers/men-without-women.jpg",
+    madrid_bullring_night: "/images/covers/men-without-women.jpg",
+    milan_autumn_clinic: "/images/covers/men-without-women.jpg",
+    summit_night_diner: "/images/covers/men-without-women.jpg",
+    default: "/images/covers/men-without-women.jpg"
+  },
+  'in-the-penal-colony': {
+    arid_valley_court: "/images/covers/in-the-penal-colony.jpg",
+    brass_clockwork_dais: "/images/covers/in-the-penal-colony.jpg",
+    colonial_steamer_quay: "/images/covers/in-the-penal-colony.jpg",
+    commandant_veranda: "/images/covers/in-the-penal-colony.jpg",
+    harbor_teahouse_interior: "/images/covers/in-the-penal-colony.jpg",
+    default: "/images/covers/in-the-penal-colony.jpg"
+  },
+  'amerika': {
+    city_balcony_tenement: "/images/covers/amerika.jpg",
+    hotel_occidental_lobby: "/images/covers/amerika.jpg",
+    manhattan_senator_balcony: "/images/covers/amerika.jpg",
+    new_york_harbor_ship: "/images/covers/amerika.jpg",
+    oklahoma_theatre_pavilion: "/images/covers/amerika.jpg",
+    default: "/images/covers/amerika.jpg"
+  },
+  'a-hunger-artist': {
+    circus_menagerie_lane: "/images/covers/a-hunger-artist.jpg",
+    city_exhibition_hall: "/images/covers/a-hunger-artist.jpg",
+    gala_banquet_stage: "/images/covers/a-hunger-artist.jpg",
+    panther_lantern_alcove: "/images/covers/a-hunger-artist.jpg",
+    torchlit_night_cage: "/images/covers/a-hunger-artist.jpg",
+    default: "/images/covers/a-hunger-artist.jpg"
+  },
+  'dombey-and-son': {
+    brighton_seaside: "/images/covers/dombey-and-son.jpg",
+    dombey_counting_house: "/images/covers/dombey-and-son.jpg",
+    dombey_mansion: "/images/covers/dombey-and-son.jpg",
+    railway_viaduct: "/images/covers/dombey-and-son.jpg",
+    wooden_midshipman: "/images/covers/dombey-and-son.jpg",
+    default: "/images/covers/dombey-and-son.jpg"
+  },
+  'martin-chuzzlewit': {
+    american_eden: "/images/covers/martin-chuzzlewit.jpg",
+    chuzzlewit_counting_house: "/images/covers/martin-chuzzlewit.jpg",
+    london_lodgings: "/images/covers/martin-chuzzlewit.jpg",
+    pecksniff_parlour: "/images/covers/martin-chuzzlewit.jpg",
+    wiltshire_village: "/images/covers/martin-chuzzlewit.jpg",
+    default: "/images/covers/martin-chuzzlewit.jpg"
+  },
+  'the-old-curiosity-shop': {
+    bevis_marks_office: "/images/covers/the-old-curiosity-shop.jpg",
+    curiosity_shop: "/images/covers/the-old-curiosity-shop.jpg",
+    english_country_road: "/images/covers/the-old-curiosity-shop.jpg",
+    quilp_wharf: "/images/covers/the-old-curiosity-shop.jpg",
+    village_churchyard: "/images/covers/the-old-curiosity-shop.jpg",
+    default: "/images/covers/the-old-curiosity-shop.jpg"
+  },
+  'the-double': {
+    fontanka_embankment: "/images/covers/the-double.jpg",
+    ministry_chancery: "/images/covers/the-double.jpg",
+    nevsky_prospect: "/images/covers/the-double.jpg",
+    olsufy_ballroom: "/images/covers/the-double.jpg",
+    shestilavotchny_flat: "/images/covers/the-double.jpg",
+    default: "/images/covers/the-double.jpg"
+  },
+  'the-judgment': {
+    bendemann_counting_office: "/images/covers/the-judgment.jpg",
+    father_bedchamber: "/images/covers/the-judgment.jpg",
+    georg_study: "/images/covers/the-judgment.jpg",
+    river_bridge: "/images/covers/the-judgment.jpg",
+    staircase_corridor: "/images/covers/the-judgment.jpg",
+    default: "/images/covers/the-judgment.jpg"
+  },
   'generic': {
     default: ""
   }

@@ -407,7 +407,27 @@ export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {
   'king-john': { abridged: 27, unabridged: 669, total: 669, abridgedHash: 'b65dedae9a31e1c5', unabridgedHash: '719429ff840e6a67' },
   'alls-well-that-ends-well': { abridged: 27, unabridged: 1083, total: 1083, abridgedHash: '70dbcd00aed8be53', unabridgedHash: 'f06a1dbda8b6c8b6' },
   'venus-and-adonis': { abridged: 21, unabridged: 204, total: 204, abridgedHash: '222141fec506dcb9', unabridgedHash: '6bcfa33a64ed34de' },
-  'the-rape-of-lucrece': { abridged: 21, unabridged: 270, total: 270, abridgedHash: 'd3919d1b9af32acf', unabridgedHash: '398a4db0b26220fb' }
+  'the-rape-of-lucrece': { abridged: 21, unabridged: 270, total: 270, abridgedHash: 'd3919d1b9af32acf', unabridgedHash: '398a4db0b26220fb' },
+  'little-dorrit': { abridged: 35, unabridged: 6679, total: 6679, abridgedHash: '3196e6142ba6c013', unabridgedHash: '8d0dc457c1558313' },
+  'hard-times': { abridged: 33, unabridged: 2253, total: 2253, abridgedHash: '24852dea12c754c5', unabridgedHash: '7f106b028a73ad51' },
+  'our-mutual-friend': { abridged: 35, unabridged: 8486, total: 8486, abridgedHash: '0f402a11fdada23e', unabridgedHash: 'c95521f03185f8cc' },
+  'the-pickwick-papers': { abridged: 34, unabridged: 8049, total: 8049, abridgedHash: '94d7e9c1381d68f1', unabridgedHash: '747feddb6f204220' },
+  'nicholas-nickleby': { abridged: 34, unabridged: 7310, total: 7310, abridgedHash: '86567e830eb76b7b', unabridgedHash: '263e59c6ae282771' },
+  'the-cossacks': { abridged: 36, unabridged: 1519, total: 1519, abridgedHash: '3bfae4b369fb920f', unabridgedHash: '370e486179e16092' },
+  'the-house-of-the-dead': { abridged: 29, unabridged: 2068, total: 2068, abridgedHash: '3ec4e2fd35bda1ed', unabridgedHash: '79493bb90ad83785' },
+  'the-kingdom-of-god-is-within-you': { abridged: 22, unabridged: 1667, total: 1667, abridgedHash: '679ef6ce3c94500d', unabridgedHash: '410ae92d64c437e6' },
+  'poor-folk': { abridged: 25, unabridged: 605, total: 605, abridgedHash: '87e12d4b2f7fbed8', unabridgedHash: '6f88fa92eafb259d' },
+  'the-gambler': { abridged: 30, unabridged: 1191, total: 1191, abridgedHash: '6af046279fc981b3', unabridgedHash: '2362c3cef2552529' },
+  'in-our-time': { abridged: 26, unabridged: 1128, total: 1128, abridgedHash: 'dcf8e2d57c0a453a', unabridgedHash: '8dbe79952d8a302d' },
+  'men-without-women': { abridged: 26, unabridged: 2067, total: 2067, abridgedHash: '864e914b3b1486c3', unabridgedHash: '45d9541eb429afaa' },
+  'in-the-penal-colony': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'f87fdca68dbe6b85', unabridgedHash: '26dae0d83d4f981f' },
+  'amerika': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'b1c968111d1a5866', unabridgedHash: '707b1e28c045c4c4' },
+  'a-hunger-artist': { abridged: 16, unabridged: 44, total: 44, abridgedHash: '5f84427459b947d0', unabridgedHash: '7d8fe718dc725074' },
+  'dombey-and-son': { abridged: 28, unabridged: 7303, total: 7303, abridgedHash: 'efa5ede7031103ef', unabridgedHash: '0cbbdfb3b02b07fb' },
+  'martin-chuzzlewit': { abridged: 20, unabridged: 7171, total: 7171, abridgedHash: '730bf1e4cc3d86f3', unabridgedHash: '837969723bb68056' },
+  'the-old-curiosity-shop': { abridged: 20, unabridged: 4094, total: 4094, abridgedHash: '54e845f276020049', unabridgedHash: 'e0e84b68ebbf8d6c' },
+  'the-double': { abridged: 19, unabridged: 989, total: 989, abridgedHash: '1e5f8c868b43a52a', unabridgedHash: 'f195fd87678f0be4' },
+  'the-judgment': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'f57dafef8b161dcc', unabridgedHash: '979c5379ecc30b4a' }
 };
 
 export function getNovelDefaultTotalPages(novelId: string, version: string = 'unabridged'): number {

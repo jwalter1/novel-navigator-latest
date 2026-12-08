@@ -875,6 +875,30 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "venus-and-adonis": "british",
   "the-rape-of-lucrece": "british",
 
+  "little-dorrit": "british",
+  "hard-times": "british",
+  "our-mutual-friend": "british",
+  "the-pickwick-papers": "british",
+  "nicholas-nickleby": "british",
+
+  "the-cossacks": "russian",
+  "the-house-of-the-dead": "russian",
+  "the-kingdom-of-god-is-within-you": "russian",
+  "poor-folk": "russian",
+  "the-gambler": "russian",
+
+  "in-our-time": "american",
+  "men-without-women": "american",
+  "in-the-penal-colony": "german",
+  "amerika": "german",
+  "a-hunger-artist": "german",
+
+  "dombey-and-son": "british",
+  "martin-chuzzlewit": "british",
+  "the-old-curiosity-shop": "british",
+  "the-double": "russian",
+  "the-judgment": "german",
+
   // German / Swiss / Austrian
   "grimms-fairy-tales": "german",
   steppenwolf: "german",
