@@ -18,6 +18,10 @@ import { lookupGreatestAuthorEntry } from '../data/greatestAuthorsScores';
 import { GREATEST_BOOKS_MASTER_CATALOG } from '../data/greatestBooksCatalog';
 import { UNIMPORTED_RELATED_CATALOG } from '../data/unimportedRelatedCatalog';
 import {
+  getQuickBookOverview,
+  isMeaningfulImportQueueNote,
+} from '../data/novelShortOverviews';
+import {
   findDuplicateQueueItem,
   findMatchingLibraryNovel,
   ImportQueueItem,
@@ -221,6 +225,9 @@ function saveAuthorCacheLocally(
     })),
   );
   flushLocalAuthorCache();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('author-bibliographies-cache-updated'));
+  }
 }
 
 async function readAuthorBibliographyFromFirestore(
@@ -620,6 +627,7 @@ export function buildUnifiedAuthorWorks(params: {
     greatestBooksScore?: number;
     matchedNovel?: NovelMetadata | null;
     matchedQueueItem?: ImportQueueItem | null;
+    notePriority?: 'novel' | 'queue' | 'catalog' | 'fetched';
   }) => {
     const title = candidate.title.trim();
     if (!title) return;
@@ -644,11 +652,35 @@ export function buildUnifiedAuthorWorks(params: {
         ? `queue:${queueMatch.id}`
         : `work:${normalizeWorkDedupeKey(title)}`;
 
+    const applyPreferredNote = (
+      target: UnifiedAuthorWork,
+      incomingNote?: string,
+      priority?: 'novel' | 'queue' | 'catalog' | 'fetched',
+    ) => {
+      if (!incomingNote) return;
+      if (!target.notes) {
+        target.notes = incomingNote;
+        return;
+      }
+      if (
+        (priority === 'queue' || priority === 'fetched') &&
+        isMeaningfulImportQueueNote(incomingNote)
+      ) {
+        if (
+          priority === 'queue' ||
+          !target.matchedQueueItem ||
+          !isMeaningfulImportQueueNote(target.matchedQueueItem.notes)
+        ) {
+          target.notes = incomingNote.trim();
+        }
+      }
+    };
+
     const existing = byKey.get(dedupeKey);
     if (existing) {
       if (!existing.year && candidate.year) existing.year = candidate.year;
       if (!existing.genre && candidate.genre) existing.genre = candidate.genre;
-      if (!existing.notes && candidate.notes) existing.notes = candidate.notes;
+      applyPreferredNote(existing, candidate.notes, candidate.notePriority);
       if (
         existing.greatestBooksScore === null &&
         typeof candidate.greatestBooksScore === 'number'
@@ -679,7 +711,7 @@ export function buildUnifiedAuthorWorks(params: {
       ) {
         if (!prev.year && candidate.year) prev.year = candidate.year;
         if (!prev.genre && candidate.genre) prev.genre = candidate.genre;
-        if (!prev.notes && candidate.notes) prev.notes = candidate.notes;
+        applyPreferredNote(prev, candidate.notes, candidate.notePriority);
         if (
           prev.greatestBooksScore === null &&
           typeof candidate.greatestBooksScore === 'number'
@@ -699,7 +731,11 @@ export function buildUnifiedAuthorWorks(params: {
       candidate.genre;
     const displayYear = novelMatch?.year ?? queueMatch?.year ?? candidate.year;
     const displayNotes =
-      novelMatch?.description ?? queueMatch?.notes ?? candidate.notes;
+      (isMeaningfulImportQueueNote(queueMatch?.notes) ? queueMatch?.notes?.trim() : undefined) ??
+      (isMeaningfulImportQueueNote(candidate.notes) ? candidate.notes?.trim() : undefined) ??
+      (novelMatch ? getQuickBookOverview(novelMatch.id, novelMatch.description) : undefined) ??
+      queueMatch?.notes ??
+      candidate.notes;
 
     const gb = lookupGreatestBooksEntry({
       id: novelMatch?.id,
@@ -740,8 +776,9 @@ export function buildUnifiedAuthorWorks(params: {
         author: novel.author,
         year: novel.year,
         genre: Array.isArray(novel.genre) ? novel.genre[0] : novel.genre,
-        notes: novel.description,
+        notes: getQuickBookOverview(novel.id, novel.description),
         matchedNovel: novel,
+        notePriority: 'novel',
       });
     }
   }
@@ -756,6 +793,7 @@ export function buildUnifiedAuthorWorks(params: {
         genre: item.genre,
         notes: item.notes,
         matchedQueueItem: item,
+        notePriority: 'queue',
       });
     }
   }
@@ -769,6 +807,7 @@ export function buildUnifiedAuthorWorks(params: {
         year: book.year,
         genre: book.genre,
         notes: book.notes,
+        notePriority: 'catalog',
       });
     }
   }
@@ -782,6 +821,7 @@ export function buildUnifiedAuthorWorks(params: {
         year: book.year,
         genre: book.genre,
         notes: book.blurb,
+        notePriority: 'catalog',
       });
     }
   }
@@ -795,6 +835,7 @@ export function buildUnifiedAuthorWorks(params: {
       genre: work.genre,
       notes: work.notes,
       greatestBooksScore: work.greatestBooksScore,
+      notePriority: 'fetched',
     });
   }
 
