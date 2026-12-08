@@ -396,7 +396,18 @@ export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {
   'troilus-and-cressida': { abridged: 29, unabridged: 1365, total: 1365, abridgedHash: '33a0bee76be40820', unabridgedHash: '358a06f8a0a3e0d3' },
   'richard-iii': { abridged: 29, unabridged: 1291, total: 1291, abridgedHash: '1d30d45eb1332692', unabridgedHash: 'de79c655ef1883cd' },
   'antony-and-cleopatra': { abridged: 30, unabridged: 1428, total: 1428, abridgedHash: 'a48a1623dab85373', unabridgedHash: 'c1eeb19303532b93' },
-  'coriolanus': { abridged: 29, unabridged: 1326, total: 1326, abridgedHash: '41678ea425d07117', unabridgedHash: 'd0adfd53e3a85123' }
+  'coriolanus': { abridged: 29, unabridged: 1326, total: 1326, abridgedHash: '41678ea425d07117', unabridgedHash: 'd0adfd53e3a85123' },
+  'cymbeline': { abridged: 29, unabridged: 1018, total: 1018, abridgedHash: '76969ecd12ae9a52', unabridgedHash: '51c8fb81271ee199' },
+  'the-comedy-of-errors': { abridged: 30, unabridged: 677, total: 677, abridgedHash: '43fa27ed29cf2c59', unabridgedHash: '97f153cc82af2678' },
+  'loves-labours-lost': { abridged: 29, unabridged: 1160, total: 1160, abridgedHash: '4a4b719e06d1a389', unabridgedHash: 'aabbfce441fa2074' },
+  'titus-andronicus': { abridged: 29, unabridged: 711, total: 711, abridgedHash: '6a961701f79c179d', unabridgedHash: '9384925bb66c32c3' },
+  'timon-of-athens': { abridged: 29, unabridged: 933, total: 933, abridgedHash: '69396975ab1b357d', unabridgedHash: '59fc747aa066a156' },
+  'pericles-prince-of-tyre': { abridged: 30, unabridged: 770, total: 770, abridgedHash: '343920f3bb6a7e0c', unabridgedHash: '327c5fbdf48d4111' },
+  'the-merry-wives-of-windsor': { abridged: 28, unabridged: 1234, total: 1234, abridgedHash: '40accbe146b02d12', unabridgedHash: 'd9ccd37a82e0c305' },
+  'king-john': { abridged: 27, unabridged: 669, total: 669, abridgedHash: 'b65dedae9a31e1c5', unabridgedHash: '719429ff840e6a67' },
+  'alls-well-that-ends-well': { abridged: 27, unabridged: 1083, total: 1083, abridgedHash: '70dbcd00aed8be53', unabridgedHash: 'f06a1dbda8b6c8b6' },
+  'venus-and-adonis': { abridged: 21, unabridged: 204, total: 204, abridgedHash: '222141fec506dcb9', unabridgedHash: '6bcfa33a64ed34de' },
+  'the-rape-of-lucrece': { abridged: 21, unabridged: 270, total: 270, abridgedHash: 'd3919d1b9af32acf', unabridgedHash: '398a4db0b26220fb' }
 };
 
 export function getNovelDefaultTotalPages(novelId: string, version: string = 'unabridged'): number {

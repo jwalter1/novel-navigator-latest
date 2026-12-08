@@ -860,6 +860,21 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "antony-and-cleopatra": "british",
   "coriolanus": "british",
 
+  "cymbeline": "british",
+  "the-comedy-of-errors": "british",
+  "loves-labours-lost": "british",
+
+  "titus-andronicus": "british",
+  "timon-of-athens": "british",
+  "pericles-prince-of-tyre": "british",
+
+  "the-merry-wives-of-windsor": "british",
+  "king-john": "british",
+  "alls-well-that-ends-well": "british",
+
+  "venus-and-adonis": "british",
+  "the-rape-of-lucrece": "british",
+
   // German / Swiss / Austrian
   "grimms-fairy-tales": "german",
   steppenwolf: "german",

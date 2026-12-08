@@ -3698,6 +3698,94 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     volscian_camp_before_rome: "/images/covers/coriolanus.jpg",
     default: "/images/covers/coriolanus.jpg"
   },
+  'cymbeline': {
+    cymbeline_palace_court: "/images/covers/cymbeline.jpg",
+    imogen_bedchamber: "/images/covers/cymbeline.jpg",
+    milford_battlefield_camp: "/images/covers/cymbeline.jpg",
+    philario_roman_house: "/images/covers/cymbeline.jpg",
+    welsh_mountain_cave: "/images/covers/cymbeline.jpg",
+    default: "/images/covers/cymbeline.jpg"
+  },
+  'the-comedy-of-errors': {
+    duke_palace_hall: "/images/covers/the-comedy-of-errors.jpg",
+    ephesus_abbey_gates: "/images/covers/the-comedy-of-errors.jpg",
+    ephesus_harbour_mart: "/images/covers/the-comedy-of-errors.jpg",
+    goldsmith_street_square: "/images/covers/the-comedy-of-errors.jpg",
+    phoenix_house_courtyard: "/images/covers/the-comedy-of-errors.jpg",
+    default: "/images/covers/the-comedy-of-errors.jpg"
+  },
+  'loves-labours-lost': {
+    bower_of_hidden_sonnets: "/images/covers/loves-labours-lost.jpg",
+    navarre_royal_park: "/images/covers/loves-labours-lost.jpg",
+    princess_pavilion_lawn: "/images/covers/loves-labours-lost.jpg",
+    twilight_masque_terrace: "/images/covers/loves-labours-lost.jpg",
+    woodland_hunting_glade: "/images/covers/loves-labours-lost.jpg",
+    default: "/images/covers/loves-labours-lost.jpg"
+  },
+  'titus-andronicus': {
+    dark_roman_forest: "/images/covers/titus-andronicus.jpg",
+    gothic_camp_near_rome: "/images/covers/titus-andronicus.jpg",
+    imperial_palace_rome: "/images/covers/titus-andronicus.jpg",
+    roman_capitol_forum: "/images/covers/titus-andronicus.jpg",
+    titus_house_and_garden: "/images/covers/titus-andronicus.jpg",
+    default: "/images/covers/titus-andronicus.jpg"
+  },
+  'timon-of-athens': {
+    athenian_patrician_house: "/images/covers/timon-of-athens.jpg",
+    athens_city_walls: "/images/covers/timon-of-athens.jpg",
+    athens_senate_and_square: "/images/covers/timon-of-athens.jpg",
+    seashore_woods_and_cave: "/images/covers/timon-of-athens.jpg",
+    timon_athenian_hall: "/images/covers/timon-of-athens.jpg",
+    default: "/images/covers/timon-of-athens.jpg"
+  },
+  'pericles-prince-of-tyre': {
+    ephesus_temple_of_diana: "/images/covers/pericles-prince-of-tyre.jpg",
+    mytilene_harbor_and_streets: "/images/covers/pericles-prince-of-tyre.jpg",
+    palaces_of_antioch_and_tyre: "/images/covers/pericles-prince-of-tyre.jpg",
+    pentapolis_shore_and_court: "/images/covers/pericles-prince-of-tyre.jpg",
+    stormy_mediterranean_ship: "/images/covers/pericles-prince-of-tyre.jpg",
+    default: "/images/covers/pericles-prince-of-tyre.jpg"
+  },
+  'the-merry-wives-of-windsor': {
+    fords_tudor_parlor: "/images/covers/the-merry-wives-of-windsor.jpg",
+    garter_inn_tavern: "/images/covers/the-merry-wives-of-windsor.jpg",
+    windsor_great_park: "/images/covers/the-merry-wives-of-windsor.jpg",
+    windsor_meadow_field: "/images/covers/the-merry-wives-of-windsor.jpg",
+    windsor_town_street: "/images/covers/the-merry-wives-of-windsor.jpg",
+    default: "/images/covers/the-merry-wives-of-windsor.jpg"
+  },
+  'king-john': {
+    angiers_city_walls: "/images/covers/king-john.jpg",
+    french_royal_pavilion: "/images/covers/king-john.jpg",
+    northampton_castle_dungeon: "/images/covers/king-john.jpg",
+    northampton_throne_hall: "/images/covers/king-john.jpg",
+    swinstead_abbey_orchard: "/images/covers/king-john.jpg",
+    default: "/images/covers/king-john.jpg"
+  },
+  'alls-well-that-ends-well': {
+    florence_ducal_square: "/images/covers/alls-well-that-ends-well.jpg",
+    florentine_military_camp: "/images/covers/alls-well-that-ends-well.jpg",
+    paris_royal_court: "/images/covers/alls-well-that-ends-well.jpg",
+    rossillon_palace_hall: "/images/covers/alls-well-that-ends-well.jpg",
+    widows_florentine_house: "/images/covers/alls-well-that-ends-well.jpg",
+    default: "/images/covers/alls-well-that-ends-well.jpg"
+  },
+  'venus-and-adonis': {
+    crimson_anemone_clearing: "/images/covers/venus-and-adonis.jpg",
+    meadow_pasture_copse: "/images/covers/venus-and-adonis.jpg",
+    misty_myrtle_grove: "/images/covers/venus-and-adonis.jpg",
+    sunlit_primrose_glade: "/images/covers/venus-and-adonis.jpg",
+    twilight_forest_bank: "/images/covers/venus-and-adonis.jpg",
+    default: "/images/covers/venus-and-adonis.jpg"
+  },
+  'the-rape-of-lucrece': {
+    candlelit_roman_chamber: "/images/covers/the-rape-of-lucrece.jpg",
+    collatium_mourning_atrium: "/images/covers/the-rape-of-lucrece.jpg",
+    collatium_torchlit_hall: "/images/covers/the-rape-of-lucrece.jpg",
+    midnight_marble_corridor: "/images/covers/the-rape-of-lucrece.jpg",
+    painted_troy_gallery: "/images/covers/the-rape-of-lucrece.jpg",
+    default: "/images/covers/the-rape-of-lucrece.jpg"
+  },
   'generic': {
     default: ""
   }

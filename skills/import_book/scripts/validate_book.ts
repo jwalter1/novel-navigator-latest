@@ -130,7 +130,7 @@ function validateEdition(
   return rawDialogue + chapters.length;
 }
 
-const SHAKESPEARE_IDS = new Set(['romeo-juliet', 'hamlet', 'king-lear', 'the-tempest', 'midsummer-nights-dream', 'othello', 'macbeth', 'shakespeares-sonnets', 'twelfth-night', 'julius-caesar', 'the-merchant-of-venice', 'much-ado-about-nothing', 'as-you-like-it', 'henry-iv-part-1', 'henry-v', 'the-winters-tale', 'measure-for-measure', 'the-taming-of-the-shrew', 'richard-ii', 'henry-iv-part-2', 'troilus-and-cressida', 'richard-iii', 'antony-and-cleopatra', 'coriolanus']);
+const SHAKESPEARE_IDS = new Set(['romeo-juliet', 'hamlet', 'king-lear', 'the-tempest', 'midsummer-nights-dream', 'othello', 'macbeth', 'shakespeares-sonnets', 'twelfth-night', 'julius-caesar', 'the-merchant-of-venice', 'much-ado-about-nothing', 'as-you-like-it', 'henry-iv-part-1', 'henry-v', 'the-winters-tale', 'measure-for-measure', 'the-taming-of-the-shrew', 'richard-ii', 'henry-iv-part-2', 'troilus-and-cressida', 'richard-iii', 'antony-and-cleopatra', 'coriolanus', 'cymbeline', 'the-comedy-of-errors', 'loves-labours-lost', 'titus-andronicus', 'timon-of-athens', 'pericles-prince-of-tyre', 'the-merry-wives-of-windsor', 'king-john', 'alls-well-that-ends-well', 'venus-and-adonis', 'the-rape-of-lucrece']);
 
 async function validateBook(bookId: string) {
   const novelDir = resolveNovelDir(bookId);
