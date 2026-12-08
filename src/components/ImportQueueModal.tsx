@@ -48,6 +48,7 @@ import {
   lookupGreatestBooksEntry,
 } from '../data/greatestBooksScores';
 import { ImportQueueAuthorBrowser } from './ImportQueueAuthorBrowser';
+import { cleanImportQueueNote } from '../data/novelShortOverviews';
 
 interface ImportQueueModalProps {
   isOpen: boolean;
@@ -1341,16 +1342,20 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                               )}
                             </p>
 
-                            {item.notes && (
-                              <p
-                                className={cn(
-                                  'text-xs mt-1.5 leading-relaxed line-clamp-2',
-                                  isDarkMode ? 'text-[#b5aba0]' : 'text-[#524b42]',
-                                )}
-                              >
-                                {item.notes}
-                              </p>
-                            )}
+                            {(() => {
+                              const cleanedNote = cleanImportQueueNote(item.notes);
+                              if (!cleanedNote) return null;
+                              return (
+                                <p
+                                  className={cn(
+                                    'text-xs mt-1.5 leading-relaxed line-clamp-2',
+                                    isDarkMode ? 'text-[#b5aba0]' : 'text-[#524b42]',
+                                  )}
+                                >
+                                  {cleanedNote}
+                                </p>
+                              );
+                            })()}
 
                             {safeHref && (
                               <a

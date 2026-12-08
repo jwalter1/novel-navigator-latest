@@ -685,25 +685,31 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
         )}
       >
         <div className="min-w-0">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 flex-nowrap min-w-0">
+            <div className="flex items-baseline gap-2 min-w-0 flex-1 flex-nowrap overflow-hidden">
               <h3
+                title={novel.title}
                 className={cn(
-                  'font-serif font-bold text-[15px] leading-snug',
+                  'font-serif font-bold text-[15px] leading-snug truncate whitespace-nowrap min-w-0',
                   isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
                 )}
               >
                 {novel.title}
               </h3>
               {novel.year && (
-                <span className={cn('text-xs font-sans tabular-nums', mutedText)}>
+                <span
+                  className={cn(
+                    'text-xs font-sans tabular-nums whitespace-nowrap shrink-0',
+                    mutedText,
+                  )}
+                >
                   {novel.year}
                 </span>
               )}
             </div>
 
             {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
-              <div className="flex items-center gap-0.5 shrink-0 -mt-0.5 -mr-1">
+              <div className="flex items-center gap-0.5 shrink-0 -mr-1">
                 {canTogglePin && (
                   <button
                     type="button"

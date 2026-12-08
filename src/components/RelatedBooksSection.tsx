@@ -560,7 +560,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
 
   const handleAddToImportQueue = async (
     book: UnimportedBookEntry,
-    reason: string,
+    _reason: string,
   ) => {
     if (addingBookIds[book.id]) return;
 
@@ -574,10 +574,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     setAddingBookIds((prev) => ({ ...prev, [book.id]: true }));
 
     try {
-      const notes = `Related to "${currentMetadata.title}" (${reason}) — ${book.blurb}`.slice(
-        0,
-        1500,
-      );
+      const notes = (book.blurb || '').trim().slice(0, 1500);
       const { syncedToCloud } = await addImportQueueItem({
         title: book.title,
         author: book.author,

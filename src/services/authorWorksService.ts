@@ -18,6 +18,7 @@ import { lookupGreatestAuthorEntry } from '../data/greatestAuthorsScores';
 import { GREATEST_BOOKS_MASTER_CATALOG } from '../data/greatestBooksCatalog';
 import { UNIMPORTED_RELATED_CATALOG } from '../data/unimportedRelatedCatalog';
 import {
+  cleanImportQueueNote,
   getQuickBookOverview,
   isMeaningfulImportQueueNote,
 } from '../data/novelShortOverviews';
@@ -657,21 +658,22 @@ export function buildUnifiedAuthorWorks(params: {
       incomingNote?: string,
       priority?: 'novel' | 'queue' | 'catalog' | 'fetched',
     ) => {
-      if (!incomingNote) return;
+      const cleanedIncoming = cleanImportQueueNote(incomingNote);
+      if (!cleanedIncoming) return;
       if (!target.notes) {
-        target.notes = incomingNote;
+        target.notes = cleanedIncoming;
         return;
       }
       if (
         (priority === 'queue' || priority === 'fetched') &&
-        isMeaningfulImportQueueNote(incomingNote)
+        isMeaningfulImportQueueNote(cleanedIncoming)
       ) {
         if (
           priority === 'queue' ||
           !target.matchedQueueItem ||
           !isMeaningfulImportQueueNote(target.matchedQueueItem.notes)
         ) {
-          target.notes = incomingNote.trim();
+          target.notes = cleanedIncoming;
         }
       }
     };
@@ -730,12 +732,14 @@ export function buildUnifiedAuthorWorks(params: {
       queueMatch?.genre ??
       candidate.genre;
     const displayYear = novelMatch?.year ?? queueMatch?.year ?? candidate.year;
+    const cleanedQueueNote = cleanImportQueueNote(queueMatch?.notes);
+    const cleanedCandidateNote = cleanImportQueueNote(candidate.notes);
     const displayNotes =
-      (isMeaningfulImportQueueNote(queueMatch?.notes) ? queueMatch?.notes?.trim() : undefined) ??
-      (isMeaningfulImportQueueNote(candidate.notes) ? candidate.notes?.trim() : undefined) ??
+      (isMeaningfulImportQueueNote(cleanedQueueNote) ? cleanedQueueNote : undefined) ??
+      (isMeaningfulImportQueueNote(cleanedCandidateNote) ? cleanedCandidateNote : undefined) ??
       (novelMatch ? getQuickBookOverview(novelMatch.id, novelMatch.description) : undefined) ??
-      queueMatch?.notes ??
-      candidate.notes;
+      (cleanedQueueNote || undefined) ??
+      (cleanedCandidateNote || undefined);
 
     const gb = lookupGreatestBooksEntry({
       id: novelMatch?.id,

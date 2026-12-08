@@ -410,20 +410,70 @@ export const NOVEL_SHORT_OVERVIEWS: Record<string, string> = {
   'alls-well-that-ends-well': 'A resourceful physician’s daughter heals a king and solves impossible riddles to win a reluctant husband.',
   'venus-and-adonis': 'A love goddess passionately pursues a reluctant mortal hunter in a lush mythic narrative poem.',
   'the-rape-of-lucrece': 'A royal prince’s brutal crime against a noblewoman sparks grief, resolve, and a kingdom’s downfall.',
+  'little-dorrit': 'A devoted daughter born inside a debtors’ prison navigates hypocrisy, bureaucracy, and hidden family fortunes.',
+  'hard-times': 'A rigid factory town built solely on cold facts crushes imagination, family bonds, and workers’ lives.',
+  'our-mutual-friend': 'A disputed riverside fortune entangles scavengers, social climbers, and secret identities across foggy Victorian London.',
+  'the-pickwick-papers': 'A club of eccentric gentlemen rambles across England, stumbling into comic misadventures, rivalries, and courtroom farce.',
+  'nicholas-nickleby': 'A penniless young man battles a ruthless uncle and a brutal boarding school to protect his family.',
+  'the-cossacks': 'A disillusioned young aristocrat flees high society for a rugged frontier outpost, questioning love and freedom.',
+  'the-house-of-the-dead': 'A nobleman sentenced to Siberian hard labor observes brutality, resilience, and hidden humanity among fellow convicts.',
+  'the-kingdom-of-god-is-within-you': 'A radical spiritual treatise argues for nonviolent resistance, moral conscience, and rejecting institutional coercion.',
+  'poor-folk': 'An aging, impoverished clerk and a vulnerable young neighbor exchange tender letters amid crushing urban poverty.',
+  'the-gambler': 'A desperate tutor at a European spa town spirals into reckless obsession at the roulette table.',
+  'in-our-time': 'Spare, stark stories and wartime vignettes trace coming of age, trauma, and emotional restraint.',
+  'men-without-women': 'Terse modernist stories explore stoic endurance, quiet heartbreak, and unspoken tension among solitary men.',
+  'in-the-penal-colony': 'An officer demonstrates an elaborate, brutal execution machine to a visiting traveler.',
+  'amerika': 'A banished teenage immigrant wanders a surreal, bustling new world through bizarre jobs and comic misunderstandings.',
+  'a-hunger-artist': 'A devoted fasting performer starves in a traveling cage as fickle crowds lose interest in his art.',
+  'dombey-and-son': 'A cold shipping magnate’s obsession with his male heir blinds him to his devoted daughter’s love.',
+  'martin-chuzzlewit': 'Greedy relatives scheme for an aging patriarch’s fortune while a selfish youth learns humility abroad.',
+  'the-old-curiosity-shop': 'A devoted young girl and her ruined grandfather flee a vicious moneylender across the English countryside.',
+  'the-double': 'An anxious petty clerk descends into paranoia when an identical, charming rival usurps his life.',
+  'the-judgment': 'A quiet conversation with an aging father spirals into an abrupt, devastating verdict of guilt.',
 };
 
 const BOILERPLATE_QUEUE_NOTE_RE =
   /^(?:public domain\b|post-1930 copyrighted\b|copyrighted (?:classic|work)\b|original \d{4}\b|requires original dramatized\b|project gutenberg\b|verbatim public-domain\b|an original (?:dramatized|transformative)\b|the complete verbatim\b)/i;
+
+const RELATED_TO_PREFIX_RE =
+  /^related\s+to\s+(?:"[^"]*"|“[^”]*”|'[^']*'|[^—–:\n]+?)\s*(?:\([^)]*\)\s*)*(?:[—–:\-]\s*|\.\s+)/i;
+
+const RELATED_TO_ONLY_RE = /^related\s+to\b/i;
+
+const TRAILING_RELATED_TO_RE =
+  /\s*(?:\(\s*related\s+to\b[^)]*\)|[—–\-]\s*related\s+to\b.*)$/i;
+
+/**
+ * Strips leading or trailing "Related to <Book> (<reason>) — " annotations from
+ * Import Queue notes so only the standalone book premise remains.
+ */
+export function cleanImportQueueNote(note?: string | null): string {
+  if (!note) return '';
+  let cleaned = note.trim().replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+
+  let prev = '';
+  while (cleaned !== prev) {
+    prev = cleaned;
+    cleaned = cleaned.replace(RELATED_TO_PREFIX_RE, '').trim();
+  }
+
+  if (RELATED_TO_ONLY_RE.test(cleaned)) {
+    return '';
+  }
+
+  cleaned = cleaned.replace(TRAILING_RELATED_TO_RE, '').trim();
+  return cleaned;
+}
 
 /**
  * Returns true when an Import Queue note is a genuine book overview rather than
  * technical import/copyright seed boilerplate (e.g., "Public domain (Project Gutenberg).").
  */
 export function isMeaningfulImportQueueNote(note?: string | null): boolean {
-  if (!note) return false;
-  const trimmed = note.trim();
-  if (trimmed.length < 14) return false;
-  return !BOILERPLATE_QUEUE_NOTE_RE.test(trimmed);
+  const cleaned = cleanImportQueueNote(note);
+  if (cleaned.length < 14) return false;
+  return !BOILERPLATE_QUEUE_NOTE_RE.test(cleaned);
 }
 
 const ABBREVIATION_BEFORE_PERIOD_RE =
@@ -460,8 +510,9 @@ export function getQuickBookOverview(
   fallbackDescription?: string,
   importQueueNote?: string | null,
 ): string {
-  if (isMeaningfulImportQueueNote(importQueueNote)) {
-    return importQueueNote!.trim();
+  const cleanedQueueNote = cleanImportQueueNote(importQueueNote);
+  if (isMeaningfulImportQueueNote(cleanedQueueNote)) {
+    return cleanedQueueNote;
   }
 
   const curated = NOVEL_SHORT_OVERVIEWS[novelId];
@@ -528,7 +579,7 @@ export function buildImportQueueNotesByNovelId(
             for (const work of entry.works) {
               if (!work || typeof work !== 'object') continue;
               const title = typeof work.title === 'string' ? work.title.trim() : '';
-              const notes = typeof work.notes === 'string' ? work.notes.trim() : '';
+              const notes = typeof work.notes === 'string' ? cleanImportQueueNote(work.notes) : '';
               if (!title || !isMeaningfulImportQueueNote(notes)) continue;
               const matched = findMatchingLibraryNovel(title, canonicalAuthor, novels);
               if (matched && !result[matched.id]) {
@@ -545,16 +596,17 @@ export function buildImportQueueNotesByNovelId(
 
   // 2. Explicit Import Queue items take highest precedence
   for (const item of queueItems) {
-    if (!isMeaningfulImportQueueNote(item.notes)) continue;
-    const trimmed = item.notes!.trim();
+    const cleaned = cleanImportQueueNote(item.notes);
+    if (!isMeaningfulImportQueueNote(cleaned)) continue;
     const matched =
       (item.importedNovelId ? novelById.get(item.importedNovelId) ?? null : null) ??
       findMatchingLibraryNovel(item.title, item.author, novels);
     if (matched) {
-      result[matched.id] = trimmed;
+      result[matched.id] = cleaned;
     }
   }
 
   return result;
 }
+
 
