@@ -11,7 +11,8 @@ coverage/
 *.keystore
 android/keystore.properties
 
-# Temporary exclusions for batched GitHub push (Batch 1: core app only)
+# Temporary exclusions for batched GitHub push (Batch 2: static-media audio & cover thumbnails)
 data/
-static-media/
+static-media/images/covers/*.jpg
+
 
