@@ -685,27 +685,15 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
       >
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-2 flex-nowrap min-w-0">
-            <div className="flex items-baseline gap-2 min-w-0 flex-1 flex-nowrap overflow-hidden">
-              <h3
-                title={novel.title}
-                className={cn(
-                  'font-serif font-bold text-[15px] leading-snug truncate whitespace-nowrap min-w-0',
-                  isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
-                )}
-              >
-                {novel.title}
-              </h3>
-              {novel.year && (
-                <span
-                  className={cn(
-                    'text-xs font-sans tabular-nums whitespace-nowrap shrink-0',
-                    mutedText,
-                  )}
-                >
-                  {novel.year}
-                </span>
+            <h3
+              title={novel.title}
+              className={cn(
+                'font-serif font-bold text-[15px] leading-snug truncate whitespace-nowrap min-w-0 flex-1',
+                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
               )}
-            </div>
+            >
+              {novel.title}
+            </h3>
 
             {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
               <div className="flex items-center gap-0.5 shrink-0 -mr-1">
@@ -774,17 +762,16 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
             )}
           </div>
 
-          {/* Clean unboxed inline metadata separated by interpuncts (matching Import Queue) */}
-          <p className={cn('text-xs font-sans mt-0.5 leading-relaxed tabular-nums', mutedText)}>
-            <span className={isDarkMode ? 'text-[#d5ccc0]' : 'text-[#363029]'}>
-              {novel.author}
-            </span>
-            {primaryGenre && (
-              <>
-                {' · '}
-                <span>{primaryGenre}</span>
-              </>
+          {/* Uniform-weight author, year, and genre metadata matching card layout */}
+          <p
+            className={cn(
+              'text-xs font-sans font-normal truncate mt-0.5 leading-snug tabular-nums',
+              mutedText,
             )}
+          >
+            {novel.author}
+            {novel.year ? ` · ${novel.year}` : ''}
+            {primaryGenre ? ` · ${primaryGenre}` : ''}
           </p>
 
           {oneSentenceDescription && (
