@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
-import { LogIn, ChevronRight, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers } from 'lucide-react';
+import { LogIn, ChevronRight, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers } from 'lucide-react';
 import { NovelMetadata, BookVersion } from '../types';
 import { User } from '../firebase';
 import { Button } from '@/components/ui/button';
@@ -582,6 +582,344 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
   },
 );
 CatalogNovelCard.displayName = 'CatalogNovelCard';
+
+const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
+  ({
+    novel,
+    isDarkMode,
+    isAvailable,
+    isPinned,
+    isCurrentlyReading,
+    isCompleted,
+    isContextMenuOpen,
+    editionVersion,
+    readPages,
+    totalPages,
+    percent,
+    primaryGenre,
+    bookmarkCount,
+    highlightCount,
+    greatestBooksScore,
+    canTogglePin,
+    canToggleCurrentlyReading,
+    canOpenProgress,
+    canOpenBookmarks,
+    handlersRef,
+  }) => {
+    const mutedText = isDarkMode ? 'text-[#9c9284]' : 'text-[#665e53]';
+    const statusLabel = !isAvailable
+      ? 'Coming Soon'
+      : isCompleted
+        ? 'Completed'
+        : isCurrentlyReading
+          ? 'Currently Reading'
+          : readPages > 0
+            ? 'In Progress'
+            : 'Not Started';
+
+    const statusColorClass = !isAvailable
+      ? mutedText
+      : isCompleted
+        ? isDarkMode
+          ? 'text-emerald-400 font-medium'
+          : 'text-emerald-700 font-medium'
+        : isCurrentlyReading
+          ? isDarkMode
+            ? 'text-amber-300 font-semibold'
+            : 'text-amber-800 font-semibold'
+          : readPages > 0
+            ? isDarkMode
+              ? 'text-amber-300/90 font-medium'
+              : 'text-amber-700 font-medium'
+            : mutedText;
+
+    return (
+      <li
+        tabIndex={isAvailable ? 0 : -1}
+        onClick={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, select, textarea, [role="button"]')) return;
+          handlersRef.current.onCardClick(novel.id, isAvailable);
+        }}
+        onKeyDown={(e) => {
+          if (!isAvailable || e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handlersRef.current.onSelect(novel.id);
+          }
+        }}
+        onMouseEnter={() => {
+          if (isAvailable) handlersRef.current.schedulePrefetch(novel.id, editionVersion);
+        }}
+        onMouseLeave={() => handlersRef.current.cancelScheduledPrefetch()}
+        onPointerDown={() => {
+          if (isAvailable) handlersRef.current.triggerImmediatePrefetch(novel.id, editionVersion);
+        }}
+        onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+        className={cn(
+          'px-4 sm:px-5 py-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500/80 [content-visibility:auto] [contain-intrinsic-size:auto_92px]',
+          !isAvailable
+            ? 'opacity-60 grayscale cursor-not-allowed'
+            : cn(
+                'cursor-pointer',
+                isDarkMode ? 'hover:bg-[#1e1a16]' : 'hover:bg-[#f4f0e8]',
+              ),
+          isPinned &&
+            (isDarkMode
+              ? 'border-l-2 border-l-amber-500/75'
+              : 'border-l-2 border-l-amber-500'),
+          isContextMenuOpen &&
+            (isDarkMode ? 'bg-amber-500/10' : 'bg-amber-50/90'),
+        )}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
+              <h3
+                className={cn(
+                  'font-serif font-bold text-[15px] leading-snug',
+                  isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                )}
+              >
+                {novel.title}
+              </h3>
+              {novel.year && (
+                <span className={cn('text-xs font-sans tabular-nums', mutedText)}>
+                  {novel.year}
+                </span>
+              )}
+            </div>
+
+            {/* Clean unboxed inline metadata separated by interpuncts (matching Import Queue) */}
+            <p className={cn('text-xs font-sans mt-0.5 leading-relaxed tabular-nums', mutedText)}>
+              <span className={isDarkMode ? 'text-[#d5ccc0]' : 'text-[#363029]'}>
+                {novel.author}
+              </span>
+              {greatestBooksScore !== null && (
+                <>
+                  {' · '}
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                    )}
+                    title="Greatest Books of All Time score (0–100)"
+                  >
+                    Greatest Books {greatestBooksScore}
+                  </span>
+                </>
+              )}
+              {primaryGenre && (
+                <>
+                  {' · '}
+                  <span>{primaryGenre}</span>
+                </>
+              )}
+              {' · '}
+              <span className={statusColorClass}>{statusLabel}</span>
+              {isAvailable && (
+                <>
+                  {' · '}
+                  {readPages > 0 || isCompleted ? (
+                    <span>
+                      {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ({percent}%)
+                    </span>
+                  ) : (
+                    <span>{totalPages.toLocaleString()} dialogs</span>
+                  )}
+                </>
+              )}
+            </p>
+
+            {novel.description && (
+              <p
+                className={cn(
+                  'text-xs font-sans mt-1.5 leading-relaxed line-clamp-2',
+                  isDarkMode ? 'text-[#b5aba0]' : 'text-[#524b42]',
+                )}
+              >
+                {novel.description}
+              </p>
+            )}
+          </div>
+
+          {/* Row Actions (matching Import Queue density and proportions) */}
+          {isAvailable && (
+            <div className="flex items-center flex-wrap gap-1.5 shrink-0 font-sans">
+              <Button
+                type="button"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (handlersRef.current.onBeginReading) {
+                    handlersRef.current.onBeginReading(novel.id, editionVersion, 'stacked');
+                  } else {
+                    handlersRef.current.onSelect(novel.id);
+                  }
+                }}
+                className="h-7.5 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                <span>
+                  {isCompleted ? 'Read Again' : readPages > 0 ? 'Continue' : 'Read'}
+                </span>
+              </Button>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current.onSelect(novel.id);
+                }}
+                className={cn(
+                  'h-7.5 px-2.5 text-[11px] font-medium rounded-lg cursor-pointer whitespace-nowrap',
+                  isDarkMode
+                    ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                    : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                )}
+              >
+                Details
+              </Button>
+
+              {canOpenProgress && (readPages > 0 || isCompleted) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onOpenProgress?.(novel.id);
+                  }}
+                  title={`View reading progress for ${novel.title}`}
+                  className={cn(
+                    'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer whitespace-nowrap',
+                    isDarkMode
+                      ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                      : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                  )}
+                >
+                  <BarChart3 className="w-3 h-3 text-amber-500 shrink-0" />
+                  <span>Progress</span>
+                </Button>
+              )}
+
+              {canOpenBookmarks && bookmarkCount > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'bookmarks');
+                  }}
+                  aria-label={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
+                  title={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
+                  className={cn(
+                    'h-7.5 px-2 text-[11px] font-medium rounded-lg gap-1 tabular-nums cursor-pointer',
+                    isDarkMode
+                      ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                      : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                  )}
+                >
+                  <BookmarkIcon className="w-3 h-3 text-amber-500 shrink-0" />
+                  <span>{bookmarkCount}</span>
+                </Button>
+              )}
+
+              {canOpenBookmarks && highlightCount > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'highlights');
+                  }}
+                  aria-label={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
+                  title={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
+                  className={cn(
+                    'h-7.5 px-2 text-[11px] font-medium rounded-lg gap-1 tabular-nums cursor-pointer',
+                    isDarkMode
+                      ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                      : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                  )}
+                >
+                  <Highlighter className="w-3 h-3 text-amber-500 shrink-0" />
+                  <span>{highlightCount}</span>
+                </Button>
+              )}
+
+              {canTogglePin && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onTogglePin?.(novel.id);
+                  }}
+                  aria-label={isPinned ? `Unpin ${novel.title}` : `Pin ${novel.title}`}
+                  aria-pressed={isPinned}
+                  title={isPinned ? 'Unpin from Top' : 'Pin to Top'}
+                  className={cn(
+                    'p-1.5 rounded-lg transition-colors cursor-pointer',
+                    isPinned
+                      ? isDarkMode
+                        ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
+                        : 'text-amber-700 bg-amber-100/80 hover:bg-amber-200/80'
+                      : isDarkMode
+                        ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                        : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                  )}
+                >
+                  <Pin className={cn('w-3.5 h-3.5', isPinned && 'fill-current')} />
+                </button>
+              )}
+
+              {canToggleCurrentlyReading && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onToggleCurrentlyReading?.(novel.id);
+                  }}
+                  aria-label={
+                    isCurrentlyReading
+                      ? `Remove ${novel.title} from Currently Reading`
+                      : `Add ${novel.title} to Currently Reading`
+                  }
+                  aria-pressed={isCurrentlyReading}
+                  title={
+                    isCurrentlyReading
+                      ? 'Currently Reading (click to remove)'
+                      : 'Add to Currently Reading'
+                  }
+                  className={cn(
+                    'p-1.5 rounded-lg transition-colors cursor-pointer',
+                    isCurrentlyReading
+                      ? isDarkMode
+                        ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
+                        : 'text-amber-700 bg-amber-100/80 hover:bg-amber-200/80'
+                      : isDarkMode
+                        ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                        : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                  )}
+                >
+                  {isCurrentlyReading ? (
+                    <BookOpenCheck className="w-3.5 h-3.5" />
+                  ) : (
+                    <BookOpen className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </li>
+    );
+  },
+);
+CatalogNovelListItem.displayName = 'CatalogNovelListItem';
 
 interface PublicationEraBucket {
   id: string;
@@ -1883,6 +2221,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       return false;
     }
   });
+  const [catalogViewMode, setCatalogViewMode] = React.useState<'cards' | 'list'>(() => {
+    try {
+      return localStorage.getItem('novelNavigator.catalogViewMode') === 'list' ? 'list' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
   const [draggingCrId, setDraggingCrId] = React.useState<string | null>(null);
   const [crDragPreviewIds, setCrDragPreviewIds] = React.useState<string[] | null>(null);
   const [crDragOverlayMetrics, setCrDragOverlayMetrics] = React.useState<{
@@ -1902,6 +2247,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       // Ignore storage quota / privacy mode errors
     }
   }, [isCurrentlyReadingCollapsed]);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('novelNavigator.catalogViewMode', catalogViewMode);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, [catalogViewMode]);
 
   const toggleCurrentlyReadingCollapsed = React.useCallback(() => {
     if (draggingCrId) return;
@@ -3857,6 +4210,57 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <SelectItem value="import-oldest">Import Date (Oldest)</SelectItem>
                 </SelectContent>
               </Select>
+
+              {/* View Mode Switcher: Cards vs Queue-style List */}
+              <div
+                role="group"
+                aria-label="Available novels view style"
+                className={cn(
+                  "inline-flex items-center p-0.5 rounded-lg border h-8 font-sans text-xs shrink-0",
+                  isDarkMode
+                    ? "bg-[#110f0c] border-[#2c2620]"
+                    : "bg-[#f1ede5] border-[#dfd8cc]"
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setCatalogViewMode('cards')}
+                  aria-pressed={catalogViewMode === 'cards'}
+                  title="Card grid view"
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer",
+                    catalogViewMode === 'cards'
+                      ? isDarkMode
+                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                        : "bg-white text-[#1a1a1a] shadow-xs"
+                      : isDarkMode
+                        ? "text-[#9c9284] hover:text-[#ece6dd]"
+                        : "text-[#665e53] hover:text-[#1a1a1a]"
+                  )}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                  <span>Cards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCatalogViewMode('list')}
+                  aria-pressed={catalogViewMode === 'list'}
+                  title="Editorial list view (Import Queue style)"
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer",
+                    catalogViewMode === 'list'
+                      ? isDarkMode
+                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                        : "bg-white text-[#1a1a1a] shadow-xs"
+                      : isDarkMode
+                        ? "text-[#9c9284] hover:text-[#ece6dd]"
+                        : "text-[#665e53] hover:text-[#1a1a1a]"
+                  )}
+                >
+                  <List className="w-3.5 h-3.5 shrink-0" />
+                  <span>List</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -3913,36 +4317,59 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             const bookmarkCount = novelBookmarkCounts?.[novel.id] || 0;
             const highlightCount = novelHighlightCounts?.[novel.id] || 0;
             const greatestBooksScore =
-              sortBy === 'greatest-books' ? getGreatestBooksScore(novel.id) : null;
+              catalogViewMode === 'list' || sortBy === 'greatest-books'
+                ? getGreatestBooksScore(novel.id)
+                : null;
 
-            return (
-              <CatalogNovelCard
-                key={novel.id}
-                novel={novel}
-                cardIndex={cardIndex}
-                isDarkMode={isDarkMode}
-                isAvailable={isAvailable}
-                isPinned={isPinned}
-                isCurrentlyReading={isCurrentlyReading}
-                isCompleted={isCompleted}
-                isContextMenuOpen={contextMenu?.novel.id === novel.id}
-                editionVersion={editionVersion}
-                readPages={readPages}
-                totalPages={totalPages}
-                percent={percent}
-                showCoverImage={showCoverImage}
-                primaryGenre={primaryGenre}
-                bookmarkCount={bookmarkCount}
-                highlightCount={highlightCount}
-                greatestBooksScore={greatestBooksScore}
-                canTogglePin={Boolean(onTogglePin)}
-                canToggleCurrentlyReading={Boolean(onToggleCurrentlyReading)}
-                canOpenProgress={Boolean(onOpenProgress)}
-                canOpenBookmarks={Boolean(onOpenBookmarksForNovel)}
-                handlersRef={catalogCardHandlersRef}
-              />
+            const sharedProps: CatalogNovelCardProps = {
+              novel,
+              cardIndex,
+              isDarkMode,
+              isAvailable,
+              isPinned,
+              isCurrentlyReading,
+              isCompleted,
+              isContextMenuOpen: contextMenu?.novel.id === novel.id,
+              editionVersion,
+              readPages,
+              totalPages,
+              percent,
+              showCoverImage,
+              primaryGenre,
+              bookmarkCount,
+              highlightCount,
+              greatestBooksScore,
+              canTogglePin: Boolean(onTogglePin),
+              canToggleCurrentlyReading: Boolean(onToggleCurrentlyReading),
+              canOpenProgress: Boolean(onOpenProgress),
+              canOpenBookmarks: Boolean(onOpenBookmarksForNovel),
+              handlersRef: catalogCardHandlersRef,
+            };
+
+            return catalogViewMode === 'list' ? (
+              <CatalogNovelListItem key={novel.id} {...sharedProps} />
+            ) : (
+              <CatalogNovelCard key={novel.id} {...sharedProps} />
             );
           };
+
+          const renderNovelsCollection = (itemsToRender: NovelMetadata[]) =>
+            catalogViewMode === 'list' ? (
+              <ul
+                className={cn(
+                  'rounded-xl border divide-y overflow-hidden',
+                  isDarkMode
+                    ? 'bg-[#171411] border-[#2c2620] divide-[#26211c]'
+                    : 'bg-[#fbf9f5] border-[#e4ddd0] divide-[#ebe5da]',
+                )}
+              >
+                {itemsToRender.map((novel, index) => renderNovelCard(novel, index))}
+              </ul>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {itemsToRender.map((novel, index) => renderNovelCard(novel, index))}
+              </div>
+            );
 
           const renderLoadMoreFooter = () => {
             if (!hasMoreCatalogCards) return null;
@@ -4069,9 +4496,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             isDarkMode ? "bg-[#2e2822]" : "bg-gray-200/80"
                           )} />
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                          {group.novels.map((novel, index) => renderNovelCard(novel, index))}
-                        </div>
+                        {renderNovelsCollection(group.novels)}
                       </section>
                     );
                   })}
@@ -4087,9 +4512,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
           return (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {visibleSortedNovels.map((novel, index) => renderNovelCard(novel, index))}
-              </div>
+              {renderNovelsCollection(visibleSortedNovels)}
               {renderLoadMoreFooter()}
             </>
           );
