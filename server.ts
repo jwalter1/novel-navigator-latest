@@ -4319,21 +4319,21 @@ Rules:
         : "Algieba";
 
     try {
-      const gAI = getGenAI();
+      const gAI = getGenAIV1Beta();
       if (!gAI) {
         return res.status(500).json({ error: "Gemini client not initialized. GEMINI_API_KEY may be missing." });
       }
 
-      console.log(`[Server TTS] Generating with Gemini model: gemini-3.1-flash-tts-preview using voice: ${safeVoice}`);
+      console.log(`[Server TTS] Generating with Gemini model: gemini-3.8-flash-lite-tts using voice: ${safeVoice}`);
       const response = await gAI.models.generateContent({
-        model: "gemini-3.1-flash-tts-preview",
-        contents: [{ parts: [{ text }] }],
+        model: "gemini-3.8-flash-lite-tts",
+        contents: [{ role: "user", parts: [{ text }] }],
         config: {
-          responseModalities: [Modality.AUDIO],
+          responseModalities: ["AUDIO"],
           speechConfig: {
             voiceConfig: {
-              prebuiltVoiceConfig: { 
-                voiceName: safeVoice
+              prebuiltVoiceConfig: {
+                voiceName: safeVoice,
               },
             },
           },
@@ -4368,7 +4368,14 @@ Rules:
       res.json({ success: true, base64Audio, cachedInS3 });
     } catch (error: any) {
       console.error("Gemini TTS fallback failed:", error);
-      res.status(500).json({ error: "Failed to generate audio via Gemini TTS fallback", message: error.message });
+      const formatted = formatGeminiRouteError(
+        error,
+        "Failed to generate audio via Gemini TTS fallback",
+      );
+      res.status(formatted.statusCode).json({
+        error: formatted.error,
+        message: formatted.message,
+      });
     }
   });
 

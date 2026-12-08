@@ -6,6 +6,7 @@ import {
   deleteDoc,
   collection,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   where,
@@ -786,7 +787,7 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
     }
     return seeded.items;
   }
-  if (cloudListenerActive && cloudSyncReady) {
+  if (!options?.force && cloudListenerActive && cloudSyncReady) {
     return readLocalItems();
   }
   if (
@@ -797,7 +798,7 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
   ) {
     return readLocalItems();
   }
-  if (inFlightSync) return inFlightSync;
+  if (inFlightSync && !options?.force) return inFlightSync;
 
   const task = (async () => {
     try {
@@ -806,7 +807,20 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
         where('status', 'in', ['queued', 'in_progress', 'imported']),
         limit(CLOUD_QUERY_LIMIT),
       );
-      const snapshot = await getDocs(queueQuery);
+      let snapshot;
+      if (options?.force) {
+        try {
+          snapshot = await getDocsFromServer(queueQuery);
+        } catch (serverErr) {
+          if (isOfflineFirestoreError(serverErr)) {
+            snapshot = await getDocs(queueQuery);
+          } else {
+            throw serverErr;
+          }
+        }
+      } else {
+        snapshot = await getDocs(queueQuery);
+      }
       const cloudItems: ImportQueueItem[] = [];
       snapshot.forEach((docSnap) => {
         const clean = sanitizeImportQueueItem(
@@ -852,7 +866,9 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       }
       return seeded.items;
     } finally {
-      inFlightSync = null;
+      if (inFlightSync === task) {
+        inFlightSync = null;
+      }
       startImportQueueRealtimeListener();
     }
   })();

@@ -78,6 +78,101 @@ function isMp3Bytes(bytes: Uint8Array): boolean {
   );
 }
 
+function isWavBytes(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < 12) return false;
+  // "RIFF" ... "WAVE"
+  return (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x41 &&
+    bytes[10] === 0x56 &&
+    bytes[11] === 0x45
+  );
+}
+
+function isHtmlPayloadBytes(bytes: Uint8Array): boolean {
+  let i = 0;
+  while (i < bytes.byteLength && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0a || bytes[i] === 0x0d)) {
+    i++;
+  }
+  if (i >= bytes.byteLength || bytes[i] !== 0x3c) return false; // '<'
+  const preview = new TextDecoder().decode(bytes.subarray(i, Math.min(bytes.byteLength, i + 32))).toLowerCase();
+  return preview.startsWith('<!doctype') || preview.startsWith('<html') || preview.startsWith('<head') || preview.startsWith('<body');
+}
+
+function isHtmlResponseHeader(response: Response): boolean {
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('text/html') || ct.includes('application/xhtml');
+}
+
+function looksLikeHtmlText(text: string): boolean {
+  const trimmed = text.trimStart().toLowerCase();
+  return trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<');
+}
+
+interface ParsedTtsResponse {
+  response: Response;
+  data: any | null;
+  isHtml: boolean;
+  parseError?: string;
+}
+
+const TTS_PROXY_RETRY_DELAYS_MS = [600, 1400];
+const TTS_RETRIABLE_STATUSES = new Set([502, 503, 504]);
+
+async function postTtsJsonWithRetry(
+  url: string,
+  payload: Record<string, unknown>,
+): Promise<ParsedTtsResponse> {
+  let lastResult: ParsedTtsResponse | null = null;
+  for (let attempt = 0; attempt <= TTS_PROXY_RETRY_DELAYS_MS.length; attempt++) {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const rawText = await response.text();
+    const headerIsHtml = isHtmlResponseHeader(response);
+    let data: any | null = null;
+    let isHtml = headerIsHtml;
+    let parseError: string | undefined;
+
+    if (!headerIsHtml && rawText.trim().length > 0) {
+      try {
+        data = JSON.parse(rawText);
+      } catch (err: any) {
+        isHtml = looksLikeHtmlText(rawText);
+        parseError = err?.message || 'Invalid JSON response';
+      }
+    } else if (headerIsHtml) {
+      parseError = 'Received HTML instead of JSON from TTS endpoint';
+    }
+
+    lastResult = { response, data, isHtml, parseError };
+
+    const shouldRetry =
+      attempt < TTS_PROXY_RETRY_DELAYS_MS.length &&
+      (isHtml || TTS_RETRIABLE_STATUSES.has(response.status));
+
+    if (!shouldRetry) {
+      return lastResult;
+    }
+
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, TTS_PROXY_RETRY_DELAYS_MS[attempt]),
+    );
+  }
+
+  return lastResult!;
+}
+
 function base64ToPlayableBlob(base64Data: string): Blob {
   const binaryString = window.atob(base64Data);
   const len = binaryString.length;
@@ -89,15 +184,23 @@ function base64ToPlayableBlob(base64Data: string): Blob {
     base64Data.startsWith('//O') ||
     base64Data.startsWith('SUQz') ||
     isMp3Bytes(bytes);
-  return isMp3
-    ? new Blob([bytes], { type: 'audio/mpeg' })
-    : createWavBlob(bytes, 24000);
+  if (isMp3) {
+    return new Blob([bytes], { type: 'audio/mpeg' });
+  }
+  if (base64Data.startsWith('UklGR') || isWavBytes(bytes)) {
+    return new Blob([bytes], { type: 'audio/wav' });
+  }
+  return createWavBlob(bytes, 24000);
 }
 
 function bytesToPlayableBlob(bytes: Uint8Array): Blob {
-  return isMp3Bytes(bytes)
-    ? new Blob([bytes], { type: 'audio/mpeg' })
-    : createWavBlob(bytes, 24000);
+  if (isMp3Bytes(bytes)) {
+    return new Blob([bytes], { type: 'audio/mpeg' });
+  }
+  if (isWavBytes(bytes)) {
+    return new Blob([bytes], { type: 'audio/wav' });
+  }
+  return createWavBlob(bytes, 24000);
 }
 
 function revokeIfNotPlaying(blobUrl?: string) {
@@ -312,15 +415,18 @@ export async function generateSpeechDetailed(
       // 2. Single-roundtrip S3 fetch (stores raw Blob directly — zero base64 encoding!)
       try {
         const audioResponse = await fetch(`/api/s3/get?key=${encodeURIComponent(targetS3Key)}`);
-        if (audioResponse.ok) {
+        if (audioResponse.ok && !isHtmlResponseHeader(audioResponse)) {
           const arrayBuffer = await audioResponse.arrayBuffer();
-          if (arrayBuffer.byteLength > 0) {
-            const blob = bytesToPlayableBlob(new Uint8Array(arrayBuffer));
+          const bytes = new Uint8Array(arrayBuffer);
+          if (bytes.byteLength > 0 && !isHtmlPayloadBytes(bytes)) {
+            const blob = bytesToPlayableBlob(bytes);
             const blobUrl = setMemoryAudioBlob(targetCacheKey, blob);
             // Persist native Blob to IndexedDB without blocking playback startup
             void saveToCache('audio', targetCacheKey, blob).catch(() => {});
             if (blobUrl) return { blobUrl };
           }
+        } else if (audioResponse.status !== 404 && audioResponse.ok) {
+          console.warn(`S3 Proxy Get returned HTML instead of audio for ${targetDocId}`);
         } else if (audioResponse.status !== 404) {
           console.warn(`S3 Proxy Get failed for ${targetDocId}:`, audioResponse.status);
         }
@@ -416,20 +522,18 @@ export async function generateSpeechDetailed(
         console.log(`[TTS] Requesting ElevenLabs proxy (eleven_v4) for voiceId: ${voiceId}${cleanTag ? ` [tag: ${cleanTag}]` : ''}`);
         if (onGenerationStart) onGenerationStart('ElevenLabs');
         try {
-          const response = await fetch('/api/tts/elevenlabs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+          const { response, data, isHtml, parseError } = await postTtsJsonWithRetry(
+            '/api/tts/elevenlabs',
+            {
               text: taggedText,
               voiceId,
               novelId,
               characterId: charId,
               force,
-            })
-          });
+            },
+          );
 
-          if (response.ok) {
-            const data = await response.json();
+          if (response.ok && data && !isHtml) {
             if (data.skippedSilent) {
               return {
                 audio: null,
@@ -450,8 +554,10 @@ export async function generateSpeechDetailed(
               };
             }
           } else {
-            const errorData = await response.json().catch(() => ({}));
-            const errorMessage = errorData.message || "ElevenLabs request failed";
+            const errorData = data && typeof data === 'object' ? data : {};
+            const errorMessage = isHtml
+              ? "TTS service temporarily unavailable (server reconnecting)"
+              : errorData.message || parseError || "ElevenLabs request failed";
 
             if (response.status === 429 && errorData?.error === "DAILY_QUOTA_EXCEEDED") {
               if (typeof window !== 'undefined') {
@@ -471,9 +577,11 @@ export async function generateSpeechDetailed(
             voiceToUseForGemini = 'Algieba';
             
             let friendlyError = "ElevenLabs fell back to Gemini.";
-            if (
+            if (isHtml) {
+              friendlyError = "Audio service is reconnecting. Falling back to Gemini (Algieba).";
+            } else if (
               response.status === 401 || 
-              (errorData.error && errorData.error.toLowerCase().includes("invalid")) ||
+              (errorData.error && String(errorData.error).toLowerCase().includes("invalid")) ||
               (errorMessage && errorMessage.toLowerCase().includes("key")) ||
               (errorMessage && errorMessage.toLowerCase().includes("invalid"))
             ) {
@@ -539,21 +647,29 @@ export async function generateSpeechDetailed(
 
       console.log(`[TTS] Generating with Gemini model via backend route using voice: ${voiceToUseForGemini}`);
       if (onGenerationStart) onGenerationStart('Gemini');
-      const res = await fetch("/api/tts/gemini", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text: styledText,
-          voice: voiceToUseForGemini,
-          novelId,
-          characterId: charId,
-          cacheText: taggedText,
-          isDirectGeminiVoice: voiceName !== 'ElevenLabs',
-          force,
-        }),
+      const {
+        response: res,
+        data,
+        isHtml,
+        parseError,
+      } = await postTtsJsonWithRetry("/api/tts/gemini", {
+        text: styledText,
+        voice: voiceToUseForGemini,
+        novelId,
+        characterId: charId,
+        cacheText: taggedText,
+        isDirectGeminiVoice: voiceName !== 'ElevenLabs',
+        force,
       });
+
+      if (isHtml || (!data && parseError)) {
+        throw new Error(
+          "NETWORK_ERROR: Failed to connect to the TTS service (received an HTML response instead of JSON; the server may be restarting).",
+        );
+      }
+
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
+        const errData = data && typeof data === "object" ? data : {};
         if (res.status === 429 && errData?.error === "DAILY_QUOTA_EXCEEDED") {
           if (typeof window !== "undefined") {
             window.dispatchEvent(
@@ -574,12 +690,12 @@ export async function generateSpeechDetailed(
         }
         throw new Error(errData?.message || "Failed to generate fallback Gemini TTS");
       }
-      const data = await res.json();
-      base64Audio = data.base64Audio;
+
+      base64Audio = data?.base64Audio;
       console.log(`[TTS] Gemini generation finished, received ${base64Audio?.length || 0} bytes`);
 
       if (base64Audio) {
-        const predecodedBlobUrl = await persistAudio(defaultCacheKey, defaultS3Key, base64Audio, Boolean(data.cachedInS3));
+        const predecodedBlobUrl = await persistAudio(defaultCacheKey, defaultS3Key, base64Audio, Boolean(data?.cachedInS3));
         return {
           audio: base64Audio,
           appliedApiSpeed: 1.0,
@@ -608,13 +724,15 @@ export async function generateSpeechDetailed(
     if (error?.message?.includes('429') || error?.message?.includes('RESOURCE_EXHAUSTED')) {
       throw new Error('QUOTA_EXCEEDED');
     }
-    console.error("[TTS] Critical error in generateSpeech:", error);
-    
-    // Throw descriptive error instead of returning null to help debugging
-    if (error.message === 'Failed to fetch') {
+    if (error?.message === 'Failed to fetch') {
+      console.warn("[TTS] Network error in generateSpeech:", error.message);
       throw new Error('NETWORK_ERROR: Failed to connect to the TTS service. This usually happens if the server is starting or disconnected.');
     }
-    
+    if (typeof error?.message === 'string' && error.message.startsWith('NETWORK_ERROR:')) {
+      console.warn("[TTS] Transient TTS connection error:", error.message);
+      throw error;
+    }
+    console.error("[TTS] Critical error in generateSpeech:", error);
     throw error;
   }
 }

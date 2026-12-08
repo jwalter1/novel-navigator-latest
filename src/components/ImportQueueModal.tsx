@@ -78,6 +78,7 @@ const CANONICAL_GENRES = [
   'Nonfiction',
   'Philosophical Fiction',
   'Philosophy',
+  'Poetry',
   'Political Science',
   'Psychological Fiction',
   'Religious',
@@ -169,7 +170,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     refresh();
     const unsub = subscribeToImportQueue(refresh);
     if (isOpen) {
-      void syncImportQueueFromCloud();
+      void syncImportQueueFromCloud({ force: true });
     }
     return unsub;
   }, [isOpen]);

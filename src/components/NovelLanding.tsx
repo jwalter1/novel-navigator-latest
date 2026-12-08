@@ -218,6 +218,31 @@ interface CatalogNovelCardProps {
   handlersRef: React.RefObject<CatalogCardHandlers>;
 }
 
+function wrapTooltipTwoLines(text: string): string {
+  const cleaned = text.trim().replace(/\s+/g, ' ');
+  if (cleaned.length < 36) return cleaned;
+
+  const words = cleaned.split(' ');
+  if (words.length < 4) return cleaned;
+
+  const half = cleaned.length / 2;
+  let bestSplitIdx = -1;
+  let bestDiff = Infinity;
+  let runningLen = 0;
+
+  for (let i = 0; i < words.length - 1; i++) {
+    runningLen += (i > 0 ? 1 : 0) + words[i].length;
+    const diff = Math.abs(runningLen - half);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestSplitIdx = i + 1;
+    }
+  }
+
+  if (bestSplitIdx <= 0 || bestSplitIdx >= words.length) return cleaned;
+  return `${words.slice(0, bestSplitIdx).join(' ')}\n${words.slice(bestSplitIdx).join(' ')}`;
+}
+
 const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
   ({
     novel,
@@ -241,11 +266,26 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
     canToggleCurrentlyReading,
     canOpenProgress,
     canOpenBookmarks,
+    importQueueNote,
     handlersRef,
   }) => {
     const handleCoverError = React.useCallback(() => {
       handlersRef.current.onCoverError(novel.id);
     }, [handlersRef, novel.id]);
+    const coverPremise = React.useMemo(
+      () => getQuickBookOverview(novel.id, novel.description, importQueueNote),
+      [novel.id, novel.description, importQueueNote],
+    );
+    const coverTooltip = React.useMemo(() => {
+      const raw = coverPremise
+        ? isAvailable
+          ? coverPremise
+          : `${coverPremise} (Coming Soon)`
+        : isAvailable
+          ? `Open ${novel.title}`
+          : `${novel.title} (Coming Soon)`;
+      return wrapTooltipTwoLines(raw);
+    }, [coverPremise, isAvailable, novel.title]);
 
     return (
       <div className="h-full [content-visibility:auto] [contain-intrinsic-size:auto_116px]">
@@ -299,7 +339,7 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
         >
           {/* Top-Right Quick Actions (Pin & Currently Reading Toggle) */}
           {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
-            <div className="absolute top-2 right-2 flex items-center gap-0.5 z-10">
+            <div className="absolute top-1.5 right-2 flex items-center gap-0.5 z-10">
               {canTogglePin && (
                 <button
                   type="button"
@@ -377,7 +417,8 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
               isAvailable ? "cursor-pointer" : "cursor-not-allowed"
             )}
             style={{ backgroundColor: novel.accentColor }}
-            title={isAvailable ? `Open ${novel.title}` : `${novel.title} (Coming Soon)`}
+            aria-label={isAvailable ? `Open ${novel.title}` : `${novel.title} (Coming Soon)`}
+            title={coverTooltip}
           >
             <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
               <span className="text-[6px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
@@ -401,13 +442,14 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
 
           {/* Book Metadata, Progress & Quick Actions */}
           <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
-            <div className="pr-14 min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0">
+            <div className="min-w-0">
+              <div className="pr-14 flex items-center gap-1.5 min-w-0">
                 <h3 className="font-serif font-bold text-sm leading-tight truncate">
                   {novel.title}
                 </h3>
               </div>
               <p
+                title={[novel.author, novel.year, primaryGenre].filter(Boolean).join(' · ')}
                 className={cn(
                   "text-[11px] font-sans truncate mt-0.5",
                   isDarkMode ? "text-slate-400" : "text-slate-600"
@@ -764,6 +806,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
 
           {/* Uniform-weight author, year, and genre metadata matching card layout */}
           <p
+            title={[novel.author, novel.year, primaryGenre].filter(Boolean).join(' · ')}
             className={cn(
               'text-xs font-sans font-normal truncate mt-0.5 leading-snug tabular-nums',
               mutedText,
@@ -965,11 +1008,23 @@ function parsePublicationYear(yearStr?: string): number {
   return isBce ? -num : num;
 }
 
-function getPrimaryGenre(novel: NovelMetadata): string {
+function getNovelGenres(novel: NovelMetadata): string[] {
   if (Array.isArray(novel.genre)) {
-    return novel.genre[0] || 'Uncategorized';
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const g of novel.genre) {
+      if (g && !seen.has(g)) {
+        seen.add(g);
+        result.push(g);
+      }
+    }
+    return result;
   }
-  return novel.genre || 'Uncategorized';
+  return novel.genre ? [novel.genre] : [];
+}
+
+function getPrimaryGenre(novel: NovelMetadata): string {
+  return getNovelGenres(novel)[0] || 'Uncategorized';
 }
 
 function getPublicationEraBucket(yearNum: number): PublicationEraBucket {
@@ -1825,6 +1880,16 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     return index;
   }, [novels]);
 
+  const catalogGenreTotals = React.useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const entry of novelSearchIndex.values()) {
+      for (const g of entry.genres) {
+        totals.set(g, (totals.get(g) || 0) + 1);
+      }
+    }
+    return totals;
+  }, [novelSearchIndex]);
+
   // Single-pass computation of status/genre/author facet counts + filtered catalog list
   // driven by deferredSearchQuery so keystrokes stay instantaneous at any library size.
   const { statusCounts, genreCounts, authorCounts, filteredNovels } = React.useMemo(() => {
@@ -2135,7 +2200,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     // groupBy === 'genre'
     const genreMap = new Map<string, NovelMetadata[]>();
     for (const novel of unpinnedNovels) {
-      const groupLabel = selectedGenre || getPrimaryGenre(novel);
+      const groupLabel = getPrimaryGenre(novel);
       const list = genreMap.get(groupLabel);
       if (list) {
         list.push(novel);
@@ -2145,7 +2210,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     }
 
     const genreGroups = Array.from(genreMap.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => {
+        if (selectedGenre) {
+          if (a === selectedGenre && b !== selectedGenre) return -1;
+          if (b === selectedGenre && a !== selectedGenre) return 1;
+        }
+        return a.localeCompare(b);
+      })
       .map(([label, items]) => ({
         id: `genre-${label}`,
         label,
@@ -4147,15 +4218,21 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
                     : "bg-white/70 border border-gray-200/60 text-gray-800"
                 )}>
-                  <SelectValue placeholder={`All Genres (${genreCounts.all})`} />
+                  <SelectValue placeholder={`All Genres (${genreCounts.all})`}>
+                    {selectedGenre
+                      ? `${selectedGenre} (${genreCounts.byGenre[selectedGenre] || 0})`
+                      : `All Genres (${genreCounts.all})`}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent className="bg-white/95 backdrop-blur-md border border-[#d4c5b0] shadow-lg font-sans text-xs min-w-[185px] tabular-nums text-gray-900 dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
                   <SelectItem value="All Genres">All Genres ({genreCounts.all})</SelectItem>
-                  {genres.map(genre => (
-                    <SelectItem key={genre} value={genre}>
-                      {genre} ({genreCounts.byGenre[genre] || 0})
-                    </SelectItem>
-                  ))}
+                  {genres
+                    .filter((genre) => (genreCounts.byGenre[genre] || 0) > 0)
+                    .map((genre) => (
+                      <SelectItem key={genre} value={genre}>
+                        {genre} ({genreCounts.byGenre[genre] || 0})
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
 
@@ -4340,7 +4417,25 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               novelCompletions[novel.id] ??
               (totalPages > 0 ? Math.min(100, Math.round((readPages / totalPages) * 100)) : 0);
             const showCoverImage = Boolean(novel.coverImage && !coverErrorIds[novel.id]);
-            const primaryGenre = Array.isArray(novel.genre) ? novel.genre[0] : novel.genre;
+            const novelGenres = getNovelGenres(novel);
+            const bookPrimaryGenre = novelGenres[0];
+            const secondaryGenre =
+              bookPrimaryGenre && selectedGenre && selectedGenre !== bookPrimaryGenre
+                ? selectedGenre
+                : groupBy === 'genre' && bookPrimaryGenre
+                  ? novelGenres
+                      .filter((g) => g !== bookPrimaryGenre)
+                      .sort(
+                        (a, b) =>
+                          (catalogGenreTotals.get(a) ?? Number.MAX_SAFE_INTEGER) -
+                          (catalogGenreTotals.get(b) ?? Number.MAX_SAFE_INTEGER),
+                      )[0]
+                  : undefined;
+            const primaryGenre = bookPrimaryGenre
+              ? secondaryGenre
+                ? `${bookPrimaryGenre}, ${secondaryGenre}`
+                : bookPrimaryGenre
+              : selectedGenre || undefined;
             const bookmarkCount = novelBookmarkCounts?.[novel.id] || 0;
             const highlightCount = novelHighlightCounts?.[novel.id] || 0;
             const greatestBooksScore =
@@ -4370,8 +4465,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               canToggleCurrentlyReading: Boolean(onToggleCurrentlyReading),
               canOpenProgress: Boolean(onOpenProgress),
               canOpenBookmarks: Boolean(onOpenBookmarksForNovel),
-              importQueueNote:
-                catalogViewMode === 'list' ? importQueueNotesByNovelId[novel.id] : undefined,
+              importQueueNote: importQueueNotesByNovelId[novel.id],
               handlersRef: catalogCardHandlersRef,
             };
 
@@ -4745,9 +4839,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         const readPages = pageInfo?.read || 0;
         const percent = novelCompletions[targetNovel.id] ?? (totalPages > 0 ? Math.min(100, Math.round((readPages / totalPages) * 100)) : 0);
         const hasProgress = readPages > 0 || isCompleted;
-        const primaryGenre = Array.isArray(targetNovel.genre)
-          ? targetNovel.genre[0]
-          : targetNovel.genre;
+        const targetGenres = getNovelGenres(targetNovel);
+        const primaryGenre = selectedGenre || targetGenres[0];
         const isAdmin = user?.email === 'jwalter1@gmail.com';
 
         const supportsAbridged =

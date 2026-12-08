@@ -16,7 +16,7 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import { getFirestore, initializeFirestore, doc, setDoc, getDoc, onSnapshot, getDocFromServer, deleteDoc, collection, getDocs, query, where, limit, writeBatch, setLogLevel, type Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, doc, setDoc, getDoc, onSnapshot, getDocFromServer, deleteDoc, collection, getDocs, getDocsFromServer, query, where, limit, writeBatch, setLogLevel, type Firestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { isNativeApp } from './lib/platform';
 
@@ -217,6 +217,7 @@ export {
   deleteDoc,
   collection,
   getDocs,
+  getDocsFromServer,
   query,
   where,
   limit,

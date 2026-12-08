@@ -42,11 +42,12 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
   const normalizedQuery = normalizeForFilter(query);
 
   const filteredAuthors = useMemo(() => {
-    if (!normalizedQuery) return authors;
-    return authors.filter((author) =>
-      normalizeForFilter(author).includes(normalizedQuery),
-    );
-  }, [authors, normalizedQuery]);
+    return authors.filter((author) => {
+      if ((authorCounts.byAuthor[author] ?? 0) <= 0) return false;
+      if (!normalizedQuery) return true;
+      return normalizeForFilter(author).includes(normalizedQuery);
+    });
+  }, [authors, authorCounts.byAuthor, normalizedQuery]);
 
   const showAllOption =
     !normalizedQuery || 'all authors'.includes(normalizedQuery);
