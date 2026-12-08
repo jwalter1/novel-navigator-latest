@@ -11,8 +11,9 @@ coverage/
 *.keystore
 android/keystore.properties
 
-# Temporary exclusions for batched GitHub push (Batch 4: remaining covers m-z)
-data/
+# Temporary exclusions for batched GitHub push (Batch 5: data/novels 0-9 and a-d)
+data/novels/[e-z]*/
+
 
 
 
