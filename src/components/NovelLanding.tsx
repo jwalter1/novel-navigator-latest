@@ -605,7 +605,6 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
     primaryGenre,
     bookmarkCount,
     highlightCount,
-    greatestBooksScore,
     canTogglePin,
     canToggleCurrentlyReading,
     canOpenProgress,
@@ -780,20 +779,6 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
             <span className={isDarkMode ? 'text-[#d5ccc0]' : 'text-[#363029]'}>
               {novel.author}
             </span>
-            {greatestBooksScore !== null && (
-              <>
-                {' · '}
-                <span
-                  className={cn(
-                    'font-semibold',
-                    isDarkMode ? 'text-amber-300' : 'text-amber-800',
-                  )}
-                  title="Greatest Books of All Time score (0–100)"
-                >
-                  Greatest Books {greatestBooksScore}
-                </span>
-              </>
-            )}
             {primaryGenre && (
               <>
                 {' · '}
@@ -4372,7 +4357,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             const bookmarkCount = novelBookmarkCounts?.[novel.id] || 0;
             const highlightCount = novelHighlightCounts?.[novel.id] || 0;
             const greatestBooksScore =
-              catalogViewMode === 'list' || sortBy === 'greatest-books'
+              catalogViewMode === 'cards' && sortBy === 'greatest-books'
                 ? getGreatestBooksScore(novel.id)
                 : null;
 
