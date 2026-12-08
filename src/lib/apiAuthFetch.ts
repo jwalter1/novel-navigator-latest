@@ -1,0 +1,346 @@
+import { auth } from "../firebase";
+import { isAppApiUrl, resolveBackendUrl } from "./platform";
+
+export interface ApiQuotaHeaderSnapshot {
+  category: "ai" | "tts";
+  limit: number | "unlimited";
+  remaining: number | "unlimited";
+  resetAt: string | null;
+  updatedAt: number;
+}
+
+const quotaEmitter = new EventTarget();
+let lastQuotaSnapshots: Partial<Record<"ai" | "tts", ApiQuotaHeaderSnapshot>> = {};
+let isInstalled = false;
+let capturedNativeFetch: typeof globalThis.fetch | null = null;
+
+function getNativeFetch(): typeof globalThis.fetch {
+  if (!capturedNativeFetch) {
+    capturedNativeFetch = globalThis.fetch.bind(globalThis);
+  }
+  return capturedNativeFetch;
+}
+
+export function getLastApiQuotaSnapshots(): Partial<
+  Record<"ai" | "tts", ApiQuotaHeaderSnapshot>
+> {
+  return { ...lastQuotaSnapshots };
+}
+
+export function subscribeToApiQuotaUpdates(callback: () => void): () => void {
+  quotaEmitter.addEventListener("change", callback);
+  return () => quotaEmitter.removeEventListener("change", callback);
+}
+
+function extractRawUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  if (typeof Request !== "undefined" && input instanceof Request) return input.url;
+  return "";
+}
+
+function rewriteBackendFetchInput(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): { resolvedInput: RequestInfo | URL; rawUrl: string } {
+  if (typeof input === "string") {
+    const resolved = resolveBackendUrl(input);
+    return { resolvedInput: resolved, rawUrl: resolved };
+  }
+  if (input instanceof URL) {
+    const resolved = resolveBackendUrl(input.toString());
+    return { resolvedInput: resolved, rawUrl: resolved };
+  }
+  if (typeof Request !== "undefined" && input instanceof Request) {
+    const resolved = resolveBackendUrl(input.url);
+    if (resolved !== input.url) {
+      return {
+        resolvedInput: new Request(resolved, input),
+        rawUrl: resolved,
+      };
+    }
+    return { resolvedInput: input, rawUrl: input.url };
+  }
+  return { resolvedInput: input, rawUrl: extractRawUrl(input) };
+}
+
+let authReadyPromise: Promise<void> | null = null;
+function waitForInitialAuthState(): Promise<void> {
+  if (auth.currentUser) return Promise.resolve();
+  if (!authReadyPromise) {
+    const maybeReady =
+      typeof (auth as { authStateReady?: () => Promise<void> }).authStateReady ===
+      "function"
+        ? (auth as { authStateReady: () => Promise<void> }).authStateReady()
+        : Promise.resolve();
+    authReadyPromise = Promise.race([
+      maybeReady.catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+  return authReadyPromise;
+}
+
+function captureQuotaHeaders(response: Response): void {
+  const category = response.headers.get("X-API-Quota-Category");
+  if (category !== "ai" && category !== "tts") return;
+
+  const limitRaw = response.headers.get("X-API-Quota-Limit");
+  const remainingRaw = response.headers.get("X-API-Quota-Remaining");
+  const resetAt = response.headers.get("X-API-Quota-Reset");
+
+  const limit: number | "unlimited" =
+    limitRaw === "unlimited"
+      ? "unlimited"
+      : Number.isFinite(Number(limitRaw))
+        ? Number(limitRaw)
+        : 0;
+  const remaining: number | "unlimited" =
+    remainingRaw === "unlimited"
+      ? "unlimited"
+      : Number.isFinite(Number(remainingRaw))
+        ? Number(remainingRaw)
+        : 0;
+
+  lastQuotaSnapshots = {
+    ...lastQuotaSnapshots,
+    [category]: {
+      category,
+      limit,
+      remaining,
+      resetAt,
+      updatedAt: Date.now(),
+    },
+  };
+  quotaEmitter.dispatchEvent(new Event("change"));
+}
+
+const TRANSIENT_API_RETRY_DELAYS_MS = [350, 900, 1800];
+const RETRIABLE_HTTP_STATUSES = new Set([502, 503, 504]);
+
+function isRetriableApiRequest(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  rawUrl: string,
+): boolean {
+  const rawMethod =
+    init?.method ??
+    (typeof Request !== "undefined" && input instanceof Request
+      ? input.method
+      : "GET");
+  const method = rawMethod.toUpperCase();
+  if (method === "GET" || method === "HEAD") return true;
+  // /api/s3/get-object-post is a strictly read-only lookup using POST to avoid ad-blockers
+  if (method === "POST") {
+    try {
+      const parsed = new URL(
+        rawUrl,
+        typeof window !== "undefined" ? window.location.origin : "http://localhost",
+      );
+      return parsed.pathname === "/api/s3/get-object-post";
+    } catch {
+      return rawUrl.split("?")[0].endsWith("/api/s3/get-object-post");
+    }
+  }
+  return false;
+}
+
+function isAbortSignalAborted(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): boolean {
+  if (init?.signal?.aborted) return true;
+  if (typeof Request !== "undefined" && input instanceof Request) {
+    return Boolean(input.signal?.aborted);
+  }
+  return false;
+}
+
+function isTransientNetworkError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: string }).name;
+  if (name === "AbortError") return false;
+  return err instanceof TypeError;
+}
+
+async function sleepWithAbort(
+  ms: number,
+  signal?: AbortSignal | null,
+): Promise<boolean> {
+  if (signal?.aborted) return false;
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+async function fetchWithTransientRetry(
+  nativeFetch: typeof globalThis.fetch,
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  allowRetry: boolean,
+): Promise<Response> {
+  if (!allowRetry) {
+    return nativeFetch(input, init);
+  }
+
+  const signal =
+    init?.signal ??
+    (typeof Request !== "undefined" && input instanceof Request
+      ? input.signal
+      : null);
+
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= TRANSIENT_API_RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const attemptInput =
+        typeof Request !== "undefined" && input instanceof Request
+          ? input.clone()
+          : input;
+      const response = await nativeFetch(attemptInput, init);
+      if (
+        RETRIABLE_HTTP_STATUSES.has(response.status) &&
+        attempt < TRANSIENT_API_RETRY_DELAYS_MS.length &&
+        !isAbortSignalAborted(input, init)
+      ) {
+        const shouldContinue = await sleepWithAbort(
+          TRANSIENT_API_RETRY_DELAYS_MS[attempt],
+          signal,
+        );
+        if (!shouldContinue) return response;
+        continue;
+      }
+      return response;
+    } catch (err) {
+      lastError = err;
+      if (
+        !isTransientNetworkError(err) ||
+        attempt >= TRANSIENT_API_RETRY_DELAYS_MS.length ||
+        isAbortSignalAborted(input, init)
+      ) {
+        throw err;
+      }
+      const shouldContinue = await sleepWithAbort(
+        TRANSIENT_API_RETRY_DELAYS_MS[attempt],
+        signal,
+      );
+      if (!shouldContinue) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * Auth-aware fetch wrapper that resolves backend-relative paths (`/api/*`,
+ * `/data/novels/*`, `/images/*`, `/audio/*`) against `VITE_API_BASE_URL` when
+ * running in Capacitor, attaches the signed-in user's Firebase ID token
+ * (`Authorization: Bearer <token>`) to app `/api/*` requests, and captures
+ * `X-API-Quota-*` response headers. Never attaches Firebase tokens to external origins.
+ */
+export async function apiFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const nativeFetch = getNativeFetch();
+  const { resolvedInput, rawUrl } = rewriteBackendFetchInput(input, init);
+
+  if (!isAppApiUrl(rawUrl)) {
+    return nativeFetch(resolvedInput, init);
+  }
+
+  const allowRetry = isRetriableApiRequest(resolvedInput, init, rawUrl);
+
+  let idToken: string | null = null;
+  try {
+    await waitForInitialAuthState();
+    if (auth.currentUser) {
+      idToken = await auth.currentUser.getIdToken();
+    }
+  } catch {
+    idToken = null;
+  }
+
+  if (!idToken) {
+    const response = await fetchWithTransientRetry(
+      nativeFetch,
+      resolvedInput,
+      init,
+      allowRetry,
+    );
+    captureQuotaHeaders(response);
+    return response;
+  }
+
+  const headers = new Headers(
+    init?.headers ??
+      (typeof Request !== "undefined" && resolvedInput instanceof Request
+        ? resolvedInput.headers
+        : undefined),
+  );
+  if (!headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${idToken}`);
+  }
+
+  const response = await fetchWithTransientRetry(
+    nativeFetch,
+    resolvedInput,
+    {
+      ...init,
+      headers,
+    },
+    allowRetry,
+  );
+  captureQuotaHeaders(response);
+  return response;
+}
+
+/**
+ * Safely installs `apiFetch` as `window.fetch` when the host runtime permits
+ * redefining or assigning `window.fetch`. Never throws if `window.fetch` is
+ * getter-only or non-configurable.
+ */
+export function installApiAuthFetchInterceptor(): void {
+  if (
+    isInstalled ||
+    typeof window === "undefined" ||
+    typeof window.fetch !== "function"
+  ) {
+    return;
+  }
+  isInstalled = true;
+
+  // Capture the original fetch before attempting any override
+  getNativeFetch();
+
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(window, "fetch");
+    if (!descriptor || descriptor.configurable) {
+      Object.defineProperty(window, "fetch", {
+        value: apiFetch,
+        writable: true,
+        configurable: true,
+        enumerable: descriptor ? descriptor.enumerable : true,
+      });
+      return;
+    }
+
+    if (descriptor.writable || typeof descriptor.set === "function") {
+      window.fetch = apiFetch;
+    }
+  } catch {
+    // Host environment defines a non-configurable getter-only window.fetch;
+    // direct apiFetch(...) callers still attach Firebase ID tokens reliably.
+  }
+}

@@ -1,0 +1,129 @@
+# Importing New Books Process
+
+This repository includes a project-level book import skill at `skills/import_book/SKILL.md`, a preflight gate at `skills/import_book/scripts/check_import_prereqs.ts`, a queue reader at `skills/import_book/scripts/next_queued_book.ts`, a voice auto-matcher script at `skills/import_book/scripts/assign_voices.ts`, and an automated validator at `skills/import_book/scripts/validate_book.ts`. Follow this pipeline whenever adding a new book to `data/novels/<book-id>/` and registering its catalog entry in `src/data/novels/metadata.ts`.
+
+---
+
+## Core Architectural Patterns
+
+1. **On-Demand Gzipped Static JSON (`data/novels/<book-id>/*.json.gz`)**:
+   `src/data/bookData.ts` automatically fetches `/data/novels/<book-id>/{characters,abridged,unabridged}.json` at runtime for any book registered in `NOVELS_METADATA`, served by `server.ts` directly from `data/novels/<book-id>/*.json.gz` (outside `public/` so Vite never duplicates book datasets into `dist/`). Do **not** manually edit `bookData.ts` when adding a new book.
+2. **Direct ElevenLabs Voice Library Playback (Zero Custom Slot Consumption)**:
+   ElevenLabs public Voice Library voices (`POST /api/tts/elevenlabs/search-library`) synthesize directly via `POST /api/tts/elevenlabs` by `voice_id` without calling `add-shared-voice` and without consuming account voice slots. Every character in `characters.json.gz` must carry a real ElevenLabs `voiceId` (15+ alphanumeric chars), a human-readable `voiceName`, and `voiceProvider: "ElevenLabs"`. Runtime playback resolves `voiceIdOverrides[id] || character.voiceId` immediately, backed by S3 `metadata/all_voice_assignments.json`.
+3. **Reader Pacing, Intro Slides & Motion Transitions**:
+   `bookData.ts` injects 1 intro slide per chapter (`totalDialogs = sum(scene.dialogue.length) + chapters.length`, displayed as **dialogs** in the UI). Visual Stage Reader (`DialoguePageTurn.tsx`) and Stacked Reader (`StackedReaderView.tsx`) animate transitions keyed on `(chapterIndex, sceneIndex, dialogueIndex)`, and render parallel Modern English automatically whenever `DialogueLine.modernText` is present.
+4. **Cover-Only Import & S3 Thematic Background Fallback Resolution**:
+   During import, generate **only the book's cover art** (`static-media/images/covers/<book-id>.jpg` + `static-media/images/covers/thumbs/<book-id>.jpg`) and map every `scene.background` key + `default` inside `NOVEL_THEMES['<book-id>']` (`src/data/thematicBackgrounds.ts`) to `"/images/covers/<book-id>.jpg"`. Bespoke 16:9 S3 thematic background plates (`backgrounds/fallbacks/<book-id>/<key>.jpg`) are generated separately via `generate-thematic-backgrounds` (see `BACKGROUND_RESOLUTION_SPEC.md`).
+
+---
+
+## 0. Mandatory Preflight Gate & Queue Selection
+
+Book imports require the local server (`http://127.0.0.1:3000`) to be running with **both live ElevenLabs API credentials and real AWS S3 credentials (`s3Configured: true`)**. Never run offline imports.
+
+```bash
+npx tsx skills/import_book/scripts/check_import_prereqs.ts
+npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15
+```
+
+---
+
+## 1. Choose the Source Strategy
+
+- **Public-Domain Books & Plays**: Strictly prioritize **raw UTF-8 `.txt` first** (Project Gutenberg `/cache/epub/<ID>/pg<ID>.txt` or official mirror `gutenberg.pglaf.org`), **HTML second** (e.g. MIT Shakespeare `shakespeare.mit.edu`), and **EPUB last** (Standard Ebooks `?source=download`). Preserve **100% of the verbatim prose or verse** in the Unabridged edition—splitting into chapters, scenes, and speaker/narrator lines without skipping paragraphs, songs, or epilogues.
+- **User-Supplied Books**: Parse local `.txt` or HTML first, falling back to `.epub` last.
+- **Post-1930 Copyrighted Works**: Do not fabricate or reproduce verbatim copyrighted text. Write an original dramatized visual-novel adaptation with an explicit `Editorial Note:` as line 1 of both editions plus clear disclosure in `metadata.ts`.
+- **Content Safety Guardrail**: Skip titles whose central plot involves sexual exploitation or abuse of minors (e.g., *Lolita*) from dramatized visual-novel adaptation; `next_queued_book.ts` automatically excludes them and advances to the next eligible queued book.
+
+---
+
+## 2. Build `data/novels/<book-id>/`
+
+Create three compact JSON files using kebab-case `<book-id>` conforming to `src/types.ts`, then compress all three with `gzip -9 -f` after Step 6 so only `.json.gz` files remain:
+
+1. **`characters.json.gz`** (`Record<string, Character>`)
+   - Keyed JSON object (never an array); always include `'narrator'` plus every speaking character.
+   - `gender` must be strictly `'male'` or `'female'` (or omitted, e.g., for ethereal/non-human spirits).
+   - Provide concise, character-focused `description` and `personality` fields with clean age descriptors (`"young"`, `"middle-aged"`, `"elderly"`) so `src/lib/voiceMatcher.ts` accurately infers age and archetype.
+   - Populate real ElevenLabs `voiceId`, `voiceName`, and `voiceProvider: "ElevenLabs"` via Step 6 (never legacy placeholders like `alloy`, `onyx`, or `pro`).
+2. **`unabridged.json.gz`** & **`abridged.json.gz`** (`Chapter[]`)
+   - Top-level JSON arrays conforming to `Chapter[]` (never wrapped in `{ "chapters": [...] }`).
+   - Sequential 1-indexed integer chapter `id`s (`1, 2, 3...`).
+   - **Numeral-free thematic titles** on all chapters and scenes (no digits `0–9`, no `"Chapter One"`, no `"Act I"`, no Roman numerals, and avoid standalone `"I"` which matches `NUMERAL_PATTERN`). Every scene title must reflect the specific concrete event, dialogue, or setting of that scene—never use generic placeholders such as `"Opening Passage"`, `"Closing Passages"`, `"Continuation"`, or `"The Whole Adventure"`.
+   - **Scene cap & Speech chunking**: Every scene must have a unique `id`, a vivid `backgroundDescription` string, a concise `precedence` string, and `1` to `20` dialogue entries (`dialogue.length <= 20`) *after* separating spoken dialogue from narrative/stage directions (prefer balanced chunks of ~10–17 entries). Each `DialogueLine` uses `{ characterId, text, emotion?, modernText? }`.
+   - **Verse Plays & `modernText`**: For Shakespeare and early-modern verse plays, provide a faithful `modernText` translation on **every** `DialogueLine` (including `'narrator'` stage directions, songs, and epilogues) in both editions and add the play ID to `SHAKESPEARE_IDS` in `skills/import_book/scripts/validate_book.ts`.
+   - Every `scene.background` key must exist in `NOVEL_THEMES['<book-id>']`, and every `dialogue[i].characterId` must exist in `characters.json.gz`.
+
+---
+
+## 3. Cover Illustration & Thumbnail (1 Image Per Book)
+
+Generate a single 3:4 full-bleed painterly illustration (zero text, zero titles, zero borders, zero watermarks), optimize it into **both** files, and visually verify via `view_file`:
+
+```text
+static-media/images/covers/<book-id>.jpg         (600x900>, progressive JPEG q78)
+static-media/images/covers/thumbs/<book-id>.jpg  (200x300>, progressive JPEG q72)
+```
+
+Remove ONLY the temporary generated cover file from `src/assets/images/` via `rm -f` (never delete `stage_texture_*` files).
+
+---
+
+## 4. Register Catalog Metadata (`src/data/novels/metadata.ts`)
+
+Append a `NovelMetadata` object to `NOVELS_METADATA`:
+
+- Include `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, **`hideChapterNumbering: true`**, and `importedAt`.
+- Assign genres strictly from the existing audited 25-genre taxonomy (zero singleton genres):
+  `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
+
+---
+
+## 5. Wire Thematic Backgrounds (`src/data/thematicBackgrounds.ts`)
+
+Add a `'<book-id>'` dictionary inside `NOVEL_THEMES` mapping every scene `background` key—and `default`—to that book's own cover (`"/images/covers/<book-id>.jpg"`). Never point a book to another book's S3 background URLs.
+
+---
+
+## 6. Assign ElevenLabs Voice Library Voices & Sync S3
+
+1. Add `'<book-id>': '<culture>'` to `NOVEL_CULTURE_MAP` in `src/lib/voiceMatcher.ts` (`'british'`, `'american'`, `'russian'`, `'french'`, `'german'`, `'spanish'`, `'irish'`, `'indian'`, `'classical'`, or `'european'`).
+2. With the dev server running on port 3000 (verified by `check_import_prereqs.ts`), run sequentially:
+
+```bash
+npx tsx skills/import_book/scripts/assign_voices.ts <book-id>
+```
+
+3. Audit every emitted `voiceName` (replace any novelty/gimmick/age-mismatched picks via the IPC socket `/tmp/novel-navigator-import-ipc.sock` and sync `metadata/all_voice_assignments.json`), then compress `characters.json`, `unabridged.json`, and `abridged.json` with `gzip -9 -f`.
+
+---
+
+## 7. Record Exact Dialog Counts (`src/data/novelPageCounts.ts`)
+
+`bookData.ts` prepends 1 intro slide per chapter when rendering. Compute exact canonical dialog counts using:
+
+```text
+editionTotal = sum(scene.dialogue.length) + chapters.length
+```
+
+Add `'<book-id>': { abridged, unabridged, total: unabridged }` to `NOVEL_PAGE_COUNTS`.
+
+---
+
+## 8. Register Greatest Books & Greatest Authors Scores
+
+1. **`src/data/greatestBooksScores.ts`**: Add `'<book-id>': <score>` (integer `1`–`100`) to `GREATEST_BOOKS_SCORES` at its canonical rank position (key insertion order is the tie-breaker for equal scores).
+2. **`src/data/greatestAuthorsScores.ts`**: Verify the author is present in `GREATEST_AUTHORS_SCORES` (used for Import Queue author dropdown Score sorting and Available Novels Group-by-Author score sorting); add canonical entries from `https://thegreatestbooks.org/authors/view/condensed` if missing.
+
+---
+
+## 9. Validate & Build
+
+Run the automated import validator, TypeScript check, Vite build, and queue verification:
+
+```bash
+npx tsx skills/import_book/scripts/validate_book.ts <book-id>
+npm run lint
+npm run build
+npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15
+```

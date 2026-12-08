@@ -1,0 +1,6 @@
+{
+  "name": "Remix: Novel Navigator - Visual novel experiences v2",
+  "description": "An immersive visual novel experience following the exact text of classic novels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

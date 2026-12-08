@@ -1,0 +1,24 @@
+# Dependencies & build caches (installed/built fresh in container)
+node_modules/
+.runtime-data/
+coverage/
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Native mobile scaffolds & tooling (not used by web production server)
+ios/
+android/
+capacitor.config.ts
+
+# Dev-only scripts, docs, and agent metadata
+scripts/
+skills/
+.agents/
+.aistudio/
+eslint.config.js
+*.md
+*.log
+.DS_Store

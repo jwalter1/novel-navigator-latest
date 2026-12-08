@@ -1,0 +1,1526 @@
+import {
+  auth,
+  db,
+  doc,
+  setDoc,
+  deleteDoc,
+  collection,
+  getDocs,
+  onSnapshot,
+  query,
+  where,
+  limit,
+  writeBatch,
+  handleFirestoreError,
+  OperationType,
+  isFirestoreQuotaExceeded,
+  User,
+} from '../firebase';
+import { NovelMetadata } from '../types';
+import { lookupGreatestBooksEntry } from '../data/greatestBooksScores';
+import { NOVELS_METADATA } from '../data/novels/metadata';
+
+const CURATED_IMPORT_QUEUE_SEED_VERSION = 'top20_2026_12_v1';
+
+export type ImportQueueStatus = 'queued' | 'in_progress' | 'imported';
+export type ImportQueuePriority = 'high' | 'normal' | 'low';
+
+export interface ImportQueueItem {
+  id: string;
+  title: string;
+  author: string;
+  year?: string;
+  genre?: string;
+  priority: ImportQueuePriority;
+  status: ImportQueueStatus;
+  sourceUrl?: string;
+  notes?: string;
+  createdByUid: string;
+  importedNovelId?: string;
+  createdAt: number;
+  updatedAt: number;
+  /** True only for items added while signed out and not yet pushed to Firestore. Stripped before any cloud write. */
+  localOnly?: boolean;
+}
+
+export interface ImportQueueInput {
+  title: string;
+  author: string;
+  year?: string;
+  genre?: string;
+  priority?: ImportQueuePriority;
+  status?: ImportQueueStatus;
+  sourceUrl?: string;
+  notes?: string;
+  importedNovelId?: string;
+}
+
+export interface ImportQueueUpdatePatch {
+  title?: string;
+  author?: string;
+  year?: string;
+  genre?: string;
+  priority?: ImportQueuePriority;
+  status?: ImportQueueStatus;
+  sourceUrl?: string;
+  notes?: string;
+  importedNovelId?: string;
+}
+
+const STORAGE_KEY = 'visual_library_import_queue_v1';
+const DELETED_KEY = 'visual_library_import_queue_deleted_v1';
+const DELETED_BOOKS_KEY = 'visual_library_import_queue_deleted_books_v1';
+const SEED_VERSION_KEY = 'visual_library_import_queue_seed_version_v1';
+const MAX_STORED_ITEMS = 600;
+const CLOUD_QUERY_LIMIT = 500;
+const ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
+const SAFE_HTTP_URL_REGEX = /^https?:\/\/.+/i;
+const ADMIN_EMAIL = 'jwalter1@gmail.com';
+
+const queueEmitter = new EventTarget();
+
+let activeUser: User | null = null;
+let cloudListenerUnsubscribe: (() => void) | null = null;
+let cloudListenerActive = false;
+let cloudSyncReady = false;
+let cloudSyncError: string | null = null;
+let lastCloudItems: ImportQueueItem[] | null = null;
+let inFlightSync: Promise<ImportQueueItem[]> | null = null;
+let isPromotingLocalItems = false;
+
+function notifyQueueChange(): void {
+  queueEmitter.dispatchEvent(new Event('change'));
+}
+
+export function subscribeToImportQueue(callback: () => void): () => void {
+  queueEmitter.addEventListener('change', callback);
+  return () => queueEmitter.removeEventListener('change', callback);
+}
+
+export function getImportQueueSyncState(): {
+  ready: boolean;
+  error: string | null;
+} {
+  return {
+    ready: cloudSyncReady,
+    error: cloudSyncError,
+  };
+}
+
+function isNavigatorOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isOfflineFirestoreError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg.includes('client is offline')
+  );
+}
+
+export function isAdminUser(user: User | null | undefined): boolean {
+  return Boolean(
+    user &&
+      user.email === ADMIN_EMAIL &&
+      user.emailVerified === true,
+  );
+}
+
+export function canModifyImportQueueItem(
+  item: ImportQueueItem,
+  user: User | null | undefined,
+): boolean {
+  if (item.localOnly) return true;
+  if (!user || !user.emailVerified) return false;
+  if (isAdminUser(user)) return true;
+  return item.createdByUid === user.uid && item.status !== 'imported';
+}
+
+export function canDeleteImportQueueItem(
+  item: ImportQueueItem,
+  user: User | null | undefined,
+): boolean {
+  if (item.localOnly) return true;
+  if (!user || !user.emailVerified) return false;
+  if (isAdminUser(user)) return true;
+  return item.createdByUid === user.uid;
+}
+
+export function sanitizeSafeHttpUrl(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 600);
+  if (!trimmed) return undefined;
+  const candidate =
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && trimmed.includes('.')
+      ? `https://${trimmed}`
+      : trimmed;
+  if (!SAFE_HTTP_URL_REGEX.test(candidate)) return undefined;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return undefined;
+    }
+    return parsed.toString().slice(0, 600);
+  } catch {
+    return undefined;
+  }
+}
+
+export function generateImportQueueId(createdAt: number = Date.now()): string {
+  const safeTs = Math.max(1, Math.floor(createdAt));
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `iq_${safeTs}_${rand}`.slice(0, 128);
+}
+
+function getDeletedIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+function addDeletedId(id: string): void {
+  if (!id || !ID_REGEX.test(id)) return;
+  try {
+    const set = getDeletedIds();
+    set.add(id);
+    localStorage.setItem(DELETED_KEY, JSON.stringify(Array.from(set).slice(-500)));
+  } catch {
+    // ignore storage warnings
+  }
+}
+
+function removeDeletedId(id: string): void {
+  try {
+    const set = getDeletedIds();
+    if (!set.has(id)) return;
+    set.delete(id);
+    localStorage.setItem(DELETED_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage warnings
+  }
+}
+
+function makeDeletedBookKey(title: string, author: string): string {
+  const t = normalizeBookComparisonKey(title);
+  const a = normalizeAuthorKey(author);
+  return t ? `${t}::${a}` : '';
+}
+
+function getDeletedBookKeys(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_BOOKS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+export function getImportQueueDeletedFilters(): {
+  deletedIds: Set<string>;
+  deletedBooks: Set<string>;
+  makeBookKey: (title: string, author: string) => string;
+} {
+  return {
+    deletedIds: getDeletedIds(),
+    deletedBooks: getDeletedBookKeys(),
+    makeBookKey: makeDeletedBookKey,
+  };
+}
+
+function addDeletedBookKey(title: string, author: string): void {
+  const key = makeDeletedBookKey(title, author);
+  if (!key) return;
+  try {
+    const set = getDeletedBookKeys();
+    set.add(key);
+    localStorage.setItem(DELETED_BOOKS_KEY, JSON.stringify(Array.from(set).slice(-500)));
+  } catch {
+    // ignore storage warnings
+  }
+}
+
+function removeDeletedBookKey(title: string, author: string): void {
+  const key = makeDeletedBookKey(title, author);
+  if (!key) return;
+  try {
+    const set = getDeletedBookKeys();
+    if (!set.has(key)) return;
+    set.delete(key);
+    localStorage.setItem(DELETED_BOOKS_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage warnings
+  }
+}
+
+function sanitizePriority(raw: unknown): ImportQueuePriority {
+  if (raw === 'high' || raw === 'low' || raw === 'normal') return raw;
+  return 'normal';
+}
+
+function sanitizeStatus(raw: unknown): ImportQueueStatus {
+  if (raw === 'in_progress' || raw === 'imported' || raw === 'queued') return raw;
+  return 'queued';
+}
+
+function sanitizeImportQueueItem(
+  raw: any,
+  options?: { forceLocalOnly?: boolean },
+): ImportQueueItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 128) : '';
+  if (!id || !ID_REGEX.test(id)) return null;
+
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 240) : '';
+  const author = typeof raw.author === 'string' ? raw.author.trim().slice(0, 180) : '';
+  if (!title || !author) return null;
+
+  const priority = sanitizePriority(raw.priority);
+  const status = sanitizeStatus(raw.status);
+
+  const now = Date.now();
+  const rawCreated = Number(raw.createdAt);
+  const createdAt =
+    Number.isFinite(rawCreated) && rawCreated > 0 ? Math.floor(rawCreated) : now;
+  const rawUpdated = Number(raw.updatedAt);
+  const updatedAt =
+    Number.isFinite(rawUpdated) && rawUpdated >= createdAt
+      ? Math.floor(rawUpdated)
+      : createdAt;
+
+  const createdByUid =
+    typeof raw.createdByUid === 'string' && raw.createdByUid.trim().length > 0
+      ? raw.createdByUid.trim().slice(0, 128)
+      : 'local';
+
+  const year =
+    typeof raw.year === 'string' ? raw.year.trim().slice(0, 40) : '';
+  const genre =
+    typeof raw.genre === 'string' ? raw.genre.trim().slice(0, 80) : '';
+  const sourceUrl = sanitizeSafeHttpUrl(raw.sourceUrl);
+  const notes =
+    typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 1500) : '';
+  const rawImportedNovelId =
+    typeof raw.importedNovelId === 'string'
+      ? raw.importedNovelId.trim().slice(0, 128)
+      : '';
+  const importedNovelId =
+    rawImportedNovelId && ID_REGEX.test(rawImportedNovelId)
+      ? rawImportedNovelId
+      : '';
+
+  const item: ImportQueueItem = {
+    id,
+    title,
+    author,
+    priority,
+    status,
+    createdByUid,
+    createdAt,
+    updatedAt,
+  };
+
+  if (year) item.year = year;
+  if (genre) item.genre = genre;
+  if (sourceUrl) item.sourceUrl = sourceUrl;
+  if (notes) item.notes = notes;
+  if (importedNovelId) item.importedNovelId = importedNovelId;
+  if (options?.forceLocalOnly ?? Boolean(raw.localOnly)) {
+    item.localOnly = true;
+  }
+
+  return item;
+}
+
+/**
+ * Produces a strict Firestore payload matching firebase-blueprint.json & firestore.rules.
+ */
+function toFirestorePayload(
+  item: ImportQueueItem,
+  createdByUid: string,
+): Record<string, string | number> {
+  const safeCreatedAt = Math.max(1, Math.floor(item.createdAt));
+  const safeUpdatedAt = Math.max(safeCreatedAt, Math.floor(item.updatedAt));
+  const payload: Record<string, string | number> = {
+    id: item.id.slice(0, 128),
+    title: item.title.trim().slice(0, 240),
+    author: item.author.trim().slice(0, 180),
+    priority: sanitizePriority(item.priority),
+    status: sanitizeStatus(item.status),
+    createdByUid: createdByUid.slice(0, 128),
+    createdAt: safeCreatedAt,
+    updatedAt: safeUpdatedAt,
+  };
+
+  if (item.year && item.year.trim()) {
+    payload.year = item.year.trim().slice(0, 40);
+  }
+  if (item.genre && item.genre.trim()) {
+    payload.genre = item.genre.trim().slice(0, 80);
+  }
+  const safeUrl = sanitizeSafeHttpUrl(item.sourceUrl);
+  if (safeUrl) {
+    payload.sourceUrl = safeUrl;
+  }
+  if (item.notes && item.notes.trim()) {
+    payload.notes = item.notes.trim().slice(0, 1500);
+  }
+  if (item.importedNovelId && ID_REGEX.test(item.importedNovelId)) {
+    payload.importedNovelId = item.importedNovelId.slice(0, 128);
+  }
+
+  return payload;
+}
+
+const PRIORITY_RANK: Record<ImportQueuePriority, number> = {
+  high: 0,
+  normal: 1,
+  low: 2,
+};
+
+const STATUS_RANK: Record<ImportQueueStatus, number> = {
+  in_progress: 0,
+  queued: 1,
+  imported: 2,
+};
+
+export function sortImportQueueItems(items: ImportQueueItem[]): ImportQueueItem[] {
+  return [...items].sort((a, b) => {
+    const statusDiff = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    if (statusDiff !== 0) return statusDiff;
+
+    const aGb = lookupGreatestBooksEntry({
+      importedNovelId: a.importedNovelId,
+      title: a.title,
+      author: a.author,
+    });
+    const bGb = lookupGreatestBooksEntry({
+      importedNovelId: b.importedNovelId,
+      title: b.title,
+      author: b.author,
+    });
+    if (aGb.score !== null && bGb.score === null) return -1;
+    if (aGb.score === null && bGb.score !== null) return 1;
+    if (aGb.score !== null && bGb.score !== null) {
+      if (aGb.score !== bGb.score) return bGb.score - aGb.score;
+      if (aGb.rank !== bGb.rank) return aGb.rank - bGb.rank;
+    }
+
+    const priorityDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    if (priorityDiff !== 0) return priorityDiff;
+    return b.createdAt - a.createdAt;
+  });
+}
+
+function readLocalItems(): ImportQueueItem[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const deleted = getDeletedIds();
+    const map = new Map<string, ImportQueueItem>();
+    for (const entry of parsed) {
+      const clean = sanitizeImportQueueItem(entry);
+      if (!clean || deleted.has(clean.id)) continue;
+      map.set(clean.id, clean);
+    }
+    return sortImportQueueItems(Array.from(map.values())).slice(0, MAX_STORED_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalItems(items: ImportQueueItem[]): void {
+  try {
+    const trimmed = sortImportQueueItems(items).slice(0, MAX_STORED_ITEMS);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota warnings
+  }
+}
+
+function hasAppliedCuratedSeed(): boolean {
+  try {
+    return localStorage.getItem(SEED_VERSION_KEY) === CURATED_IMPORT_QUEUE_SEED_VERSION;
+  } catch {
+    return false;
+  }
+}
+
+function markCuratedSeedApplied(): void {
+  try {
+    localStorage.setItem(SEED_VERSION_KEY, CURATED_IMPORT_QUEUE_SEED_VERSION);
+  } catch {
+    // ignore storage warnings
+  }
+}
+
+async function applyCuratedSeedBatchIfNeeded(
+  existingItems: ImportQueueItem[],
+  options?: { cloudHasItems?: boolean },
+): Promise<{ items: ImportQueueItem[]; addedAny: boolean }> {
+  if (hasAppliedCuratedSeed()) {
+    return { items: existingItems, addedAny: false };
+  }
+
+  // If the shared Firestore queue already has documents, never resurrect missing
+  // seed items (they may have been intentionally deleted from the queue).
+  if (options?.cloudHasItems) {
+    markCuratedSeedApplied();
+    return { items: existingItems, addedAny: false };
+  }
+
+  const { CURATED_IMPORT_QUEUE_SEED } = await import('../data/curatedImportQueueSeed');
+  const deleted = getDeletedIds();
+  const deletedBooks = getDeletedBookKeys();
+  const next = [...existingItems];
+  const existingIds = new Set(existingItems.map((i) => i.id));
+  const baseTs = Date.now();
+  let addedAny = false;
+
+  for (let i = 0; i < CURATED_IMPORT_QUEUE_SEED.length; i++) {
+    const entry = CURATED_IMPORT_QUEUE_SEED[i];
+    if (
+      deleted.has(entry.id) ||
+      deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)) ||
+      existingIds.has(entry.id)
+    ) {
+      continue;
+    }
+    if (findMatchingLibraryNovel(entry.title, entry.author, NOVELS_METADATA)) continue;
+    if (findDuplicateQueueItem(entry.title, entry.author, next)) continue;
+
+    const ts = Math.max(1, baseTs - i);
+    const clean = sanitizeImportQueueItem(
+      {
+        id: entry.id,
+        title: entry.title,
+        author: entry.author,
+        year: entry.year,
+        genre: entry.genre,
+        priority: entry.priority,
+        status: 'queued',
+        notes: entry.notes,
+        createdByUid: 'local',
+        createdAt: ts,
+        updatedAt: ts,
+        localOnly: true,
+      },
+      { forceLocalOnly: true },
+    );
+
+    if (clean) {
+      next.push(clean);
+      existingIds.add(clean.id);
+      addedAny = true;
+    }
+  }
+
+  markCuratedSeedApplied();
+  if (!addedAny) {
+    return { items: existingItems, addedAny: false };
+  }
+
+  return {
+    items: sortImportQueueItems(next).slice(0, MAX_STORED_ITEMS),
+    addedAny: true,
+  };
+}
+
+function mergeCloudAndLocalItems(
+  cloudItems: ImportQueueItem[],
+  localItems: ImportQueueItem[],
+): ImportQueueItem[] {
+  const deleted = getDeletedIds();
+  const merged = new Map<string, ImportQueueItem>();
+
+  for (const item of cloudItems) {
+    if (deleted.has(item.id)) continue;
+    merged.set(item.id, { ...item, localOnly: false });
+  }
+
+  for (const item of localItems) {
+    if (deleted.has(item.id)) continue;
+    const existing = merged.get(item.id);
+    if (!existing) {
+      // Keep unsynced local-only entries so guests don't lose work,
+      // unless the same book already exists in cloudItems under another ID.
+      if (item.localOnly && !findDuplicateQueueItem(item.title, item.author, cloudItems)) {
+        merged.set(item.id, item);
+      }
+    } else if (item.updatedAt > existing.updatedAt && item.localOnly) {
+      merged.set(item.id, item);
+    }
+  }
+
+  return sortImportQueueItems(Array.from(merged.values())).slice(0, MAX_STORED_ITEMS);
+}
+
+export function getImportQueueItems(): ImportQueueItem[] {
+  return readLocalItems();
+}
+
+export function getQueuedBooksCount(novels?: NovelMetadata[]): number {
+  return readLocalItems().filter((item) => {
+    if (item.status === 'imported') return false;
+    if (novels && novels.length > 0) {
+      const matched =
+        (item.importedNovelId
+          ? novels.some((n) => n.id === item.importedNovelId)
+          : false) || Boolean(findMatchingLibraryNovel(item.title, item.author, novels));
+      if (matched) return false;
+    }
+    return true;
+  }).length;
+}
+
+function getEffectiveUser(): User | null {
+  return activeUser ?? auth.currentUser ?? null;
+}
+
+async function pushItemToFirestore(
+  item: ImportQueueItem,
+  operation: OperationType.CREATE | OperationType.UPDATE,
+): Promise<boolean> {
+  const user = getEffectiveUser();
+  if (!user || !user.emailVerified || isFirestoreQuotaExceeded || isNavigatorOffline()) {
+    return false;
+  }
+
+  const ownerUid =
+    operation === OperationType.CREATE ? user.uid : item.createdByUid === 'local' ? user.uid : item.createdByUid;
+  const docPath = `importQueue/${item.id}`;
+  const payload = toFirestorePayload(item, ownerUid);
+
+  try {
+    await setDoc(doc(db, 'importQueue', item.id), payload);
+    return true;
+  } catch (error) {
+    if (isOfflineFirestoreError(error)) {
+      return false;
+    }
+    try {
+      handleFirestoreError(error, operation, docPath);
+    } catch (wrapped) {
+      cloudSyncError =
+        wrapped instanceof Error ? wrapped.message : 'Unable to save to cloud queue.';
+      notifyQueueChange();
+      throw wrapped;
+    }
+    return false;
+  }
+}
+
+async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
+  if (
+    isPromotingLocalItems ||
+    !cloudSyncReady ||
+    !user.emailVerified ||
+    isFirestoreQuotaExceeded ||
+    isNavigatorOffline()
+  ) {
+    return;
+  }
+
+  const current = readLocalItems();
+  const pending = current.filter((item) => item.localOnly);
+  if (pending.length === 0) return;
+
+  isPromotingLocalItems = true;
+  try {
+    let changed = false;
+    const next: ImportQueueItem[] = [];
+    const cloudSnapshot = lastCloudItems ?? [];
+
+    for (const item of current) {
+      if (!item.localOnly) {
+        next.push(item);
+        continue;
+      }
+
+      // Skip redundant write if this book already exists in cloud snapshot
+      if (
+        cloudSnapshot.some((c) => c.id === item.id) ||
+        findDuplicateQueueItem(item.title, item.author, cloudSnapshot)
+      ) {
+        changed = true;
+        continue;
+      }
+
+      const promoted: ImportQueueItem = {
+        ...item,
+        createdByUid: user.uid,
+        status: isAdminUser(user) ? item.status : 'queued',
+        localOnly: false,
+      };
+      try {
+        const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
+        if (ok) {
+          next.push(promoted);
+          changed = true;
+        } else {
+          next.push(item);
+        }
+      } catch {
+        // Leave item localOnly so it can be retried later
+        next.push(item);
+      }
+    }
+
+    if (changed) {
+      writeLocalItems(next);
+      notifyQueueChange();
+    }
+  } finally {
+    isPromotingLocalItems = false;
+  }
+}
+
+export function startImportQueueRealtimeListener(): () => void {
+  if (cloudListenerActive && cloudListenerUnsubscribe) {
+    return cloudListenerUnsubscribe;
+  }
+  if (isFirestoreQuotaExceeded) {
+    cloudSyncReady = true;
+    void applyCuratedSeedBatchIfNeeded(readLocalItems()).then((seeded) => {
+      if (seeded.addedAny) {
+        writeLocalItems(seeded.items);
+        notifyQueueChange();
+      }
+    });
+    return () => {};
+  }
+
+  cloudListenerActive = true;
+  const queueQuery = query(
+    collection(db, 'importQueue'),
+    where('status', 'in', ['queued', 'in_progress', 'imported']),
+    limit(CLOUD_QUERY_LIMIT),
+  );
+
+  cloudListenerUnsubscribe = onSnapshot(
+    queueQuery,
+    (snapshot) => {
+      void (async () => {
+        try {
+          const cloudItems: ImportQueueItem[] = [];
+          snapshot.forEach((docSnap) => {
+            const clean = sanitizeImportQueueItem(
+              { id: docSnap.id, ...docSnap.data() },
+              { forceLocalOnly: false },
+            );
+            if (clean) cloudItems.push(clean);
+          });
+
+          lastCloudItems = cloudItems;
+          cloudSyncReady = true;
+          cloudSyncError = null;
+          const merged = mergeCloudAndLocalItems(cloudItems, readLocalItems());
+          const { items: finalItems, addedAny } = await applyCuratedSeedBatchIfNeeded(merged, {
+            cloudHasItems: cloudItems.length > 0,
+          });
+          writeLocalItems(finalItems);
+          notifyQueueChange();
+
+          if (addedAny) {
+            const user = getEffectiveUser();
+            if (user && user.emailVerified) {
+              queueMicrotask(() => {
+                void promoteLocalOnlyItemsToCloud(user);
+              });
+            }
+          }
+        } catch (err) {
+          console.warn('Error processing importQueue snapshot:', err);
+        }
+      })();
+    },
+    (error) => {
+      if (isOfflineFirestoreError(error)) {
+        cloudSyncReady = true;
+        return;
+      }
+      cloudSyncReady = true;
+      cloudSyncError = 'Live cloud sync unavailable. Showing locally cached queue.';
+      try {
+        handleFirestoreError(error, OperationType.LIST, 'importQueue');
+      } catch {
+        // Handled softly so the library never crashes if permissions or network lag
+      }
+      notifyQueueChange();
+    },
+  );
+
+  return () => {
+    if (cloudListenerUnsubscribe) {
+      cloudListenerUnsubscribe();
+      cloudListenerUnsubscribe = null;
+    }
+    cloudListenerActive = false;
+  };
+}
+
+let lastCloudSyncAt = 0;
+const CLOUD_SYNC_MIN_INTERVAL_MS = 60_000;
+
+export async function syncImportQueueFromCloud(options?: { force?: boolean }): Promise<ImportQueueItem[]> {
+  if (isFirestoreQuotaExceeded || isNavigatorOffline()) {
+    cloudSyncReady = true;
+    const seeded = await applyCuratedSeedBatchIfNeeded(readLocalItems());
+    if (seeded.addedAny) {
+      writeLocalItems(seeded.items);
+      notifyQueueChange();
+    }
+    return seeded.items;
+  }
+  if (cloudListenerActive && cloudSyncReady) {
+    return readLocalItems();
+  }
+  if (
+    !options?.force &&
+    cloudSyncReady &&
+    lastCloudSyncAt > 0 &&
+    Date.now() - lastCloudSyncAt < CLOUD_SYNC_MIN_INTERVAL_MS
+  ) {
+    return readLocalItems();
+  }
+  if (inFlightSync) return inFlightSync;
+
+  const task = (async () => {
+    try {
+      const queueQuery = query(
+        collection(db, 'importQueue'),
+        where('status', 'in', ['queued', 'in_progress', 'imported']),
+        limit(CLOUD_QUERY_LIMIT),
+      );
+      const snapshot = await getDocs(queueQuery);
+      const cloudItems: ImportQueueItem[] = [];
+      snapshot.forEach((docSnap) => {
+        const clean = sanitizeImportQueueItem(
+          { id: docSnap.id, ...docSnap.data() },
+          { forceLocalOnly: false },
+        );
+        if (clean) cloudItems.push(clean);
+      });
+      lastCloudItems = cloudItems;
+      cloudSyncReady = true;
+      cloudSyncError = null;
+      lastCloudSyncAt = Date.now();
+      const prevItems = readLocalItems();
+      const merged = mergeCloudAndLocalItems(cloudItems, prevItems);
+      const { items: finalItems } = await applyCuratedSeedBatchIfNeeded(merged, {
+        cloudHasItems: cloudItems.length > 0,
+      });
+      const prevJson = JSON.stringify(prevItems);
+      const nextJson = JSON.stringify(finalItems);
+      if (prevJson !== nextJson) {
+        writeLocalItems(finalItems);
+        notifyQueueChange();
+      }
+
+      const user = getEffectiveUser();
+      if (user && user.emailVerified && finalItems.some((item) => item.localOnly)) {
+        void promoteLocalOnlyItemsToCloud(user);
+      }
+      return finalItems;
+    } catch (error) {
+      cloudSyncReady = true;
+      if (!isOfflineFirestoreError(error)) {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'importQueue');
+        } catch {
+          // soft fallback to local cache
+        }
+      }
+      const seeded = await applyCuratedSeedBatchIfNeeded(readLocalItems());
+      if (seeded.addedAny) {
+        writeLocalItems(seeded.items);
+        notifyQueueChange();
+      }
+      return seeded.items;
+    } finally {
+      inFlightSync = null;
+      startImportQueueRealtimeListener();
+    }
+  })();
+
+  inFlightSync = task;
+  return task;
+}
+
+export function setActiveImportQueueUser(user: User | null): void {
+  activeUser = user;
+  if (user && user.emailVerified && cloudSyncReady) {
+    void promoteLocalOnlyItemsToCloud(user);
+  }
+  notifyQueueChange();
+}
+
+export async function addImportQueueItem(
+  input: ImportQueueInput,
+): Promise<{ item: ImportQueueItem; syncedToCloud: boolean }> {
+  const now = Date.now();
+  const user = getEffectiveUser();
+  const canWriteCloud = Boolean(user && user.emailVerified);
+  const id = generateImportQueueId(now);
+
+  const sanitized = sanitizeImportQueueItem(
+    {
+      id,
+      title: input.title,
+      author: input.author,
+      year: input.year,
+      genre: input.genre,
+      priority: input.priority ?? 'normal',
+      status: canWriteCloud && isAdminUser(user) ? (input.status ?? 'queued') : 'queued',
+      sourceUrl: input.sourceUrl,
+      notes: input.notes,
+      importedNovelId: input.importedNovelId,
+      createdByUid: canWriteCloud && user ? user.uid : 'local',
+      createdAt: now,
+      updatedAt: now,
+      localOnly: !canWriteCloud,
+    },
+    { forceLocalOnly: !canWriteCloud },
+  );
+
+  if (!sanitized) {
+    throw new Error('Please provide both a book title and an author.');
+  }
+
+  removeDeletedId(sanitized.id);
+  removeDeletedBookKey(sanitized.title, sanitized.author);
+
+  // Optimistic local write
+  const existing = readLocalItems();
+  writeLocalItems([sanitized, ...existing]);
+  notifyQueueChange();
+
+  if (!canWriteCloud) {
+    return { item: sanitized, syncedToCloud: false };
+  }
+
+  let synced = false;
+  try {
+    synced = await pushItemToFirestore(sanitized, OperationType.CREATE);
+  } catch (error) {
+    // Keep as localOnly if cloud write failed, rethrow so UI can show message
+    const fallbackItem: ImportQueueItem = { ...sanitized, localOnly: true };
+    const updatedList = readLocalItems().map((entry) =>
+      entry.id === sanitized.id ? fallbackItem : entry,
+    );
+    writeLocalItems(updatedList);
+    notifyQueueChange();
+    throw error;
+  }
+
+  if (!synced) {
+    const offlineItem: ImportQueueItem = { ...sanitized, localOnly: true };
+    const updatedList = readLocalItems().map((entry) =>
+      entry.id === sanitized.id ? offlineItem : entry,
+    );
+    writeLocalItems(updatedList);
+    notifyQueueChange();
+    return { item: offlineItem, syncedToCloud: false };
+  }
+
+  return { item: sanitized, syncedToCloud: true };
+}
+
+export async function addImportQueueItemsBatch(
+  inputs: ImportQueueInput[],
+): Promise<{ items: ImportQueueItem[]; syncedToCloud: boolean }> {
+  if (!inputs || inputs.length === 0) {
+    return { items: [], syncedToCloud: false };
+  }
+
+  const now = Date.now();
+  const user = getEffectiveUser();
+  const canWriteCloud = Boolean(
+    user &&
+      user.emailVerified &&
+      !isFirestoreQuotaExceeded &&
+      !isNavigatorOffline(),
+  );
+
+  const existing = readLocalItems();
+  const combinedForDedup: ImportQueueItem[] = [...existing];
+  const created: ImportQueueItem[] = [];
+
+  for (let i = 0; i < inputs.length; i++) {
+    const input = inputs[i];
+    const title = input.title?.trim();
+    const author = input.author?.trim();
+    if (!title || !author) continue;
+    if (findDuplicateQueueItem(title, author, combinedForDedup)) continue;
+
+    const ts = Math.max(1, now - i);
+    const id = generateImportQueueId(ts);
+    const sanitized = sanitizeImportQueueItem(
+      {
+        id,
+        title,
+        author,
+        year: input.year,
+        genre: input.genre,
+        priority: input.priority ?? 'normal',
+        status:
+          canWriteCloud && isAdminUser(user)
+            ? (input.status ?? 'queued')
+            : 'queued',
+        sourceUrl: input.sourceUrl,
+        notes: input.notes,
+        importedNovelId: input.importedNovelId,
+        createdByUid: canWriteCloud && user ? user.uid : 'local',
+        createdAt: ts,
+        updatedAt: ts,
+        localOnly: !canWriteCloud,
+      },
+      { forceLocalOnly: !canWriteCloud },
+    );
+
+    if (!sanitized) continue;
+    removeDeletedId(sanitized.id);
+    removeDeletedBookKey(sanitized.title, sanitized.author);
+    created.push(sanitized);
+    combinedForDedup.push(sanitized);
+  }
+
+  if (created.length === 0) {
+    return { items: [], syncedToCloud: false };
+  }
+
+  writeLocalItems([...created, ...existing]);
+  notifyQueueChange();
+
+  if (!canWriteCloud || !user) {
+    return { items: created, syncedToCloud: false };
+  }
+
+  try {
+    const batch = writeBatch(db);
+    for (const item of created) {
+      batch.set(doc(db, 'importQueue', item.id), toFirestorePayload(item, user.uid));
+    }
+    await batch.commit();
+    return { items: created, syncedToCloud: true };
+  } catch (error) {
+    const createdIds = new Set(created.map((item) => item.id));
+    const fallbackItems = created.map((item) => ({ ...item, localOnly: true }));
+    const updatedList = readLocalItems().map((entry) =>
+      createdIds.has(entry.id) ? { ...entry, localOnly: true } : entry,
+    );
+    writeLocalItems(updatedList);
+    notifyQueueChange();
+
+    if (isOfflineFirestoreError(error)) {
+      return { items: fallbackItems, syncedToCloud: false };
+    }
+    try {
+      handleFirestoreError(error, OperationType.CREATE, 'importQueue');
+    } catch (wrapped) {
+      cloudSyncError =
+        wrapped instanceof Error ? wrapped.message : 'Unable to save batch to cloud queue.';
+      notifyQueueChange();
+      throw wrapped;
+    }
+    return { items: fallbackItems, syncedToCloud: false };
+  }
+}
+
+export async function updateImportQueueItem(
+  id: string,
+  patch: ImportQueueUpdatePatch,
+): Promise<ImportQueueItem | null> {
+  const currentList = readLocalItems();
+  const existing = currentList.find((item) => item.id === id);
+  if (!existing) return null;
+
+  const user = getEffectiveUser();
+  if (!existing.localOnly && !canModifyImportQueueItem(existing, user)) {
+    throw new Error('You do not have permission to edit this queued book.');
+  }
+
+  const now = Math.max(existing.createdAt, Date.now());
+  const nextRaw = {
+    ...existing,
+    title: patch.title !== undefined ? patch.title : existing.title,
+    author: patch.author !== undefined ? patch.author : existing.author,
+    year: patch.year !== undefined ? patch.year : existing.year,
+    genre: patch.genre !== undefined ? patch.genre : existing.genre,
+    priority: patch.priority !== undefined ? patch.priority : existing.priority,
+    status: patch.status !== undefined ? patch.status : existing.status,
+    sourceUrl: patch.sourceUrl !== undefined ? patch.sourceUrl : existing.sourceUrl,
+    notes: patch.notes !== undefined ? patch.notes : existing.notes,
+    importedNovelId:
+      patch.importedNovelId !== undefined
+        ? patch.importedNovelId
+        : existing.importedNovelId,
+    updatedAt: now,
+  };
+
+  const sanitized = sanitizeImportQueueItem(nextRaw, {
+    forceLocalOnly: Boolean(existing.localOnly),
+  });
+  if (!sanitized) {
+    throw new Error('Book title and author cannot be empty.');
+  }
+
+  writeLocalItems(
+    currentList.map((item) => (item.id === id ? sanitized : item)),
+  );
+  notifyQueueChange();
+
+  if (existing.localOnly) {
+    if (user && user.emailVerified) {
+      const promoted: ImportQueueItem = {
+        ...sanitized,
+        createdByUid: user.uid,
+        localOnly: false,
+      };
+      try {
+        const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
+        if (ok) {
+          writeLocalItems(
+            readLocalItems().map((item) => (item.id === id ? promoted : item)),
+          );
+          notifyQueueChange();
+          return promoted;
+        }
+      } catch {
+        // Keep local copy
+      }
+    }
+    return sanitized;
+  }
+
+  await pushItemToFirestore(sanitized, OperationType.UPDATE);
+  return sanitized;
+}
+
+export async function deleteImportQueueItem(id: string): Promise<void> {
+  const currentList = readLocalItems();
+  const existing = currentList.find((item) => item.id === id);
+  if (!existing) return;
+
+  const user = getEffectiveUser();
+  if (!existing.localOnly && !canDeleteImportQueueItem(existing, user)) {
+    throw new Error('You do not have permission to remove this queued book.');
+  }
+  if (!existing.localOnly) {
+    if (isNavigatorOffline()) {
+      throw new Error('Cannot remove a synced queue item while offline. Reconnect and try again.');
+    }
+    if (isFirestoreQuotaExceeded) {
+      throw new Error('Cloud sync quota exceeded. Try removing this book again after quota resets.');
+    }
+  }
+
+  addDeletedId(id);
+  addDeletedBookKey(existing.title, existing.author);
+  writeLocalItems(currentList.filter((item) => item.id !== id));
+  notifyQueueChange();
+
+  if (existing.localOnly || !user || !user.emailVerified) {
+    return;
+  }
+
+  const docPath = `importQueue/${id}`;
+  try {
+    await deleteDoc(doc(db, 'importQueue', id));
+  } catch (error) {
+    // Restore local item if cloud delete did not succeed so UI stays faithful to Firestore
+    removeDeletedId(id);
+    removeDeletedBookKey(existing.title, existing.author);
+    if (lastCloudItems) {
+      writeLocalItems(mergeCloudAndLocalItems(lastCloudItems, [existing, ...readLocalItems()]));
+    } else {
+      writeLocalItems([existing, ...readLocalItems()]);
+    }
+    notifyQueueChange();
+    if (isOfflineFirestoreError(error)) {
+      throw new Error('Unable to remove this book from the cloud queue while offline.');
+    }
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export function normalizeBookComparisonKey(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/^(the|a|an)\s+/i, '')
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+const AUTHOR_PARTICLES = new Set([
+  'von',
+  'van',
+  'der',
+  'den',
+  'del',
+  'della',
+  'de',
+  'la',
+  'le',
+  'da',
+  'di',
+  'du',
+  'st',
+  'saint',
+  'jr',
+  'sr',
+  'ii',
+  'iii',
+]);
+
+function extractPrimaryBookTitle(title: string): string {
+  const withoutParens = title.replace(/\s*\([^)]*\)/g, ' ');
+  const beforeSubtitle = withoutParens.split(/\s*(?::|—|–|\s-\s)\s*/)[0] ?? withoutParens;
+  const withoutPartSuffix = beforeSubtitle.replace(
+    /,?\s+(?:part|book|volume|vol\.?|tome)\s+(?:one|two|three|four|five|first|second|third|\d+|[ivx]+)\b.*$/i,
+    '',
+  );
+  return normalizeBookComparisonKey(withoutPartSuffix);
+}
+
+function normalizeAuthorKey(author: string): string {
+  return normalizeBookComparisonKey(author.replace(/\([^)]*\)/g, ' '));
+}
+
+function extractAuthorSurnames(author: string): string[] {
+  const cleaned = author
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .toLowerCase();
+
+  const segments = cleaned.split(/\s*(?:&|,|;|\band\b)\s*/i);
+  const surnames: string[] = [];
+
+  for (const segment of segments) {
+    const tokens = segment
+      .replace(/['’`]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 4 && !AUTHOR_PARTICLES.has(t));
+    if (tokens.length > 0) {
+      surnames.push(tokens[tokens.length - 1]);
+    }
+  }
+
+  return Array.from(new Set(surnames));
+}
+
+const GENERIC_AUTHOR_KEYS = new Set([
+  'unknown',
+  'anonymous',
+  'traditional',
+  'various',
+  'various authors',
+  'multiple authors',
+  'ancient vedic sages',
+  'folklore',
+  'folk tale',
+  'folktale',
+]);
+
+function isGenericOrMissingAuthor(author: string): boolean {
+  const norm = normalizeAuthorKey(author);
+  return !norm || GENERIC_AUTHOR_KEYS.has(norm);
+}
+
+function firstNamesConflict(normA: string, normB: string): boolean {
+  const tokensA = normA.split(' ').filter(Boolean);
+  const tokensB = normB.split(' ').filter(Boolean);
+  if (tokensA.length < 2 || tokensB.length < 2) return false;
+  const firstA = tokensA[0];
+  const firstB = tokensB[0];
+  if (firstA === firstB) return false;
+  // Allow single-letter initial match (e.g. "F. Scott Fitzgerald" vs "Francis Scott Fitzgerald")
+  if (firstA.length === 1 && firstB.startsWith(firstA)) return false;
+  if (firstB.length === 1 && firstA.startsWith(firstB)) return false;
+  return true;
+}
+
+function authorsLikelyMatch(authorA: string, authorB: string): boolean {
+  const normA = normalizeAuthorKey(authorA);
+  const normB = normalizeAuthorKey(authorB);
+  if (!normA || !normB) return false;
+  if (normA === normB || normA.includes(normB) || normB.includes(normA)) {
+    return true;
+  }
+  const compactA = normA.replace(/\s+/g, '');
+  const compactB = normB.replace(/\s+/g, '');
+  if (compactA === compactB) return true;
+
+  const surnamesA = extractAuthorSurnames(authorA);
+  const surnamesB = new Set(extractAuthorSurnames(authorB));
+  if (!surnamesA.some((s) => surnamesB.has(s))) {
+    return false;
+  }
+
+  // Prevent distinct authors sharing a surname (e.g. "Charlotte Brontë" vs "Emily Brontë",
+  // "Henry James" vs "William James") from matching when both specify different first names.
+  if (
+    !authorA.includes('&') &&
+    !authorB.includes('&') &&
+    !authorA.includes(',') &&
+    !authorB.includes(',') &&
+    firstNamesConflict(normA, normB)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+const SEQUEL_OR_EDITION_MARKER_REGEX =
+  /\b(second|third|fourth|fifth|part\s*(?:two|three|ii|iii|2|3)|volume\s*(?:two|ii|2)|book\s*(?:two|ii|2)|vol\s*(?:ii|2)|sequel|return)\b/i;
+
+function hasConflictingSequelMarker(titleA: string, titleB: string): boolean {
+  const matchA = titleA.match(SEQUEL_OR_EDITION_MARKER_REGEX)?.[0]?.toLowerCase() ?? '';
+  const matchB = titleB.match(SEQUEL_OR_EDITION_MARKER_REGEX)?.[0]?.toLowerCase() ?? '';
+  return matchA !== matchB;
+}
+
+function stripLeadingAuthorPossessive(titleKey: string, author: string): string {
+  const surnames = extractAuthorSurnames(author);
+  for (const surname of surnames) {
+    const possessivePrefix = `${surname}s `;
+    if (titleKey.startsWith(possessivePrefix)) {
+      return titleKey.slice(possessivePrefix.length).trim();
+    }
+  }
+  return titleKey;
+}
+
+const NUMERAL_OR_ROMAN_TOKEN_REGEX =
+  /\b(?:\d+|i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)\b/gi;
+
+function extractNumeralSignature(normalizedTitle: string): string {
+  const matches = normalizedTitle.match(NUMERAL_OR_ROMAN_TOKEN_REGEX);
+  if (!matches) return '';
+  return matches.map((m) => m.toLowerCase()).join(' ');
+}
+
+function boundedLevenshtein(a: string, b: string, maxDist: number): number {
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+
+  let prev = new Array<number>(lenB + 1);
+  let curr = new Array<number>(lenB + 1);
+  for (let j = 0; j <= lenB; j++) prev[j] = j;
+
+  for (let i = 1; i <= lenA; i++) {
+    curr[0] = i;
+    let rowMin = i;
+    const chA = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lenB; j++) {
+      const cost = chA === b.charCodeAt(j - 1) ? 0 : 1;
+      const val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      curr[j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+
+  return prev[lenB];
+}
+
+function isSameAuthorTransliterationOrSpellingVariant(
+  primaryA: string,
+  primaryB: string,
+): boolean {
+  const minLen = Math.min(primaryA.length, primaryB.length);
+  const maxLen = Math.max(primaryA.length, primaryB.length);
+  if (minLen < 6) return false;
+
+  // Never fuzzy-match titles with different numbers or Roman numerals
+  // (e.g. "Henry IV" vs "Henry V", "Richard II" vs "Richard III", "Part 1" vs "Part 2").
+  if (extractNumeralSignature(primaryA) !== extractNumeralSignature(primaryB)) {
+    return false;
+  }
+
+  // Compound-word spacing variants (e.g. "Sea Gull" vs "Seagull")
+  const compactA = primaryA.replace(/\s+/g, '');
+  const compactB = primaryB.replace(/\s+/g, '');
+  if (compactA === compactB) {
+    return true;
+  }
+
+  if (minLen < 7) return false;
+
+  const wordsA = primaryA.split(' ');
+  const wordsB = primaryB.split(' ');
+
+  // Require matching word count (or compact near-match) so distinct shorter/longer titles don't collide
+  if (wordsA.length !== wordsB.length) {
+    return false;
+  }
+
+  const maxAllowedDist = maxLen >= 11 ? 2 : 1;
+  const dist = boundedLevenshtein(primaryA, primaryB, maxAllowedDist);
+  if (dist > maxAllowedDist) return false;
+
+  // For single-word titles, require longer length and small relative edit ratio
+  if (wordsA.length === 1) {
+    return maxLen >= 8 && dist === 1;
+  }
+
+  // For multi-word titles, require dist <= 2 (for len >= 11) or 1 (for len >= 7),
+  // and ensure no very short word (<= 3 chars) was completely swapped for a different short word
+  // while keeping edit ratio tight (e.g. "Hadji Murad" vs "Hadji Murat", "Death of Ivan Ilyich" vs "Death of Ivan Ilych").
+  for (let i = 0; i < wordsA.length; i++) {
+    if (wordsA[i] !== wordsB[i] && Math.min(wordsA[i].length, wordsB[i].length) <= 2) {
+      return false;
+    }
+  }
+
+  return dist / maxLen <= 0.19;
+}
+
+export function titlesMatchForSameAuthor(
+  titleA: string,
+  titleB: string,
+  authorA: string,
+  authorB: string,
+): boolean {
+  if (hasConflictingSequelMarker(titleA, titleB)) return false;
+
+  const primaryA = stripLeadingAuthorPossessive(
+    extractPrimaryBookTitle(titleA),
+    authorA || authorB,
+  );
+  const primaryB = stripLeadingAuthorPossessive(
+    extractPrimaryBookTitle(titleB),
+    authorB || authorA,
+  );
+
+  if (!primaryA || !primaryB) return false;
+  if (primaryA === primaryB && primaryA.length >= 2) {
+    return true;
+  }
+
+  if (isSameAuthorTransliterationOrSpellingVariant(primaryA, primaryB)) {
+    return true;
+  }
+
+  const shorter = primaryA.length <= primaryB.length ? primaryA : primaryB;
+  const longer = primaryA.length <= primaryB.length ? primaryB : primaryA;
+  if (shorter.length < 4) return false;
+
+  // Match whole-word prefix or suffix containment (e.g. "Faust" vs "Faust Part One" or "Doctor Faustus" vs "Tragical History of Doctor Faustus")
+  return (
+    longer.startsWith(`${shorter} `) ||
+    longer.endsWith(` ${shorter}`)
+  );
+}
+
+export function findMatchingLibraryNovel(
+  title: string,
+  author: string,
+  novels: NovelMetadata[],
+): NovelMetadata | null {
+  const normTitle = normalizeBookComparisonKey(title);
+  if (!normTitle || normTitle.length < 2) return null;
+  const authorUnspecified = isGenericOrMissingAuthor(author);
+
+  for (const novel of novels) {
+    const novelTitle = normalizeBookComparisonKey(novel.title);
+    const novelAuthorUnspecified = isGenericOrMissingAuthor(novel.author);
+    const sameAuthor = authorsLikelyMatch(author, novel.author);
+    const compatibleAuthor =
+      sameAuthor || authorUnspecified || novelAuthorUnspecified;
+
+    if (
+      novelTitle === normTitle &&
+      compatibleAuthor &&
+      (normTitle.length >= 3 || sameAuthor)
+    ) {
+      return novel;
+    }
+
+    if (
+      sameAuthor &&
+      titlesMatchForSameAuthor(title, novel.title, author, novel.author)
+    ) {
+      return novel;
+    }
+  }
+  return null;
+}
+
+export function findDuplicateQueueItem(
+  title: string,
+  author: string,
+  items: ImportQueueItem[],
+  excludeId?: string,
+): ImportQueueItem | null {
+  const normTitle = normalizeBookComparisonKey(title);
+  if (!normTitle || normTitle.length < 2) return null;
+  const normAuthor = normalizeAuthorKey(author);
+
+  for (const item of items) {
+    if (excludeId && item.id === excludeId) continue;
+    const itemTitle = normalizeBookComparisonKey(item.title);
+    const itemAuthor = normalizeAuthorKey(item.author);
+    const sameAuthor =
+      !normAuthor ||
+      !itemAuthor ||
+      authorsLikelyMatch(author, item.author);
+
+    if (itemTitle === normTitle && sameAuthor) {
+      return item;
+    }
+    if (
+      normAuthor &&
+      itemAuthor &&
+      authorsLikelyMatch(author, item.author) &&
+      titlesMatchForSameAuthor(title, item.title, author, item.author)
+    ) {
+      return item;
+    }
+  }
+  return null;
+}
+
+export function buildImportSkillPrompt(
+  item: Pick<ImportQueueItem, 'title' | 'author' | 'year' | 'sourceUrl' | 'notes'>,
+): string {
+  const parts = [`import ${item.title.trim()} by ${item.author.trim()} using the import skill`];
+  if (item.year?.trim()) {
+    parts.push(`(${item.year.trim()})`);
+  }
+  const extras: string[] = [];
+  if (item.sourceUrl?.trim()) {
+    extras.push(`Source: ${item.sourceUrl.trim()}`);
+  }
+  if (item.notes?.trim()) {
+    extras.push(`Notes: ${item.notes.trim()}`);
+  }
+  return extras.length > 0 ? `${parts.join(' ')}\n${extras.join('\n')}` : parts.join(' ');
+}

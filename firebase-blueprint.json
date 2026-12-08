@@ -1,0 +1,316 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "role": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "Progress": {
+      "title": "Progress",
+      "description": "Reading progress for a novel",
+      "type": "object",
+      "properties": {
+        "novelId": { "type": "string" },
+        "sceneProgress": { "type": "object" },
+        "lastPosition": { "type": "object" },
+        "uid": { "type": "string" },
+        "version": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["sceneProgress", "uid", "novelId"]
+    },
+    "Bookmark": {
+      "title": "Bookmark",
+      "description": "Saved reading position bookmark",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "novelId": { "type": "string" },
+        "version": { "type": "string", "enum": ["abridged", "unabridged"] },
+        "chapterIndex": { "type": "number" },
+        "sceneIndex": { "type": "number" },
+        "dialogueIndex": { "type": "number" },
+        "timestamp": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "chapterTitle": { "type": "string" },
+        "sceneTitle": { "type": "string" },
+        "previewText": { "type": "string" },
+        "note": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "uid": { "type": "string" }
+      },
+      "required": ["id", "novelId", "chapterIndex", "sceneIndex", "dialogueIndex", "timestamp", "chapterTitle", "sceneTitle", "previewText", "uid"]
+    },
+    "Highlight": {
+      "title": "Highlight",
+      "description": "Highlighted passage or saved AI companion insight",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "novelId": { "type": "string" },
+        "version": { "type": "string", "enum": ["abridged", "unabridged"] },
+        "chapterIndex": { "type": "number" },
+        "sceneIndex": { "type": "number" },
+        "dialogueIndex": { "type": "number" },
+        "timestamp": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "chapterTitle": { "type": "string" },
+        "sceneTitle": { "type": "string" },
+        "text": { "type": "string" },
+        "aiInsight": { "type": "string" },
+        "source": { "type": "string", "enum": ["reading", "companion"] },
+        "color": { "type": "string" },
+        "note": { "type": "string" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "uid": { "type": "string" }
+      },
+      "required": ["id", "novelId", "chapterIndex", "sceneIndex", "dialogueIndex", "timestamp", "chapterTitle", "sceneTitle", "text", "source", "uid"]
+    },
+    "BookChat": {
+      "title": "BookChat",
+      "description": "Saved context-aware Gemini chat conversation history for a novel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "novelId": { "type": "string" },
+        "uid": { "type": "string" },
+        "title": { "type": "string" },
+        "chapterIndex": { "type": "number" },
+        "sceneIndex": { "type": "number" },
+        "dialogueIndex": { "type": "number" },
+        "chapterTitle": { "type": "string" },
+        "sceneTitle": { "type": "string" },
+        "contextExcerpt": { "type": "string" },
+        "messages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "role": { "type": "string", "enum": ["user", "model"] },
+              "text": { "type": "string" },
+              "timestamp": { "type": "number" },
+              "contextLabel": { "type": "string" }
+            },
+            "required": ["id", "role", "text", "timestamp"]
+          }
+        },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "novelId", "uid", "title", "chapterIndex", "sceneIndex", "dialogueIndex", "chapterTitle", "sceneTitle", "messages", "createdAt", "updatedAt"]
+    },
+    "ReadingStats": {
+      "title": "ReadingStats",
+      "description": "User daily reading goal configuration and per-day reading activity history",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "goalType": { "type": "string", "enum": ["dialogs", "words", "minutes"] },
+        "dailyDialogTarget": { "type": "number" },
+        "dailyWordTarget": { "type": "number" },
+        "dailyMinuteTarget": { "type": "number" },
+        "dailyActivity": { "type": "object" },
+        "updatedAt": { "type": "string" },
+        "goalUpdatedAt": { "type": "string" }
+      },
+      "required": ["uid", "goalType", "dailyWordTarget", "dailyMinuteTarget", "dailyActivity", "updatedAt"]
+    },
+    "ReadingSession": {
+      "title": "ReadingSession",
+      "description": "Individual completed reading session log entry with word count and active duration",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "novelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "novelTitle": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "novelAuthor": { "type": "string", "maxLength": 200 },
+        "version": { "type": "string", "enum": ["abridged", "unabridged"] },
+        "wordsRead": { "type": "number" },
+        "passagesRead": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "startedAt": { "type": "number" },
+        "endedAt": { "type": "number" },
+        "chapterTitle": { "type": "string", "maxLength": 250 },
+        "sceneTitle": { "type": "string", "maxLength": 250 }
+      },
+      "required": ["id", "uid", "novelId", "novelTitle", "version", "wordsRead", "passagesRead", "durationSeconds", "startedAt", "endedAt"]
+    },
+    "VocabWord": {
+      "title": "VocabWord",
+      "description": "User vocabulary mastery state and contextual definition entry for a novel",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "novelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "word": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["unreviewed", "learning", "mastered"] },
+        "isSaved": { "type": "boolean" },
+        "isCustom": { "type": "boolean" },
+        "partOfSpeech": { "type": "string", "maxLength": 60 },
+        "phonetic": { "type": "string", "maxLength": 80 },
+        "difficulty": { "type": "string", "enum": ["Elevated", "Literary", "Arcane"] },
+        "definition": { "type": "string", "maxLength": 1000 },
+        "contextualNuance": { "type": "string", "maxLength": 1500 },
+        "etymology": { "type": "string", "maxLength": 600 },
+        "exampleSentence": { "type": "string", "maxLength": 800 },
+        "synonyms": { "type": "array", "items": { "type": "string", "maxLength": 60 } },
+        "note": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "uid", "novelId", "word", "status", "isSaved", "createdAt", "updatedAt"]
+    },
+    "ImportQueueItem": {
+      "title": "ImportQueueItem",
+      "description": "Book queued for future import into the Visual Library",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "author": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "year": { "type": "string", "maxLength": 40 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "priority": { "type": "string", "enum": ["high", "normal", "low"] },
+        "status": { "type": "string", "enum": ["queued", "in_progress", "imported"] },
+        "sourceUrl": { "type": "string", "maxLength": 600, "pattern": "^https?://.+" },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "importedNovelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "title", "author", "priority", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ReadingHistoryDay": {
+      "title": "ReadingHistoryDay",
+      "description": "Daily bucket of dialogs read by a user in their reading history",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "entries": { "type": "array" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "uid", "dateKey", "entries", "updatedAt"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "User global library preferences including pinned novels, reading list, theme, and Available Novels filter settings",
+      "type": "object",
+      "properties": {
+        "pinnedNovelIds": { "type": "array", "items": { "type": "string" } },
+        "currentlyReadingNovelIds": { "type": "array", "items": { "type": "string" } },
+        "currentlyReadingDismissedIds": { "type": "array", "items": { "type": "string" } },
+        "currentlyReadingInitialized": { "type": "boolean" },
+        "typography": { "type": "string", "enum": ["serif", "sans"] },
+        "isDarkMode": { "type": "boolean" },
+        "themePreference": { "type": "string", "enum": ["dark", "light"] },
+        "soundscape": { "type": "string" },
+        "soundscapeVolume": { "type": "number" },
+        "availableNovelsFilters": {
+          "type": "object",
+          "properties": {
+            "statusFilter": { "type": "string", "enum": ["all", "currently-reading", "not-started", "in-progress", "not-completed", "completed"] },
+            "selectedGenre": { "type": "string", "maxLength": 80 },
+            "selectedAuthor": { "type": "string", "maxLength": 140 },
+            "groupBy": { "type": "string", "enum": ["none", "publication-date", "genre", "author"] },
+            "sortBy": { "type": "string", "enum": ["default", "greatest-books", "pub-newest", "pub-oldest", "genre", "import-newest", "import-oldest", "title"] }
+          }
+        },
+        "adminSeenUserIds": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "AuthorBibliography": {
+      "title": "AuthorBibliography",
+      "description": "Persisted author bibliography lookup results including estimated Greatest Books scores for future lookups",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "canonicalAuthor": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "works": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "minLength": 1, "maxLength": 220 },
+              "year": { "type": "string", "maxLength": 40 },
+              "genre": { "type": "string", "maxLength": 80 },
+              "notes": { "type": "string", "maxLength": 260 },
+              "greatestBooksScore": { "type": "number" }
+            },
+            "required": ["title"]
+          }
+        },
+        "schemaVersion": { "type": "number" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "canonicalAuthor", "works", "schemaVersion", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile root document"
+    },
+    "/users/{userId}/progress/{novelKey}": {
+      "schema": "Progress",
+      "description": "User progress per novel and edition"
+    },
+    "/users/{userId}/novels/{novelId}/bookmarks/{bookmarkId}": {
+      "schema": "Bookmark",
+      "description": "User bookmarks per novel"
+    },
+    "/users/{userId}/novels/{novelId}/highlights/{highlightId}": {
+      "schema": "Highlight",
+      "description": "User highlighted passages and saved AI companion insights"
+    },
+    "/users/{userId}/novels/{novelId}/chats/{chatId}": {
+      "schema": "BookChat",
+      "description": "User saved Gemini chat conversations per novel"
+    },
+    "/users/{userId}/novels/{novelId}/vocabulary/{wordId}": {
+      "schema": "VocabWord",
+      "description": "User vocabulary study progress and saved words per novel"
+    },
+    "/users/{userId}/readingStats/{statId}": {
+      "schema": "ReadingStats",
+      "description": "User daily reading goals and daily reading activity log"
+    },
+    "/users/{userId}/readingSessions/{sessionId}": {
+      "schema": "ReadingSession",
+      "description": "User historical log of individual reading sessions"
+    },
+    "/users/{userId}/readingHistory/{dateKey}": {
+      "schema": "ReadingHistoryDay",
+      "description": "User daily bucket of read dialogs"
+    },
+    "/users/{userId}/settings/global": {
+      "schema": "GlobalSettings",
+      "description": "User global preferences including saved Available Novels filters"
+    },
+    "/importQueue/{itemId}": {
+      "schema": "ImportQueueItem",
+      "description": "Shared queue of books not yet imported into the library"
+    },
+    "/authorBibliographies/{authorId}": {
+      "schema": "AuthorBibliography",
+      "description": "Shared persistent cache of By Author search results and Greatest Books scores"
+    }
+  }
+}

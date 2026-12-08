@@ -1,0 +1,4920 @@
+import React from 'react';
+import { createPortal } from 'react-dom';
+import { motion } from 'motion/react';
+import { LogIn, ChevronRight, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers } from 'lucide-react';
+import { NovelMetadata, BookVersion } from '../types';
+import { User } from '../firebase';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { getNovelData, prefetchNovelData, NOVELS_METADATA } from '../data/bookData';
+import { cn } from '@/lib/utils';
+import {
+  getLandingProgressSummary,
+  getLandingProgressSummarySync,
+  LandingProgressSummary,
+  subscribeToProgress,
+  NovelStatus,
+  ActiveReadingEditionInfo,
+  markNovelComplete,
+  resetProgress,
+} from '../services/progressService';
+import {
+  getReadingGoalSummary,
+  subscribeToReadingStats,
+  ReadingGoalSummary,
+} from '../services/readingStatsService';
+import { getNovelDefaultTotalPages } from '../data/novelPageCounts';
+import { AuthorFilterDropdown } from './AuthorFilterDropdown';
+import {
+  getQueuedBooksCount,
+  subscribeToImportQueue,
+  syncImportQueueFromCloud,
+} from '../services/importQueueService';
+import {
+  getReadingHistoryEntries,
+  subscribeToReadingHistory,
+  ReadingHistoryEntry,
+} from '../services/readingHistoryService';
+import { PWAInstallButton } from './PWAInstallButton';
+
+const GoalStreakModal = React.lazy(() =>
+  import('./GoalStreakModal').then((m) => ({ default: m.GoalStreakModal })),
+);
+const ImportQueueModal = React.lazy(() =>
+  import('./ImportQueueModal').then((m) => ({ default: m.ImportQueueModal })),
+);
+const TodayReadingTimeline = React.lazy(() =>
+  import('./ReadingTimeline').then((m) => ({ default: m.TodayReadingTimeline })),
+);
+const ReadingCalendarHeatmap = React.lazy(() =>
+  import('./ReadingCalendarHeatmap').then((m) => ({ default: m.ReadingCalendarHeatmap })),
+);
+import { SessionGoalTimerButton } from './SessionGoalTimer';
+import { getGreatestBooksScore, compareByGreatestBooks } from '../data/greatestBooksScores';
+import {
+  getGreatestAuthorScore,
+  compareAuthorsByGreatestScore,
+} from '../data/greatestAuthorsScores';
+import { resolveBackendUrl } from '../lib/platform';
+import { resolveCoverThumbnail } from '../lib/resolutionUtils';
+import {
+  AvailableNovelsFilters,
+  NovelGroupOption,
+  NovelSortOption,
+  NovelStatusFilterOption,
+  loadAvailableNovelsFiltersLocal,
+  saveAvailableNovelsFiltersLocal,
+  sanitizeAvailableNovelsFilters,
+} from '../services/settingsService';
+
+// Tracks landing cover URLs already decoded in this session so remounts (back from book,
+// filter/sort changes, drag overlays) render at full opacity on frame 0 with zero flicker.
+const LOADED_LANDING_COVER_URLS = new Set<string>();
+
+interface LandingCoverImageProps {
+  src: string;
+  alt: string;
+  className?: string;
+  priority?: boolean;
+  onError?: () => void;
+}
+
+const LandingCoverImage: React.FC<LandingCoverImageProps> = React.memo(
+  ({ src: rawSrc, alt, className, priority = false, onError }) => {
+    const fullSrc = resolveBackendUrl(rawSrc);
+    const thumbSrc = resolveBackendUrl(resolveCoverThumbnail(rawSrc));
+    const hasDistinctThumb = Boolean(thumbSrc && thumbSrc !== fullSrc);
+    const initialSrc = hasDistinctThumb ? thumbSrc : fullSrc;
+
+    const imgRef = React.useRef<HTMLImageElement | null>(null);
+    const fallbackStepRef = React.useRef<'thumb' | 'full' | 'bust'>(
+      hasDistinctThumb ? 'thumb' : 'full',
+    );
+    const [activeSrc, setActiveSrc] = React.useState(initialSrc);
+    const [isReady, setIsReady] = React.useState(
+      () =>
+        LOADED_LANDING_COVER_URLS.has(initialSrc) ||
+        LOADED_LANDING_COVER_URLS.has(fullSrc),
+    );
+
+    React.useEffect(() => {
+      fallbackStepRef.current = hasDistinctThumb ? 'thumb' : 'full';
+      setActiveSrc(initialSrc);
+      setIsReady(
+        LOADED_LANDING_COVER_URLS.has(initialSrc) ||
+          LOADED_LANDING_COVER_URLS.has(fullSrc),
+      );
+    }, [initialSrc, fullSrc, hasDistinctThumb]);
+
+    // Synchronously reveal before paint if the browser already has the decoded image in memory
+    React.useLayoutEffect(() => {
+      const el = imgRef.current;
+      if (el && el.complete && el.naturalWidth > 0) {
+        LOADED_LANDING_COVER_URLS.add(activeSrc);
+        if (!isReady) setIsReady(true);
+      }
+    }, [activeSrc, isReady]);
+
+    const handleLoad = React.useCallback(() => {
+      LOADED_LANDING_COVER_URLS.add(activeSrc);
+      setIsReady(true);
+    }, [activeSrc]);
+
+    const handleError = React.useCallback(() => {
+      if (fallbackStepRef.current === 'thumb' && fullSrc) {
+        fallbackStepRef.current = 'full';
+        setActiveSrc(fullSrc);
+        return;
+      }
+      if (
+        fallbackStepRef.current === 'full' &&
+        fullSrc &&
+        !fullSrc.startsWith('data:') &&
+        !fullSrc.startsWith('blob:')
+      ) {
+        fallbackStepRef.current = 'bust';
+        const sep = fullSrc.includes('?') ? '&' : '?';
+        setActiveSrc(`${fullSrc}${sep}cb=${Date.now()}`);
+        return;
+      }
+      onError?.();
+    }, [fullSrc, onError]);
+
+    return (
+      <img
+        ref={imgRef}
+        src={activeSrc}
+        alt={alt}
+        width={128}
+        height={192}
+        loading={priority ? 'eager' : 'lazy'}
+        fetchPriority={priority ? 'high' : 'auto'}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={handleLoad}
+        onError={handleError}
+        className={cn(
+          className,
+          isReady ? 'opacity-100' : 'opacity-0',
+          'transition-[opacity,transform] duration-150 ease-out',
+        )}
+      />
+    );
+  },
+);
+LandingCoverImage.displayName = 'LandingCoverImage';
+
+interface CatalogCardHandlers {
+  onCardClick: (novelId: string, isAvailable: boolean) => void;
+  onSelect: (novelId: string) => void;
+  onBeginReading?: (novelId: string, version: BookVersion, viewMode?: 'visual' | 'stacked') => void;
+  onTogglePin?: (novelId: string) => void;
+  onToggleCurrentlyReading?: (novelId: string) => void;
+  onOpenProgress?: (novelId: string) => void;
+  onOpenBookmarksForNovel?: (novelId: string, tab: 'bookmarks' | 'highlights') => void;
+  schedulePrefetch: (novelId: string, version: BookVersion) => void;
+  cancelScheduledPrefetch: () => void;
+  triggerImmediatePrefetch: (novelId: string, version: BookVersion) => void;
+  handleCardContextMenu: (e: React.MouseEvent, novel: NovelMetadata) => void;
+  onCoverError: (novelId: string) => void;
+}
+
+interface CatalogNovelCardProps {
+  novel: NovelMetadata;
+  cardIndex: number;
+  isDarkMode: boolean;
+  isAvailable: boolean;
+  isPinned: boolean;
+  isCurrentlyReading: boolean;
+  isCompleted: boolean;
+  isContextMenuOpen: boolean;
+  editionVersion: BookVersion;
+  readPages: number;
+  totalPages: number;
+  percent: number;
+  showCoverImage: boolean;
+  primaryGenre?: string;
+  bookmarkCount: number;
+  highlightCount: number;
+  greatestBooksScore: number | null;
+  canTogglePin: boolean;
+  canToggleCurrentlyReading: boolean;
+  canOpenProgress: boolean;
+  canOpenBookmarks: boolean;
+  handlersRef: React.RefObject<CatalogCardHandlers>;
+}
+
+const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
+  ({
+    novel,
+    cardIndex,
+    isDarkMode,
+    isAvailable,
+    isPinned,
+    isCurrentlyReading,
+    isCompleted,
+    isContextMenuOpen,
+    editionVersion,
+    readPages,
+    totalPages,
+    percent,
+    showCoverImage,
+    primaryGenre,
+    bookmarkCount,
+    highlightCount,
+    greatestBooksScore,
+    canTogglePin,
+    canToggleCurrentlyReading,
+    canOpenProgress,
+    canOpenBookmarks,
+    handlersRef,
+  }) => {
+    const handleCoverError = React.useCallback(() => {
+      handlersRef.current.onCoverError(novel.id);
+    }, [handlersRef, novel.id]);
+
+    return (
+      <div className="h-full [content-visibility:auto] [contain-intrinsic-size:auto_116px]">
+        <div
+          tabIndex={isAvailable ? 0 : -1}
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('button, a, input, select, textarea, [role="button"]')) return;
+            handlersRef.current.onCardClick(novel.id, isAvailable);
+          }}
+          onKeyDown={(e) => {
+            if (!isAvailable || e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handlersRef.current.onSelect(novel.id);
+            }
+          }}
+          onMouseEnter={() => {
+            if (isAvailable) handlersRef.current.schedulePrefetch(novel.id, editionVersion);
+          }}
+          onMouseLeave={() => handlersRef.current.cancelScheduledPrefetch()}
+          onPointerDown={() => {
+            if (isAvailable) handlersRef.current.triggerImmediatePrefetch(novel.id, editionVersion);
+          }}
+          onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+          className={cn(
+            "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 border transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/80 focus-visible:ring-offset-2",
+            isDarkMode
+              ? "focus-visible:ring-offset-[#0f0d0b]"
+              : "focus-visible:ring-offset-[#f5f5f0]",
+            !isAvailable
+              ? cn(
+                  "opacity-60 grayscale cursor-not-allowed shadow-sm",
+                  isDarkMode
+                    ? "bg-[#17191e] border-[#2a2e38] text-slate-300"
+                    : "bg-white border-slate-200/90 text-slate-700"
+                )
+              : cn(
+                  "shadow-sm hover:shadow-md cursor-pointer",
+                  isDarkMode
+                    ? "bg-[#17191e] border-[#2a2e38] text-slate-100 hover:border-[#3c4250]"
+                    : "bg-white border-slate-200/90 text-slate-900 hover:border-slate-300",
+                  isPinned && (isDarkMode ? "border-amber-500/45" : "border-amber-400/70")
+                ),
+            isContextMenuOpen &&
+              cn(
+                "ring-2 ring-amber-500/80 ring-offset-2",
+                isDarkMode ? "ring-offset-[#0f0d0b]" : "ring-offset-[#f5f5f0]"
+              )
+          )}
+        >
+          {/* Top-Right Quick Actions (Pin & Currently Reading Toggle) */}
+          {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
+            <div className="absolute top-2 right-2 flex items-center gap-0.5 z-10">
+              {canTogglePin && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onTogglePin?.(novel.id);
+                  }}
+                  aria-label={isPinned ? `Unpin ${novel.title}` : `Pin ${novel.title}`}
+                  aria-pressed={isPinned}
+                  title={isPinned ? 'Unpin from Top' : 'Pin to Top'}
+                  className={cn(
+                    "p-1 rounded-md transition-colors cursor-pointer",
+                    isPinned
+                      ? isDarkMode
+                        ? "text-amber-300 bg-amber-500/15 hover:bg-amber-500/25"
+                        : "text-amber-700 bg-amber-100/80 hover:bg-amber-200/80"
+                      : isDarkMode
+                        ? "text-slate-400 hover:text-white hover:bg-white/10"
+                        : "text-slate-500 hover:text-slate-900 hover:bg-black/5"
+                  )}
+                >
+                  <Pin className={cn("w-3.5 h-3.5", isPinned && "fill-current")} />
+                </button>
+              )}
+              {canToggleCurrentlyReading && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onToggleCurrentlyReading?.(novel.id);
+                  }}
+                  aria-label={
+                    isCurrentlyReading
+                      ? `Remove ${novel.title} from Currently Reading`
+                      : `Add ${novel.title} to Currently Reading`
+                  }
+                  aria-pressed={isCurrentlyReading}
+                  title={
+                    isCurrentlyReading
+                      ? 'Currently Reading (click to remove)'
+                      : 'Add to Currently Reading'
+                  }
+                  className={cn(
+                    "p-1 rounded-md transition-colors cursor-pointer",
+                    isCurrentlyReading
+                      ? isDarkMode
+                        ? "text-amber-300 bg-amber-500/15 hover:bg-amber-500/25"
+                        : "text-amber-700 bg-amber-100/80 hover:bg-amber-200/80"
+                      : isDarkMode
+                        ? "text-slate-400 hover:text-white hover:bg-white/10"
+                        : "text-slate-500 hover:text-slate-900 hover:bg-black/5"
+                  )}
+                >
+                  {isCurrentlyReading ? (
+                    <BookOpenCheck className="w-3.5 h-3.5" />
+                  ) : (
+                    <BookOpen className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Portrait Mini Cover (matching Currently Reading cards) */}
+          <button
+            type="button"
+            disabled={!isAvailable}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!isAvailable) return;
+              handlersRef.current.onSelect(novel.id);
+            }}
+            className={cn(
+              "relative w-14 sm:w-16 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-sm ring-1 ring-black/10 dark:ring-white/10 text-left",
+              isAvailable ? "cursor-pointer" : "cursor-not-allowed"
+            )}
+            style={{ backgroundColor: novel.accentColor }}
+            title={isAvailable ? `Open ${novel.title}` : `${novel.title} (Coming Soon)`}
+          >
+            <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
+              <span className="text-[6px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+                {novel.author}
+              </span>
+              <span className="mt-0.5 text-[8.5px] font-serif font-bold text-white leading-tight line-clamp-3">
+                {novel.title}
+              </span>
+            </div>
+            {showCoverImage && (
+              <LandingCoverImage
+                src={novel.coverImage}
+                alt={novel.title}
+                priority={cardIndex < 12}
+                className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 pointer-events-none select-none"
+                onError={handleCoverError}
+              />
+            )}
+            <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+          </button>
+
+          {/* Book Metadata, Progress & Quick Actions */}
+          <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+            <div className="pr-14 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <h3 className="font-serif font-bold text-sm leading-tight truncate">
+                  {novel.title}
+                </h3>
+              </div>
+              <p
+                className={cn(
+                  "text-[11px] font-sans truncate mt-0.5",
+                  isDarkMode ? "text-slate-400" : "text-slate-600"
+                )}
+              >
+                {greatestBooksScore !== null && (
+                  <span
+                    className={cn(
+                      "font-medium tabular-nums",
+                      isDarkMode ? "text-amber-300/90" : "text-amber-700"
+                    )}
+                    title="Greatest Books of All Time score (out of 100)"
+                  >
+                    {greatestBooksScore}/100 ·{' '}
+                  </span>
+                )}
+                {novel.author}
+                {novel.year ? ` · ${novel.year}` : ''}
+                {primaryGenre ? ` · ${primaryGenre}` : ''}
+                {!isAvailable ? ' · Coming Soon' : isCompleted ? ' · Completed' : ''}
+              </p>
+            </div>
+
+            {isAvailable ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 font-sans">
+                  <div
+                    className={cn(
+                      "h-1 flex-1 rounded-full overflow-hidden",
+                      isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80"
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-all duration-500",
+                        isCompleted ? "bg-emerald-500" : "bg-amber-500"
+                      )}
+                      style={{ width: `${percent}%` }}
+                    />
+                  </div>
+                  <span
+                    className={cn(
+                      "text-[10.5px] tabular-nums shrink-0",
+                      isDarkMode ? "text-slate-400" : "text-slate-600"
+                    )}
+                  >
+                    {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ·{' '}
+                    <strong
+                      className={cn(
+                        "font-semibold",
+                        isCompleted
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-amber-600 dark:text-amber-400"
+                      )}
+                    >
+                      {percent}%
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="flex items-center flex-wrap gap-1.5 font-sans">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (handlersRef.current.onBeginReading) {
+                        handlersRef.current.onBeginReading(novel.id, editionVersion, 'stacked');
+                      } else {
+                        handlersRef.current.onSelect(novel.id);
+                      }
+                    }}
+                    className="h-6.5 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                    <span>
+                      {isCompleted ? 'Read Again' : readPages > 0 ? 'Continue' : 'Read'}
+                    </span>
+                  </Button>
+                  {canOpenProgress && (readPages > 0 || isCompleted) && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlersRef.current.onOpenProgress?.(novel.id);
+                      }}
+                      title={`View reading progress for ${novel.title}`}
+                      className={cn(
+                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer whitespace-nowrap",
+                        isDarkMode
+                          ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                          : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                      )}
+                    >
+                      <BarChart3 className="w-3 h-3 text-amber-500 shrink-0" />
+                      <span>Progress</span>
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlersRef.current.onSelect(novel.id);
+                    }}
+                    className={cn(
+                      "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap",
+                      isDarkMode
+                        ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                        : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                    )}
+                  >
+                    Details
+                  </Button>
+                  {canOpenBookmarks && bookmarkCount > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'bookmarks');
+                      }}
+                      aria-label={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
+                      title={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
+                      className={cn(
+                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                        isDarkMode
+                          ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                          : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                      )}
+                    >
+                      <BookmarkIcon className="w-3 h-3 text-amber-500 shrink-0" />
+                      <span>{bookmarkCount}</span>
+                    </Button>
+                  )}
+                  {canOpenBookmarks && highlightCount > 0 && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'highlights');
+                      }}
+                      aria-label={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
+                      title={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
+                      className={cn(
+                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                        isDarkMode
+                          ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                          : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                      )}
+                    >
+                      <Highlighter className="w-3 h-3 text-amber-500 shrink-0" />
+                      <span>{highlightCount}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <p
+                className={cn(
+                  "text-[11px] font-sans",
+                  isDarkMode ? "text-slate-500" : "text-slate-500"
+                )}
+              >
+                Coming soon to the library
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  },
+);
+CatalogNovelCard.displayName = 'CatalogNovelCard';
+
+interface PublicationEraBucket {
+  id: string;
+  label: string;
+  subtitle: string;
+  minYear: number;
+  maxYear: number;
+}
+
+const PUBLICATION_ERA_BUCKETS: PublicationEraBucket[] = [
+  { id: '21st-century', label: '21st Century', subtitle: '2000–Present', minYear: 2000, maxYear: Infinity },
+  { id: 'late-20th', label: 'Late 20th Century', subtitle: '1950–1999', minYear: 1950, maxYear: 1999 },
+  { id: 'early-20th', label: 'Early 20th Century', subtitle: '1900–1949', minYear: 1900, maxYear: 1949 },
+  { id: '19th-century', label: '19th Century', subtitle: '1800–1899', minYear: 1800, maxYear: 1899 },
+  { id: '17th-18th', label: '17th & 18th Centuries', subtitle: '1600–1799', minYear: 1600, maxYear: 1799 },
+  { id: 'medieval-renaissance', label: 'Medieval & Renaissance', subtitle: '500–1599', minYear: 500, maxYear: 1599 },
+  { id: 'antiquity', label: 'Antiquity', subtitle: 'Before 500 CE', minYear: -Infinity, maxYear: 499 },
+];
+
+function parsePublicationYear(yearStr?: string): number {
+  if (!yearStr) return 0;
+  const normalized = yearStr.trim();
+  const isBce = /\bb\.?c\.?e?\.?\b/i.test(normalized);
+  const centuryMatch = normalized.match(/(\d+)(?:st|nd|rd|th)\s+century/i);
+  if (centuryMatch) {
+    const century = parseInt(centuryMatch[1], 10);
+    return isBce ? -((century - 1) * 100 + 50) : (century - 1) * 100 + 50;
+  }
+  const yearMatch = normalized.match(/\d+/);
+  if (!yearMatch) return 0;
+  const num = parseInt(yearMatch[0], 10);
+  return isBce ? -num : num;
+}
+
+function getPrimaryGenre(novel: NovelMetadata): string {
+  if (Array.isArray(novel.genre)) {
+    return novel.genre[0] || 'Uncategorized';
+  }
+  return novel.genre || 'Uncategorized';
+}
+
+function getPublicationEraBucket(yearNum: number): PublicationEraBucket {
+  return (
+    PUBLICATION_ERA_BUCKETS.find((b) => yearNum >= b.minYear && yearNum <= b.maxYear) ||
+    PUBLICATION_ERA_BUCKETS[PUBLICATION_ERA_BUCKETS.length - 1]
+  );
+}
+
+
+
+interface NovelLandingProps {
+  /** Whether the landing page is currently visible/active (false when kept warm in memory while reading). */
+  isActive?: boolean;
+  novels?: NovelMetadata[];
+  onSelect: (id: string) => void;
+  pinnedNovelIds?: string[];
+  onTogglePin?: (id: string) => void;
+  currentlyReadingNovelIds?: string[];
+  onToggleCurrentlyReading?: (id: string) => void;
+  onRemoveCurrentlyReading?: (id: string) => void;
+  onClearCurrentlyReading?: () => void;
+  onReorderCurrentlyReading?: (orderedIds: string[]) => void;
+  currentlyReadingInitialized?: boolean;
+  onSeedCurrentlyReading?: (ids: string[]) => void;
+  user: User | null;
+  onLogin: () => void;
+  onLogout: () => void;
+  onManageAccount?: () => void;
+  onOpenAdmin: () => void;
+  onOpenAdminForNovel?: (novelId: string) => void;
+  onBeginReading?: (novelId: string, version: BookVersion, viewMode?: 'visual' | 'stacked') => void;
+  onOpenProgress?: (novelId: string) => void;
+  onOpenDramatisPersonae?: (novelId: string) => void;
+  onOpenRelationshipMap?: (novelId: string) => void;
+  isDarkMode?: boolean;
+  onToggleDarkMode?: () => void;
+  onOpenBookmarks?: () => void;
+  onOpenBookmarksForNovel?: (novelId: string, tab: 'bookmarks' | 'highlights') => void;
+  onOpenSessionLog?: () => void;
+  onOpenReadingHistory?: () => void;
+  onOpenCloudSync?: () => void;
+  bookmarksCount?: number;
+  highlightsCount?: number;
+  novelBookmarkCounts?: Record<string, number>;
+  novelHighlightCounts?: Record<string, number>;
+  readerViewMode?: 'visual' | 'stacked';
+  availableNovelsFilters?: AvailableNovelsFilters;
+  onChangeAvailableNovelsFilters?: (
+    updater: AvailableNovelsFilters | ((prev: AvailableNovelsFilters) => AvailableNovelsFilters)
+  ) => void;
+}
+
+function formatLastReadLabel(timestamp: number): string {
+  if (!timestamp || timestamp <= 0) return 'Not started';
+  const date = new Date(timestamp);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / 86400000);
+  if (diffDays <= 0) return 'Read today';
+  if (diffDays === 1) return 'Yesterday';
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function formatRecentTimestamp(timestamp: number): string {
+  if (!timestamp || timestamp <= 0) return '';
+  const diffMs = Date.now() - timestamp;
+  if (diffMs < 60_000) return 'Just now';
+  const diffMins = Math.floor(diffMs / 60_000);
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  const now = new Date();
+  const date = new Date(timestamp);
+  const sameDay =
+    now.getFullYear() === date.getFullYear() &&
+    now.getMonth() === date.getMonth() &&
+    now.getDate() === date.getDate();
+  if (sameDay && diffHours < 24) return `${diffHours}h ago`;
+  return formatLastReadLabel(timestamp);
+}
+
+const EMPTY_STRING_ARRAY: string[] = [];
+
+export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function NovelLanding({
+  isActive = true,
+  novels = NOVELS_METADATA, 
+  onSelect, 
+  pinnedNovelIds = EMPTY_STRING_ARRAY, 
+  onTogglePin, 
+  currentlyReadingNovelIds = EMPTY_STRING_ARRAY,
+  onToggleCurrentlyReading,
+  onRemoveCurrentlyReading,
+  onClearCurrentlyReading,
+  onReorderCurrentlyReading,
+  currentlyReadingInitialized = true,
+  onSeedCurrentlyReading,
+  user, 
+  onLogin, 
+  onLogout,
+  onManageAccount,
+  onOpenAdmin,
+  onOpenAdminForNovel,
+  onBeginReading,
+  onOpenProgress,
+  onOpenDramatisPersonae,
+  onOpenRelationshipMap,
+  isDarkMode = true,
+  onToggleDarkMode,
+  onOpenBookmarks,
+  onOpenBookmarksForNovel,
+  onOpenSessionLog,
+  onOpenReadingHistory,
+  onOpenCloudSync,
+  bookmarksCount = 0,
+  highlightsCount = 0,
+  novelBookmarkCounts,
+  novelHighlightCounts,
+  readerViewMode = 'stacked',
+  availableNovelsFilters,
+  onChangeAvailableNovelsFilters,
+}: NovelLandingProps) {
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const deferredSearchQuery = React.useDeferredValue(searchQuery);
+  const [internalFilters, setInternalFilters] = React.useState<AvailableNovelsFilters>(() =>
+    loadAvailableNovelsFiltersLocal(user?.uid ?? null)
+  );
+
+  React.useEffect(() => {
+    if (!availableNovelsFilters) {
+      setInternalFilters(loadAvailableNovelsFiltersLocal(user?.uid ?? null));
+    }
+  }, [availableNovelsFilters, user?.uid]);
+
+  const activeFilters = availableNovelsFilters ?? internalFilters;
+  const { statusFilter, selectedGenre, selectedAuthor, sortBy, groupBy } = activeFilters;
+
+  const updateFilters = React.useCallback(
+    (updater: (prev: AvailableNovelsFilters) => AvailableNovelsFilters) => {
+      if (onChangeAvailableNovelsFilters) {
+        onChangeAvailableNovelsFilters(updater);
+        return;
+      }
+      setInternalFilters((prev) => {
+        const next = sanitizeAvailableNovelsFilters(updater(prev));
+        saveAvailableNovelsFiltersLocal(next, user?.uid ?? null);
+        return next;
+      });
+    },
+    [onChangeAvailableNovelsFilters, user?.uid],
+  );
+
+  const setStatusFilter = React.useCallback(
+    (next: NovelStatusFilterOption) => {
+      updateFilters((prev) => ({ ...prev, statusFilter: next }));
+    },
+    [updateFilters],
+  );
+
+  const setSelectedGenre = React.useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      updateFilters((prev) => ({
+        ...prev,
+        selectedGenre: typeof next === 'function' ? next(prev.selectedGenre) : next,
+      }));
+    },
+    [updateFilters],
+  );
+
+  const setSelectedAuthor = React.useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      updateFilters((prev) => ({
+        ...prev,
+        selectedAuthor: typeof next === 'function' ? next(prev.selectedAuthor) : next,
+      }));
+    },
+    [updateFilters],
+  );
+
+  const setSortBy = React.useCallback(
+    (next: NovelSortOption) => {
+      updateFilters((prev) => ({ ...prev, sortBy: next }));
+    },
+    [updateFilters],
+  );
+
+  const setGroupBy = React.useCallback(
+    (next: NovelGroupOption) => {
+      updateFilters((prev) => ({ ...prev, groupBy: next }));
+    },
+    [updateFilters],
+  );
+  const [landingSummary, setLandingSummary] = React.useState<LandingProgressSummary>(
+    () => getLandingProgressSummarySync(novels).summary,
+  );
+  const {
+    totalPagesRead,
+    completedNovelIds,
+    novelStatuses,
+    novelCompletions,
+    novelPageProgress,
+    novelLastOpened,
+    novelActiveEdition,
+  } = landingSummary;
+  const INITIAL_VISIBLE_CARDS = 36;
+  const VISIBLE_CARDS_BATCH = 36;
+  const [visibleCardLimit, setVisibleCardLimit] = React.useState(INITIAL_VISIBLE_CARDS);
+  const loadMoreSentinelRef = React.useRef<HTMLDivElement | null>(null);
+  const [coverErrorIds, setCoverErrorIds] = React.useState<Record<string, boolean>>({});
+  const [goalSummary, setGoalSummary] = React.useState<ReadingGoalSummary>(() => getReadingGoalSummary());
+  const [isGoalDetailsOpen, setIsGoalDetailsOpen] = React.useState(false);
+  const [goalModalInitialTab, setGoalModalInitialTab] = React.useState<'overview' | 'calendar' | 'timeline' | 'sessions' | 'goal'>('overview');
+  const [streakPopoverAnchor, setStreakPopoverAnchor] = React.useState<{
+    top: number;
+    left: number;
+    bottom: number;
+    width: number;
+  } | null>(null);
+  const streakPopoverRef = React.useRef<HTMLDivElement | null>(null);
+  const streakCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const streakLastPointerTypeRef = React.useRef<string>('mouse');
+
+  const cancelStreakPopoverClose = React.useCallback(() => {
+    if (streakCloseTimerRef.current !== null) {
+      clearTimeout(streakCloseTimerRef.current);
+      streakCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const openStreakPopover = React.useCallback(
+    (el: HTMLElement) => {
+      cancelStreakPopoverClose();
+      const rect = el.getBoundingClientRect();
+      setStreakPopoverAnchor({
+        top: rect.top,
+        left: rect.left,
+        bottom: rect.bottom,
+        width: rect.width,
+      });
+    },
+    [cancelStreakPopoverClose],
+  );
+
+  const scheduleStreakPopoverClose = React.useCallback(() => {
+    cancelStreakPopoverClose();
+    streakCloseTimerRef.current = setTimeout(() => {
+      setStreakPopoverAnchor(null);
+      streakCloseTimerRef.current = null;
+    }, 180);
+  }, [cancelStreakPopoverClose]);
+
+  const closeStreakPopoverImmediately = React.useCallback(() => {
+    cancelStreakPopoverClose();
+    setStreakPopoverAnchor(null);
+  }, [cancelStreakPopoverClose]);
+
+  React.useEffect(() => {
+    if (isGoalDetailsOpen || !isActive) {
+      closeStreakPopoverImmediately();
+    }
+  }, [isGoalDetailsOpen, isActive, closeStreakPopoverImmediately]);
+
+  React.useEffect(() => {
+    if (!streakPopoverAnchor) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeStreakPopoverImmediately();
+      }
+    };
+    const handleScroll = (e: Event) => {
+      if (
+        streakPopoverRef.current &&
+        e.target instanceof Node &&
+        streakPopoverRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      closeStreakPopoverImmediately();
+    };
+    const handleResize = () => closeStreakPopoverImmediately();
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [streakPopoverAnchor, closeStreakPopoverImmediately]);
+
+  React.useEffect(() => {
+    return () => {
+      if (streakCloseTimerRef.current !== null) {
+        clearTimeout(streakCloseTimerRef.current);
+      }
+    };
+  }, []);
+  const [isImportQueueOpen, setIsImportQueueOpen] = React.useState(false);
+  const [queuedBooksCount, setQueuedBooksCount] = React.useState<number>(() => getQueuedBooksCount(novels));
+  const [readingHistoryCount, setReadingHistoryCount] = React.useState<number>(() => getReadingHistoryEntries(user?.uid).length);
+  const [latestHistoryEntry, setLatestHistoryEntry] = React.useState<ReadingHistoryEntry | null>(
+    () => getReadingHistoryEntries(user?.uid)[0] ?? null,
+  );
+  const [contextMenu, setContextMenu] = React.useState<{
+    novel: NovelMetadata;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [contextMenuPos, setContextMenuPos] = React.useState<{ left: number; top: number } | null>(null);
+  const [isConfirmingReset, setIsConfirmingReset] = React.useState(false);
+  const [isConfirmingMarkComplete, setIsConfirmingMarkComplete] = React.useState(false);
+  const [isMarkingComplete, setIsMarkingComplete] = React.useState(false);
+  const [beginReadingMenuPos, setBeginReadingMenuPos] = React.useState<{
+    top: number;
+    left: number;
+    side: 'right' | 'left';
+  } | null>(null);
+  const [beginReadingSubmenu, setBeginReadingSubmenu] = React.useState<{
+    version: BookVersion;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [expandedTouchBeginReading, setExpandedTouchBeginReading] = React.useState(false);
+  const [expandedTouchVersion, setExpandedTouchVersion] = React.useState<BookVersion | null>(null);
+  const contextMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const beginReadingTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const editionSubmenuRef = React.useRef<HTMLDivElement | null>(null);
+  const submenuRef = React.useRef<HTMLDivElement | null>(null);
+  const submenuCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const clearSubmenuCloseTimer = React.useCallback(() => {
+    if (submenuCloseTimerRef.current) {
+      clearTimeout(submenuCloseTimerRef.current);
+      submenuCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const closeBeginReadingMenus = React.useCallback(() => {
+    clearSubmenuCloseTimer();
+    setBeginReadingMenuPos(null);
+    setBeginReadingSubmenu(null);
+  }, [clearSubmenuCloseTimer]);
+
+  const scheduleSubmenuClose = React.useCallback(() => {
+    clearSubmenuCloseTimer();
+    submenuCloseTimerRef.current = setTimeout(() => {
+      setBeginReadingMenuPos(null);
+      setBeginReadingSubmenu(null);
+    }, 160);
+  }, [clearSubmenuCloseTimer]);
+
+  const openBeginReadingMenu = React.useCallback(
+    (triggerEl: HTMLElement) => {
+      clearSubmenuCloseTimer();
+      const triggerRect = triggerEl.getBoundingClientRect();
+      const menuRect = contextMenuRef.current?.getBoundingClientRect() || triggerRect;
+      const editionWidth = 212;
+      const editionHeight = 136;
+      const margin = 12;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+
+      let side: 'right' | 'left' = 'right';
+      let left = menuRect.right + 4;
+      if (left + editionWidth + margin > vw) {
+        side = 'left';
+        left = Math.max(margin, menuRect.left - editionWidth - 4);
+      }
+
+      let top = triggerRect.top - 4;
+      if (top + editionHeight + margin > vh) {
+        top = Math.max(margin, vh - editionHeight - margin);
+      }
+      if (top < margin) top = margin;
+
+      setBeginReadingMenuPos({ top, left, side });
+    },
+    [clearSubmenuCloseTimer],
+  );
+
+  const openBeginReadingSubmenu = React.useCallback(
+    (triggerEl: HTMLElement, version: BookVersion) => {
+      clearSubmenuCloseTimer();
+      const triggerRect = triggerEl.getBoundingClientRect();
+      const editionRect = editionSubmenuRef.current?.getBoundingClientRect() || triggerRect;
+      const submenuWidth = 228;
+      const submenuHeight = 140;
+      const margin = 12;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+
+      const preferredSide = beginReadingMenuPos?.side || 'right';
+      let left: number;
+      if (preferredSide === 'left') {
+        left = editionRect.left - submenuWidth - 4;
+        if (left < margin) {
+          left = Math.min(vw - submenuWidth - margin, editionRect.right + 4);
+        }
+      } else {
+        left = editionRect.right + 4;
+        if (left + submenuWidth + margin > vw) {
+          left = Math.max(margin, editionRect.left - submenuWidth - 4);
+        }
+      }
+
+      let top = triggerRect.top - 4;
+      if (top + submenuHeight + margin > vh) {
+        top = Math.max(margin, vh - submenuHeight - margin);
+      }
+      if (top < margin) top = margin;
+
+      setBeginReadingSubmenu({ version, top, left });
+    },
+    [beginReadingMenuPos?.side, clearSubmenuCloseTimer],
+  );
+
+  React.useEffect(() => {
+    return () => clearSubmenuCloseTimer();
+  }, [clearSubmenuCloseTimer]);
+
+  React.useLayoutEffect(() => {
+    if (!contextMenu) {
+      setContextMenuPos(null);
+      return;
+    }
+    const margin = 12;
+    const el = contextMenuRef.current;
+    const menuWidth = el ? el.offsetWidth : 244;
+    const menuHeight = el ? el.offsetHeight : 280;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+
+    let left = contextMenu.x;
+    if (left + menuWidth + margin > vw) {
+      left = Math.max(margin, contextMenu.x - menuWidth);
+    }
+    if (left < margin) left = margin;
+
+    let top = contextMenu.y;
+    if (top + menuHeight + margin > vh) {
+      top = Math.max(margin, contextMenu.y - menuHeight);
+    }
+    if (top < margin) top = margin;
+
+    setContextMenuPos((prev) =>
+      prev && prev.left === left && prev.top === top ? prev : { left, top },
+    );
+  }, [contextMenu, isConfirmingReset, isConfirmingMarkComplete, isMarkingComplete, expandedTouchBeginReading, expandedTouchVersion]);
+
+  React.useEffect(() => {
+    if (!contextMenu) return;
+
+    const closeAllContextMenus = () => {
+      setContextMenu(null);
+      setBeginReadingMenuPos(null);
+      setBeginReadingSubmenu(null);
+      setExpandedTouchBeginReading(false);
+      setExpandedTouchVersion(null);
+      setIsConfirmingReset(false);
+      setIsConfirmingMarkComplete(false);
+    };
+
+    const handleMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      const inMain = contextMenuRef.current?.contains(target);
+      const inEditionSub = editionSubmenuRef.current?.contains(target);
+      const inSub = submenuRef.current?.contains(target);
+      if (!inMain && !inEditionSub && !inSub) {
+        closeAllContextMenus();
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAllContextMenus();
+      }
+    };
+    const handleCloseOnViewportChange = () => {
+      closeAllContextMenus();
+    };
+
+    window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleCloseOnViewportChange, true);
+    window.addEventListener('resize', handleCloseOnViewportChange);
+    return () => {
+      window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleCloseOnViewportChange, true);
+      window.removeEventListener('resize', handleCloseOnViewportChange);
+    };
+  }, [contextMenu]);
+
+  React.useLayoutEffect(() => {
+    if (!isActive) return;
+    // Synchronously refresh cached progress before browser paint when returning to a kept-alive landing page
+    const syncResult = getLandingProgressSummarySync(
+      novelsListRef.current.length > 0 ? novelsListRef.current : undefined,
+    );
+    setLandingSummary((prev) => (prev === syncResult.summary ? prev : syncResult.summary));
+  }, [isActive]);
+
+  React.useEffect(() => {
+    if (!isActive) return;
+    const handleLandingSearchShortcut = (e: KeyboardEvent) => {
+      if (isGoalDetailsOpen || isImportQueueOpen || contextMenu) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+
+      const isCmdOrCtrlK =
+        (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k';
+      const isSlash =
+        e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey;
+
+      if (!isCmdOrCtrlK && !isSlash) return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const activeTag = activeEl?.tagName;
+      const isTypingTarget =
+        activeTag === 'INPUT' ||
+        activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' ||
+        Boolean(activeEl?.isContentEditable);
+
+      if (isSlash && isTypingTarget) return;
+      if (isCmdOrCtrlK && isTypingTarget && activeEl !== searchInputRef.current) return;
+
+      const inputEl = searchInputRef.current;
+      if (!inputEl) return;
+
+      e.preventDefault();
+      inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inputEl.focus({ preventScroll: true });
+      inputEl.select();
+    };
+
+    window.addEventListener('keydown', handleLandingSearchShortcut);
+    return () => window.removeEventListener('keydown', handleLandingSearchShortcut);
+  }, [isActive, isGoalDetailsOpen, isImportQueueOpen, contextMenu]);
+
+  const handleCardContextMenu = (e: React.MouseEvent, novel: NovelMetadata) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsConfirmingReset(false);
+    setIsConfirmingMarkComplete(false);
+    setIsMarkingComplete(false);
+    setBeginReadingMenuPos(null);
+    setBeginReadingSubmenu(null);
+    setExpandedTouchBeginReading(false);
+    setExpandedTouchVersion(null);
+    setContextMenu({
+      novel,
+      x: e.clientX,
+      y: e.clientY,
+    });
+  };
+
+  const handleContextMarkComplete = async (targetNovel: NovelMetadata) => {
+    if (isMarkingComplete) return;
+    setIsMarkingComplete(true);
+    try {
+      const versionsToMark = targetNovel.allowedVersions || ['abridged', 'unabridged'];
+      for (const version of versionsToMark) {
+        const data = await getNovelData(targetNovel.id, version as BookVersion);
+        if (data?.chapters) {
+          markNovelComplete(targetNovel.id, data.chapters, user?.uid, version);
+        }
+      }
+      if (currentlyReadingNovelIds.includes(targetNovel.id)) {
+        onRemoveCurrentlyReading?.(targetNovel.id);
+      }
+    } catch (err) {
+      console.warn('Failed to mark novel complete from context menu:', err);
+    } finally {
+      setIsMarkingComplete(false);
+      setIsConfirmingMarkComplete(false);
+      setContextMenu(null);
+    }
+  };
+
+  const handleContextResetProgress = (targetNovel: NovelMetadata) => {
+    const versionsToReset = targetNovel.allowedVersions || ['abridged', 'unabridged'];
+    for (const version of versionsToReset) {
+      resetProgress(targetNovel.id, user?.uid, version);
+    }
+    setIsConfirmingReset(false);
+    setContextMenu(null);
+  };
+
+  // Reset the progressive window whenever filters, search, sort, or grouping change
+  // so every filter/search transition only reconciles the top viewport batch.
+  React.useEffect(() => {
+    setVisibleCardLimit(INITIAL_VISIBLE_CARDS);
+  }, [deferredSearchQuery, selectedGenre, selectedAuthor, statusFilter, sortBy, groupBy]);
+
+  React.useEffect(() => {
+    if (!isActive) return;
+    const syncStats = () => {
+      const next = getReadingGoalSummary();
+      setGoalSummary((prev) =>
+        JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+      );
+    };
+    syncStats();
+    const unsubStats = subscribeToReadingStats(syncStats);
+    return () => {
+      unsubStats();
+    };
+  }, [isActive, user?.uid]);
+
+  React.useEffect(() => {
+    if (!isActive) return;
+    const refreshQueueCount = () => {
+      const nextCount = getQueuedBooksCount(novels);
+      setQueuedBooksCount((prev) => (prev === nextCount ? prev : nextCount));
+    };
+    refreshQueueCount();
+    const unsubQueue = subscribeToImportQueue(refreshQueueCount);
+    void syncImportQueueFromCloud();
+    return unsubQueue;
+  }, [isActive, novels]);
+
+  React.useEffect(() => {
+    if (!isActive) return;
+    const refreshHistory = () => {
+      const entries = getReadingHistoryEntries(user?.uid);
+      const nextCount = entries.length;
+      const nextLatest = entries[0] ?? null;
+      setReadingHistoryCount((prev) => (prev === nextCount ? prev : nextCount));
+      setLatestHistoryEntry((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextLatest) ? prev : nextLatest,
+      );
+    };
+    refreshHistory();
+    const unsubHistory = subscribeToReadingHistory(refreshHistory);
+    return unsubHistory;
+  }, [isActive, user?.uid]);
+
+  const prefetchTimerRef = React.useRef<number | null>(null);
+
+  const cancelScheduledPrefetch = React.useCallback(() => {
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+  }, []);
+
+  const schedulePrefetch = React.useCallback(
+    (novelId: string, version: BookVersion = 'unabridged') => {
+      cancelScheduledPrefetch();
+      prefetchTimerRef.current = window.setTimeout(() => {
+        prefetchTimerRef.current = null;
+        prefetchNovelData(novelId, version);
+      }, 120);
+    },
+    [cancelScheduledPrefetch],
+  );
+
+  const triggerImmediatePrefetch = React.useCallback(
+    (novelId: string, version: BookVersion = 'unabridged') => {
+      cancelScheduledPrefetch();
+      prefetchNovelData(novelId, version);
+    },
+    [cancelScheduledPrefetch],
+  );
+
+  React.useEffect(() => cancelScheduledPrefetch, [cancelScheduledPrefetch]);
+
+  const currentlyReadingIdsRef = React.useRef<string[]>(currentlyReadingNovelIds);
+  currentlyReadingIdsRef.current = currentlyReadingNovelIds;
+  const currentlyReadingInitializedRef = React.useRef<boolean>(currentlyReadingInitialized);
+  currentlyReadingInitializedRef.current = currentlyReadingInitialized;
+  const novelsListRef = React.useRef<NovelMetadata[]>(novels);
+  novelsListRef.current = novels;
+
+  const pinnedIdSet = React.useMemo(() => new Set(pinnedNovelIds), [pinnedNovelIds]);
+  const currentlyReadingIdSet = React.useMemo(
+    () => new Set(currentlyReadingNovelIds),
+    [currentlyReadingNovelIds],
+  );
+  const completedIdSet = React.useMemo(
+    () => new Set(completedNovelIds),
+    [completedNovelIds],
+  );
+
+  const catalogCardHandlersRef = React.useRef<CatalogCardHandlers>({
+    onCardClick: () => {},
+    onSelect,
+    onBeginReading,
+    onTogglePin,
+    onToggleCurrentlyReading,
+    onOpenProgress,
+    onOpenBookmarksForNovel,
+    schedulePrefetch,
+    cancelScheduledPrefetch,
+    triggerImmediatePrefetch,
+    handleCardContextMenu,
+    onCoverError: () => {},
+  });
+  catalogCardHandlersRef.current = {
+    onCardClick: (novelId, isAvailable) => {
+      if (contextMenu) {
+        setContextMenu(null);
+        setIsConfirmingReset(false);
+        return;
+      }
+      if (isAvailable) {
+        onSelect(novelId);
+      }
+    },
+    onSelect,
+    onBeginReading,
+    onTogglePin,
+    onToggleCurrentlyReading,
+    onOpenProgress,
+    onOpenBookmarksForNovel,
+    schedulePrefetch,
+    cancelScheduledPrefetch,
+    triggerImmediatePrefetch,
+    handleCardContextMenu,
+    onCoverError: (novelId) => {
+      setCoverErrorIds((prev) => (prev[novelId] ? prev : { ...prev, [novelId]: true }));
+    },
+  };
+
+  React.useEffect(() => {
+    if (!isActive) return;
+    let active = true;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let pendingRefresh = false;
+
+    const applySummary = (next: LandingProgressSummary) => {
+      if (!active) return;
+      setLandingSummary((prev) => (prev === next ? prev : next));
+    };
+
+    const fetchProgress = async (allowSkipWhenSyncClean: boolean) => {
+      const syncResult = getLandingProgressSummarySync(
+        novelsListRef.current.length > 0 ? novelsListRef.current : undefined,
+      );
+      applySummary(syncResult.summary);
+
+      // Fast path: all started books already have valid cached summaries — zero async work needed
+      if (allowSkipWhenSyncClean && syncResult.pendingResolutions.length === 0) {
+        return;
+      }
+
+      if (inFlight) {
+        pendingRefresh = true;
+        return;
+      }
+      inFlight = true;
+      try {
+        const summary = await getLandingProgressSummary({
+          priorityNovelIds: currentlyReadingIdsRef.current,
+          novelsList: novelsListRef.current.length > 0 ? novelsListRef.current : undefined,
+          onPriorityReady: (partial) => {
+            applySummary(partial);
+          },
+        });
+        applySummary(summary);
+      } catch (e) {
+        console.warn('Failed to refresh landing progress:', e);
+      } finally {
+        inFlight = false;
+        if (pendingRefresh && active) {
+          pendingRefresh = false;
+          void fetchProgress(true);
+        }
+      }
+    };
+
+    void fetchProgress(true);
+
+    const handleProgressChange = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        void fetchProgress(true);
+      }, 120);
+    };
+
+    const unsubscribe = subscribeToProgress(handleProgressChange);
+    return () => {
+      active = false;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      unsubscribe();
+    };
+  }, [isActive, novels.length]);
+
+  const genres = React.useMemo(() => {
+    const allGenres = novels.flatMap(n => {
+      if (Array.isArray(n.genre)) return n.genre;
+      if (n.genre) return [n.genre];
+      return [];
+    });
+    return Array.from(new Set(allGenres)).sort();
+  }, [novels]);
+
+  const authors = React.useMemo(() => {
+    const uniqueAuthors = new Set<string>();
+    for (const n of novels) {
+      const trimmed = n.author?.trim();
+      if (trimmed) uniqueAuthors.add(trimmed);
+    }
+    return Array.from(uniqueAuthors).sort((a, b) =>
+      a.localeCompare(b, undefined, { sensitivity: 'base' }),
+    );
+  }, [novels]);
+
+  // Pre-normalize searchable strings & genre sets once per catalog change so typing in
+  // search performs zero repeated .toLowerCase() / Set allocations per book.
+  const novelSearchIndex = React.useMemo(() => {
+    const index = new Map<
+      string,
+      {
+        haystack: string;
+        authorTrimmed: string;
+        genres: string[];
+        genreSet: Set<string>;
+      }
+    >();
+    for (const n of novels) {
+      const rawGenres = Array.isArray(n.genre)
+        ? n.genre
+        : n.genre
+          ? [n.genre]
+          : [];
+      const uniqueGenres =
+        rawGenres.length <= 1 ? rawGenres : Array.from(new Set(rawGenres));
+      const authorTrimmed = n.author?.trim() || '';
+      index.set(n.id, {
+        haystack: `${n.title}\n${n.author}\n${n.description}\n${uniqueGenres.join('\n')}`.toLowerCase(),
+        authorTrimmed,
+        genres: uniqueGenres,
+        genreSet: new Set(uniqueGenres),
+      });
+    }
+    return index;
+  }, [novels]);
+
+  // Single-pass computation of status/genre/author facet counts + filtered catalog list
+  // driven by deferredSearchQuery so keystrokes stay instantaneous at any library size.
+  const { statusCounts, genreCounts, authorCounts, filteredNovels } = React.useMemo(() => {
+    const nextStatusCounts: Record<NovelStatusFilterOption, number> = {
+      all: 0,
+      'currently-reading': 0,
+      'not-started': 0,
+      'in-progress': 0,
+      'not-completed': 0,
+      completed: 0,
+    };
+    const byGenre: Record<string, number> = {};
+    let genreAll = 0;
+    const byAuthor: Record<string, number> = {};
+    let authorAll = 0;
+    const nextFiltered: NovelMetadata[] = [];
+
+    const normalizedQuery = deferredSearchQuery.trim()
+      ? deferredSearchQuery.toLowerCase()
+      : '';
+
+    for (const n of novels) {
+      const entry = novelSearchIndex.get(n.id);
+      if (normalizedQuery) {
+        if (!entry || !entry.haystack.includes(normalizedQuery)) continue;
+      }
+
+      const isCurrentlyReading = currentlyReadingIdSet.has(n.id);
+      const st = novelStatuses[n.id] || 'not-started';
+
+      const matchesGenre = !selectedGenre || Boolean(entry?.genreSet.has(selectedGenre));
+      const matchesAuthor = !selectedAuthor || entry?.authorTrimmed === selectedAuthor;
+
+      let matchesStatus = true;
+      if (statusFilter === 'currently-reading') {
+        matchesStatus = isCurrentlyReading;
+      } else if (statusFilter === 'not-completed') {
+        matchesStatus = st !== 'completed';
+      } else if (statusFilter !== 'all') {
+        matchesStatus = st === statusFilter;
+      }
+
+      if (matchesGenre && matchesAuthor) {
+        nextStatusCounts.all += 1;
+        if (isCurrentlyReading) {
+          nextStatusCounts['currently-reading'] += 1;
+        }
+        if (st !== 'completed') {
+          nextStatusCounts['not-completed'] += 1;
+        }
+        if (st in nextStatusCounts) {
+          nextStatusCounts[st] += 1;
+        }
+      }
+
+      if (matchesStatus && matchesAuthor) {
+        genreAll += 1;
+        if (entry) {
+          for (const g of entry.genres) {
+            byGenre[g] = (byGenre[g] || 0) + 1;
+          }
+        }
+      }
+
+      if (matchesStatus && matchesGenre) {
+        authorAll += 1;
+        if (entry?.authorTrimmed) {
+          byAuthor[entry.authorTrimmed] = (byAuthor[entry.authorTrimmed] || 0) + 1;
+        }
+      }
+
+      if (matchesStatus && matchesGenre && matchesAuthor) {
+        nextFiltered.push(n);
+      }
+    }
+
+    return {
+      statusCounts: nextStatusCounts,
+      genreCounts: { all: genreAll, byGenre },
+      authorCounts: { all: authorAll, byAuthor },
+      filteredNovels: nextFiltered,
+    };
+  }, [
+    novels,
+    novelSearchIndex,
+    deferredSearchQuery,
+    selectedGenre,
+    selectedAuthor,
+    statusFilter,
+    novelStatuses,
+    currentlyReadingIdSet,
+  ]);
+
+  const importOrderIndex = React.useMemo(() => {
+    const map = new Map<string, number>();
+    NOVELS_METADATA.forEach((n, idx) => map.set(n.id, idx));
+    novels.forEach((n, idx) => {
+      if (!map.has(n.id)) map.set(n.id, NOVELS_METADATA.length + idx);
+    });
+    return map;
+  }, [novels]);
+
+  const sortedNovels = React.useMemo(() => {
+    const pinnedSet = pinnedIdSet;
+    const getSortTitle = (title: string) => title.replace(/^The\s+/i, '');
+    const getImportRank = (novel: NovelMetadata) => {
+      const parsed = novel.importedAt ? Date.parse(novel.importedAt) : NaN;
+      return {
+        ts: Number.isFinite(parsed) ? parsed : 0,
+        idx: importOrderIndex.get(novel.id) ?? 0,
+      };
+    };
+
+    return [...filteredNovels].sort((a, b) => {
+      // Pinning always takes highest priority across every sort order
+      const aPinned = pinnedSet.has(a.id);
+      const bPinned = pinnedSet.has(b.id);
+      if (aPinned && !bPinned) return -1;
+      if (!aPinned && bPinned) return 1;
+
+      if (sortBy === 'greatest-books') {
+        return compareByGreatestBooks(a, b);
+      }
+
+      if (sortBy === 'pub-newest') {
+        const diff = parsePublicationYear(b.year) - parsePublicationYear(a.year);
+        if (diff !== 0) return diff;
+        return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+      }
+
+      if (sortBy === 'pub-oldest') {
+        const diff = parsePublicationYear(a.year) - parsePublicationYear(b.year);
+        if (diff !== 0) return diff;
+        return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+      }
+
+      if (sortBy === 'genre') {
+        const genreDiff = getPrimaryGenre(a).localeCompare(getPrimaryGenre(b));
+        if (genreDiff !== 0) return genreDiff;
+        return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+      }
+
+      if (sortBy === 'import-newest') {
+        const aRank = getImportRank(a);
+        const bRank = getImportRank(b);
+        if (aRank.ts !== bRank.ts) return bRank.ts - aRank.ts;
+        if (aRank.idx !== bRank.idx) return bRank.idx - aRank.idx;
+        return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+      }
+
+      if (sortBy === 'import-oldest') {
+        const aRank = getImportRank(a);
+        const bRank = getImportRank(b);
+        if (aRank.ts !== bRank.ts) return aRank.ts - bRank.ts;
+        if (aRank.idx !== bRank.idx) return aRank.idx - bRank.idx;
+        return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+      }
+
+      if (sortBy === 'title') {
+        return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+      }
+
+      const aTime = novelLastOpened[a.id] || 0;
+      const bTime = novelLastOpened[b.id] || 0;
+
+      if (aTime !== bTime) {
+        return bTime - aTime;
+      }
+
+      // Secondary sort: Alphabetical by title (ignoring leading "The ")
+      return getSortTitle(a.title).localeCompare(getSortTitle(b.title));
+    });
+  }, [filteredNovels, pinnedIdSet, novelLastOpened, sortBy, importOrderIndex]);
+
+  const totalMatchingCards = sortedNovels.length;
+  const hasMoreCatalogCards = totalMatchingCards > visibleCardLimit;
+
+  React.useEffect(() => {
+    if (!isActive || !hasMoreCatalogCards) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          React.startTransition(() => {
+            setVisibleCardLimit((prev) =>
+              prev >= totalMatchingCards
+                ? prev
+                : Math.min(totalMatchingCards, prev + VISIBLE_CARDS_BATCH),
+            );
+          });
+        }
+      },
+      { rootMargin: '900px 0px' },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [isActive, hasMoreCatalogCards, totalMatchingCards, visibleCardLimit]);
+
+  const groupedNovels = React.useMemo(() => {
+    if (groupBy === 'none') return null;
+
+    const pinnedSet = pinnedIdSet;
+    const pinnedNovels: NovelMetadata[] = [];
+    const unpinnedNovels: NovelMetadata[] = [];
+    for (const novel of sortedNovels) {
+      if (pinnedSet.has(novel.id)) {
+        pinnedNovels.push(novel);
+      } else {
+        unpinnedNovels.push(novel);
+      }
+    }
+
+    const pinnedGroup =
+      pinnedNovels.length > 0
+        ? [
+            {
+              id: 'pinned',
+              label: 'Pinned',
+              subtitle: undefined as string | undefined,
+              isPinnedGroup: true,
+              novels: pinnedNovels,
+            },
+          ]
+        : [];
+
+    if (groupBy === 'publication-date') {
+      const bucketMap = new Map<string, NovelMetadata[]>();
+      for (const novel of unpinnedNovels) {
+        const bucket = getPublicationEraBucket(parsePublicationYear(novel.year));
+        const list = bucketMap.get(bucket.id);
+        if (list) {
+          list.push(novel);
+        } else {
+          bucketMap.set(bucket.id, [novel]);
+        }
+      }
+
+      const orderedBuckets =
+        sortBy === 'pub-oldest'
+          ? [...PUBLICATION_ERA_BUCKETS].reverse()
+          : PUBLICATION_ERA_BUCKETS;
+
+      const eraGroups = orderedBuckets
+        .filter((bucket) => (bucketMap.get(bucket.id)?.length || 0) > 0)
+        .map((bucket) => {
+          const items = bucketMap.get(bucket.id)!;
+          const orderedItems =
+            sortBy === 'default'
+              ? [...items].sort((a, b) => {
+                  const diff = parsePublicationYear(b.year) - parsePublicationYear(a.year);
+                  if (diff !== 0) return diff;
+                  return a.title.replace(/^The\s+/i, '').localeCompare(b.title.replace(/^The\s+/i, ''));
+                })
+              : items;
+          return {
+            id: bucket.id,
+            label: bucket.label,
+            subtitle: bucket.subtitle,
+            isPinnedGroup: false,
+            novels: orderedItems,
+          };
+        });
+
+      return [...pinnedGroup, ...eraGroups];
+    }
+
+    if (groupBy === 'author') {
+      const authorMap = new Map<string, NovelMetadata[]>();
+      for (const novel of unpinnedNovels) {
+        const groupLabel = novel.author?.trim() || 'Unknown Author';
+        const list = authorMap.get(groupLabel);
+        if (list) {
+          list.push(novel);
+        } else {
+          authorMap.set(groupLabel, [novel]);
+        }
+      }
+
+      const isGreatestSort = sortBy === 'greatest-books';
+      const authorGroups = Array.from(authorMap.entries())
+        .sort(([a], [b]) =>
+          isGreatestSort
+            ? compareAuthorsByGreatestScore(a, b, 'desc')
+            : a.localeCompare(b, undefined, { sensitivity: 'base' }),
+        )
+        .map(([label, items]) => {
+          const authorScore = isGreatestSort
+            ? getGreatestAuthorScore(label)
+            : null;
+          return {
+            id: `author-${label}`,
+            label,
+            subtitle:
+              authorScore !== null
+                ? `Author Score ${authorScore}`
+                : (undefined as string | undefined),
+            isPinnedGroup: false,
+            novels: items,
+          };
+        });
+
+      return [...pinnedGroup, ...authorGroups];
+    }
+
+    // groupBy === 'genre'
+    const genreMap = new Map<string, NovelMetadata[]>();
+    for (const novel of unpinnedNovels) {
+      const groupLabel = selectedGenre || getPrimaryGenre(novel);
+      const list = genreMap.get(groupLabel);
+      if (list) {
+        list.push(novel);
+      } else {
+        genreMap.set(groupLabel, [novel]);
+      }
+    }
+
+    const genreGroups = Array.from(genreMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, items]) => ({
+        id: `genre-${label}`,
+        label,
+        subtitle: undefined as string | undefined,
+        isPinnedGroup: false,
+        novels: items,
+      }));
+
+    return [...pinnedGroup, ...genreGroups];
+  }, [groupBy, sortedNovels, pinnedNovelIds, sortBy, selectedGenre]);
+
+  const baseCurrentlyReadingNovels = React.useMemo(() => {
+    return currentlyReadingNovelIds
+      .map((id) => novels.find((n) => n.id === id))
+      .filter((n): n is NovelMetadata => Boolean(n && n.available !== false));
+  }, [currentlyReadingNovelIds, novels]);
+
+  const mostRecentReading = React.useMemo(() => {
+    const availableById = new Map<string, NovelMetadata>();
+    for (const n of novels) {
+      if (n.available !== false) {
+        availableById.set(n.id, n);
+      }
+    }
+
+    let bestNovel: NovelMetadata | null = null;
+    let bestTs = 0;
+
+    for (const [id, ts] of Object.entries(novelLastOpened)) {
+      if (ts > bestTs) {
+        const match = availableById.get(id);
+        if (match) {
+          bestNovel = match;
+          bestTs = ts;
+        }
+      }
+    }
+
+    let matchedHistory: ReadingHistoryEntry | null = null;
+    if (latestHistoryEntry) {
+      const histNovel = availableById.get(latestHistoryEntry.novelId);
+      if (histNovel && latestHistoryEntry.readAt >= bestTs) {
+        bestNovel = histNovel;
+        bestTs = latestHistoryEntry.readAt;
+        matchedHistory = latestHistoryEntry;
+      } else if (histNovel && bestNovel && histNovel.id === bestNovel.id) {
+        matchedHistory = latestHistoryEntry;
+      }
+    }
+
+    if (!bestNovel || bestTs <= 0) return null;
+
+    const activeEdition = novelActiveEdition[bestNovel.id];
+    const defaultVersion: BookVersion =
+      bestNovel.allowedVersions && !bestNovel.allowedVersions.includes('unabridged')
+        ? 'abridged'
+        : 'unabridged';
+    const editionVersion: BookVersion =
+      matchedHistory?.version || activeEdition?.version || defaultVersion;
+    const totalPages =
+      activeEdition?.total && activeEdition.total > 0
+        ? activeEdition.total
+        : novelPageProgress[bestNovel.id]?.total ||
+          getNovelDefaultTotalPages(bestNovel.id, editionVersion) ||
+          1;
+    const readPages =
+      activeEdition?.read ?? novelPageProgress[bestNovel.id]?.read ?? 0;
+    const percent = Math.min(
+      100,
+      Math.max(0, activeEdition?.percent ?? novelCompletions[bestNovel.id] ?? 0),
+    );
+
+    const locationText =
+      matchedHistory?.chapterTitle ||
+      activeEdition?.chapterTitle ||
+      (matchedHistory && typeof matchedHistory.chapterIndex === 'number'
+        ? `Ch. ${matchedHistory.chapterIndex + 1}`
+        : '');
+
+    return {
+      novel: bestNovel,
+      timestamp: bestTs,
+      editionVersion,
+      readPages,
+      totalPages,
+      percent,
+      locationText,
+    };
+  }, [novels, novelLastOpened, latestHistoryEntry, novelActiveEdition, novelPageProgress, novelCompletions]);
+
+  const [selectedCrNovelId, setSelectedCrNovelId] = React.useState<string | null>(null);
+  const [confirmClearCurrentlyReading, setConfirmClearCurrentlyReading] = React.useState(false);
+  const [draggingCrId, setDraggingCrId] = React.useState<string | null>(null);
+  const [crDragPreviewIds, setCrDragPreviewIds] = React.useState<string[] | null>(null);
+  const [crDragOverlayMetrics, setCrDragOverlayMetrics] = React.useState<{
+    width: number;
+    height: number;
+    initialX: number;
+    initialY: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (selectedCrNovelId && !baseCurrentlyReadingNovels.some((n) => n.id === selectedCrNovelId)) {
+      setSelectedCrNovelId(null);
+    }
+    if (confirmClearCurrentlyReading && baseCurrentlyReadingNovels.length <= 1) {
+      setConfirmClearCurrentlyReading(false);
+    }
+  }, [selectedCrNovelId, confirmClearCurrentlyReading, baseCurrentlyReadingNovels]);
+
+  React.useEffect(() => {
+    if (!isActive || (!selectedCrNovelId && !confirmClearCurrentlyReading)) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !draggingCrId) {
+        setSelectedCrNovelId(null);
+        setConfirmClearCurrentlyReading(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isActive, selectedCrNovelId, confirmClearCurrentlyReading, draggingCrId]);
+
+  const handleClearCurrentlyReading = React.useCallback(() => {
+    if (onClearCurrentlyReading) {
+      onClearCurrentlyReading();
+    } else if (onRemoveCurrentlyReading) {
+      baseCurrentlyReadingNovels.forEach((n) => onRemoveCurrentlyReading(n.id));
+    }
+    setSelectedCrNovelId(null);
+    setConfirmClearCurrentlyReading(false);
+  }, [onClearCurrentlyReading, onRemoveCurrentlyReading, baseCurrentlyReadingNovels]);
+
+  const crGridRef = React.useRef<HTMLDivElement | null>(null);
+  const crFloatingOverlayRef = React.useRef<HTMLDivElement | null>(null);
+  const crLatestOverlayPosRef = React.useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const crDragPreviewIdsRef = React.useRef<string[] | null>(null);
+  const crSuppressClickUntilRef = React.useRef<number>(0);
+
+  interface CrSlotRect {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    cx: number;
+    cy: number;
+  }
+
+  interface CrDragSession {
+    phase: 'pending' | 'dragging';
+    novelId: string;
+    pointerId: number;
+    pointerType: string;
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    offsetX: number;
+    offsetY: number;
+    cardWidth: number;
+    cardHeight: number;
+    threshold: number;
+    cardEl: HTMLElement | null;
+    slotRects: CrSlotRect[];
+    currentIds: string[];
+    currentIndex: number;
+  }
+
+  const crDragSessionRef = React.useRef<CrDragSession | null>(null);
+  const crCleanupListenersRef = React.useRef<(() => void) | null>(null);
+  const crAutoScrollRafRef = React.useRef<number | null>(null);
+
+  const currentlyReadingNovels = React.useMemo(() => {
+    if (!crDragPreviewIds) return baseCurrentlyReadingNovels;
+    const byId = new Map(baseCurrentlyReadingNovels.map((n) => [n.id, n]));
+    const ordered = crDragPreviewIds
+      .map((id) => byId.get(id))
+      .filter((n): n is NovelMetadata => Boolean(n));
+    for (const n of baseCurrentlyReadingNovels) {
+      if (!crDragPreviewIds.includes(n.id)) ordered.push(n);
+    }
+    return ordered;
+  }, [baseCurrentlyReadingNovels, crDragPreviewIds]);
+
+  const canReorderCurrentlyReading = Boolean(
+    onReorderCurrentlyReading && baseCurrentlyReadingNovels.length > 1
+  );
+
+  const draggingCrPreviewIndex = React.useMemo(() => {
+    if (!draggingCrId) return -1;
+    return currentlyReadingNovels.findIndex((n) => n.id === draggingCrId);
+  }, [draggingCrId, currentlyReadingNovels]);
+
+  const stopCrAutoScroll = React.useCallback(() => {
+    if (crAutoScrollRafRef.current !== null) {
+      cancelAnimationFrame(crAutoScrollRafRef.current);
+      crAutoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const clearCrDragState = React.useCallback(() => {
+    stopCrAutoScroll();
+    if (crCleanupListenersRef.current) {
+      crCleanupListenersRef.current();
+      crCleanupListenersRef.current = null;
+    }
+    crDragSessionRef.current = null;
+    crDragPreviewIdsRef.current = null;
+    document.body.style.userSelect = '';
+    document.body.style.cursor = '';
+    setDraggingCrId(null);
+    setCrDragPreviewIds(null);
+    setCrDragOverlayMetrics(null);
+  }, [stopCrAutoScroll]);
+
+  const commitCrDrag = React.useCallback(() => {
+    const finalIds = crDragPreviewIdsRef.current;
+    clearCrDragState();
+    if (finalIds && onReorderCurrentlyReading) {
+      onReorderCurrentlyReading(finalIds);
+    }
+  }, [clearCrDragState, onReorderCurrentlyReading]);
+
+  const cancelCrDrag = React.useCallback(() => {
+    clearCrDragState();
+  }, [clearCrDragState]);
+
+  React.useEffect(() => {
+    return () => {
+      if (crAutoScrollRafRef.current !== null) {
+        cancelAnimationFrame(crAutoScrollRafRef.current);
+      }
+      if (crCleanupListenersRef.current) {
+        crCleanupListenersRef.current();
+        crCleanupListenersRef.current = null;
+      }
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+  }, []);
+
+  const updateCrDropPreviewFromPoint = React.useCallback((clientX: number, clientY: number) => {
+    const session = crDragSessionRef.current;
+    const gridEl = crGridRef.current;
+    if (!session || session.phase !== 'dragging' || !gridEl || session.slotRects.length === 0) return;
+
+    // Position the floating card overlay directly via DOM transform for 60-120fps responsiveness
+    const x = clientX - session.offsetX;
+    const y = clientY - session.offsetY;
+    crLatestOverlayPosRef.current = { x, y };
+    if (crFloatingOverlayRef.current) {
+      crFloatingOverlayRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+
+    const gridRect = gridEl.getBoundingClientRect();
+    const ptrX = clientX - gridRect.left;
+    const ptrY = clientY - gridRect.top;
+
+    // Hit-test against the fixed static slot rectangles measured at drag start so spring animations never cause oscillation
+    let targetIndex = -1;
+    for (let i = 0; i < session.slotRects.length; i++) {
+      const r = session.slotRects[i];
+      if (ptrX >= r.left && ptrX <= r.left + r.width && ptrY >= r.top && ptrY <= r.top + r.height) {
+        targetIndex = i;
+        break;
+      }
+    }
+
+    // If pointer is in a grid gap or slightly outside the grid edge, smoothly snap to the nearest slot with hysteresis
+    if (targetIndex === -1) {
+      const margin = 96;
+      const nearGrid =
+        ptrX >= -margin &&
+        ptrX <= gridRect.width + margin &&
+        ptrY >= -margin &&
+        ptrY <= gridRect.height + margin;
+
+      if (nearGrid) {
+        let bestIdx = session.currentIndex;
+        let bestDist = Infinity;
+        let currentDist = Infinity;
+        for (let i = 0; i < session.slotRects.length; i++) {
+          const r = session.slotRects[i];
+          const dist = Math.hypot(ptrX - r.cx, ptrY - r.cy);
+          if (i === session.currentIndex) currentDist = dist;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx !== session.currentIndex && bestDist + 10 < currentDist) {
+          targetIndex = bestIdx;
+        }
+      }
+    }
+
+    if (targetIndex !== -1 && targetIndex !== session.currentIndex && targetIndex < session.currentIds.length) {
+      const next = [...session.currentIds];
+      const [moved] = next.splice(session.currentIndex, 1);
+      if (moved) {
+        next.splice(targetIndex, 0, moved);
+        session.currentIds = next;
+        session.currentIndex = targetIndex;
+        crDragPreviewIdsRef.current = next;
+        setCrDragPreviewIds(next);
+      }
+    }
+  }, []);
+
+  const startCrPointerDrag = React.useCallback(
+    (e: React.PointerEvent<HTMLElement>, novelId: string, fromHandle: boolean) => {
+      if (!canReorderCurrentlyReading) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      if (!fromHandle) {
+        // On touch devices, reserve card body touches for scrolling; drag via the dedicated grip handle
+        if (e.pointerType === 'touch') return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, select, textarea, [role="button"]')) return;
+      } else {
+        e.stopPropagation();
+        if (e.pointerType === 'touch') {
+          e.preventDefault();
+        }
+      }
+
+      const gridEl = crGridRef.current;
+      const cardEl = (e.currentTarget.closest('[data-cr-card-id]') as HTMLElement | null) ?? null;
+      if (!gridEl || !cardEl) return;
+
+      // Clear any stale drag listeners before starting a new gesture
+      if (crCleanupListenersRef.current) {
+        crCleanupListenersRef.current();
+        crCleanupListenersRef.current = null;
+      }
+
+      const rect = cardEl.getBoundingClientRect();
+      const initialIds = baseCurrentlyReadingNovels.map((n) => n.id);
+      const startIndex = initialIds.indexOf(novelId);
+      if (startIndex === -1) return;
+
+      crDragSessionRef.current = {
+        phase: 'pending',
+        novelId,
+        pointerId: e.pointerId,
+        pointerType: e.pointerType,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
+        offsetX: e.clientX - rect.left,
+        offsetY: e.clientY - rect.top,
+        cardWidth: rect.width,
+        cardHeight: rect.height,
+        threshold: fromHandle ? 3 : 6,
+        cardEl,
+        slotRects: [],
+        currentIds: initialIds,
+        currentIndex: startIndex,
+      };
+
+      const runAutoScroll = () => {
+        const session = crDragSessionRef.current;
+        if (!session || session.phase !== 'dragging') {
+          crAutoScrollRafRef.current = null;
+          return;
+        }
+        const edge = 72;
+        const y = session.lastClientY;
+        let delta = 0;
+        if (y < edge) {
+          delta = -Math.ceil(((edge - y) / edge) * 12);
+        } else if (y > window.innerHeight - edge) {
+          delta = Math.ceil(((y - (window.innerHeight - edge)) / edge) * 12);
+        }
+        if (delta !== 0) {
+          window.scrollBy(0, delta);
+          updateCrDropPreviewFromPoint(session.lastClientX, session.lastClientY);
+        }
+        crAutoScrollRafRef.current = requestAnimationFrame(runAutoScroll);
+      };
+
+      const activateDrag = (clientX: number, clientY: number) => {
+        const session = crDragSessionRef.current;
+        const grid = crGridRef.current;
+        if (!session || !grid) return;
+
+        const gridRect = grid.getBoundingClientRect();
+        const cardNodes = Array.from(grid.querySelectorAll<HTMLElement>('[data-cr-card-id]'));
+        session.slotRects = cardNodes.map((node) => {
+          const r = node.getBoundingClientRect();
+          const left = r.left - gridRect.left;
+          const top = r.top - gridRect.top;
+          return {
+            left,
+            top,
+            width: r.width,
+            height: r.height,
+            cx: left + r.width / 2,
+            cy: top + r.height / 2,
+          };
+        });
+
+        // Re-measure card dimensions right at activation for pixel-perfect overlay alignment
+        if (session.cardEl) {
+          const freshRect = session.cardEl.getBoundingClientRect();
+          session.cardWidth = freshRect.width;
+          session.cardHeight = freshRect.height;
+          session.offsetX = Math.max(0, Math.min(freshRect.width, session.startClientX - freshRect.left));
+          session.offsetY = Math.max(0, Math.min(freshRect.height, session.startClientY - freshRect.top));
+        }
+
+        session.phase = 'dragging';
+        crDragPreviewIdsRef.current = session.currentIds;
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'grabbing';
+
+        const initialX = clientX - session.offsetX;
+        const initialY = clientY - session.offsetY;
+        crLatestOverlayPosRef.current = { x: initialX, y: initialY };
+
+        setCrDragOverlayMetrics({
+          width: session.cardWidth,
+          height: session.cardHeight,
+          initialX,
+          initialY,
+        });
+        setDraggingCrId(session.novelId);
+        setCrDragPreviewIds(session.currentIds);
+
+        if (crAutoScrollRafRef.current === null) {
+          crAutoScrollRafRef.current = requestAnimationFrame(runAutoScroll);
+        }
+      };
+
+      const handlePointerMove = (ev: PointerEvent) => {
+        const session = crDragSessionRef.current;
+        if (!session || ev.pointerId !== session.pointerId) return;
+
+        session.lastClientX = ev.clientX;
+        session.lastClientY = ev.clientY;
+
+        if (session.phase === 'pending') {
+          const dist = Math.hypot(
+            ev.clientX - session.startClientX,
+            ev.clientY - session.startClientY
+          );
+          if (dist < session.threshold) return;
+          activateDrag(ev.clientX, ev.clientY);
+        }
+
+        if (ev.cancelable) ev.preventDefault();
+        updateCrDropPreviewFromPoint(ev.clientX, ev.clientY);
+      };
+
+      const handlePointerUp = (ev: PointerEvent) => {
+        const session = crDragSessionRef.current;
+        if (!session || ev.pointerId !== session.pointerId) return;
+        const wasDragging = session.phase === 'dragging';
+        if (wasDragging) {
+          crSuppressClickUntilRef.current = Date.now() + 260;
+          commitCrDrag();
+        } else {
+          clearCrDragState();
+        }
+      };
+
+      const handlePointerCancel = (ev: PointerEvent) => {
+        const session = crDragSessionRef.current;
+        if (!session || ev.pointerId !== session.pointerId) return;
+        cancelCrDrag();
+      };
+
+      const handleKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape' && crDragSessionRef.current?.phase === 'dragging') {
+          ev.preventDefault();
+          cancelCrDrag();
+        }
+      };
+
+      window.addEventListener('pointermove', handlePointerMove, { passive: false });
+      window.addEventListener('pointerup', handlePointerUp);
+      window.addEventListener('pointercancel', handlePointerCancel);
+      window.addEventListener('keydown', handleKeyDown);
+
+      crCleanupListenersRef.current = () => {
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerup', handlePointerUp);
+        window.removeEventListener('pointercancel', handlePointerCancel);
+        window.removeEventListener('keydown', handleKeyDown);
+      };
+    },
+    [
+      baseCurrentlyReadingNovels,
+      canReorderCurrentlyReading,
+      cancelCrDrag,
+      clearCrDragState,
+      commitCrDrag,
+      updateCrDropPreviewFromPoint,
+    ]
+  );
+
+  const moveCrByKeyboard = React.useCallback(
+    (id: string, delta: -1 | 1) => {
+      if (!onReorderCurrentlyReading) return;
+      const ids = baseCurrentlyReadingNovels.map((n) => n.id);
+      const idx = ids.indexOf(id);
+      const targetIdx = idx + delta;
+      if (idx === -1 || targetIdx < 0 || targetIdx >= ids.length) return;
+      const next = [...ids];
+      next.splice(idx, 1);
+      next.splice(targetIdx, 0, id);
+      onReorderCurrentlyReading(next);
+    },
+    [baseCurrentlyReadingNovels, onReorderCurrentlyReading]
+  );
+
+  return (
+    <div className={cn(
+      "min-h-screen font-serif transition-colors duration-300 pb-[env(safe-area-inset-bottom)]",
+      isDarkMode ? "bg-[#0f0d0b] text-[#ece6dd]" : "bg-[#f5f5f0] text-[#1a1a1a]"
+    )}>
+      {/* Streamlined Top Header */}
+      <header
+        className={cn(
+          "border-b shrink-0 transition-colors duration-200 pt-[env(safe-area-inset-top)]",
+          isDarkMode
+            ? "bg-[#13151a] border-[#232732] text-slate-100"
+            : "bg-white border-slate-200/90 text-slate-900"
+        )}
+      >
+        {/* Primary 3-Zone Top Bar */}
+        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-4 sm:gap-8">
+          {/* Zone 1: Brand Wordmark */}
+          <h1 className="text-lg sm:text-xl font-serif font-bold tracking-tight whitespace-nowrap shrink-0">
+            Classic Literature
+          </h1>
+
+          {/* Zone 2: Clean Single-Line Navigation Links (Desktop) */}
+          <nav
+            aria-label="Library navigation"
+            className="hidden md:flex items-center gap-6 font-sans text-sm font-medium min-w-0"
+          >
+            {onOpenBookmarks && (() => {
+              const totalSaved = highlightsCount + bookmarksCount;
+              return (
+                <button
+                  type="button"
+                  onClick={onOpenBookmarks}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
+                    isDarkMode
+                      ? "text-slate-300 hover:text-white"
+                      : "text-slate-600 hover:text-slate-950"
+                  )}
+                  title="Open saved highlights & bookmarks"
+                >
+                  <span>Highlights</span>
+                  {totalSaved > 0 && (
+                    <span
+                      className={cn(
+                        "text-xs tabular-nums",
+                        isDarkMode ? "text-slate-500" : "text-slate-400"
+                      )}
+                    >
+                      {totalSaved}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
+
+            {onOpenReadingHistory && (
+              <button
+                type="button"
+                onClick={onOpenReadingHistory}
+                aria-haspopup="dialog"
+                className={cn(
+                  "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
+                  isDarkMode
+                    ? "text-slate-300 hover:text-white"
+                    : "text-slate-600 hover:text-slate-950"
+                )}
+                title="View your reading history"
+              >
+                <span>History</span>
+                {readingHistoryCount > 0 && (
+                  <span
+                    className={cn(
+                      "text-xs tabular-nums",
+                      isDarkMode ? "text-slate-500" : "text-slate-400"
+                    )}
+                  >
+                    {readingHistoryCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsImportQueueOpen(true)}
+              aria-haspopup="dialog"
+              className={cn(
+                "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
+                isDarkMode
+                  ? "text-slate-300 hover:text-white"
+                  : "text-slate-600 hover:text-slate-950"
+              )}
+              title="Open import queue for upcoming books"
+            >
+              <span>Import Queue</span>
+              {queuedBooksCount > 0 && (
+                <span
+                  className={cn(
+                    "text-xs tabular-nums",
+                    isDarkMode ? "text-slate-500" : "text-slate-400"
+                  )}
+                >
+                  {queuedBooksCount}
+                </span>
+              )}
+            </button>
+
+            {onOpenCloudSync && (
+              <button
+                type="button"
+                onClick={onOpenCloudSync}
+                aria-haspopup="dialog"
+                className={cn(
+                  "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
+                  isDarkMode
+                    ? "text-slate-300 hover:text-white"
+                    : "text-slate-600 hover:text-slate-950"
+                )}
+                title="View cloud sync status for progress, bookmarks, and highlights"
+              >
+                <span>Cloud Sync</span>
+              </button>
+            )}
+          </nav>
+
+          {/* Zone 3: Compact Utility Icons & Account */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 font-sans">
+            {onToggleDarkMode && (
+              <button
+                type="button"
+                onClick={onToggleDarkMode}
+                aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
+                title={isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                className={cn(
+                  "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                  isDarkMode
+                    ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                )}
+              >
+                {isDarkMode ? (
+                  <Sun className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Moon className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            <PWAInstallButton variant="compact" isDarkMode={isDarkMode} />
+
+            {user?.email === 'jwalter1@gmail.com' && (
+              <button
+                type="button"
+                onClick={onOpenAdmin}
+                aria-label="Asset Generation Admin"
+                title="Asset Generation Admin"
+                className={cn(
+                  "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                  isDarkMode
+                    ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
+                )}
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+            )}
+
+            <div
+              className={cn(
+                "h-4 w-px mx-1 hidden sm:block",
+                isDarkMode ? "bg-[#2a2f3c]" : "bg-slate-200"
+              )}
+              aria-hidden="true"
+            />
+
+            {user ? (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onManageAccount || onLogout}
+                  title={`Manage account (${user.displayName || user.email || 'Signed in'})`}
+                  aria-label="Manage account"
+                  className="rounded-full shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                >
+                  {user.photoURL ? (
+                    <img
+                      src={user.photoURL}
+                      alt={user.displayName || 'Account'}
+                      className={cn(
+                        "w-7 h-7 rounded-full shrink-0 object-cover border",
+                        isDarkMode ? "border-[#2e3442]" : "border-slate-200"
+                      )}
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div
+                      className={cn(
+                        "w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 border",
+                        isDarkMode
+                          ? "bg-[#1e222c] border-[#2e3442] text-slate-200"
+                          : "bg-slate-100 border-slate-200 text-slate-700"
+                      )}
+                    >
+                      {user.displayName?.charAt(0) || 'U'}
+                    </div>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className={cn(
+                    "text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm px-1.5 py-1",
+                    isDarkMode
+                      ? "text-slate-400 hover:text-white"
+                      : "text-slate-600 hover:text-slate-950"
+                  )}
+                >
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <Button
+                variant="default"
+                size="sm"
+                onClick={onLogin}
+                className={cn(
+                  "h-8 px-3.5 text-xs font-medium rounded-md shrink-0 whitespace-nowrap cursor-pointer",
+                  isDarkMode
+                    ? "bg-slate-100 text-slate-900 hover:bg-white"
+                    : "bg-slate-900 text-white hover:bg-slate-800"
+                )}
+              >
+                <LogIn className="w-3.5 h-3.5 mr-1.5" />
+                <span>Sign in</span>
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Hairline Utility Strip: Reading Summary + Mobile Nav Links */}
+        <div
+          className={cn(
+            "border-t",
+            isDarkMode
+              ? "border-[#1f232d] bg-[#101217]"
+              : "border-slate-100 bg-[#fafaf8]"
+          )}
+        >
+          <div className="max-w-7xl mx-auto px-4 py-2 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar font-sans text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setGoalModalInitialTab('overview');
+                setIsGoalDetailsOpen(true);
+              }}
+              aria-haspopup="dialog"
+              className={cn(
+                "inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
+                isDarkMode
+                  ? "text-slate-400 hover:text-slate-100"
+                  : "text-slate-600 hover:text-slate-950"
+              )}
+              title="Open reading goal and streak details"
+            >
+              <span>
+                <strong
+                  className={cn(
+                    "font-semibold",
+                    isDarkMode ? "text-slate-100" : "text-slate-900"
+                  )}
+                >
+                  {totalPagesRead.toLocaleString()}
+                </strong>{' '}
+                {totalPagesRead === 1 ? 'dialog' : 'dialogs'}
+              </span>
+              <span className="opacity-40" aria-hidden="true">·</span>
+              <span>
+                {(() => {
+                  const safeTotal = Math.max(0, Math.floor(goalSummary.totalMinutes));
+                  const hrs = Math.floor(safeTotal / 60);
+                  const mins = safeTotal % 60;
+                  return hrs > 0 ? (
+                    <>
+                      <strong
+                        className={cn(
+                          "font-semibold",
+                          isDarkMode ? "text-slate-100" : "text-slate-900"
+                        )}
+                      >
+                        {hrs.toLocaleString()}h {mins}m
+                      </strong>{' '}
+                      read
+                    </>
+                  ) : (
+                    <>
+                      <strong
+                        className={cn(
+                          "font-semibold",
+                          isDarkMode ? "text-slate-100" : "text-slate-900"
+                        )}
+                      >
+                        {mins}m
+                      </strong>{' '}
+                      read
+                    </>
+                  );
+                })()}
+              </span>
+              <span className="opacity-40" aria-hidden="true">·</span>
+              <span
+                onPointerDown={(e) => {
+                  streakLastPointerTypeRef.current = e.pointerType;
+                }}
+                onMouseEnter={(e) => {
+                  if (streakLastPointerTypeRef.current === 'touch') return;
+                  openStreakPopover(e.currentTarget);
+                }}
+                onMouseLeave={scheduleStreakPopoverClose}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeStreakPopoverImmediately();
+                  setGoalModalInitialTab('calendar');
+                  setIsGoalDetailsOpen(true);
+                }}
+                className={cn(
+                  "rounded-sm px-1 -mx-1 py-0.5 transition-colors",
+                  streakPopoverAnchor
+                    ? isDarkMode
+                      ? "bg-amber-500/15 text-amber-200"
+                      : "bg-amber-100/80 text-amber-900"
+                    : isDarkMode
+                      ? "hover:bg-amber-500/10"
+                      : "hover:bg-amber-100/60"
+                )}
+              >
+                <strong
+                  className={cn(
+                    "font-semibold",
+                    goalSummary.currentStreak > 0 || goalSummary.goalMetToday
+                      ? isDarkMode
+                        ? "text-amber-300"
+                        : "text-amber-700"
+                      : isDarkMode
+                        ? "text-slate-100"
+                        : "text-slate-900"
+                  )}
+                >
+                  {goalSummary.currentStreak}d
+                </strong>{' '}
+                streak
+              </span>
+              <span className="opacity-40" aria-hidden="true">·</span>
+              <span
+                title={
+                  goalSummary.goalType === 'minutes'
+                    ? `Today: ${goalSummary.todayMinutes}m / ${goalSummary.dailyMinuteTarget}m daily time goal`
+                    : `Today: ${goalSummary.todayDialogues.toLocaleString()} / ${goalSummary.dailyDialogTarget.toLocaleString()} dialogs daily goal`
+                }
+                className={cn(
+                  goalSummary.goalMetToday
+                    ? isDarkMode
+                      ? "text-emerald-400"
+                      : "text-emerald-700"
+                    : undefined
+                )}
+              >
+                <strong className="font-semibold">{goalSummary.goalPercent}%</strong> daily goal
+              </span>
+              <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" aria-hidden="true" />
+            </button>
+
+            {/* Mobile-only quick nav links (shown inline in top bar on md+) */}
+            <div className="flex md:hidden items-center gap-4 shrink-0 pl-2">
+              {onOpenBookmarks && (
+                <button
+                  type="button"
+                  onClick={onOpenBookmarks}
+                  className={cn(
+                    "whitespace-nowrap font-medium transition-colors cursor-pointer",
+                    isDarkMode
+                      ? "text-slate-300 hover:text-white"
+                      : "text-slate-700 hover:text-slate-950"
+                  )}
+                >
+                  Highlights
+                  {highlightsCount + bookmarksCount > 0
+                    ? ` (${highlightsCount + bookmarksCount})`
+                    : ''}
+                </button>
+              )}
+              {onOpenReadingHistory && (
+                <button
+                  type="button"
+                  onClick={onOpenReadingHistory}
+                  className={cn(
+                    "whitespace-nowrap font-medium transition-colors cursor-pointer",
+                    isDarkMode
+                      ? "text-slate-300 hover:text-white"
+                      : "text-slate-700 hover:text-slate-950"
+                  )}
+                >
+                  History
+                  {readingHistoryCount > 0 ? ` (${readingHistoryCount})` : ''}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsImportQueueOpen(true)}
+                className={cn(
+                  "whitespace-nowrap font-medium transition-colors cursor-pointer",
+                  isDarkMode
+                    ? "text-slate-300 hover:text-white"
+                    : "text-slate-700 hover:text-slate-950"
+                )}
+              >
+                Queue{queuedBooksCount > 0 ? ` (${queuedBooksCount})` : ''}
+              </button>
+              {onOpenCloudSync && (
+                <button
+                  type="button"
+                  onClick={onOpenCloudSync}
+                  aria-haspopup="dialog"
+                  className={cn(
+                    "whitespace-nowrap font-medium transition-colors cursor-pointer",
+                    isDarkMode
+                      ? "text-slate-300 hover:text-white"
+                      : "text-slate-700 hover:text-slate-950"
+                  )}
+                >
+                  Sync
+                </button>
+              )}
+            </div>
+
+            {/* Session Goal Trigger + Quiet Catalog Count */}
+            <div className="flex items-center gap-3 shrink-0">
+              <SessionGoalTimerButton
+                isDarkMode={isDarkMode}
+                variant="menu"
+                className="h-7 px-2.5 rounded-md"
+              />
+              <span
+                className={cn(
+                  "hidden md:inline whitespace-nowrap shrink-0 tabular-nums",
+                  isDarkMode ? "text-slate-500" : "text-slate-500"
+                )}
+              >
+                {novels.length.toLocaleString()} {novels.length === 1 ? 'work' : 'works'}
+              </span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {/* Novel Grid */}
+      <main className="max-w-7xl mx-auto px-4 pt-4 pb-8 md:pt-5 md:pb-10">
+        {/* Slim Most Recent Reading Strip */}
+        {mostRecentReading && (
+          <section aria-label="Most Recent" className="pb-2.5">
+            <div
+              onMouseEnter={() =>
+                schedulePrefetch(
+                  mostRecentReading.novel.id,
+                  mostRecentReading.editionVersion,
+                )
+              }
+              onMouseLeave={cancelScheduledPrefetch}
+              onPointerDown={() =>
+                triggerImmediatePrefetch(
+                  mostRecentReading.novel.id,
+                  mostRecentReading.editionVersion,
+                )
+              }
+              className={cn(
+                "rounded-lg border px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-3 transition-colors font-sans",
+                isDarkMode
+                  ? "bg-[#16181e] border-[#262a34] text-slate-100"
+                  : "bg-white border-slate-200/90 text-slate-900",
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => onSelect(mostRecentReading.novel.id)}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded"
+                title={`Open ${mostRecentReading.novel.title}`}
+              >
+                <div
+                  className="relative w-6 h-9 rounded-[3px] overflow-hidden shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/10"
+                  style={{ backgroundColor: mostRecentReading.novel.accentColor }}
+                >
+                  <div className="w-full h-full flex items-center justify-center p-0.5 text-center">
+                    <span className="text-[5px] font-serif font-bold text-white leading-tight line-clamp-2">
+                      {mostRecentReading.novel.title}
+                    </span>
+                  </div>
+                  {Boolean(
+                    mostRecentReading.novel.coverImage &&
+                      !coverErrorIds[mostRecentReading.novel.id],
+                  ) && (
+                    <LandingCoverImage
+                      src={mostRecentReading.novel.coverImage}
+                      alt={mostRecentReading.novel.title}
+                      priority
+                      className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+                      onError={() =>
+                        setCoverErrorIds((prev) =>
+                          prev[mostRecentReading.novel.id]
+                            ? prev
+                            : { ...prev, [mostRecentReading.novel.id]: true },
+                        )
+                      }
+                    />
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={cn(
+                        "text-[11px] font-semibold whitespace-nowrap shrink-0",
+                        isDarkMode ? "text-amber-400" : "text-amber-700",
+                      )}
+                    >
+                      Most Recent
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "text-[11px] shrink-0",
+                        isDarkMode ? "text-slate-600" : "text-slate-300",
+                      )}
+                    >
+                      ·
+                    </span>
+                    <span className="font-serif font-bold text-xs sm:text-[13px] truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                      {mostRecentReading.novel.title}
+                    </span>
+                    <span
+                      className={cn(
+                        "hidden sm:inline-flex items-center gap-1.5 text-[11px] truncate",
+                        isDarkMode ? "text-slate-400" : "text-slate-500",
+                      )}
+                    >
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{mostRecentReading.novel.author}</span>
+                      {mostRecentReading.locationText && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate max-w-[200px]">
+                            {mostRecentReading.locationText}
+                          </span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span className="whitespace-nowrap shrink-0 tabular-nums">
+                        {formatRecentTimestamp(mostRecentReading.timestamp)}
+                      </span>
+                    </span>
+                  </div>
+                  <p
+                    className={cn(
+                      "sm:hidden text-[10.5px] truncate mt-0.5 tabular-nums",
+                      isDarkMode ? "text-slate-400" : "text-slate-500",
+                    )}
+                  >
+                    {mostRecentReading.locationText
+                      ? `${mostRecentReading.locationText} · `
+                      : `${mostRecentReading.novel.author} · `}
+                    {mostRecentReading.percent}% · {formatRecentTimestamp(mostRecentReading.timestamp)}
+                  </p>
+                </div>
+              </button>
+
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="hidden md:flex items-center gap-2">
+                  <div
+                    className={cn(
+                      "w-16 h-1 rounded-full overflow-hidden",
+                      isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80",
+                    )}
+                  >
+                    <div
+                      className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                      style={{ width: `${mostRecentReading.percent}%` }}
+                    />
+                  </div>
+                  <span
+                    className={cn(
+                      "text-[11px] font-medium tabular-nums whitespace-nowrap",
+                      isDarkMode ? "text-slate-400" : "text-slate-600",
+                    )}
+                  >
+                    {mostRecentReading.percent}%
+                  </span>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    if (onBeginReading) {
+                      onBeginReading(
+                        mostRecentReading.novel.id,
+                        mostRecentReading.editionVersion,
+                        readerViewMode,
+                      );
+                    } else {
+                      onSelect(mostRecentReading.novel.id);
+                    }
+                  }}
+                  className="h-7 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                  <span>{mostRecentReading.readPages > 0 ? 'Continue' : 'Open'}</span>
+                </Button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* Today's Reading Timeline */}
+        {isActive && (
+          <section aria-label="Today's Reading Timeline" className="pb-4">
+            <React.Suspense fallback={null}>
+              <TodayReadingTimeline
+                uid={user?.uid}
+                isDarkMode={isDarkMode}
+                novels={novels}
+                onSelectNovel={onSelect}
+                onOpenFullTimeline={() => {
+                  setGoalModalInitialTab('timeline');
+                  setIsGoalDetailsOpen(true);
+                }}
+              />
+            </React.Suspense>
+          </section>
+        )}
+
+        {/* Currently Reading Shelf */}
+        <section
+          aria-label="Currently Reading"
+          className="mb-4"
+        >
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2">
+              <BookOpenCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <h2 className={cn(
+                "text-base md:text-lg font-serif font-bold",
+                isDarkMode ? "text-[#ece6dd]" : "text-gray-800"
+              )}>
+                Currently Reading
+              </h2>
+              {currentlyReadingNovels.length > 0 && (
+                <span className={cn(
+                  "text-xs font-sans tabular-nums",
+                  isDarkMode ? "text-slate-400" : "text-slate-500"
+                )}>
+                  · {currentlyReadingNovels.length}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2.5 flex-wrap justify-end">
+              {canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
+                <span className={cn(
+                  "inline-flex items-center gap-1.5 text-[11px] font-sans select-none transition-colors",
+                  draggingCrId
+                    ? isDarkMode
+                      ? "text-amber-300 font-medium"
+                      : "text-amber-700 font-medium"
+                    : cn("hidden sm:inline-flex", isDarkMode ? "text-[#8d8275]" : "text-[#7a7064]")
+                )}>
+                  <GripVertical className="w-3 h-3 opacity-80" />
+                  <span>
+                    {draggingCrId && draggingCrPreviewIndex >= 0
+                      ? `Drop to place at #${draggingCrPreviewIndex + 1} · Esc to cancel`
+                      : 'Drag cards to reorder'}
+                  </span>
+                </span>
+              )}
+              {currentlyReadingNovels.length > 0 &&
+                !draggingCrId &&
+                (onClearCurrentlyReading || onRemoveCurrentlyReading) && (
+                  confirmClearCurrentlyReading ? (
+                    <div className="inline-flex items-center gap-1.5 font-sans text-xs">
+                      <span className={cn(
+                        "font-medium",
+                        isDarkMode ? "text-red-400" : "text-red-600"
+                      )}>
+                        Clear all {currentlyReadingNovels.length}?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearCurrentlyReading}
+                        className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearCurrentlyReading(false)}
+                        className={cn(
+                          "px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                          isDarkMode
+                            ? "text-slate-300 hover:bg-white/10"
+                            : "text-slate-600 hover:bg-slate-200/80"
+                        )}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (currentlyReadingNovels.length > 1) {
+                          setConfirmClearCurrentlyReading(true);
+                        } else {
+                          handleClearCurrentlyReading();
+                        }
+                      }}
+                      className={cn(
+                        "inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-sans font-medium border transition-colors cursor-pointer whitespace-nowrap",
+                        isDarkMode
+                          ? "border-[#2a2e38] bg-[#16181d] text-slate-400 hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10"
+                          : "border-slate-200 bg-white/80 text-slate-600 hover:text-red-600 hover:border-red-300 hover:bg-red-50"
+                      )}
+                      aria-label="Clear Currently Reading shelf"
+                      title="Remove all books from Currently Reading"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Clear</span>
+                    </button>
+                  )
+                )}
+            </div>
+          </div>
+
+          {currentlyReadingNovels.length === 0 ? (
+            <div className={cn(
+              "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
+              isDarkMode
+                ? "bg-[#16181d] border-[#292d36] text-slate-400"
+                : "bg-white/80 border-slate-200 text-slate-600"
+            )}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <BookOpen className="w-4 h-4 text-amber-500/80 shrink-0" />
+                <span>
+                  No books on your Currently Reading shelf yet. Click the bookmark icon on any novel card or mark a book on its title page to feature it here.
+                </span>
+              </div>
+            </div>
+          ) : (
+            <div
+              ref={crGridRef}
+              onClickCapture={(e) => {
+                if (Date.now() < crSuppressClickUntilRef.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              className={cn(
+                "grid gap-2.5",
+                currentlyReadingNovels.length === 1
+                  ? "grid-cols-1 max-w-xl"
+                  : currentlyReadingNovels.length === 2
+                    ? "grid-cols-1 md:grid-cols-2"
+                    : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
+              )}
+            >
+              {currentlyReadingNovels.map((crNovel, crIndex) => {
+                const activeEdition = novelActiveEdition[crNovel.id];
+                const defaultVersion: BookVersion =
+                  crNovel.allowedVersions && !crNovel.allowedVersions.includes('unabridged')
+                    ? 'abridged'
+                    : 'unabridged';
+                const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
+                const totalPages = activeEdition?.total && activeEdition.total > 0
+                  ? activeEdition.total
+                  : (novelPageProgress[crNovel.id]?.total || getNovelDefaultTotalPages(crNovel.id, editionVersion));
+                const readPages = activeEdition?.read ?? novelPageProgress[crNovel.id]?.read ?? 0;
+                const percent = activeEdition?.percent ?? novelCompletions[crNovel.id] ?? 0;
+                const lastOpenedTs = novelLastOpened[crNovel.id] || 0;
+                const locationText = [activeEdition?.chapterTitle, activeEdition?.sceneTitle]
+                  .filter(Boolean)
+                  .join(' · ');
+                const showCoverImage = Boolean(crNovel.coverImage && !coverErrorIds[crNovel.id]);
+                const isDraggingThis = draggingCrId === crNovel.id;
+                const isSelected = selectedCrNovelId === crNovel.id;
+
+                return (
+                  <motion.div
+                    key={crNovel.id}
+                    layout="position"
+                    transition={{ type: 'spring', stiffness: 460, damping: 35, mass: 0.7 }}
+                    data-cr-card-id={crNovel.id}
+                    className="h-full"
+                  >
+                    <div
+                      tabIndex={0}
+                      aria-selected={isSelected}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement | null;
+                        if (target?.closest('button, a, input, select, textarea, [role="button"]')) return;
+                        setSelectedCrNovelId((prev) => (prev === crNovel.id ? null : crNovel.id));
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedCrNovelId((prev) => (prev === crNovel.id ? null : crNovel.id));
+                        } else if (e.key === 'Escape' && isSelected) {
+                          e.preventDefault();
+                          setSelectedCrNovelId(null);
+                        }
+                      }}
+                      onMouseEnter={() => schedulePrefetch(crNovel.id, editionVersion)}
+                      onMouseLeave={cancelScheduledPrefetch}
+                      onPointerDown={(e) => {
+                        triggerImmediatePrefetch(crNovel.id, editionVersion);
+                        startCrPointerDrag(e, crNovel.id, false);
+                      }}
+                      onContextMenu={(e) => handleCardContextMenu(e, crNovel)}
+                      className={cn(
+                        "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/80 focus-visible:ring-offset-2",
+                        isDarkMode ? "focus-visible:ring-offset-[#0f0d0b]" : "focus-visible:ring-offset-[#f5f5f0]",
+                        isDraggingThis
+                          ? cn(
+                              "border-2 border-dashed select-none",
+                              isDarkMode
+                                ? "bg-amber-500/[0.08] border-amber-400/75 shadow-[inset_0_0_24px_rgba(245,158,11,0.12)]"
+                                : "bg-amber-50/90 border-amber-500/80 shadow-[inset_0_0_20px_rgba(245,158,11,0.12)]"
+                            )
+                          : isSelected
+                            ? cn(
+                                "border shadow-md ring-2 ring-offset-2 cursor-pointer",
+                                isDarkMode
+                                  ? "bg-[#1e2128] border-amber-400 text-slate-100 ring-amber-400 ring-offset-[#0f0d0b] shadow-amber-500/15"
+                                  : "bg-slate-50 border-amber-500 text-slate-900 ring-amber-500 ring-offset-[#f5f5f0] shadow-amber-500/15",
+                                canReorderCurrentlyReading && "active:cursor-grabbing"
+                              )
+                            : cn(
+                                "border shadow-sm hover:shadow-md cursor-pointer",
+                                isDarkMode
+                                  ? "bg-[#17191e] border-[#2a2e38] text-slate-100 hover:border-[#3c4250]"
+                                  : "bg-white border-slate-200/90 text-slate-900 hover:border-slate-300",
+                                canReorderCurrentlyReading && "active:cursor-grabbing"
+                              )
+                      )}
+                    >
+                      {/* Live Drop-Zone Preview Badge when this slot is the active drop target */}
+                      {isDraggingThis && (
+                        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-xl">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-sans font-semibold tracking-wide shadow-sm border backdrop-blur-sm",
+                              isDarkMode
+                                ? "bg-[#1a1714]/90 border-amber-400/60 text-amber-300"
+                                : "bg-white/95 border-amber-400 text-amber-800"
+                            )}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                            <span>Drop here · #{crIndex + 1}</span>
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Card inner content (ghosted smoothly inside the drop-target preview slot) */}
+                      <div
+                        className={cn(
+                          "contents",
+                          isDraggingThis && "pointer-events-none"
+                        )}
+                      >
+                        {/* Drag Handle (mouse, touch & keyboard accessible) */}
+                        {canReorderCurrentlyReading && (
+                          <button
+                            type="button"
+                            onClick={(e) => e.stopPropagation()}
+                            onPointerDown={(e) => startCrPointerDrag(e, crNovel.id, true)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                                e.preventDefault();
+                                moveCrByKeyboard(crNovel.id, -1);
+                              } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                                e.preventDefault();
+                                moveCrByKeyboard(crNovel.id, 1);
+                              }
+                            }}
+                            aria-label={`Reorder ${crNovel.title}. Drag or use arrow keys to move.`}
+                            title="Drag to reorder (or use arrow keys)"
+                            className={cn(
+                              "touch-none -ml-1 px-0.5 py-2 self-stretch flex items-center justify-center rounded-md transition-colors cursor-grab active:cursor-grabbing shrink-0",
+                              isDarkMode
+                                ? "text-[#6f6559] hover:text-[#cfc4b4] hover:bg-white/5"
+                                : "text-[#a69b8d] hover:text-[#4a4238] hover:bg-black/5",
+                              isDraggingThis && "opacity-20 pointer-events-none"
+                            )}
+                          >
+                            <GripVertical className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {/* Card Action (Remove) */}
+                        {onRemoveCurrentlyReading && (
+                          <div
+                            className={cn(
+                              "absolute top-2 right-2 flex items-center gap-0.5",
+                              isDraggingThis && "opacity-20 pointer-events-none"
+                            )}
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRemoveCurrentlyReading(crNovel.id);
+                              }}
+                              aria-label={`Remove ${crNovel.title} from Currently Reading`}
+                              title="Remove from Currently Reading"
+                              className={cn(
+                                "p-1 rounded-md transition-colors cursor-pointer",
+                                isDarkMode
+                                  ? "text-slate-400 hover:text-white hover:bg-white/10"
+                                  : "text-slate-500 hover:text-slate-900 hover:bg-black/5"
+                              )}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Mini Cover */}
+                        <button
+                          type="button"
+                          draggable={false}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (onBeginReading) {
+                              onBeginReading(crNovel.id, editionVersion, 'stacked');
+                            } else {
+                              onSelect(crNovel.id);
+                            }
+                          }}
+                          className={cn(
+                            "relative w-14 sm:w-16 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-sm ring-1 ring-black/10 dark:ring-white/10 cursor-pointer text-left",
+                            isDraggingThis && "opacity-25 saturate-50 pointer-events-none"
+                          )}
+                          style={{ backgroundColor: crNovel.accentColor }}
+                          title={readPages > 0 ? `Continue ${crNovel.title}` : `Start ${crNovel.title}`}
+                        >
+                          <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
+                            <span className="text-[6px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+                              {crNovel.author}
+                            </span>
+                            <span className="mt-0.5 text-[8.5px] font-serif font-bold text-white leading-tight line-clamp-3">
+                              {crNovel.title}
+                            </span>
+                          </div>
+                          {showCoverImage && (
+                            <LandingCoverImage
+                              src={crNovel.coverImage}
+                              alt={crNovel.title}
+                              priority
+                              className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 pointer-events-none select-none"
+                              onError={() =>
+                                setCoverErrorIds((prev) =>
+                                  prev[crNovel.id] ? prev : { ...prev, [crNovel.id]: true }
+                                )
+                              }
+                            />
+                          )}
+                          <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+                        </button>
+
+                        {/* Book Progress & Resume Controls */}
+                        <div
+                          className={cn(
+                            "flex-1 min-w-0 flex flex-col justify-between gap-1.5",
+                            isDraggingThis && "opacity-25 saturate-50 pointer-events-none"
+                          )}
+                        >
+                          <div className="pr-7 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <h3 className="font-serif font-bold text-sm leading-tight truncate">
+                                {crNovel.title}
+                              </h3>
+                              <span className={cn(
+                                "shrink-0 text-[9px] uppercase tracking-wider font-semibold font-sans px-1.5 py-px rounded border leading-tight",
+                                isDarkMode
+                                  ? "bg-[#111318] border-[#2c313b] text-slate-300"
+                                  : "bg-slate-50 border-slate-200 text-slate-700"
+                              )}>
+                                {editionVersion}
+                              </span>
+                            </div>
+                            <p className={cn(
+                              "text-[11px] font-sans truncate mt-0.5",
+                              isDarkMode ? "text-slate-400" : "text-slate-600"
+                            )}>
+                              {crNovel.author}
+                              {locationText ? ` · ${locationText}` : ''}
+                              {lastOpenedTs > 0 ? ` · ${formatLastReadLabel(lastOpenedTs)}` : ''}
+                            </p>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-2 font-sans">
+                              <div className={cn(
+                                "h-1 flex-1 rounded-full overflow-hidden",
+                                isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80"
+                              )}>
+                                <div
+                                  className="h-full rounded-full bg-amber-500 transition-all duration-500"
+                                  style={{ width: `${percent}%` }}
+                                />
+                              </div>
+                              <span className={cn(
+                                "text-[10.5px] tabular-nums shrink-0",
+                                isDarkMode ? "text-slate-400" : "text-slate-600"
+                              )}>
+                                {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ·{' '}
+                                <strong className="font-semibold text-amber-600 dark:text-amber-400">
+                                  {percent}%
+                                </strong>
+                              </span>
+                            </div>
+
+                            <div className="flex items-center flex-wrap gap-1.5 font-sans">
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (onBeginReading) {
+                                    onBeginReading(crNovel.id, editionVersion, 'stacked');
+                                  } else {
+                                    onSelect(crNovel.id);
+                                  }
+                                }}
+                                className="h-6.5 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md gap-1 cursor-pointer"
+                              >
+                                <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                                <span>{readPages > 0 ? 'Continue' : 'Start Reading'}</span>
+                              </Button>
+                              {onOpenProgress && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenProgress(crNovel.id);
+                                  }}
+                                  title={`View reading progress for ${crNovel.title}`}
+                                  className={cn(
+                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer",
+                                    isDarkMode
+                                      ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                                      : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                                  )}
+                                >
+                                  <BarChart3 className="w-3 h-3 text-amber-500 shrink-0" />
+                                  <span>Progress</span>
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelect(crNovel.id);
+                                }}
+                                className={cn(
+                                  "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer",
+                                  isDarkMode
+                                    ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                                    : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                                )}
+                              >
+                                Details
+                              </Button>
+                              {onOpenBookmarksForNovel && (novelBookmarkCounts?.[crNovel.id] || 0) > 0 && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenBookmarksForNovel(crNovel.id, 'bookmarks');
+                                  }}
+                                  aria-label={`View ${novelBookmarkCounts?.[crNovel.id]} ${novelBookmarkCounts?.[crNovel.id] === 1 ? 'bookmark' : 'bookmarks'} in ${crNovel.title}`}
+                                  title={`View ${novelBookmarkCounts?.[crNovel.id]} ${novelBookmarkCounts?.[crNovel.id] === 1 ? 'bookmark' : 'bookmarks'} in ${crNovel.title}`}
+                                  className={cn(
+                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                                    isDarkMode
+                                      ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                                      : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                                  )}
+                                >
+                                  <BookmarkIcon className="w-3 h-3 text-amber-500 shrink-0" />
+                                  <span>{novelBookmarkCounts?.[crNovel.id]}</span>
+                                </Button>
+                              )}
+                              {onOpenBookmarksForNovel && (novelHighlightCounts?.[crNovel.id] || 0) > 0 && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenBookmarksForNovel(crNovel.id, 'highlights');
+                                  }}
+                                  aria-label={`View ${novelHighlightCounts?.[crNovel.id]} ${novelHighlightCounts?.[crNovel.id] === 1 ? 'highlight' : 'highlights'} in ${crNovel.title}`}
+                                  title={`View ${novelHighlightCounts?.[crNovel.id]} ${novelHighlightCounts?.[crNovel.id] === 1 ? 'highlight' : 'highlights'} in ${crNovel.title}`}
+                                  className={cn(
+                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                                    isDarkMode
+                                      ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
+                                      : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                                  )}
+                                >
+                                  <Highlighter className="w-3 h-3 text-amber-500 shrink-0" />
+                                  <span>{novelHighlightCounts?.[crNovel.id]}</span>
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Floating Lifted Dragged Card Overlay (tracks pointer smoothly at 60-120fps) */}
+          {draggingCrId && crDragOverlayMetrics && typeof document !== 'undefined' && (() => {
+            const draggedNovel = currentlyReadingNovels.find((n) => n.id === draggingCrId);
+            if (!draggedNovel) return null;
+            const activeEdition = novelActiveEdition[draggedNovel.id];
+            const defaultVersion: BookVersion =
+              draggedNovel.allowedVersions && !draggedNovel.allowedVersions.includes('unabridged')
+                ? 'abridged'
+                : 'unabridged';
+            const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
+            const totalPages = activeEdition?.total && activeEdition.total > 0
+              ? activeEdition.total
+              : (novelPageProgress[draggedNovel.id]?.total || getNovelDefaultTotalPages(draggedNovel.id, editionVersion));
+            const readPages = activeEdition?.read ?? novelPageProgress[draggedNovel.id]?.read ?? 0;
+            const percent = activeEdition?.percent ?? novelCompletions[draggedNovel.id] ?? 0;
+            const lastOpenedTs = novelLastOpened[draggedNovel.id] || 0;
+            const locationText = [activeEdition?.chapterTitle, activeEdition?.sceneTitle]
+              .filter(Boolean)
+              .join(' · ');
+            const showCoverImage = Boolean(draggedNovel.coverImage && !coverErrorIds[draggedNovel.id]);
+
+            return createPortal(
+              <div
+                ref={crFloatingOverlayRef}
+                aria-hidden="true"
+                className="fixed top-0 left-0 z-[100] pointer-events-none select-none will-change-transform"
+                style={{
+                  width: crDragOverlayMetrics.width,
+                  height: crDragOverlayMetrics.height,
+                  transform: `translate3d(${crLatestOverlayPosRef.current.x}px, ${crLatestOverlayPosRef.current.y}px, 0)`,
+                }}
+              >
+                <div
+                  className={cn(
+                    "relative h-full w-full rounded-xl border p-2.5 flex items-center gap-2.5 sm:gap-3 scale-[1.03] -rotate-[0.6deg] shadow-2xl ring-2 ring-amber-500/75 transition-transform duration-150",
+                    isDarkMode
+                      ? "bg-[#1c1f26] border-amber-500/60 text-slate-100"
+                      : "bg-white border-amber-400 text-slate-900"
+                  )}
+                >
+                  <div className={cn(
+                    "-ml-1 px-0.5 py-2 self-stretch flex items-center justify-center shrink-0",
+                    isDarkMode ? "text-amber-300" : "text-amber-600"
+                  )}>
+                    <GripVertical className="w-3.5 h-3.5" />
+                  </div>
+
+                  {/* Mini Cover */}
+                  <div
+                    className="relative w-14 sm:w-16 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-md ring-1 ring-black/10 dark:ring-white/10"
+                    style={{ backgroundColor: draggedNovel.accentColor }}
+                  >
+                    <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
+                      <span className="text-[6px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+                        {draggedNovel.author}
+                      </span>
+                      <span className="mt-0.5 text-[8.5px] font-serif font-bold text-white leading-tight line-clamp-3">
+                        {draggedNovel.title}
+                      </span>
+                    </div>
+                    {showCoverImage && (
+                      <LandingCoverImage
+                        src={draggedNovel.coverImage}
+                        alt={draggedNovel.title}
+                        priority
+                        className="absolute inset-0 w-full h-full object-cover"
+                      />
+                    )}
+                    <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent" />
+                  </div>
+
+                  {/* Book Summary */}
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+                    <div className="pr-4 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h3 className="font-serif font-bold text-sm leading-tight truncate">
+                          {draggedNovel.title}
+                        </h3>
+                        <span className={cn(
+                          "shrink-0 text-[9px] uppercase tracking-wider font-semibold font-sans px-1.5 py-px rounded border leading-tight",
+                          isDarkMode
+                            ? "bg-[#111318] border-[#2c313b] text-slate-300"
+                            : "bg-slate-50 border-slate-200 text-slate-700"
+                        )}>
+                          {editionVersion}
+                        </span>
+                      </div>
+                      <p className={cn(
+                        "text-[11px] font-sans truncate mt-0.5",
+                        isDarkMode ? "text-slate-400" : "text-slate-600"
+                      )}>
+                        {draggedNovel.author}
+                        {locationText ? ` · ${locationText}` : ''}
+                        {lastOpenedTs > 0 ? ` · ${formatLastReadLabel(lastOpenedTs)}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 font-sans">
+                        <div className={cn(
+                          "h-1 flex-1 rounded-full overflow-hidden",
+                          isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80"
+                        )}>
+                          <div
+                            className="h-full rounded-full bg-amber-500"
+                            style={{ width: `${percent}%` }}
+                          />
+                        </div>
+                        <span className={cn(
+                          "text-[10.5px] tabular-nums shrink-0",
+                          isDarkMode ? "text-slate-400" : "text-slate-600"
+                        )}>
+                          {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ·{' '}
+                          <strong className="font-semibold text-amber-600 dark:text-amber-400">
+                            {percent}%
+                          </strong>
+                        </span>
+                      </div>
+
+                      <div className="flex items-center flex-wrap gap-1.5 font-sans">
+                        <span className="inline-flex items-center h-6.5 px-2.5 text-[11px] font-semibold bg-amber-600 text-white rounded-md gap-1">
+                          <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                          <span>{readPages > 0 ? 'Continue' : 'Start Reading'}</span>
+                        </span>
+                        {onOpenProgress && (
+                          <span className={cn(
+                            "inline-flex items-center h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 border",
+                            isDarkMode
+                              ? "bg-[#1f2229] border-[#323744] text-slate-200"
+                              : "bg-slate-50 border-slate-200 text-slate-800"
+                          )}>
+                            <BarChart3 className="w-3 h-3 text-amber-500 shrink-0" />
+                            <span>Progress</span>
+                          </span>
+                        )}
+                        <span className={cn(
+                          "inline-flex items-center h-6.5 px-2 text-[11px] font-medium rounded-md border",
+                          isDarkMode
+                            ? "bg-[#1f2229] border-[#323744] text-slate-200"
+                            : "bg-slate-50 border-slate-200 text-slate-800"
+                        )}>
+                          Details
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>,
+              document.body
+            );
+          })()}
+        </section>
+
+        <div className={cn(
+          "flex flex-col lg:flex-row lg:items-center justify-between mb-6 gap-4 border-b pb-4",
+          isDarkMode ? "border-[#2e2822]" : "border-gray-200"
+        )}>
+          <div className="shrink-0">
+            <h2 className={cn(
+              "text-base md:text-lg font-serif font-bold",
+              isDarkMode ? "text-[#ece6dd]" : "text-gray-800"
+            )}>Available Novels</h2>
+            <p className={cn(
+              "text-[11px] font-sans mt-0.5",
+              isDarkMode ? "text-[#9c9284]" : "text-muted-foreground"
+            )}>Select a masterpiece to begin your journey</p>
+          </div>
+          
+          <div className="flex flex-col sm:flex-row sm:flex-wrap lg:justify-end gap-2 w-full lg:w-auto items-stretch sm:items-center">
+            <div className="relative w-full sm:w-52">
+              <SearchIcon className={cn(
+                "absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 pointer-events-none",
+                isDarkMode ? "text-[#9c9284]" : "text-muted-foreground"
+              )} />
+              <Input 
+                ref={searchInputRef}
+                type="search"
+                enterKeyHint="search"
+                placeholder="Search novels..." 
+                title="Search novels (/ or Ctrl/Cmd+K)"
+                aria-label="Search novels"
+                className={cn(
+                  "pl-8 pr-8 border-none shadow-sm h-9 sm:h-8 rounded-lg font-sans text-base sm:text-xs focus-visible:ring-primary focus-visible:ring-1 [&::-webkit-search-cancel-button]:hidden",
+                  isDarkMode ? "bg-[#1a1714] text-[#ece6dd] placeholder:text-[#7a7064]" : "bg-white/50 text-gray-900"
+                )}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (searchQuery) {
+                      setSearchQuery('');
+                    } else {
+                      e.currentTarget.blur();
+                    }
+                  }
+                }}
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  title="Clear search (Esc)"
+                  aria-label="Clear novel search"
+                  className={cn(
+                    "absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded transition-colors cursor-pointer",
+                    isDarkMode
+                      ? "text-[#9c9284] hover:text-[#ece6dd]"
+                      : "text-muted-foreground hover:text-gray-900"
+                  )}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <kbd
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono leading-none rounded border",
+                    isDarkMode
+                      ? "border-[#322b24] bg-[#221d18] text-[#9c9284]"
+                      : "border-gray-300/80 bg-white/80 text-gray-500"
+                  )}
+                >
+                  /
+                </kbd>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 w-full sm:w-auto items-center">
+              <Select
+                value={statusFilter}
+                onValueChange={(value) => setStatusFilter(value as any)}
+              >
+                <SelectTrigger className={cn(
+                  "w-full sm:w-[160px] h-8 rounded-lg border-none shadow-sm font-sans text-xs focus:ring-primary tabular-nums",
+                  isDarkMode ? "bg-[#1a1714] text-[#ece6dd]" : "bg-white/50 text-gray-800"
+                )}>
+                  <SelectValue>
+                    {statusFilter === 'all' ? `All Statuses (${statusCounts.all})` : 
+                     statusFilter === 'currently-reading' ? `Currently Reading (${statusCounts['currently-reading']})` :
+                     statusFilter === 'not-started' ? `Not Started (${statusCounts['not-started']})` : 
+                     statusFilter === 'in-progress' ? `In Progress (${statusCounts['in-progress']})` : 
+                     statusFilter === 'not-completed' ? `Not Completed (${statusCounts['not-completed']})` :
+                     statusFilter === 'completed' ? `Completed (${statusCounts.completed})` : `All (${statusCounts.all})`}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent className="bg-white/95 backdrop-blur-md border border-[#d4c5b0] shadow-lg font-sans text-xs min-w-[184px] tabular-nums text-gray-900 dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                  <SelectItem value="all">All Statuses ({statusCounts.all})</SelectItem>
+                  <SelectItem value="currently-reading">Currently Reading ({statusCounts['currently-reading']})</SelectItem>
+                  <SelectItem value="not-started">Not Started ({statusCounts['not-started']})</SelectItem>
+                  <SelectItem value="in-progress">In Progress ({statusCounts['in-progress']})</SelectItem>
+                  <SelectItem value="not-completed">Not Completed ({statusCounts['not-completed']})</SelectItem>
+                  <SelectItem value="completed">Completed ({statusCounts.completed})</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={selectedGenre || "All Genres"}
+                onValueChange={(value) => setSelectedGenre(value === "All Genres" ? null : value)}
+              >
+                <SelectTrigger className={cn(
+                  "w-full sm:w-[160px] h-8 rounded-lg shadow-sm font-sans text-xs focus:ring-primary tabular-nums",
+                  isDarkMode
+                    ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
+                    : "bg-white/70 border border-gray-200/60 text-gray-800"
+                )}>
+                  <SelectValue placeholder={`All Genres (${genreCounts.all})`} />
+                </SelectTrigger>
+                <SelectContent className="bg-white/95 backdrop-blur-md border border-[#d4c5b0] shadow-lg font-sans text-xs min-w-[185px] tabular-nums text-gray-900 dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                  <SelectItem value="All Genres">All Genres ({genreCounts.all})</SelectItem>
+                  {genres.map(genre => (
+                    <SelectItem key={genre} value={genre}>
+                      {genre} ({genreCounts.byGenre[genre] || 0})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <AuthorFilterDropdown
+                authors={authors}
+                authorCounts={authorCounts}
+                selectedAuthor={selectedAuthor}
+                onSelectAuthor={setSelectedAuthor}
+                isDarkMode={isDarkMode}
+              />
+
+              <Select
+                value={groupBy}
+                onValueChange={(value) => setGroupBy(value as NovelGroupOption)}
+              >
+                <SelectTrigger
+                  aria-label="Organize novels by"
+                  className={cn(
+                    "w-full sm:w-[178px] h-8 rounded-lg shadow-sm font-sans text-xs focus:ring-primary",
+                    groupBy !== 'none'
+                      ? isDarkMode
+                        ? "bg-[#221c15] border border-amber-500/50 text-amber-200"
+                        : "bg-amber-50/90 border border-amber-400/70 text-amber-900"
+                      : isDarkMode
+                        ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
+                        : "bg-white/70 border border-gray-200/60 text-gray-800"
+                  )}
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Layers className="w-3 h-3 opacity-70 shrink-0" />
+                    <SelectValue>
+                      {groupBy === 'publication-date' ? 'Group: Publication Date' :
+                       groupBy === 'genre' ? 'Group: Genre' :
+                       groupBy === 'author' ? 'Group: Author' : 'Group: None'}
+                    </SelectValue>
+                  </span>
+                </SelectTrigger>
+                <SelectContent className="bg-white/95 backdrop-blur-md border border-[#d4c5b0] shadow-lg font-sans text-xs min-w-[195px] text-gray-900 dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                  <SelectItem value="none">Group: None (All Together)</SelectItem>
+                  <SelectItem value="publication-date">Group: Publication Date</SelectItem>
+                  <SelectItem value="genre">Group: Genre</SelectItem>
+                  <SelectItem value="author">Group: Author</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={sortBy}
+                onValueChange={(value) => setSortBy(value as NovelSortOption)}
+              >
+                <SelectTrigger
+                  aria-label="Order novels by"
+                  className={cn(
+                    "w-full sm:w-[196px] h-8 rounded-lg shadow-sm font-sans text-xs focus:ring-primary",
+                    isDarkMode
+                      ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
+                      : "bg-white/70 border border-gray-200/60 text-gray-800"
+                  )}
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <ArrowUpDown className="w-3 h-3 opacity-60 shrink-0" />
+                    <SelectValue>
+                      {sortBy === 'greatest-books' ? 'Greatest Books Score' :
+                       sortBy === 'pub-newest' ? 'Published (Newest)' :
+                       sortBy === 'pub-oldest' ? 'Published (Oldest)' :
+                       sortBy === 'genre' ? 'Genre (A–Z)' :
+                       sortBy === 'import-newest' ? 'Import Date (Newest)' :
+                       sortBy === 'import-oldest' ? 'Import Date (Oldest)' :
+                       sortBy === 'title' ? 'Title (A–Z)' : 'Order: Recent'}
+                    </SelectValue>
+                  </span>
+                </SelectTrigger>
+                <SelectContent className="bg-white/95 backdrop-blur-md border border-[#d4c5b0] shadow-lg font-sans text-xs min-w-[215px] text-gray-900 dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                  <SelectItem value="default">Order: Recent &amp; Pinned</SelectItem>
+                  <SelectItem value="greatest-books">Greatest Books of All Time</SelectItem>
+                  <SelectItem value="pub-newest">Publication Date (Newest)</SelectItem>
+                  <SelectItem value="pub-oldest">Publication Date (Oldest)</SelectItem>
+                  <SelectItem value="genre">Genre (A–Z)</SelectItem>
+                  <SelectItem value="title">Title (A–Z)</SelectItem>
+                  <SelectItem value="import-newest">Import Date (Newest)</SelectItem>
+                  <SelectItem value="import-oldest">Import Date (Oldest)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        </div>
+
+        {filteredNovels.length === 0 ? (
+          <div className="py-16 text-center animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <SearchIcon className="w-10 h-10 mx-auto mb-3 opacity-10" />
+            <h3 className="text-base font-bold mb-0.5">No novels found</h3>
+            <p className="text-xs text-muted-foreground font-sans">
+              Try adjusting your search query or saved filters
+            </p>
+            <Button
+              variant="link"
+              onClick={() => {
+                setSearchQuery('');
+                updateFilters((prev) => ({
+                  ...prev,
+                  statusFilter: 'all',
+                  selectedGenre: null,
+                  selectedAuthor: null,
+                }));
+              }}
+              className="mt-2 text-primary text-xs"
+            >
+              Clear search &amp; filters
+            </Button>
+          </div>
+        ) : (() => {
+          const renderNovelCard = (novel: NovelMetadata, cardIndex: number) => {
+            const isAvailable = novel.available !== false;
+            const isPinned = pinnedIdSet.has(novel.id);
+            const isCurrentlyReading = currentlyReadingIdSet.has(novel.id);
+            const isCompleted = completedIdSet.has(novel.id);
+            const activeEdition = novelActiveEdition[novel.id];
+            const defaultVersion: BookVersion =
+              novel.allowedVersions && !novel.allowedVersions.includes('unabridged')
+                ? 'abridged'
+                : 'unabridged';
+            const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
+            const pageInfo = novelPageProgress[novel.id];
+            const totalPages =
+              activeEdition?.total && activeEdition.total > 0
+                ? activeEdition.total
+                : pageInfo && pageInfo.total > 0
+                  ? pageInfo.total
+                  : getNovelDefaultTotalPages(novel.id, editionVersion);
+            const readPages = activeEdition?.read ?? pageInfo?.read ?? 0;
+            const percent =
+              activeEdition?.percent ??
+              novelCompletions[novel.id] ??
+              (totalPages > 0 ? Math.min(100, Math.round((readPages / totalPages) * 100)) : 0);
+            const showCoverImage = Boolean(novel.coverImage && !coverErrorIds[novel.id]);
+            const primaryGenre = Array.isArray(novel.genre) ? novel.genre[0] : novel.genre;
+            const bookmarkCount = novelBookmarkCounts?.[novel.id] || 0;
+            const highlightCount = novelHighlightCounts?.[novel.id] || 0;
+            const greatestBooksScore =
+              sortBy === 'greatest-books' ? getGreatestBooksScore(novel.id) : null;
+
+            return (
+              <CatalogNovelCard
+                key={novel.id}
+                novel={novel}
+                cardIndex={cardIndex}
+                isDarkMode={isDarkMode}
+                isAvailable={isAvailable}
+                isPinned={isPinned}
+                isCurrentlyReading={isCurrentlyReading}
+                isCompleted={isCompleted}
+                isContextMenuOpen={contextMenu?.novel.id === novel.id}
+                editionVersion={editionVersion}
+                readPages={readPages}
+                totalPages={totalPages}
+                percent={percent}
+                showCoverImage={showCoverImage}
+                primaryGenre={primaryGenre}
+                bookmarkCount={bookmarkCount}
+                highlightCount={highlightCount}
+                greatestBooksScore={greatestBooksScore}
+                canTogglePin={Boolean(onTogglePin)}
+                canToggleCurrentlyReading={Boolean(onToggleCurrentlyReading)}
+                canOpenProgress={Boolean(onOpenProgress)}
+                canOpenBookmarks={Boolean(onOpenBookmarksForNovel)}
+                handlersRef={catalogCardHandlersRef}
+              />
+            );
+          };
+
+          const renderLoadMoreFooter = () => {
+            if (!hasMoreCatalogCards) return null;
+            const remainingCount = totalMatchingCards - visibleCardLimit;
+            const nextBatchCount = Math.min(VISIBLE_CARDS_BATCH, remainingCount);
+            return (
+              <div className="mt-6 flex flex-col items-center gap-2.5">
+                <div ref={loadMoreSentinelRef} className="h-1 w-full" aria-hidden="true" />
+                <p
+                  className={cn(
+                    "text-xs font-sans tabular-nums",
+                    isDarkMode ? "text-[#9c9284]" : "text-gray-500",
+                  )}
+                >
+                  Showing {visibleCardLimit} of {totalMatchingCards} books
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      React.startTransition(() => {
+                        setVisibleCardLimit((prev) =>
+                          Math.min(totalMatchingCards, prev + VISIBLE_CARDS_BATCH),
+                        );
+                      })
+                    }
+                    className={cn(
+                      "text-xs font-sans h-8 px-4 rounded-lg",
+                      isDarkMode
+                        ? "bg-[#1b1714] border-[#322b24] text-[#ece6dd] hover:bg-[#241f1b]"
+                        : "bg-white border-gray-200 text-gray-800 hover:bg-gray-50",
+                    )}
+                  >
+                    Show {nextBatchCount} more
+                  </Button>
+                  {remainingCount > VISIBLE_CARDS_BATCH && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        React.startTransition(() => {
+                          setVisibleCardLimit(totalMatchingCards);
+                        })
+                      }
+                      className={cn(
+                        "text-xs font-sans h-8 px-3 rounded-lg",
+                        isDarkMode
+                          ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
+                          : "text-gray-600 hover:text-gray-900 hover:bg-gray-100",
+                      )}
+                    >
+                      Show all ({remainingCount} remaining)
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          };
+
+          if (groupedNovels) {
+            let visibleGroups = groupedNovels;
+            if (hasMoreCatalogCards) {
+              let remainingBudget = visibleCardLimit;
+              const slicedGroups: typeof groupedNovels = [];
+              for (const group of groupedNovels) {
+                if (remainingBudget <= 0) break;
+                if (group.novels.length <= remainingBudget) {
+                  slicedGroups.push(group);
+                  remainingBudget -= group.novels.length;
+                } else {
+                  slicedGroups.push({
+                    ...group,
+                    novels: group.novels.slice(0, remainingBudget),
+                  });
+                  remainingBudget = 0;
+                }
+              }
+              visibleGroups = slicedGroups;
+            }
+
+            return (
+              <>
+                <div className="space-y-8">
+                  {visibleGroups.map((group) => {
+                    const fullGroup = groupedNovels.find((g) => g.id === group.id);
+                    const totalGroupCount = fullGroup ? fullGroup.novels.length : group.novels.length;
+                    return (
+                      <section key={group.id} aria-label={group.label}>
+                        <div className="flex items-center gap-2.5 mb-3">
+                          {group.isPinnedGroup ? (
+                            <Pin className="w-4 h-4 text-amber-600 dark:text-amber-400 fill-current shrink-0" />
+                          ) : groupBy === 'publication-date' ? (
+                            <Calendar className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                          ) : groupBy === 'author' ? (
+                            <UserRound className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                          ) : (
+                            <Tag className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                          )}
+                          <h3 className={cn(
+                            "text-sm md:text-base font-serif font-bold shrink-0",
+                            isDarkMode ? "text-[#ece6dd]" : "text-gray-800"
+                          )}>
+                            {group.label}
+                          </h3>
+                          {group.subtitle && (
+                            <span className={cn(
+                              "text-[11px] font-sans shrink-0",
+                              isDarkMode ? "text-[#8d8275]" : "text-[#7a7064]"
+                            )}>
+                              {group.subtitle}
+                            </span>
+                          )}
+                          <span className={cn(
+                            "text-xs font-sans font-medium tabular-nums shrink-0",
+                            isDarkMode ? "text-amber-300/90" : "text-amber-700"
+                          )}>
+                            · {totalGroupCount}
+                          </span>
+                          <div className={cn(
+                            "h-px flex-1",
+                            isDarkMode ? "bg-[#2e2822]" : "bg-gray-200/80"
+                          )} />
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {group.novels.map((novel, index) => renderNovelCard(novel, index))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+                {renderLoadMoreFooter()}
+              </>
+            );
+          }
+
+          const visibleSortedNovels = hasMoreCatalogCards
+            ? sortedNovels.slice(0, visibleCardLimit)
+            : sortedNovels;
+
+          return (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {visibleSortedNovels.map((novel, index) => renderNovelCard(novel, index))}
+              </div>
+              {renderLoadMoreFooter()}
+            </>
+          );
+        })()}
+      </main>
+
+      {/* Footer */}
+      <footer className="bg-[#1a1a1a] text-white py-8 border-t border-white/10">
+        <div className="max-w-7xl mx-auto px-4 text-center">
+          <div className="flex items-center justify-center gap-2 mb-4">
+            <span className="text-lg font-bold tracking-tighter uppercase">Visual Library</span>
+          </div>
+          <p className="text-[10px] opacity-50 font-sans">
+            © 2026 Visual Library Project.
+          </p>
+        </div>
+      </footer>
+
+      {streakPopoverAnchor &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          (() => {
+            const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+            const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+            const popoverWidth = Math.min(540, Math.max(320, viewportWidth - 24));
+            const anchorCenterX = streakPopoverAnchor.left + streakPopoverAnchor.width / 2;
+            const left = Math.max(
+              12,
+              Math.min(anchorCenterX - popoverWidth / 2, viewportWidth - popoverWidth - 12),
+            );
+            const estimatedHeight = 470;
+            const spaceBelow = viewportHeight - streakPopoverAnchor.bottom - 12;
+            const openAbove = spaceBelow < 320 && streakPopoverAnchor.top > spaceBelow;
+            const top = openAbove
+              ? Math.max(12, streakPopoverAnchor.top - estimatedHeight - 8)
+              : Math.min(streakPopoverAnchor.bottom + 8, Math.max(12, viewportHeight - 340));
+
+            return (
+              <div
+                ref={streakPopoverRef}
+                role="dialog"
+                aria-label="Reading streak calendar"
+                onMouseEnter={cancelStreakPopoverClose}
+                onMouseLeave={scheduleStreakPopoverClose}
+                style={{
+                  position: 'fixed',
+                  top: `${Math.round(top)}px`,
+                  left: `${Math.round(left)}px`,
+                  width: `${Math.round(popoverWidth)}px`,
+                  maxHeight: `${Math.max(280, Math.round(viewportHeight - top - 12))}px`,
+                  zIndex: 90,
+                }}
+                className={cn(
+                  'rounded-xl border shadow-2xl font-sans flex flex-col overflow-visible',
+                  isDarkMode
+                    ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
+                    : 'bg-white/98 border-[#dcd2c3] text-[#1a1a1a] backdrop-blur-md',
+                )}
+              >
+                {/* Hover bridge so moving pointer from trigger to popover never drops hover */}
+                <div
+                  aria-hidden="true"
+                  className={cn(
+                    'absolute inset-x-0 h-3',
+                    openAbove ? '-bottom-3' : '-top-3',
+                  )}
+                />
+
+                {/* Popover Header */}
+                <div
+                  className={cn(
+                    'px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
+                    isDarkMode
+                      ? 'border-[#2c251e] bg-[#16120f]/80'
+                      : 'border-[#ebe4d9] bg-[#faf7f2]/90',
+                  )}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Flame
+                      className={cn(
+                        'w-4 h-4 shrink-0',
+                        goalSummary.currentStreak > 0 || goalSummary.goalMetToday
+                          ? 'text-amber-500'
+                          : isDarkMode
+                            ? 'text-slate-400'
+                            : 'text-slate-500',
+                      )}
+                    />
+                    <span className="text-xs font-semibold tabular-nums truncate">
+                      {goalSummary.currentStreak}-day streak
+                    </span>
+                    {goalSummary.longestStreak > 0 && (
+                      <span
+                        className={cn(
+                          'text-[11px] tabular-nums whitespace-nowrap',
+                          isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                        )}
+                      >
+                        · Best {goalSummary.longestStreak}d
+                      </span>
+                    )}
+                    {goalSummary.goalMetToday && (
+                      <span
+                        className={cn(
+                          'text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
+                          isDarkMode
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : 'bg-emerald-100 text-emerald-800',
+                        )}
+                      >
+                        Goal met today
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeStreakPopoverImmediately();
+                      setGoalModalInitialTab('calendar');
+                      setIsGoalDetailsOpen(true);
+                    }}
+                    className={cn(
+                      'inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                      isDarkMode
+                        ? 'text-amber-300 hover:text-amber-200'
+                        : 'text-amber-700 hover:text-amber-900',
+                    )}
+                  >
+                    <span>Full view</span>
+                    <ChevronRight className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {/* Popover Calendar Body */}
+                <div className="p-3 overflow-y-auto">
+                  <React.Suspense
+                    fallback={
+                      <div className="py-10 flex items-center justify-center">
+                        <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
+                      </div>
+                    }
+                  >
+                    <ReadingCalendarHeatmap
+                      compact
+                      uid={user?.uid}
+                      isDarkMode={isDarkMode}
+                      goalType={goalSummary.goalType}
+                      dailyDialogTarget={goalSummary.dailyDialogTarget}
+                      dailyWordTarget={goalSummary.dailyWordTarget}
+                      dailyMinuteTarget={goalSummary.dailyMinuteTarget}
+                    />
+                  </React.Suspense>
+                </div>
+              </div>
+            );
+          })(),
+          document.body,
+        )}
+
+      {isGoalDetailsOpen && (
+        <React.Suspense fallback={null}>
+          <GoalStreakModal
+            isOpen={isGoalDetailsOpen}
+            onClose={() => setIsGoalDetailsOpen(false)}
+            user={user}
+            isDarkMode={isDarkMode}
+            novels={novels}
+            totalPagesRead={totalPagesRead}
+            initialTab={goalModalInitialTab}
+            onSelectNovel={onSelect}
+          />
+        </React.Suspense>
+      )}
+
+      {isImportQueueOpen && (
+        <React.Suspense fallback={null}>
+          <ImportQueueModal
+            isOpen={isImportQueueOpen}
+            onClose={() => setIsImportQueueOpen(false)}
+            user={user}
+            onLogin={onLogin}
+            isDarkMode={isDarkMode}
+            novels={novels}
+            onSelectNovel={onSelect}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Book Card Right-Click Context Menu */}
+      {contextMenu && (() => {
+        const targetNovel = contextMenu.novel;
+        const isAvailable = targetNovel.available !== false;
+        const isCompleted = completedNovelIds.includes(targetNovel.id);
+        const pageInfo = novelPageProgress[targetNovel.id];
+        const totalPages = (pageInfo && pageInfo.total > 0)
+          ? pageInfo.total
+          : getNovelDefaultTotalPages(targetNovel.id, 'unabridged');
+        const readPages = pageInfo?.read || 0;
+        const percent = novelCompletions[targetNovel.id] ?? (totalPages > 0 ? Math.min(100, Math.round((readPages / totalPages) * 100)) : 0);
+        const hasProgress = readPages > 0 || isCompleted;
+        const primaryGenre = Array.isArray(targetNovel.genre)
+          ? targetNovel.genre[0]
+          : targetNovel.genre;
+        const isAdmin = user?.email === 'jwalter1@gmail.com';
+
+        const supportsAbridged =
+          isAvailable && (!targetNovel.allowedVersions || targetNovel.allowedVersions.includes('abridged'));
+        const supportsUnabridged =
+          isAvailable && (!targetNovel.allowedVersions || targetNovel.allowedVersions.includes('unabridged'));
+
+        return (
+          <>
+          <div
+            ref={contextMenuRef}
+            role="menu"
+            aria-label={`Actions for ${targetNovel.title}`}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{
+              left: contextMenuPos ? `${contextMenuPos.left}px` : `${contextMenu.x}px`,
+              top: contextMenuPos ? `${contextMenuPos.top}px` : `${contextMenu.y}px`,
+              visibility: contextMenuPos ? 'visible' : 'hidden',
+            }}
+            className={cn(
+              "fixed z-[250] w-64 max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none",
+              isDarkMode
+                ? "bg-[#1a1714]/95 border-[#383027] text-[#ece6dd]"
+                : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1a1a1a]"
+            )}
+          >
+            {/* Card Context Header */}
+            <div className={cn(
+              "px-3.5 py-2.5 border-b flex items-start gap-2.5",
+              isDarkMode ? "bg-[#14110e]/80 border-[#2e2822]" : "bg-[#f6f3ec]/90 border-[#e5dfd5]"
+            )}>
+              <span
+                className="w-2.5 h-2.5 rounded-full mt-1.5 shrink-0 ring-1 ring-white/20"
+                style={{ backgroundColor: targetNovel.accentColor }}
+              />
+              <div className="min-w-0 flex-1">
+                <div className="font-serif font-bold text-xs leading-snug line-clamp-1">
+                  {targetNovel.title}
+                </div>
+                <div className={cn(
+                  "text-[11px] leading-tight mt-0.5 flex items-center justify-between gap-2 tabular-nums",
+                  isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
+                )}>
+                  <span className="truncate">{targetNovel.author}</span>
+                  {isAvailable && (
+                    <span className="shrink-0 font-semibold">
+                      {percent}%
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Area 1: Filter & Admin Actions */}
+            {(primaryGenre || targetNovel.author || (isAdmin && isAvailable && (onOpenAdminForNovel || onOpenAdmin))) && (
+              <div className="p-1.5 space-y-0.5 text-xs" onMouseEnter={closeBeginReadingMenus}>
+                {/* Filter by Genre */}
+                {primaryGenre && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSelectedGenre((prev) => (prev === primaryGenre ? null : primaryGenre));
+                      setContextMenu(null);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#f2ede4] text-[#1a1a1a]"
+                    )}
+                  >
+                    <Tag className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="truncate">
+                      {selectedGenre === primaryGenre
+                        ? `Clear "${primaryGenre}" Filter`
+                        : `Filter by ${primaryGenre}`}
+                    </span>
+                  </button>
+                )}
+
+                {/* Filter by Author */}
+                {targetNovel.author && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const trimmedAuthor = targetNovel.author.trim();
+                      setSelectedAuthor((prev) =>
+                        prev === trimmedAuthor ? null : trimmedAuthor
+                      );
+                      setContextMenu(null);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#f2ede4] text-[#1a1a1a]"
+                    )}
+                  >
+                    <UserRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="truncate">
+                      {selectedAuthor === targetNovel.author.trim()
+                        ? `Clear "${targetNovel.author}" Filter`
+                        : `Filter by ${targetNovel.author}`}
+                    </span>
+                  </button>
+                )}
+
+                {/* Admin: Open in Asset Manager */}
+                {isAdmin && isAvailable && (onOpenAdminForNovel || onOpenAdmin) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setContextMenu(null);
+                      if (onOpenAdminForNovel) {
+                        onOpenAdminForNovel(targetNovel.id);
+                      } else {
+                        onOpenAdmin();
+                      }
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#f2ede4] text-[#1a1a1a]"
+                    )}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>Open in Asset Manager</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Area 2: Editions & Companion Views */}
+            {isAvailable && (
+              <div className={cn(
+                "p-1.5 space-y-0.5 text-xs border-t",
+                isDarkMode
+                  ? "bg-[#15120f]/60 border-[#2e2822]"
+                  : "bg-[#f8f5ee]/70 border-[#e7e0d4]"
+              )}>
+                <div className={cn(
+                  "px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-widest",
+                  isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
+                )}>
+                  Read &amp; Explore
+                </div>
+
+                {/* Combined Begin Reading (Level 1 -> Level 2: Edition -> Level 3: Reader Type) */}
+                {onBeginReading && (supportsAbridged || supportsUnabridged) && (
+                  <div>
+                    <button
+                      ref={beginReadingTriggerRef}
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      aria-expanded={Boolean(beginReadingMenuPos) || expandedTouchBeginReading}
+                      onMouseEnter={(e) => {
+                        openBeginReadingMenu(e.currentTarget);
+                      }}
+                      onMouseLeave={scheduleSubmenuClose}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowRight') {
+                          e.preventDefault();
+                          openBeginReadingMenu(e.currentTarget);
+                          window.setTimeout(() => {
+                            const firstEnabled = editionSubmenuRef.current?.querySelector('button:not(:disabled)') as HTMLButtonElement | null;
+                            firstEnabled?.focus();
+                          }, 0);
+                        }
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const isTouchOnly =
+                          typeof window !== 'undefined' &&
+                          window.matchMedia('(hover: none)').matches;
+                        if (isTouchOnly) {
+                          setExpandedTouchBeginReading((prev) => {
+                            const next = !prev;
+                            if (!next) setExpandedTouchVersion(null);
+                            return next;
+                          });
+                          return;
+                        }
+                        if (beginReadingMenuPos) {
+                          closeBeginReadingMenus();
+                        } else {
+                          openBeginReadingMenu(e.currentTarget);
+                        }
+                      }}
+                      className={cn(
+                        "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
+                        beginReadingMenuPos
+                          ? isDarkMode
+                            ? "bg-[#2a231c] text-amber-200"
+                            : "bg-[#eee8dc] text-[#1a1a1a]"
+                          : isDarkMode
+                            ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                            : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                      )}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Play className="w-3.5 h-3.5 text-amber-500 fill-amber-500/20 shrink-0" />
+                        <span className="truncate">Begin Reading</span>
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                    </button>
+
+                    {/* Touch fallback inline Level 2 (Edition) & Level 3 (Reader Type) */}
+                    {expandedTouchBeginReading && (
+                      <div className={cn(
+                        "mt-0.5 ml-4 pl-2 border-l space-y-0.5",
+                        isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
+                      )}>
+                        {(['abridged', 'unabridged'] as BookVersion[]).map((versionOption) => {
+                          const supported =
+                            versionOption === 'abridged' ? supportsAbridged : supportsUnabridged;
+                          const isExpanded = expandedTouchVersion === versionOption;
+                          return (
+                            <div key={versionOption}>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={!supported}
+                                aria-expanded={isExpanded}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (!supported) return;
+                                  setExpandedTouchVersion((prev) =>
+                                    prev === versionOption ? null : versionOption
+                                  );
+                                }}
+                                className={cn(
+                                  "w-full px-2 py-1 rounded-md flex items-center justify-between gap-2 text-left text-[11px] font-medium",
+                                  !supported
+                                    ? "opacity-40 cursor-not-allowed"
+                                    : cn(
+                                        "cursor-pointer",
+                                        isDarkMode
+                                          ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                                          : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                      )
+                                )}
+                              >
+                                <span>{versionOption === 'abridged' ? 'Abridged' : 'Unabridged'}</span>
+                                {supported ? (
+                                  <ChevronRight className={cn("w-3 h-3 opacity-55 transition-transform", isExpanded && "rotate-90")} />
+                                ) : (
+                                  <span className="text-[9px] uppercase tracking-wider opacity-70">N/A</span>
+                                )}
+                              </button>
+
+                              {supported && isExpanded && (
+                                <div className={cn(
+                                  "mt-0.5 ml-3.5 pl-2 border-l space-y-0.5",
+                                  isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
+                                )}>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setExpandedTouchBeginReading(false);
+                                      setExpandedTouchVersion(null);
+                                      setContextMenu(null);
+                                      onBeginReading(targetNovel.id, versionOption, 'visual');
+                                    }}
+                                    className={cn(
+                                      "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
+                                      isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                    )}
+                                  >
+                                    <ImageIcon className="w-3 h-3 text-amber-500 shrink-0" />
+                                    <span>Visual Stage</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setExpandedTouchBeginReading(false);
+                                      setExpandedTouchVersion(null);
+                                      setContextMenu(null);
+                                      onBeginReading(targetNovel.id, versionOption, 'stacked');
+                                    }}
+                                    className={cn(
+                                      "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
+                                      isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                    )}
+                                  >
+                                    <List className="w-3 h-3 text-amber-500 shrink-0" />
+                                    <span>Stacked List</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Progress */}
+                {onOpenProgress && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseEnter={closeBeginReadingMenus}
+                    onClick={() => {
+                      closeBeginReadingMenus();
+                      setContextMenu(null);
+                      onOpenProgress(targetNovel.id);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                    )}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>Progress</span>
+                  </button>
+                )}
+
+                {/* Dramatis Personae */}
+                {onOpenDramatisPersonae && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseEnter={closeBeginReadingMenus}
+                    onClick={() => {
+                      closeBeginReadingMenus();
+                      setContextMenu(null);
+                      onOpenDramatisPersonae(targetNovel.id);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                    )}
+                  >
+                    <Users className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>Dramatis Personae</span>
+                  </button>
+                )}
+
+                {/* Relationship Map */}
+                {onOpenRelationshipMap && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseEnter={closeBeginReadingMenus}
+                    onClick={() => {
+                      closeBeginReadingMenus();
+                      setContextMenu(null);
+                      onOpenRelationshipMap(targetNovel.id);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                    )}
+                  >
+                    <Network className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Relationship Map</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Area 3: Progress Status Mutations */}
+            {isAvailable && (!isCompleted || hasProgress) && (
+              <div
+                onMouseEnter={closeBeginReadingMenus}
+                className={cn(
+                  "p-1.5 space-y-0.5 text-xs border-t",
+                  isDarkMode ? "border-[#2e2822]" : "border-[#e7e0d4]"
+                )}
+              >
+                {!isCompleted && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={isMarkingComplete}
+                    onClick={() => {
+                      if (!isConfirmingMarkComplete) {
+                        setIsConfirmingReset(false);
+                        setIsConfirmingMarkComplete(true);
+                        return;
+                      }
+                      void handleContextMarkComplete(targetNovel);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer disabled:opacity-60",
+                      isConfirmingMarkComplete && !isMarkingComplete
+                        ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                        : isDarkMode
+                          ? "hover:bg-[#2a231c] text-emerald-300"
+                          : "hover:bg-emerald-50 text-emerald-800"
+                    )}
+                  >
+                    {isMarkingComplete ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {isMarkingComplete
+                        ? 'Marking Completed...'
+                        : isConfirmingMarkComplete
+                          ? 'Confirm Mark Completed'
+                          : 'Mark as Completed'}
+                    </span>
+                  </button>
+                )}
+
+                {hasProgress && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      if (!isConfirmingReset) {
+                        setIsConfirmingMarkComplete(false);
+                        setIsConfirmingReset(true);
+                        return;
+                      }
+                      handleContextResetProgress(targetNovel);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                      isConfirmingReset
+                        ? "bg-red-600 text-white hover:bg-red-700"
+                        : isDarkMode
+                          ? "hover:bg-red-950/50 text-red-400"
+                          : "hover:bg-red-50 text-red-700"
+                    )}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isConfirmingReset ? 'Confirm Reset Progress' : 'Reset Progress'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Level 2 Submenu: Edition (Abridged / Unabridged) */}
+          {beginReadingMenuPos && onBeginReading && (
+            <div
+              ref={editionSubmenuRef}
+              role="menu"
+              aria-label="Choose edition to begin reading"
+              onMouseEnter={clearSubmenuCloseTimer}
+              onMouseLeave={scheduleSubmenuClose}
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  closeBeginReadingMenus();
+                  beginReadingTriggerRef.current?.focus();
+                }
+              }}
+              style={{
+                left: `${beginReadingMenuPos.left}px`,
+                top: `${beginReadingMenuPos.top}px`,
+              }}
+              className={cn(
+                "fixed z-[253] w-52 rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none p-1.5 space-y-0.5 text-xs",
+                isDarkMode
+                  ? "bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]"
+                  : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1a1a1a]"
+              )}
+            >
+              <div className={cn(
+                "px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-widest",
+                isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
+              )}>
+                Edition
+              </div>
+
+              {(['unabridged', 'abridged'] as BookVersion[]).map((versionOption) => {
+                const supported =
+                  versionOption === 'abridged' ? supportsAbridged : supportsUnabridged;
+                const isSubmenuOpen = beginReadingSubmenu?.version === versionOption;
+                return (
+                  <button
+                    key={versionOption}
+                    type="button"
+                    role="menuitem"
+                    data-version={versionOption}
+                    aria-haspopup="menu"
+                    aria-expanded={isSubmenuOpen}
+                    disabled={!supported}
+                    onMouseEnter={(e) => {
+                      if (!supported) {
+                        clearSubmenuCloseTimer();
+                        setBeginReadingSubmenu(null);
+                        return;
+                      }
+                      openBeginReadingSubmenu(e.currentTarget, versionOption);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!supported) return;
+                      if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        openBeginReadingSubmenu(e.currentTarget, versionOption);
+                        window.setTimeout(() => {
+                          submenuRef.current?.querySelector('button')?.focus();
+                        }, 0);
+                      }
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!supported) return;
+                      closeBeginReadingMenus();
+                      setContextMenu(null);
+                      onBeginReading(targetNovel.id, versionOption, readerViewMode);
+                    }}
+                    className={cn(
+                      "w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors",
+                      !supported
+                        ? "opacity-40 cursor-not-allowed"
+                        : cn(
+                            "cursor-pointer",
+                            isSubmenuOpen
+                              ? isDarkMode
+                                ? "bg-[#2a231c] text-amber-200"
+                                : "bg-[#eee8dc] text-[#1a1a1a]"
+                              : isDarkMode
+                                ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                                : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                          )
+                    )}
+                  >
+                    <span className="min-w-0">
+                      <span className="block font-medium leading-tight">
+                        {versionOption === 'abridged' ? 'Abridged' : 'Unabridged'}
+                      </span>
+                      <span className={cn(
+                        "block text-[10px] leading-tight mt-0.5",
+                        isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
+                      )}>
+                        {versionOption === 'abridged'
+                          ? 'Condensed key scenes'
+                          : 'Complete original text'}
+                      </span>
+                    </span>
+                    {supported ? (
+                      <ChevronRight className="w-3.5 h-3.5 opacity-55 shrink-0" />
+                    ) : (
+                      <span className="text-[9px] uppercase tracking-wider opacity-70 shrink-0">
+                        N/A
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Level 3 Submenu: Reader Type for Abridged / Unabridged */}
+          {beginReadingMenuPos && beginReadingSubmenu && onBeginReading && (
+            <div
+              ref={submenuRef}
+              role="menu"
+              aria-label={`Reader type for ${beginReadingSubmenu.version} edition`}
+              onMouseEnter={clearSubmenuCloseTimer}
+              onMouseLeave={scheduleSubmenuClose}
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  const prevVersion = beginReadingSubmenu.version;
+                  setBeginReadingSubmenu(null);
+                  const btn = editionSubmenuRef.current?.querySelector(`button[data-version="${prevVersion}"]`) as HTMLButtonElement | null;
+                  btn?.focus();
+                }
+              }}
+              style={{
+                left: `${beginReadingSubmenu.left}px`,
+                top: `${beginReadingSubmenu.top}px`,
+              }}
+              className={cn(
+                "fixed z-[255] w-56 rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none p-1.5 space-y-0.5 text-xs",
+                isDarkMode
+                  ? "bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]"
+                  : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1a1a1a]"
+              )}
+            >
+              <div className={cn(
+                "px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-widest flex items-center justify-between gap-2",
+                isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
+              )}>
+                <span>Reader Type</span>
+                <span className="opacity-80">
+                  {beginReadingSubmenu.version === 'abridged' ? 'Abridged' : 'Unabridged'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const version = beginReadingSubmenu.version;
+                  closeBeginReadingMenus();
+                  setContextMenu(null);
+                  onBeginReading(targetNovel.id, version, 'visual');
+                }}
+                className={cn(
+                  "w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer",
+                  isDarkMode
+                    ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                    : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                )}
+              >
+                <span className="flex items-start gap-2.5 min-w-0">
+                  <ImageIcon className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                  <span className="min-w-0">
+                    <span className="block font-medium leading-tight">Visual Stage</span>
+                    <span className={cn(
+                      "block text-[10px] leading-tight mt-0.5",
+                      isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
+                    )}>
+                      Illustrated scene canvas
+                    </span>
+                  </span>
+                </span>
+                {readerViewMode === 'visual' && (
+                  <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const version = beginReadingSubmenu.version;
+                  closeBeginReadingMenus();
+                  setContextMenu(null);
+                  onBeginReading(targetNovel.id, version, 'stacked');
+                }}
+                className={cn(
+                  "w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer",
+                  isDarkMode
+                    ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                    : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                )}
+              >
+                <span className="flex items-start gap-2.5 min-w-0">
+                  <List className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                  <span className="min-w-0">
+                    <span className="block font-medium leading-tight">Stacked List</span>
+                    <span className={cn(
+                      "block text-[10px] leading-tight mt-0.5",
+                      isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
+                    )}>
+                      Continuous scrolled passages
+                    </span>
+                  </span>
+                </span>
+                {readerViewMode === 'stacked' && (
+                  <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+              </button>
+            </div>
+          )}
+        </>
+        );
+      })()}
+    </div>
+  );
+}, (prev, next) => {
+  // While hidden in memory (reading a book), skip all React re-renders completely
+  if (!prev.isActive && !next.isActive) return true;
+  return false;
+});
+NovelLanding.displayName = 'NovelLanding';

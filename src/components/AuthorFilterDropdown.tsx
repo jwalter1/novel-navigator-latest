@@ -1,0 +1,367 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Search, UserRound, X } from 'lucide-react';
+import { cn } from '@/lib/utils';
+
+interface AuthorFilterDropdownProps {
+  authors: string[];
+  authorCounts: {
+    all: number;
+    byAuthor: Record<string, number>;
+  };
+  selectedAuthor: string | null;
+  onSelectAuthor: (author: string | null) => void;
+  isDarkMode: boolean;
+  className?: string;
+}
+
+function normalizeForFilter(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
+  authors,
+  authorCounts,
+  selectedAuthor,
+  onSelectAuthor,
+  isDarkMode,
+  className,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  const normalizedQuery = normalizeForFilter(query);
+
+  const filteredAuthors = useMemo(() => {
+    if (!normalizedQuery) return authors;
+    return authors.filter((author) =>
+      normalizeForFilter(author).includes(normalizedQuery),
+    );
+  }, [authors, normalizedQuery]);
+
+  const showAllOption =
+    !normalizedQuery || 'all authors'.includes(normalizedQuery);
+
+  // Flattened navigable option list: null represents "All Authors"
+  const options = useMemo<Array<string | null>>(() => {
+    const list: Array<string | null> = [];
+    if (showAllOption) list.push(null);
+    for (const author of filteredAuthors) {
+      list.push(author);
+    }
+    return list;
+  }, [showAllOption, filteredAuthors]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setQuery('');
+    const selectedIdx = options.indexOf(selectedAuthor);
+    setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus();
+    }, 15);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setHighlightedIndex((prev) => {
+      if (options.length === 0) return -1;
+      if (prev < 0 || prev >= options.length) return 0;
+      return prev;
+    });
+  }, [options.length, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as Node | null;
+      if (target && containerRef.current && !containerRef.current.contains(target)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || highlightedIndex < 0 || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(
+      `[data-author-option-index="${highlightedIndex}"]`,
+    );
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [highlightedIndex, isOpen]);
+
+  const selectOption = (author: string | null) => {
+    onSelectAuthor(author);
+    setIsOpen(false);
+    setQuery('');
+    triggerRef.current?.focus();
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (query) {
+        setQuery('');
+      } else {
+        setIsOpen(false);
+        triggerRef.current?.focus();
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (options.length === 0) return;
+      setHighlightedIndex((prev) => (prev + 1) % options.length);
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (options.length === 0) return;
+      setHighlightedIndex((prev) =>
+        prev <= 0 ? options.length - 1 : prev - 1,
+      );
+      return;
+    }
+
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (highlightedIndex >= 0 && highlightedIndex < options.length) {
+        selectOption(options[highlightedIndex]);
+      } else if (options.length > 0) {
+        selectOption(options[0]);
+      }
+    }
+  };
+
+  const selectedCount = selectedAuthor
+    ? authorCounts.byAuthor[selectedAuthor] ?? 0
+    : authorCounts.all;
+
+  const triggerLabel = selectedAuthor
+    ? `${selectedAuthor} (${selectedCount})`
+    : `All Authors (${authorCounts.all})`;
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn('relative w-full sm:w-auto', className)}
+    >
+      <div className="relative flex items-center">
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          aria-label="Filter novels by author"
+          onClick={() => setIsOpen((prev) => !prev)}
+          className={cn(
+            'w-full sm:w-[178px] h-8 px-2.5 rounded-lg shadow-sm font-sans text-xs flex items-center justify-between gap-1.5 transition-colors cursor-pointer tabular-nums focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500',
+            selectedAuthor
+              ? isDarkMode
+                ? 'bg-[#221c15] border border-amber-500/50 text-amber-200 pr-7'
+                : 'bg-amber-50/90 border border-amber-400/70 text-amber-900 pr-7'
+              : isDarkMode
+                ? 'bg-[#1a1714] border border-[#2e2822] text-[#ece6dd] hover:border-[#3d342a]'
+                : 'bg-white/70 border border-gray-200/60 text-gray-800 hover:bg-white/90',
+          )}
+        >
+          <span className="flex items-center gap-1.5 min-w-0 truncate">
+            <UserRound className="w-3 h-3 opacity-70 shrink-0" />
+            <span className="truncate">{triggerLabel}</span>
+          </span>
+          {!selectedAuthor && (
+            <ChevronDown
+              className={cn(
+                'w-3.5 h-3.5 opacity-60 shrink-0 transition-transform duration-150',
+                isOpen && 'rotate-180',
+              )}
+            />
+          )}
+        </button>
+
+        {selectedAuthor && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectAuthor(null);
+              setIsOpen(false);
+            }}
+            title="Clear author filter"
+            aria-label="Clear author filter"
+            className={cn(
+              'absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded transition-colors cursor-pointer',
+              isDarkMode
+                ? 'text-amber-200/80 hover:text-amber-100 hover:bg-amber-500/20'
+                : 'text-amber-800/80 hover:text-amber-950 hover:bg-amber-200/60',
+            )}
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-label="Filter by author"
+          className={cn(
+            'absolute top-full left-0 mt-1.5 z-50 w-full sm:w-64 rounded-lg border shadow-xl overflow-hidden font-sans text-xs backdrop-blur-md',
+            isDarkMode
+              ? 'bg-[#1a1714]/98 border-[#3d342a] text-[#ece6dd]'
+              : 'bg-white/98 border-[#d4c5b0] text-gray-900',
+          )}
+        >
+          {/* Filterable Search Input */}
+          <div
+            className={cn(
+              'p-2 border-b',
+              isDarkMode ? 'border-[#2c251e]' : 'border-[#e8dfd1]',
+            )}
+          >
+            <div className="relative">
+              <Search
+                className={cn(
+                  'w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none',
+                  isDarkMode ? 'text-[#9c9284]' : 'text-gray-400',
+                )}
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setHighlightedIndex(0);
+                }}
+                onKeyDown={handleInputKeyDown}
+                placeholder="Filter authors…"
+                aria-label="Filter authors list"
+                className={cn(
+                  'w-full h-7.5 pl-7 pr-6 rounded-md border text-xs focus:outline-none focus:ring-1 focus:ring-amber-500',
+                  isDarkMode
+                    ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#7a7064]'
+                    : 'bg-[#faf7f2] border-[#dcd3c4] text-gray-900 placeholder:text-gray-400',
+                )}
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label="Clear author filter search"
+                  className={cn(
+                    'absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer',
+                    isDarkMode
+                      ? 'text-[#9c9284] hover:text-[#ece6dd]'
+                      : 'text-gray-400 hover:text-gray-700',
+                  )}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Author Options List */}
+          <div
+            ref={listRef}
+            role="listbox"
+            aria-label="Authors"
+            className="max-h-64 overflow-y-auto p-1 tabular-nums"
+          >
+            {options.length === 0 ? (
+              <div
+                className={cn(
+                  'px-2.5 py-5 text-center text-xs',
+                  isDarkMode ? 'text-[#9c9284]' : 'text-gray-500',
+                )}
+              >
+                No authors matching “{query.trim()}”
+              </div>
+            ) : (
+              options.map((option, idx) => {
+                const isSelected = option === selectedAuthor;
+                const isHighlighted = idx === highlightedIndex;
+                const label = option ?? 'All Authors';
+                const count =
+                  option === null
+                    ? authorCounts.all
+                    : authorCounts.byAuthor[option] ?? 0;
+
+                return (
+                  <button
+                    key={option ?? '__all_authors__'}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    data-author-option-index={idx}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onClick={() => selectOption(option)}
+                    className={cn(
+                      'w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors cursor-pointer',
+                      isHighlighted
+                        ? isDarkMode
+                          ? 'bg-[#2a231c] text-[#ece6dd]'
+                          : 'bg-[#f2ede4] text-gray-900'
+                        : isDarkMode
+                          ? 'text-[#d9d0c3]'
+                          : 'text-gray-800',
+                      isSelected &&
+                        (isDarkMode
+                          ? 'text-amber-300 font-medium'
+                          : 'text-amber-900 font-medium'),
+                    )}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0 truncate">
+                      <Check
+                        className={cn(
+                          'w-3.5 h-3.5 shrink-0',
+                          isSelected
+                            ? isDarkMode
+                              ? 'text-amber-400 opacity-100'
+                              : 'text-amber-700 opacity-100'
+                            : 'opacity-0',
+                        )}
+                      />
+                      <span className="truncate">{label}</span>
+                    </span>
+                    <span
+                      className={cn(
+                        'text-[11px] shrink-0',
+                        isDarkMode ? 'text-[#9c9284]' : 'text-gray-500',
+                      )}
+                    >
+                      ({count})
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

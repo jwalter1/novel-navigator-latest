@@ -1,0 +1,1943 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import {
+  X,
+  Flame,
+  Target,
+  BarChart3,
+  BookOpen,
+  History,
+  CalendarDays,
+  Clock3,
+  Sparkles,
+  Check,
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+} from 'recharts';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { cn } from '@/lib/utils';
+import { resolveBackendUrl } from '../lib/platform';
+import { resolveCoverThumbnail } from '../lib/resolutionUtils';
+import { User } from '../firebase';
+import { NovelMetadata } from '../types';
+import { NOVELS_METADATA } from '../data/novels/metadata';
+import {
+  formatHoursAndMinutes,
+  getLast30DaysReadingChart,
+  getLocalDateKey,
+  getReadingGoalSummary,
+  subscribeToReadingStats,
+  updateReadingGoal,
+  ReadingGoalSummary,
+  ReadingGoalType,
+} from '../services/readingStatsService';
+import {
+  getReadingSessions,
+  subscribeToReadingSessions,
+} from '../services/readingSessionsService';
+import {
+  getReadingHistoryEntries,
+  subscribeToReadingHistory,
+} from '../services/readingHistoryService';
+import { ReadingSessionLogView } from './ReadingSessionLogModal';
+import { ReadingCalendarHeatmap } from './ReadingCalendarHeatmap';
+import {
+  computeDisplayBookColor,
+  hashFallbackColor,
+  ReadingTimeline,
+} from './ReadingTimeline';
+import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { formatSessionDuration } from './ReadingSessionSummaryModal';
+
+export type GoalStreakModalTab =
+  | 'overview'
+  | 'calendar'
+  | 'timeline'
+  | 'sessions'
+  | 'goal';
+
+export type ReadingDisplayMetric = 'time' | 'pages';
+
+interface GoalStreakModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  user: User | null;
+  isDarkMode?: boolean;
+  novels?: NovelMetadata[];
+  totalPagesRead?: number;
+  initialTab?: GoalStreakModalTab;
+  onSelectNovel?: (novelId: string) => void;
+}
+
+interface StackedDayBookBreakdown {
+  novelId: string;
+  novelTitle: string;
+  novelAuthor?: string;
+  coverImage?: string;
+  cardColor: string;
+  barColor: string;
+  needsLightRingInDark: boolean;
+  seconds: number;
+  words: number;
+  pages: number;
+  sessionCount: number;
+  chapterTitle?: string;
+}
+
+interface Stacked30DayPoint {
+  dateKey: string;
+  label: string;
+  fullDate: string;
+  dialogues: number;
+  pages: number;
+  words: number;
+  totalSeconds: number;
+  goalMet: boolean;
+  bookBreakdowns: StackedDayBookBreakdown[];
+  [seriesKey: string]: unknown;
+}
+
+interface ActiveBookSeries {
+  novelId: string;
+  novelTitle: string;
+  seriesKey: string;
+  cardColor: string;
+  barColor: string;
+  needsLightRingInDark: boolean;
+  coverImage?: string;
+  totalSeconds: number;
+  totalWords: number;
+  totalPages: number;
+}
+
+function TooltipCoverThumb({
+  coverImage,
+  title,
+  cardColor,
+  isDarkMode,
+}: {
+  coverImage?: string;
+  title: string;
+  cardColor: string;
+  isDarkMode?: boolean;
+}) {
+  const [useFullFallback, setUseFullFallback] = useState(false);
+  const [hasError, setHasError] = useState(false);
+
+  const thumbUrl = coverImage ? resolveCoverThumbnail(coverImage) : '';
+  const activeUrl =
+    !useFullFallback && thumbUrl && thumbUrl !== coverImage
+      ? thumbUrl
+      : coverImage || '';
+
+  if (activeUrl && !hasError) {
+    return (
+      <div
+        className={cn(
+          'w-7 h-10 rounded-[3px] overflow-hidden shrink-0 border',
+          isDarkMode ? 'border-[#383027] bg-[#14110e]' : 'border-[#dcd4c8] bg-[#f5f2ed]',
+        )}
+      >
+        <img
+          src={resolveBackendUrl(activeUrl)}
+          alt={title}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (!useFullFallback && thumbUrl && thumbUrl !== coverImage) {
+              setUseFullFallback(true);
+            } else {
+              setHasError(true);
+            }
+          }}
+          className="w-full h-full object-cover"
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        'w-7 h-10 rounded-[3px] shrink-0 border flex items-center justify-center',
+        isDarkMode ? 'border-white/15' : 'border-black/10',
+      )}
+      style={{ backgroundColor: cardColor }}
+      aria-hidden="true"
+    >
+      <BookOpen className="w-3.5 h-3.5 text-white/90" />
+    </div>
+  );
+}
+
+function formatDayDuration(seconds: number, fallbackMinutes: number): string {
+  if (seconds > 0 && seconds < 60) {
+    return formatSessionDuration(seconds);
+  }
+  return formatHoursAndMinutes(seconds > 0 ? seconds / 60 : fallbackMinutes);
+}
+
+const CHART_MARGIN = { top: 18, right: 8, left: 0, bottom: 0 };
+const TOOLTIP_WRAPPER_STYLE: React.CSSProperties = { pointerEvents: 'none', zIndex: 30 };
+
+function ChartTooltip({
+  active,
+  payload,
+  isDarkMode,
+  displayMetric,
+  goalType,
+  goalTarget,
+  seriesToNovelId,
+}: {
+  active?: boolean;
+  payload?: Array<{ dataKey?: string | number; payload: Stacked30DayPoint }>;
+  isDarkMode?: boolean;
+  displayMetric: ReadingDisplayMetric;
+  goalType: ReadingGoalType;
+  goalTarget: number;
+  seriesToNovelId: Map<string, string>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const hoveredEntry = payload[0];
+  const point = hoveredEntry?.payload;
+  if (!point) return null;
+
+  const hoveredDataKey =
+    typeof hoveredEntry?.dataKey === 'string' ? hoveredEntry.dataKey : undefined;
+  const hoveredNovelId =
+    hoveredDataKey === 'book_other'
+      ? '__other__'
+      : hoveredDataKey
+        ? seriesToNovelId.get(hoveredDataKey) ?? null
+        : null;
+
+  const isDialogsMode = displayMetric === 'pages';
+  const showActiveGoalStatus =
+    (isDialogsMode && goalType === 'dialogs') ||
+    (!isDialogsMode && goalType === 'minutes');
+  const currentGoalMetricValue = isDialogsMode
+    ? point.pages
+    : point.totalSeconds / 60;
+  const goalPct =
+    goalTarget > 0
+      ? Math.min(999, Math.round((currentGoalMetricValue / goalTarget) * 100))
+      : 0;
+
+  const activeBook =
+    hoveredNovelId === '__other__'
+      ? undefined
+      : (hoveredNovelId
+          ? point.bookBreakdowns.find((b) => b.novelId === hoveredNovelId)
+          : undefined) ?? point.bookBreakdowns[0];
+
+  const isOtherHovered =
+    hoveredNovelId === '__other__' &&
+    Number(point.book_other || 0) > 0;
+
+  const hasAnyMetric = isDialogsMode ? point.pages > 0 : point.totalSeconds > 0;
+
+  const headerRightText = showActiveGoalStatus
+    ? point.goalMet
+      ? 'Goal met'
+      : point.totalSeconds > 0 || point.words > 0 || point.pages > 0
+        ? `${Math.min(99, goalPct)}% of goal`
+        : 'No reading'
+    : isDialogsMode
+      ? point.pages > 0
+        ? `${point.pages.toLocaleString()} ${point.pages === 1 ? 'dialog' : 'dialogs'}`
+        : 'No reading'
+      : point.totalSeconds > 0
+        ? formatDayDuration(point.totalSeconds, 0)
+        : 'No reading';
+
+  const headerRightTone =
+    showActiveGoalStatus && point.goalMet
+      ? isDarkMode
+        ? 'text-emerald-400'
+        : 'text-emerald-700'
+      : hasAnyMetric
+        ? isDarkMode
+          ? 'text-amber-400'
+          : 'text-amber-700'
+        : isDarkMode
+          ? 'text-[#8c8173]'
+          : 'text-[#8c7e6d]';
+
+  return (
+    <div
+      className={cn(
+        'rounded-lg border px-3 py-2.5 shadow-xl text-xs font-sans w-[260px]',
+        isDarkMode
+          ? 'bg-[#1a1714] border-[#383027] text-[#ece6dd]'
+          : 'bg-white border-[#e2dad0] text-[#1a1a1a]',
+      )}
+    >
+      <div className="flex items-center justify-between gap-3 mb-1.5">
+        <span className="font-semibold">{point.fullDate}</span>
+        <span className={cn('text-[11px] font-semibold tabular-nums shrink-0', headerRightTone)}>
+          {headerRightText}
+        </span>
+      </div>
+
+      {activeBook ? (
+        <div
+          className={cn(
+            'pt-2 border-t flex items-center gap-2.5 min-w-0',
+            isDarkMode ? 'border-[#2e2822]' : 'border-[#ece6dc]',
+          )}
+        >
+          <TooltipCoverThumb
+            key={activeBook.novelId}
+            coverImage={activeBook.coverImage}
+            title={activeBook.novelTitle}
+            cardColor={activeBook.cardColor}
+            isDarkMode={isDarkMode}
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-2 h-2 rounded-[2px] shrink-0"
+                style={{ backgroundColor: activeBook.barColor }}
+              />
+              <span className="font-serif font-semibold text-xs truncate">
+                {activeBook.novelTitle}
+              </span>
+            </div>
+            <div
+              className={cn(
+                'text-[11px] tabular-nums flex items-center gap-1.5',
+                isDarkMode ? 'text-[#b8afa2]' : 'text-[#5c5348]',
+              )}
+            >
+              {isDialogsMode ? (
+                <>
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                    )}
+                  >
+                    {activeBook.pages.toLocaleString()}{' '}
+                    {activeBook.pages === 1 ? 'dialog' : 'dialogs'}
+                  </span>
+                  {activeBook.seconds > 0 ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatDayDuration(activeBook.seconds, 0)}</span>
+                    </>
+                  ) : activeBook.words > 0 ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeBook.words.toLocaleString()} words</span>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                    )}
+                  >
+                    {formatDayDuration(activeBook.seconds, 0)}
+                  </span>
+                  {activeBook.pages > 0 ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {activeBook.pages.toLocaleString()}{' '}
+                        {activeBook.pages === 1 ? 'dialog' : 'dialogs'}
+                      </span>
+                    </>
+                  ) : activeBook.words > 0 ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeBook.words.toLocaleString()} words</span>
+                    </>
+                  ) : null}
+                </>
+              )}
+            </div>
+            {activeBook.chapterTitle && (
+              <div
+                className={cn(
+                  'text-[10px] truncate',
+                  isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                )}
+              >
+                {activeBook.chapterTitle}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : isOtherHovered ? (
+        <div
+          className={cn(
+            'pt-2 border-t tabular-nums text-[11px] space-y-0.5',
+            isDarkMode ? 'border-[#2e2822] text-[#b8afa2]' : 'border-[#ece6dc] text-[#5c5348]',
+          )}
+        >
+          <div className="font-semibold text-xs">Other reading</div>
+          <div>
+            {isDialogsMode
+              ? `${Number(point.book_other || 0).toLocaleString()} ${Number(point.book_other || 0) === 1 ? 'dialog' : 'dialogs'}`
+              : formatDayDuration(Math.round(Number(point.book_other || 0) * 60), 0)}
+          </div>
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'tabular-nums text-[11px]',
+            isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+          )}
+        >
+          {isDialogsMode
+            ? point.pages > 0
+              ? `${point.pages.toLocaleString()} ${point.pages === 1 ? 'dialog' : 'dialogs'}${point.totalSeconds > 0 ? ` · ${formatDayDuration(point.totalSeconds, 0)}` : ''}`
+              : 'No reading logged'
+            : point.totalSeconds > 0
+              ? `${formatDayDuration(point.totalSeconds, 0)}${point.pages > 0 ? ` · ${point.pages.toLocaleString()} ${point.pages === 1 ? 'dialog' : 'dialogs'}` : ''}`
+              : 'No reading logged'}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function GoalStreakModal({
+  isOpen,
+  onClose,
+  user,
+  isDarkMode = true,
+  novels,
+  initialTab = 'overview',
+  onSelectNovel,
+}: GoalStreakModalProps) {
+  const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
+  const [statsVersion, setStatsVersion] = useState(0);
+  const [sessionsVersion, setSessionsVersion] = useState(0);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const [activeTab, setActiveTab] = useState<GoalStreakModalTab>(initialTab);
+  const [displayMetric, setDisplayMetric] = useState<ReadingDisplayMetric>('pages');
+  const [hoveredLegendNovelId, setHoveredLegendNovelId] = useState<string | null>(null);
+  const [suggestedGoalApplied, setSuggestedGoalApplied] = useState(false);
+  const suggestedGoalTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const goalSummary: ReadingGoalSummary = useMemo(
+    () => getReadingGoalSummary(),
+    [statsVersion],
+  );
+  const raw30DayStats = useMemo(
+    () => getLast30DaysReadingChart(),
+    [statsVersion],
+  );
+  const allSessions = useMemo(
+    () => getReadingSessions(user?.uid),
+    [user?.uid, sessionsVersion],
+  );
+  const allHistoryEntries = useMemo(
+    () => getReadingHistoryEntries(user?.uid),
+    [user?.uid, historyVersion],
+  );
+  const sessionsCount = allSessions.length;
+
+  const novelMetaById = useMemo(() => {
+    const map = new Map<string, NovelMetadata>();
+    for (const n of NOVELS_METADATA) {
+      map.set(n.id, n);
+    }
+    if (novels) {
+      for (const n of novels) {
+        map.set(n.id, n);
+      }
+    }
+    return map;
+  }, [novels]);
+
+  const {
+    stackedChartData,
+    activeBookSeries,
+    hasUnattributedSeries,
+    total30DaySeconds,
+    total30DayPages,
+  } = useMemo(() => {
+    const firstDateKey = raw30DayStats[0]?.dateKey || '';
+    const lastDateKey = raw30DayStats[raw30DayStats.length - 1]?.dateKey || '';
+    const metricIsTime = displayMetric === 'time';
+
+    // Map dateKey -> novelId -> accumulated metrics from sessions + reading history
+    const dayBookMap = new Map<
+      string,
+      Map<
+        string,
+        {
+          novelId: string;
+          novelTitle: string;
+          novelAuthor?: string;
+          seconds: number;
+          sessionWords: number;
+          historyWords: number;
+          sessionPages: number;
+          historyPages: number;
+          sessionCount: number;
+          latestEndedAt: number;
+          chapterTitle?: string;
+        }
+      >
+    >();
+
+    for (const s of allSessions) {
+      const dateKey = getLocalDateKey(new Date(s.endedAt));
+      if (firstDateKey && dateKey < firstDateKey) continue;
+      if (lastDateKey && dateKey > lastDateKey) continue;
+
+      let byBook = dayBookMap.get(dateKey);
+      if (!byBook) {
+        byBook = new Map();
+        dayBookMap.set(dateKey, byBook);
+      }
+
+      const prev = byBook.get(s.novelId);
+      if (prev) {
+        prev.seconds += s.durationSeconds;
+        prev.sessionWords += s.wordsRead;
+        prev.sessionPages += s.passagesRead;
+        prev.sessionCount += 1;
+        if (s.endedAt >= prev.latestEndedAt) {
+          prev.latestEndedAt = s.endedAt;
+          if (s.chapterTitle) prev.chapterTitle = s.chapterTitle;
+        }
+      } else {
+        byBook.set(s.novelId, {
+          novelId: s.novelId,
+          novelTitle: s.novelTitle,
+          novelAuthor: s.novelAuthor,
+          seconds: s.durationSeconds,
+          sessionWords: s.wordsRead,
+          historyWords: 0,
+          sessionPages: s.passagesRead,
+          historyPages: 0,
+          sessionCount: 1,
+          latestEndedAt: s.endedAt,
+          chapterTitle: s.chapterTitle,
+        });
+      }
+    }
+
+    for (const h of allHistoryEntries) {
+      const dateKey = h.dateKey;
+      if (firstDateKey && dateKey < firstDateKey) continue;
+      if (lastDateKey && dateKey > lastDateKey) continue;
+
+      let byBook = dayBookMap.get(dateKey);
+      if (!byBook) {
+        byBook = new Map();
+        dayBookMap.set(dateKey, byBook);
+      }
+
+      const prev = byBook.get(h.novelId);
+      if (prev) {
+        prev.historyPages += 1;
+        prev.historyWords += h.wordCount;
+        if (h.readAt >= prev.latestEndedAt) {
+          prev.latestEndedAt = h.readAt;
+          if (h.chapterTitle) prev.chapterTitle = h.chapterTitle;
+        }
+      } else {
+        byBook.set(h.novelId, {
+          novelId: h.novelId,
+          novelTitle: h.novelTitle,
+          novelAuthor: h.novelAuthor,
+          seconds: 0,
+          sessionWords: 0,
+          historyWords: h.wordCount,
+          sessionPages: 0,
+          historyPages: 1,
+          sessionCount: 0,
+          latestEndedAt: h.readAt,
+          chapterTitle: h.chapterTitle,
+        });
+      }
+    }
+
+    const bookTotals = new Map<
+      string,
+      {
+        novelId: string;
+        novelTitle: string;
+        totalSeconds: number;
+        totalWords: number;
+        totalPages: number;
+      }
+    >();
+
+    for (const byBook of dayBookMap.values()) {
+      for (const entry of byBook.values()) {
+        const entryWords = entry.historyWords > 0 ? entry.historyWords : entry.sessionWords;
+        const entryPages = entry.historyPages > 0 ? entry.historyPages : entry.sessionPages;
+        const prevTot = bookTotals.get(entry.novelId);
+        if (prevTot) {
+          prevTot.totalSeconds += entry.seconds;
+          prevTot.totalWords += entryWords;
+          prevTot.totalPages += entryPages;
+        } else {
+          bookTotals.set(entry.novelId, {
+            novelId: entry.novelId,
+            novelTitle: entry.novelTitle,
+            totalSeconds: entry.seconds,
+            totalWords: entryWords,
+            totalPages: entryPages,
+          });
+        }
+      }
+    }
+
+    const seriesList: ActiveBookSeries[] = Array.from(bookTotals.values())
+      .filter((item) => (metricIsTime ? item.totalSeconds > 0 : item.totalPages > 0))
+      .sort((a, b) =>
+        metricIsTime
+          ? b.totalSeconds - a.totalSeconds || b.totalPages - a.totalPages
+          : b.totalPages - a.totalPages || b.totalSeconds - a.totalSeconds,
+      )
+      .map((item, idx) => {
+        const meta = novelMetaById.get(item.novelId);
+        const cardColor = meta?.accentColor || hashFallbackColor(item.novelId);
+        const { barColor, needsLightRingInDark } = computeDisplayBookColor(
+          cardColor,
+          isDarkMode,
+        );
+        return {
+          novelId: item.novelId,
+          novelTitle: meta?.title || item.novelTitle,
+          seriesKey: `book_${idx}`,
+          cardColor,
+          barColor,
+          needsLightRingInDark,
+          coverImage: meta?.coverImage,
+          totalSeconds: item.totalSeconds,
+          totalWords: item.totalWords,
+          totalPages: item.totalPages,
+        };
+      });
+
+    let foundUnattributed = false;
+    let sum30DaySeconds = 0;
+    let sum30DayPages = 0;
+
+    const points: Stacked30DayPoint[] = raw30DayStats.map((day) => {
+      const byBook = dayBookMap.get(day.dateKey);
+      let sessionSecondsSum = 0;
+      let attributedWordsSum = 0;
+      let attributedPagesSum = 0;
+      const breakdowns: StackedDayBookBreakdown[] = [];
+
+      const point: Stacked30DayPoint = {
+        dateKey: day.dateKey,
+        label: day.label,
+        fullDate: day.fullDate,
+        dialogues: day.dialogues,
+        pages: day.dialogues,
+        words: day.words,
+        totalSeconds: day.seconds,
+        goalMet: day.goalMet,
+        bookBreakdowns: breakdowns,
+      };
+
+      const rawBookRows: Array<{
+        book: ActiveBookSeries;
+        entry: NonNullable<ReturnType<NonNullable<typeof byBook>['get']>>;
+        seconds: number;
+        words: number;
+        pages: number;
+      }> = [];
+
+      for (const book of seriesList) {
+        const entry = byBook?.get(book.novelId);
+        const seconds = entry?.seconds ?? 0;
+        const words = entry
+          ? entry.historyWords > 0
+            ? entry.historyWords
+            : entry.sessionWords
+          : 0;
+        const pages = entry
+          ? entry.historyPages > 0
+            ? entry.historyPages
+            : entry.sessionPages
+          : 0;
+        sessionSecondsSum += seconds;
+        attributedWordsSum += words;
+        attributedPagesSum += pages;
+
+        if (entry && (seconds > 0 || pages > 0)) {
+          rawBookRows.push({ book, entry, seconds, words, pages });
+        } else {
+          point[book.seriesKey] = 0;
+        }
+      }
+
+      // Reconcile per-book segments against authoritative readingStatsService daily totals
+      // so the chart bars, tooltip percentages, and landing-page daily goal always agree.
+      const isToday = day.dateKey === goalSummary.todayKey;
+      const authoritativePages =
+        day.dialogues > 0 || isToday ? day.dialogues : attributedPagesSum;
+      const authoritativeSeconds =
+        day.seconds > 0 || isToday ? day.seconds : sessionSecondsSum;
+
+      // Apportion integer dialog counts if raw per-book counts exceed authoritative daily dialogs
+      const scaledPagesByKey = new Map<string, number>();
+      if (attributedPagesSum > authoritativePages && attributedPagesSum > 0) {
+        const ratio = authoritativePages / attributedPagesSum;
+        const floors = rawBookRows.map((r) => {
+          const exact = r.pages * ratio;
+          const floored = Math.floor(exact);
+          return { key: r.book.seriesKey, floored, frac: exact - floored };
+        });
+        let remainder =
+          authoritativePages - floors.reduce((acc, item) => acc + item.floored, 0);
+        const byFrac = [...floors].sort((a, b) => b.frac - a.frac);
+        for (let i = 0; i < byFrac.length && remainder > 0; i++) {
+          byFrac[i].floored += 1;
+          remainder -= 1;
+        }
+        for (const item of floors) {
+          scaledPagesByKey.set(item.key, item.floored);
+        }
+      } else {
+        for (const r of rawBookRows) {
+          scaledPagesByKey.set(r.book.seriesKey, r.pages);
+        }
+      }
+
+      const timeScaleRatio =
+        sessionSecondsSum > authoritativeSeconds && sessionSecondsSum > 0
+          ? authoritativeSeconds / sessionSecondsSum
+          : 1;
+
+      let plottedPagesSum = 0;
+      let plottedSecondsSum = 0;
+
+      for (const r of rawBookRows) {
+        const displayPages = scaledPagesByKey.get(r.book.seriesKey) ?? 0;
+        const displaySeconds = Math.round(r.seconds * timeScaleRatio);
+        plottedPagesSum += displayPages;
+        plottedSecondsSum += displaySeconds;
+
+        point[r.book.seriesKey] = metricIsTime
+          ? Number((displaySeconds / 60).toFixed(2))
+          : displayPages;
+
+        if (metricIsTime ? displaySeconds > 0 : displayPages > 0) {
+          const meta = novelMetaById.get(r.book.novelId);
+          breakdowns.push({
+            novelId: r.book.novelId,
+            novelTitle: r.book.novelTitle,
+            novelAuthor: meta?.author || r.entry.novelAuthor,
+            coverImage: r.book.coverImage,
+            cardColor: r.book.cardColor,
+            barColor: r.book.barColor,
+            needsLightRingInDark: r.book.needsLightRingInDark,
+            seconds: displaySeconds,
+            words: r.words,
+            pages: displayPages,
+            sessionCount: r.entry.sessionCount,
+            chapterTitle: r.entry.chapterTitle,
+          });
+        }
+      }
+
+      breakdowns.sort((a, b) =>
+        metricIsTime ? b.seconds - a.seconds : b.pages - a.pages,
+      );
+
+      point.totalSeconds = authoritativeSeconds;
+      point.words = day.words > 0 || isToday ? day.words : attributedWordsSum;
+      point.pages = authoritativePages;
+
+      sum30DaySeconds += point.totalSeconds;
+      sum30DayPages += point.pages;
+
+      // Include any recorded daily activity not backed by saved sessions/history
+      if (metricIsTime) {
+        const remainderMins = (authoritativeSeconds - plottedSecondsSum) / 60;
+        if (remainderMins > 0.25) {
+          foundUnattributed = true;
+          point.book_other = Number(remainderMins.toFixed(2));
+        } else {
+          point.book_other = 0;
+        }
+      } else {
+        const remainder = authoritativePages - plottedPagesSum;
+        if (remainder >= 1) {
+          foundUnattributed = true;
+          point.book_other = Math.round(remainder);
+        } else {
+          point.book_other = 0;
+        }
+      }
+
+      return point;
+    });
+
+    return {
+      stackedChartData: points,
+      activeBookSeries: seriesList,
+      hasUnattributedSeries: foundUnattributed,
+      total30DaySeconds: sum30DaySeconds,
+      total30DayPages: sum30DayPages,
+    };
+  }, [
+    raw30DayStats,
+    allSessions,
+    allHistoryEntries,
+    displayMetric,
+    novelMetaById,
+    isDarkMode,
+    goalSummary.todayKey,
+  ]);
+
+  // Daily goal configuration state (Set Daily Goal tab)
+  const [draftGoalType, setDraftGoalType] = useState<ReadingGoalType>(
+    () => goalSummary.goalType,
+  );
+  const [draftDialogTarget, setDraftDialogTarget] = useState<string>(() =>
+    String(goalSummary.dailyDialogTarget),
+  );
+  const [draftHours, setDraftHours] = useState<string>(() =>
+    String(Math.floor(goalSummary.dailyMinuteTarget / 60)),
+  );
+  const [draftMinutes, setDraftMinutes] = useState<string>(() =>
+    String(goalSummary.dailyMinuteTarget % 60),
+  );
+  const [isDraftDirty, setIsDraftDirty] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const savedNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const syncDraftFromSummary = (summary: ReadingGoalSummary) => {
+    setDraftGoalType(summary.goalType);
+    setDraftDialogTarget(String(summary.dailyDialogTarget));
+    setDraftHours(String(Math.floor(summary.dailyMinuteTarget / 60)));
+    setDraftMinutes(String(summary.dailyMinuteTarget % 60));
+  };
+
+  const flashSavedNotice = () => {
+    setSavedNotice(true);
+    if (savedNoticeTimerRef.current) {
+      clearTimeout(savedNoticeTimerRef.current);
+    }
+    savedNoticeTimerRef.current = setTimeout(() => {
+      setSavedNotice(false);
+    }, 2200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (savedNoticeTimerRef.current) {
+        clearTimeout(savedNoticeTimerRef.current);
+      }
+      if (suggestedGoalTimerRef.current) {
+        clearTimeout(suggestedGoalTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setActiveTab(initialTab);
+    setDisplayMetric('pages');
+    setHoveredLegendNovelId(null);
+    setSuggestedGoalApplied(false);
+    setStatsVersion((v) => v + 1);
+    setSessionsVersion((v) => v + 1);
+    setHistoryVersion((v) => v + 1);
+    const current = getReadingGoalSummary();
+    syncDraftFromSummary(current);
+    setIsDraftDirty(false);
+    setSavedNotice(false);
+    const unsubStats = subscribeToReadingStats(() => {
+      setStatsVersion((v) => v + 1);
+      setIsDraftDirty((dirty) => {
+        if (!dirty) {
+          syncDraftFromSummary(getReadingGoalSummary());
+        }
+        return dirty;
+      });
+    });
+    const unsubSessions = subscribeToReadingSessions(() => {
+      setSessionsVersion((v) => v + 1);
+    });
+    const unsubHistory = subscribeToReadingHistory(() => {
+      setHistoryVersion((v) => v + 1);
+    });
+    return () => {
+      unsubStats();
+      unsubSessions();
+      unsubHistory();
+    };
+  }, [isOpen, user?.uid, initialTab]);
+
+  const handleSelectDialogPreset = (preset: number) => {
+    setDraftDialogTarget(String(preset));
+    setIsDraftDirty(false);
+    updateReadingGoal({ goalType: 'dialogs', dailyDialogTarget: preset }, user?.uid);
+    flashSavedNotice();
+  };
+
+  const handleSelectTimePreset = (totalMins: number) => {
+    setDraftHours(String(Math.floor(totalMins / 60)));
+    setDraftMinutes(String(totalMins % 60));
+    setIsDraftDirty(false);
+    updateReadingGoal(
+      { goalType: 'minutes', dailyMinuteTarget: totalMins },
+      user?.uid,
+    );
+    flashSavedNotice();
+  };
+
+  const handleSaveGoal = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (draftGoalType === 'minutes') {
+      const parsedHrs = Math.max(0, Math.min(10, parseInt(draftHours || '0', 10) || 0));
+      const parsedMins = Math.max(0, Math.min(59, parseInt(draftMinutes || '0', 10) || 0));
+      const combined = Math.max(1, Math.min(600, parsedHrs * 60 + parsedMins));
+      updateReadingGoal(
+        { goalType: 'minutes', dailyMinuteTarget: combined },
+        user?.uid,
+      );
+      setDraftHours(String(Math.floor(combined / 60)));
+      setDraftMinutes(String(combined % 60));
+    } else {
+      const numeric = parseInt(draftDialogTarget, 10);
+      const target = Number.isFinite(numeric)
+        ? Math.max(1, Math.min(5000, numeric))
+        : goalSummary.dailyDialogTarget;
+      updateReadingGoal({ goalType: 'dialogs', dailyDialogTarget: target }, user?.uid);
+      setDraftDialogTarget(String(target));
+    }
+    setIsDraftDirty(false);
+    flashSavedNotice();
+  };
+
+  const goalReferenceValue =
+    displayMetric === 'time'
+      ? goalSummary.dailyMinuteTarget
+      : goalSummary.dailyDialogTarget;
+  const showGoalReferenceLine = goalReferenceValue > 0;
+
+  // Compute 30-day average, active-day average, and a rounded suggested daily goal
+  // for the currently displayed chart metric (Dialogs or Time).
+  const chartAverages = useMemo(() => {
+    const totalDays = Math.max(1, stackedChartData.length);
+    if (displayMetric === 'time') {
+      let activeDays = 0;
+      let totalMinutes = 0;
+      for (const pt of stackedChartData) {
+        const mins = pt.totalSeconds / 60;
+        if (mins > 0) {
+          activeDays += 1;
+          totalMinutes += mins;
+        }
+      }
+      const overallAvg = totalMinutes / totalDays;
+      const activeAvg = activeDays > 0 ? totalMinutes / activeDays : 0;
+      const blended = activeDays > 0 ? (activeAvg + overallAvg) / 2 : 0;
+      let suggested = 0;
+      if (blended > 0) {
+        const rounded =
+          blended < 15 ? Math.max(5, Math.round(blended)) : Math.round(blended / 5) * 5;
+        suggested = Math.max(1, Math.min(600, rounded));
+      }
+      return {
+        activeDays,
+        overallAvg,
+        activeAvg,
+        suggested,
+      };
+    }
+
+    let activeDays = 0;
+    let totalDialogs = 0;
+    for (const pt of stackedChartData) {
+      if (pt.pages > 0) {
+        activeDays += 1;
+        totalDialogs += pt.pages;
+      }
+    }
+    const overallAvg = totalDialogs / totalDays;
+    const activeAvg = activeDays > 0 ? totalDialogs / activeDays : 0;
+    const blended = activeDays > 0 ? (activeAvg + overallAvg) / 2 : 0;
+    let suggested = 0;
+    if (blended > 0) {
+      let rounded: number;
+      if (blended < 15) {
+        rounded = Math.max(5, Math.round(blended));
+      } else if (blended < 100) {
+        rounded = Math.round(blended / 5) * 5;
+      } else if (blended < 500) {
+        rounded = Math.round(blended / 10) * 10;
+      } else {
+        rounded = Math.round(blended / 25) * 25;
+      }
+      suggested = Math.max(1, Math.min(5000, rounded));
+    }
+    return {
+      activeDays,
+      overallAvg,
+      activeAvg,
+      suggested,
+    };
+  }, [stackedChartData, displayMetric]);
+
+  const isGoalMatchingSuggested =
+    chartAverages.suggested > 0 &&
+    ((displayMetric === 'time' &&
+      goalSummary.goalType === 'minutes' &&
+      goalSummary.dailyMinuteTarget === chartAverages.suggested) ||
+      (displayMetric === 'pages' &&
+        goalSummary.goalType === 'dialogs' &&
+        goalSummary.dailyDialogTarget === chartAverages.suggested));
+
+  const handleApplySuggestedGoal = () => {
+    if (chartAverages.suggested <= 0) return;
+    if (displayMetric === 'time') {
+      const targetMins = chartAverages.suggested;
+      setDraftGoalType('minutes');
+      setDraftHours(String(Math.floor(targetMins / 60)));
+      setDraftMinutes(String(targetMins % 60));
+      setIsDraftDirty(false);
+      updateReadingGoal(
+        { goalType: 'minutes', dailyMinuteTarget: targetMins },
+        user?.uid,
+      );
+    } else {
+      const targetDialogs = chartAverages.suggested;
+      setDraftGoalType('dialogs');
+      setDraftDialogTarget(String(targetDialogs));
+      setIsDraftDirty(false);
+      updateReadingGoal(
+        { goalType: 'dialogs', dailyDialogTarget: targetDialogs },
+        user?.uid,
+      );
+    }
+    setSuggestedGoalApplied(true);
+    if (suggestedGoalTimerRef.current) {
+      clearTimeout(suggestedGoalTimerRef.current);
+    }
+    suggestedGoalTimerRef.current = setTimeout(() => {
+      setSuggestedGoalApplied(false);
+    }, 2200);
+  };
+
+  const yAxisMax = useMemo(() => {
+    let maxVal = showGoalReferenceLine ? goalReferenceValue : 0;
+    for (const point of stackedChartData) {
+      const dayVal =
+        displayMetric === 'time' ? point.totalSeconds / 60 : point.pages;
+      if (dayVal > maxVal) maxVal = dayVal;
+    }
+    const floorMin = displayMetric === 'pages' ? 4 : 1;
+    return Math.max(floorMin, Math.ceil(maxVal * 1.15));
+  }, [stackedChartData, showGoalReferenceLine, goalReferenceValue, displayMetric]);
+
+  const yAxisDomain = useMemo<[number, number]>(
+    () => [0, yAxisMax],
+    [yAxisMax],
+  );
+
+  const goalReferenceLabel =
+    displayMetric === 'time'
+      ? `Goal: ${formatHoursAndMinutes(goalSummary.dailyMinuteTarget)}`
+      : `Goal: ${goalSummary.dailyDialogTarget.toLocaleString()} ${goalSummary.dailyDialogTarget === 1 ? 'dialog' : 'dialogs'}`;
+
+  const draftTimePreviewMinutes = useMemo(() => {
+    const h = Math.max(0, Math.min(10, parseInt(draftHours || '0', 10) || 0));
+    const m = Math.max(0, Math.min(59, parseInt(draftMinutes || '0', 10) || 0));
+    return Math.max(1, Math.min(600, h * 60 + m));
+  }, [draftHours, draftMinutes]);
+
+  const seriesToNovelId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const book of activeBookSeries) {
+      map.set(book.seriesKey, book.novelId);
+    }
+    return map;
+  }, [activeBookSeries]);
+
+  const xAxisTick = useMemo(
+    () => ({ fontSize: 10, fill: isDarkMode ? '#9c9284' : '#78716c' }),
+    [isDarkMode],
+  );
+  const xAxisLine = useMemo(
+    () => ({ stroke: isDarkMode ? '#2e2822' : '#e2dad0' }),
+    [isDarkMode],
+  );
+  const yAxisTickFormatter = React.useCallback(
+    (val: number) => {
+      if (displayMetric === 'time') {
+        return formatHoursAndMinutes(val);
+      }
+      if (val === 0) return '0';
+      return val >= 1000
+        ? `${(val / 1000).toFixed(val % 1000 === 0 ? 0 : 1)}k`
+        : `${val}`;
+    },
+    [displayMetric],
+  );
+  const refLineLabel = useMemo(
+    () => ({
+      value: goalReferenceLabel,
+      position: 'insideTopRight' as const,
+      fill: isDarkMode ? '#6ee7b7' : '#047857',
+      fontSize: 10,
+      fontWeight: 600,
+    }),
+    [goalReferenceLabel, isDarkMode],
+  );
+
+  const chartTooltipContent = useMemo(
+    () => (
+      <ChartTooltip
+        isDarkMode={isDarkMode}
+        displayMetric={displayMetric}
+        goalType={goalSummary.goalType}
+        goalTarget={goalReferenceValue}
+        seriesToNovelId={seriesToNovelId}
+      />
+    ),
+    [
+      isDarkMode,
+      displayMetric,
+      goalSummary.goalType,
+      goalReferenceValue,
+      seriesToNovelId,
+    ],
+  );
+
+  const unattributedColor = isDarkMode ? '#6f6457' : '#b8ab99';
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <div
+          className={cn(
+            'fixed inset-0 z-50 flex items-center justify-center modal-safe-backdrop',
+            isMaximized && 'modal-maximized-backdrop',
+          )}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reading Goal and Streak Details"
+        >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+          />
+
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 16 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 16 }}
+            className={cn(
+              'relative w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] rounded-2xl shadow-2xl overflow-hidden flex flex-col border',
+              isDarkMode
+                ? 'bg-[#171411] border-[#2e2822] text-[#ece6dd]'
+                : 'bg-[#fdfdfb] border-[#e5dfd5] text-[#1a1a1a]',
+              isMaximized && 'modal-maximized-panel',
+            )}
+          >
+            {/* Header */}
+            <div className="px-6 py-4 bg-[#1a1a1a] text-white border-b border-white/10 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-lg bg-amber-500/20 border border-amber-400/30 flex items-center justify-center">
+                  <Flame className="w-5 h-5 text-amber-400" />
+                </div>
+                <div>
+                  <h2 className="text-lg md:text-xl font-serif font-bold tracking-tight">
+                    Reading Goal & Streak Details
+                  </h2>
+                  <p className="text-xs font-sans text-white/60">
+                    30-day overview, reading calendar, timelines, and goal target
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <ModalMaximizeButton
+                  isMaximized={isMaximized}
+                  onToggle={toggleMaximize}
+                  className="h-9 w-9 text-white/70 hover:text-white hover:bg-white/10 rounded-full"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={onClose}
+                  className="text-white/70 hover:text-white hover:bg-white/10 rounded-full"
+                  aria-label="Close goal and streak details"
+                >
+                  <X className="w-5 h-5" />
+                </Button>
+              </div>
+            </div>
+
+            {/* Segmented Tab Bar */}
+            <div
+              className={cn(
+                'px-5 md:px-6 py-2.5 border-b flex items-center gap-2 shrink-0 font-sans overflow-x-auto',
+                isDarkMode
+                  ? 'bg-[#14110e] border-[#2e2822]'
+                  : 'bg-[#f7f4ee] border-[#e5dfd5]',
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => setActiveTab('overview')}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
+                  activeTab === 'overview'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>Overview</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('calendar')}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
+                  activeTab === 'calendar'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <CalendarDays className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>Reading Calendar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('timeline')}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
+                  activeTab === 'timeline'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <Clock3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>Reading Timeline</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('sessions')}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 tabular-nums cursor-pointer',
+                  activeTab === 'sessions'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <History className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>
+                  Session Log{sessionsCount > 0 ? ` (${sessionsCount})` : ''}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('goal')}
+                className={cn(
+                  'px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
+                  activeTab === 'goal'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <Target className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>Set Daily Goal</span>
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto p-5 md:p-6 space-y-6 font-sans">
+              {activeTab === 'sessions' ? (
+                <ReadingSessionLogView
+                  uid={user?.uid}
+                  isDarkMode={isDarkMode}
+                  compact
+                  onSelectNovel={
+                    onSelectNovel
+                      ? (novelId) => {
+                          onClose();
+                          onSelectNovel(novelId);
+                        }
+                      : undefined
+                  }
+                />
+              ) : activeTab === 'timeline' ? (
+                <ReadingTimeline
+                  uid={user?.uid}
+                  isDarkMode={isDarkMode}
+                  novels={novels}
+                  compact
+                  timelinesOnly
+                  onSelectNovel={
+                    onSelectNovel
+                      ? (novelId) => {
+                          onClose();
+                          onSelectNovel(novelId);
+                        }
+                      : undefined
+                  }
+                />
+              ) : activeTab === 'calendar' ? (
+                <ReadingCalendarHeatmap
+                  uid={user?.uid}
+                  isDarkMode={isDarkMode}
+                  goalType={goalSummary.goalType}
+                  dailyDialogTarget={goalSummary.dailyDialogTarget}
+                  dailyWordTarget={goalSummary.dailyWordTarget}
+                  dailyMinuteTarget={goalSummary.dailyMinuteTarget}
+                  displayMetric={displayMetric}
+                  onDisplayMetricChange={setDisplayMetric}
+                  onSelectNovel={
+                    onSelectNovel
+                      ? (novelId) => {
+                          onClose();
+                          onSelectNovel(novelId);
+                        }
+                      : undefined
+                  }
+                />
+              ) : activeTab === 'goal' ? (
+                <form
+                  onSubmit={handleSaveGoal}
+                  className={cn(
+                    'rounded-xl border p-5 space-y-5',
+                    isDarkMode
+                      ? 'bg-[#1f1b16] border-[#2e2822]'
+                      : 'bg-white border-[#e5dfd5]',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <h3 className="text-base font-serif font-semibold">
+                        Set Daily Reading Goal
+                      </h3>
+                      <p
+                        className={cn(
+                          'text-xs',
+                          isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                        )}
+                      >
+                        Current daily target:{' '}
+                        <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                          {goalSummary.goalType === 'minutes'
+                            ? formatHoursAndMinutes(goalSummary.dailyMinuteTarget)
+                            : `${goalSummary.dailyDialogTarget.toLocaleString()} ${goalSummary.dailyDialogTarget === 1 ? 'dialog' : 'dialogs'}`}
+                        </strong>{' '}
+                        / day
+                      </p>
+                    </div>
+                    {savedNotice && (
+                      <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                        Goal updated
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Goal Metric Mode Toggle */}
+                  <div className="space-y-3">
+                    <div
+                      className={cn(
+                        'inline-flex items-center p-1 rounded-lg border',
+                        isDarkMode
+                          ? 'bg-[#120f0c] border-[#2e2822]'
+                          : 'bg-[#f4f0e8] border-[#e2dad0]',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftGoalType('dialogs');
+                          setDraftDialogTarget(String(goalSummary.dailyDialogTarget));
+                          setIsDraftDirty(true);
+                        }}
+                        className={cn(
+                          'px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                          draftGoalType === 'dialogs'
+                            ? isDarkMode
+                              ? 'bg-[#2a231c] text-white shadow-sm'
+                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                            : isDarkMode
+                              ? 'text-[#9c9284] hover:text-white'
+                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                        )}
+                      >
+                        Dialogs per day
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftGoalType('minutes');
+                          setDraftHours(
+                            String(Math.floor(goalSummary.dailyMinuteTarget / 60)),
+                          );
+                          setDraftMinutes(
+                            String(goalSummary.dailyMinuteTarget % 60),
+                          );
+                          setIsDraftDirty(true);
+                        }}
+                        className={cn(
+                          'px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                          draftGoalType === 'minutes'
+                            ? isDarkMode
+                              ? 'bg-[#2a231c] text-white shadow-sm'
+                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                            : isDarkMode
+                              ? 'text-[#9c9284] hover:text-white'
+                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                        )}
+                      >
+                        Hours &amp; minutes per day
+                      </button>
+                    </div>
+
+                    {/* Quick Presets */}
+                    <div className="space-y-1.5">
+                      <div
+                        className={cn(
+                          'text-xs font-medium',
+                          isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                        )}
+                      >
+                        Quick presets
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {draftGoalType === 'dialogs'
+                          ? [10, 25, 50, 100].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => handleSelectDialogPreset(preset)}
+                                className={cn(
+                                  'px-3 py-1.5 rounded-md text-xs font-medium border transition-colors tabular-nums whitespace-nowrap shrink-0 cursor-pointer',
+                                  draftDialogTarget === String(preset)
+                                    ? 'bg-amber-600 border-amber-600 text-white'
+                                    : isDarkMode
+                                      ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
+                                      : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
+                                )}
+                              >
+                                {preset.toLocaleString()} dialogs
+                              </button>
+                            ))
+                          : [15, 30, 45, 60, 90, 120].map((presetMins) => {
+                              const currentDraftMins =
+                                (parseInt(draftHours || '0', 10) || 0) * 60 +
+                                (parseInt(draftMinutes || '0', 10) || 0);
+                              return (
+                                <button
+                                  key={presetMins}
+                                  type="button"
+                                  onClick={() => handleSelectTimePreset(presetMins)}
+                                  className={cn(
+                                    'px-3 py-1.5 rounded-md text-xs font-medium border transition-colors tabular-nums whitespace-nowrap shrink-0 cursor-pointer',
+                                    currentDraftMins === presetMins
+                                      ? 'bg-amber-600 border-amber-600 text-white'
+                                      : isDarkMode
+                                        ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
+                                        : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
+                                  )}
+                                >
+                                  {formatHoursAndMinutes(presetMins)}
+                                </button>
+                              );
+                            })}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Custom Target Inputs */}
+                  <div
+                    className={cn(
+                      'pt-4 border-t flex flex-wrap items-center justify-between gap-3',
+                      isDarkMode ? 'border-[#2e2822]' : 'border-[#ece6dc]',
+                    )}
+                  >
+                    {draftGoalType === 'minutes' ? (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={10}
+                            value={draftHours}
+                            onChange={(e) => {
+                              setDraftHours(e.target.value);
+                              setIsDraftDirty(true);
+                            }}
+                            aria-label="Daily reading target hours"
+                            className={cn(
+                              'w-16 h-9 text-xs tabular-nums',
+                              isDarkMode
+                                ? 'bg-[#120f0c] border-[#383027] text-white'
+                                : 'bg-white border-[#dcd4c8]',
+                            )}
+                          />
+                          <span
+                            className={cn(
+                              'text-xs font-medium whitespace-nowrap',
+                              isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                            )}
+                          >
+                            hr
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            type="number"
+                            min={0}
+                            max={59}
+                            value={draftMinutes}
+                            onChange={(e) => {
+                              setDraftMinutes(e.target.value);
+                              setIsDraftDirty(true);
+                            }}
+                            aria-label="Daily reading target minutes"
+                            className={cn(
+                              'w-16 h-9 text-xs tabular-nums',
+                              isDarkMode
+                                ? 'bg-[#120f0c] border-[#383027] text-white'
+                                : 'bg-white border-[#dcd4c8]',
+                            )}
+                          />
+                          <span
+                            className={cn(
+                              'text-xs font-medium whitespace-nowrap',
+                              isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                            )}
+                          >
+                            min / day
+                          </span>
+                        </div>
+                        <span
+                          className={cn(
+                            'text-xs tabular-nums',
+                            isDarkMode ? 'text-[#b8afa2]' : 'text-[#5c5348]',
+                          )}
+                        >
+                          ({formatHoursAndMinutes(draftTimePreviewMinutes)})
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={5000}
+                          value={draftDialogTarget}
+                          onChange={(e) => {
+                            setDraftDialogTarget(e.target.value);
+                            setIsDraftDirty(true);
+                          }}
+                          aria-label="Daily reading dialog target"
+                          className={cn(
+                            'w-28 h-9 text-xs tabular-nums',
+                            isDarkMode
+                              ? 'bg-[#120f0c] border-[#383027] text-white'
+                              : 'bg-white border-[#dcd4c8]',
+                          )}
+                        />
+                        <span
+                          className={cn(
+                            'text-xs whitespace-nowrap',
+                            isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                          )}
+                        >
+                          dialogs / day
+                        </span>
+                      </div>
+                    )}
+
+                    <Button
+                      type="submit"
+                      size="sm"
+                      className="h-9 px-5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Save Goal
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                /* Overview Tab: 30-Day Stacked-by-Book Bar Chart ONLY */
+                <div
+                  className={cn(
+                    'rounded-xl border p-4 space-y-3',
+                    isDarkMode
+                      ? 'bg-[#1f1b16] border-[#2e2822]'
+                      : 'bg-white border-[#e5dfd5]',
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2">
+                      <BarChart3 className="w-4 h-4 text-amber-500 shrink-0" />
+                      <h3 className="text-sm font-semibold">
+                        30-Day Daily Reading Consistency
+                      </h3>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div
+                        className={cn(
+                          'flex items-center gap-2 text-xs tabular-nums',
+                          isDarkMode ? 'text-[#b8afa2]' : 'text-[#5c5348]',
+                        )}
+                      >
+                        {showGoalReferenceLine ? (
+                          <>
+                            <span
+                              className="inline-block w-4 border-t-2 border-dashed border-emerald-500"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {goalReferenceLabel} / day
+                              {((displayMetric === 'pages' && goalSummary.goalType === 'minutes') ||
+                                (displayMetric === 'time' && goalSummary.goalType === 'dialogs')) && (
+                                <span className="opacity-70">
+                                  {' '}
+                                  · Active goal: {goalSummary.goalType === 'minutes' ? 'Time' : 'Dialogs'} ({goalSummary.goalPercent}% today)
+                                </span>
+                              )}
+                            </span>
+                          </>
+                        ) : displayMetric === 'pages' ? (
+                          <span>
+                            {total30DayPages.toLocaleString()}{' '}
+                            {total30DayPages === 1 ? 'dialog' : 'dialogs'} in 30d
+                          </span>
+                        ) : (
+                          <span>
+                            {formatDayDuration(total30DaySeconds, 0)} in 30d
+                          </span>
+                        )}
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Chart metric"
+                        className={cn(
+                          'inline-flex items-center p-0.5 rounded-lg border shrink-0',
+                          isDarkMode
+                            ? 'bg-[#120f0c] border-[#2e2822]'
+                            : 'bg-[#f4f0e8] border-[#e2dad0]',
+                        )}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={displayMetric === 'pages'}
+                          onClick={() => {
+                            setDisplayMetric('pages');
+                            setHoveredLegendNovelId(null);
+                            setSuggestedGoalApplied(false);
+                          }}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
+                            displayMetric === 'pages'
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-white shadow-sm'
+                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : isDarkMode
+                                ? 'text-[#9c9284] hover:text-white'
+                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                          )}
+                        >
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span>Dialogs</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={displayMetric === 'time'}
+                          onClick={() => {
+                            setDisplayMetric('time');
+                            setHoveredLegendNovelId(null);
+                            setSuggestedGoalApplied(false);
+                          }}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
+                            displayMetric === 'time'
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-white shadow-sm'
+                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : isDarkMode
+                                ? 'text-[#9c9284] hover:text-white'
+                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                          )}
+                        >
+                          <Clock3 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Time</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 30-day averages & one-click suggested goal bar */}
+                  <div
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
+                      isDarkMode
+                        ? 'bg-[#17130f] border-[#2e2822] text-[#b8afa2]'
+                        : 'bg-[#faf7f2] border-[#ebe4d8] text-[#5c5348]',
+                    )}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                      <span>
+                        30d avg:{' '}
+                        <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                          {displayMetric === 'time'
+                            ? `${formatHoursAndMinutes(Math.round(chartAverages.overallAvg))}/day`
+                            : `${Math.round(chartAverages.overallAvg).toLocaleString()} dialogs/day`}
+                        </strong>
+                      </span>
+                      {chartAverages.activeDays > 0 && (
+                        <>
+                          <span aria-hidden="true" className="opacity-40">·</span>
+                          <span>
+                            Active days ({chartAverages.activeDays}):{' '}
+                            <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                              {displayMetric === 'time'
+                                ? `${formatHoursAndMinutes(Math.round(chartAverages.activeAvg))}/day`
+                                : `${Math.round(chartAverages.activeAvg).toLocaleString()} dialogs/day`}
+                            </strong>
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {chartAverages.suggested > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isGoalMatchingSuggested && !suggestedGoalApplied}
+                        onClick={handleApplySuggestedGoal}
+                        title="Updates your daily reading goal to a balanced target derived from your 30-day and active-day averages"
+                        className={cn(
+                          'h-7 px-2.5 text-[11px] font-semibold gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors',
+                          suggestedGoalApplied || isGoalMatchingSuggested
+                            ? isDarkMode
+                              ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-300'
+                              : 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                            : isDarkMode
+                              ? 'bg-amber-950/40 border-amber-700/60 text-amber-200 hover:bg-amber-900/50 hover:text-white'
+                              : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100',
+                        )}
+                      >
+                        {suggestedGoalApplied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Goal updated to{' '}
+                              {displayMetric === 'time'
+                                ? `${formatHoursAndMinutes(chartAverages.suggested)}/day`
+                                : `${chartAverages.suggested.toLocaleString()} dialogs/day`}
+                            </span>
+                          </>
+                        ) : isGoalMatchingSuggested ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Matches suggested (
+                              {displayMetric === 'time'
+                                ? `${formatHoursAndMinutes(chartAverages.suggested)}/day`
+                                : `${chartAverages.suggested.toLocaleString()}/day`}
+                              )
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Set goal to{' '}
+                              {displayMetric === 'time'
+                                ? `${formatHoursAndMinutes(chartAverages.suggested)}/day`
+                                : `${chartAverages.suggested.toLocaleString()} dialogs/day`}
+                            </span>
+                          </>
+                        )}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart
+                        data={stackedChartData}
+                        margin={CHART_MARGIN}
+                      >
+                        <CartesianGrid
+                          strokeDasharray="3 3"
+                          vertical={false}
+                          stroke={isDarkMode ? '#2e2822' : '#ece6dc'}
+                        />
+                        <XAxis
+                          dataKey="label"
+                          tick={xAxisTick}
+                          tickLine={false}
+                          axisLine={xAxisLine}
+                          interval={4}
+                        />
+                        <YAxis
+                          allowDecimals={false}
+                          width={displayMetric === 'time' ? 46 : 42}
+                          domain={yAxisDomain}
+                          tickFormatter={yAxisTickFormatter}
+                          tick={xAxisTick}
+                          tickLine={false}
+                          axisLine={false}
+                        />
+                        <Tooltip
+                          shared={false}
+                          cursor={false}
+                          isAnimationActive={false}
+                          animationDuration={0}
+                          wrapperStyle={TOOLTIP_WRAPPER_STYLE}
+                          content={chartTooltipContent}
+                        />
+                        {showGoalReferenceLine && (
+                          <ReferenceLine
+                            y={goalReferenceValue}
+                            stroke={isDarkMode ? '#34d399' : '#059669'}
+                            strokeDasharray="4 4"
+                            strokeWidth={1.5}
+                            ifOverflow="extendDomain"
+                            label={refLineLabel}
+                          />
+                        )}
+
+                        {activeBookSeries.map((book) => {
+                          const dimmed =
+                            hoveredLegendNovelId !== null &&
+                            hoveredLegendNovelId !== book.novelId;
+                          return (
+                            <Bar
+                              key={book.novelId}
+                              dataKey={book.seriesKey}
+                              name={book.novelTitle}
+                              stackId="reading"
+                              maxBarSize={16}
+                              fill={book.barColor}
+                              fillOpacity={dimmed ? 0.28 : 1}
+                              activeBar={false}
+                              isAnimationActive={false}
+                            />
+                          );
+                        })}
+
+                        {hasUnattributedSeries && (
+                          <Bar
+                            dataKey="book_other"
+                            name="Other reading"
+                            stackId="reading"
+                            maxBarSize={16}
+                            fill={unattributedColor}
+                            activeBar={false}
+                            isAnimationActive={false}
+                          />
+                        )}
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+
+                  {/* Book Color Legend (top 5 books, inline, unboxed) */}
+                  {(activeBookSeries.length > 0 || hasUnattributedSeries) && (
+                    <div
+                      className={cn(
+                        'pt-2.5 border-t flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs',
+                        isDarkMode
+                          ? 'border-[#2e2822] text-[#c7b9a5]'
+                          : 'border-[#ece6dc] text-[#4a3f35]',
+                      )}
+                    >
+                      {activeBookSeries.slice(0, 5).map((book) => (
+                        <span
+                          key={book.novelId}
+                          onMouseEnter={() => setHoveredLegendNovelId(book.novelId)}
+                          onMouseLeave={() => setHoveredLegendNovelId(null)}
+                          className="inline-flex items-center gap-1.5 cursor-default"
+                        >
+                          <span
+                            className={cn(
+                              'w-2.5 h-2.5 rounded-[2px] shrink-0 inline-block',
+                              isDarkMode &&
+                                book.needsLightRingInDark &&
+                                'ring-1 ring-white/25',
+                            )}
+                            style={{ backgroundColor: book.barColor }}
+                          />
+                          <span className="font-medium truncate max-w-[180px]">
+                            {book.novelTitle}
+                          </span>
+                          <span
+                            className={cn(
+                              'tabular-nums text-[11px]',
+                              isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                            )}
+                          >
+                            {displayMetric === 'pages'
+                              ? `${book.totalPages.toLocaleString()} ${book.totalPages === 1 ? 'dialog' : 'dialogs'}`
+                              : formatDayDuration(book.totalSeconds, 0)}
+                          </span>
+                        </span>
+                      ))}
+                      {activeBookSeries.length === 0 && hasUnattributedSeries && (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="w-2.5 h-2.5 rounded-[2px] shrink-0 inline-block"
+                            style={{ backgroundColor: unattributedColor }}
+                          />
+                          <span className="font-medium">Other reading</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+}
