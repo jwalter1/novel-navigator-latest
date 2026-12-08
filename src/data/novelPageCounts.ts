@@ -442,7 +442,25 @@ export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {
   'letters-to-milena': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'bd6de36d13885f75', unabridgedHash: 'b3897f8eb280f42e' },
   'the-great-wall-of-china': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'da85624efd8fb7aa', unabridgedHash: '0b4113d88f7a5b6c' },
   'the-common-reader': { abridged: 33, unabridged: 569, total: 569, abridgedHash: '4cbb042d0419e52e', unabridgedHash: '933ea9de1a3485ae' },
-  'moments-of-being': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'ace42b521bf3c53e', unabridgedHash: '9dd17b7e8bbe21b1' }
+  'moments-of-being': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'ace42b521bf3c53e', unabridgedHash: '9dd17b7e8bbe21b1' },
+  'white-nights': { abridged: 32, unabridged: 387, total: 387, abridgedHash: 'b5757ccf0522b104', unabridgedHash: '7438ece828969d84' },
+  'humiliated-and-insulted': { abridged: 26, unabridged: 3182, total: 3182, abridgedHash: 'dc31cd42bc182bfa', unabridgedHash: 'f279ce1df187bc21' },
+  'the-eternal-husband': { abridged: 24, unabridged: 1334, total: 1334, abridgedHash: '026c9c0e1a2873de', unabridgedHash: '72e10681c3769839' },
+  'the-adolescent': { abridged: 24, unabridged: 4730, total: 4730, abridgedHash: '0b0367f3c6d7421b', unabridgedHash: '8d8ba1b194180a42' },
+  'a-gentle-creature': { abridged: 25, unabridged: 225, total: 225, abridgedHash: '1f9ea39e6f58b58a', unabridgedHash: '283c27f4b2d192bc' },
+  'american-notes': { abridged: 32, unabridged: 1038, total: 1038, abridgedHash: '2b4aead9064ad5e6', unabridgedHash: 'cc0d4d2ccfc5d7e0' },
+  'pictures-from-italy': { abridged: 25, unabridged: 523, total: 523, abridgedHash: '986b3e717419eb6d', unabridgedHash: '22f5dc9ff61f212b' },
+  'mosquitoes': { abridged: 28, unabridged: 2593, total: 2593, abridgedHash: '840906192a54cd29', unabridgedHash: '9f5c135fc54748f7' },
+  'contemplation': { abridged: 16, unabridged: 43, total: 43, abridgedHash: '677e32f83a9cba73', unabridgedHash: 'e09076248de2f383' },
+  'the-chimes': { abridged: 46, unabridged: 700, total: 700, abridgedHash: 'a3eef8c219d40ef9', unabridgedHash: '4aec68b987837021' },
+  'the-cricket-on-the-hearth': { abridged: 36, unabridged: 726, total: 726, abridgedHash: '2c452eba62059c26', unabridgedHash: 'ef54f1747b523a0f' },
+  'the-haunted-man-and-the-ghosts-bargain': { abridged: 32, unabridged: 853, total: 853, abridgedHash: 'e72b673ac5bd3506', unabridgedHash: 'd385e8df064c5a90' },
+  'the-battle-of-life': { abridged: 35, unabridged: 723, total: 723, abridgedHash: '4aa2ef1bd9d4b817', unabridgedHash: '6464713811b6b0ab' },
+  'a-childs-history-of-england': { abridged: 39, unabridged: 1513, total: 1513, abridgedHash: '8950163d480c2fe6', unabridgedHash: 'dd107c491bb33362' },
+  'netochka-nezvanova': { abridged: 31, unabridged: 829, total: 829, abridgedHash: '0fccd0554f9b2115', unabridgedHash: 'ebf9ffe5f8050add' },
+  'the-village-of-stepanchikovo': { abridged: 30, unabridged: 1596, total: 1596, abridgedHash: '7eeabdc5a9af8201', unabridgedHash: '7e4e5f178d2380d8' },
+  'uncles-dream': { abridged: 29, unabridged: 1101, total: 1101, abridgedHash: '9397f5eeff727026', unabridgedHash: '13e6f5712958131d' },
+  'the-stoker': { abridged: 16, unabridged: 44, total: 44, abridgedHash: '2b294f0be2cd5eff', unabridgedHash: 'c2e1366c94248d4b' }
 };
 
 export function getNovelDefaultTotalPages(novelId: string, version: string = 'unabridged'): number {

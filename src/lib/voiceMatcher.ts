@@ -917,6 +917,28 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "the-common-reader": "british",
   "moments-of-being": "british",
 
+  "white-nights": "russian",
+  "humiliated-and-insulted": "russian",
+  "the-eternal-husband": "russian",
+  "the-adolescent": "russian",
+  "a-gentle-creature": "russian",
+
+  "american-notes": "british",
+  "pictures-from-italy": "british",
+  "mosquitoes": "american",
+  "contemplation": "german",
+
+  "the-chimes": "british",
+  "the-cricket-on-the-hearth": "british",
+  "the-haunted-man-and-the-ghosts-bargain": "british",
+  "the-battle-of-life": "british",
+  "a-childs-history-of-england": "british",
+
+  "netochka-nezvanova": "russian",
+  "the-village-of-stepanchikovo": "russian",
+  "uncles-dream": "russian",
+  "the-stoker": "german",
+
   // German / Swiss / Austrian
   "grimms-fairy-tales": "german",
   steppenwolf: "german",

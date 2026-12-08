@@ -4066,6 +4066,150 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     talland_house_nursery: "/images/covers/moments-of-being.jpg",
     default: "/images/covers/moments-of-being.jpg"
   },
+  'white-nights': {
+    dreamer_attic_room: "/images/covers/white-nights.jpg",
+    grandmother_wooden_house: "/images/covers/white-nights.jpg",
+    petersburg_canal_embankment: "/images/covers/white-nights.jpg",
+    rainy_petersburg_morning: "/images/covers/white-nights.jpg",
+    summer_gardens_twilight: "/images/covers/white-nights.jpg",
+    default: "/images/covers/white-nights.jpg"
+  },
+  'humiliated-and-insulted': {
+    aristocratic_restaurant_salon: "/images/covers/humiliated-and-insulted.jpg",
+    ichmenyev_family_parlor: "/images/covers/humiliated-and-insulted.jpg",
+    natasha_fontanka_room: "/images/covers/humiliated-and-insulted.jpg",
+    petersburg_rainy_street: "/images/covers/humiliated-and-insulted.jpg",
+    vanya_garret_lodging: "/images/covers/humiliated-and-insulted.jpg",
+    default: "/images/covers/humiliated-and-insulted.jpg"
+  },
+  'the-eternal-husband': {
+    petersburg_cemetery_station: "/images/covers/the-eternal-husband.jpg",
+    pogoryeltsev_summer_dacha: "/images/covers/the-eternal-husband.jpg",
+    shabby_lodging_quarters: "/images/covers/the-eternal-husband.jpg",
+    velchaninov_petersburg_parlor: "/images/covers/the-eternal-husband.jpg",
+    zahlebinin_country_estate: "/images/covers/the-eternal-husband.jpg",
+    default: "/images/covers/the-eternal-husband.jpg"
+  },
+  'the-adolescent': {
+    gambling_saloon_night: "/images/covers/the-adolescent.jpg",
+    lambert_shadowed_parlor: "/images/covers/the-adolescent.jpg",
+    petersburg_winter_embankment: "/images/covers/the-adolescent.jpg",
+    sokolsky_aristocratic_mansion: "/images/covers/the-adolescent.jpg",
+    versilov_family_lodging: "/images/covers/the-adolescent.jpg",
+    default: "/images/covers/the-adolescent.jpg"
+  },
+  'a-gentle-creature': {
+    aunts_cramped_parlor: "/images/covers/a-gentle-creature.jpg",
+    candlelit_pawnshop_counter: "/images/covers/a-gentle-creature.jpg",
+    frosted_window_winter_dusk: "/images/covers/a-gentle-creature.jpg",
+    sickroom_pale_spring: "/images/covers/a-gentle-creature.jpg",
+    silent_drawing_room: "/images/covers/a-gentle-creature.jpg",
+    default: "/images/covers/a-gentle-creature.jpg"
+  },
+  'american-notes': {
+    atlantic_steamship_deck: "/images/covers/american-notes.jpg",
+    eastern_city_avenue: "/images/covers/american-notes.jpg",
+    new_england_harbor_street: "/images/covers/american-notes.jpg",
+    niagara_falls_overlook: "/images/covers/american-notes.jpg",
+    western_river_steamboat: "/images/covers/american-notes.jpg",
+    default: "/images/covers/american-notes.jpg"
+  },
+  'pictures-from-italy': {
+    french_post_road: "/images/covers/pictures-from-italy.jpg",
+    genoa_palazzo_terrace: "/images/covers/pictures-from-italy.jpg",
+    naples_vesuvius_bay: "/images/covers/pictures-from-italy.jpg",
+    roman_forum_ruins: "/images/covers/pictures-from-italy.jpg",
+    venetian_lagoon_dream: "/images/covers/pictures-from-italy.jpg",
+    default: "/images/covers/pictures-from-italy.jpg"
+  },
+  'mosquitoes': {
+    french_quarter_studio: "/images/covers/mosquitoes.jpg",
+    nausikaa_yacht_deck: "/images/covers/mosquitoes.jpg",
+    new_orleans_night_wharf: "/images/covers/mosquitoes.jpg",
+    pontchartrain_cypress_swamp: "/images/covers/mosquitoes.jpg",
+    yacht_mahogany_saloon: "/images/covers/mosquitoes.jpg",
+    default: "/images/covers/mosquitoes.jpg"
+  },
+  'contemplation': {
+    gaslit_alley_dusk: "/images/covers/contemplation.jpg",
+    old_town_window_pane: "/images/covers/contemplation.jpg",
+    prague_country_lane: "/images/covers/contemplation.jpg",
+    prague_evening_tram: "/images/covers/contemplation.jpg",
+    winter_birch_walk: "/images/covers/contemplation.jpg",
+    default: "/images/covers/contemplation.jpg"
+  },
+  'the-chimes': {
+    alderman_cute_parlor: "/images/covers/the-chimes.jpg",
+    belfry_spirit_tower: "/images/covers/the-chimes.jpg",
+    bowley_hall_mansion: "/images/covers/the-chimes.jpg",
+    church_doorway_wind: "/images/covers/the-chimes.jpg",
+    veck_humble_lodging: "/images/covers/the-chimes.jpg",
+    default: "/images/covers/the-chimes.jpg"
+  },
+  'the-cricket-on-the-hearth': {
+    peerybingle_cottage_hearth: "/images/covers/the-cricket-on-the-hearth.jpg",
+    plummer_toy_workshop: "/images/covers/the-cricket-on-the-hearth.jpg",
+    tackleton_warehouse: "/images/covers/the-cricket-on-the-hearth.jpg",
+    wedding_feast_parlor: "/images/covers/the-cricket-on-the-hearth.jpg",
+    winter_carrier_lane: "/images/covers/the-cricket-on-the-hearth.jpg",
+    default: "/images/covers/the-cricket-on-the-hearth.jpg"
+  },
+  'the-haunted-man-and-the-ghosts-bargain': {
+    christmas_hall_banquet: "/images/covers/the-haunted-man-and-the-ghosts-bargain.jpg",
+    college_cloister_courtyard: "/images/covers/the-haunted-man-and-the-ghosts-bargain.jpg",
+    redlaw_college_study: "/images/covers/the-haunted-man-and-the-ghosts-bargain.jpg",
+    swidger_lodge_hearth: "/images/covers/the-haunted-man-and-the-ghosts-bargain.jpg",
+    tetterby_news_shop: "/images/covers/the-haunted-man-and-the-ghosts-bargain.jpg",
+    default: "/images/covers/the-haunted-man-and-the-ghosts-bargain.jpg"
+  },
+  'the-battle-of-life': {
+    jeddler_apple_orchard: "/images/covers/the-battle-of-life.jpg",
+    jeddler_manor_study: "/images/covers/the-battle-of-life.jpg",
+    nutmeg_grater_inn: "/images/covers/the-battle-of-life.jpg",
+    snitchey_craggs_office: "/images/covers/the-battle-of-life.jpg",
+    winter_village_hearth: "/images/covers/the-battle-of-life.jpg",
+    default: "/images/covers/the-battle-of-life.jpg"
+  },
+  'a-childs-history-of-england': {
+    ancient_britain_coast: "/images/covers/a-childs-history-of-england.jpg",
+    canterbury_cathedral_nave: "/images/covers/a-childs-history-of-england.jpg",
+    medieval_stone_castle: "/images/covers/a-childs-history-of-england.jpg",
+    parliament_thames_vista: "/images/covers/a-childs-history-of-england.jpg",
+    tudor_palace_court: "/images/covers/a-childs-history-of-england.jpg",
+    default: "/images/covers/a-childs-history-of-england.jpg"
+  },
+  'netochka-nezvanova': {
+    concert_hall_gallery: "/images/covers/netochka-nezvanova.jpg",
+    evening_drawing_room: "/images/covers/netochka-nezvanova.jpg",
+    mansion_library: "/images/covers/netochka-nezvanova.jpg",
+    petersburg_garret: "/images/covers/netochka-nezvanova.jpg",
+    princes_nursery: "/images/covers/netochka-nezvanova.jpg",
+    default: "/images/covers/netochka-nezvanova.jpg"
+  },
+  'the-village-of-stepanchikovo': {
+    country_post_road: "/images/covers/the-village-of-stepanchikovo.jpg",
+    estate_study: "/images/covers/the-village-of-stepanchikovo.jpg",
+    garden_pavilion: "/images/covers/the-village-of-stepanchikovo.jpg",
+    grand_drawing_room: "/images/covers/the-village-of-stepanchikovo.jpg",
+    manor_veranda: "/images/covers/the-village-of-stepanchikovo.jpg",
+    default: "/images/covers/the-village-of-stepanchikovo.jpg"
+  },
+  'uncles-dream': {
+    country_estate_retreat: "/images/covers/uncles-dream.jpg",
+    mordasov_drawing_room: "/images/covers/uncles-dream.jpg",
+    moskalyov_dining_parlor: "/images/covers/uncles-dream.jpg",
+    princes_guest_chamber: "/images/covers/uncles-dream.jpg",
+    provincial_town_square: "/images/covers/uncles-dream.jpg",
+    default: "/images/covers/uncles-dream.jpg"
+  },
+  'the-stoker': {
+    below_decks_corridor: "/images/covers/the-stoker.jpg",
+    captains_stateroom: "/images/covers/the-stoker.jpg",
+    harbor_launch_pier: "/images/covers/the-stoker.jpg",
+    new_york_harbor_deck: "/images/covers/the-stoker.jpg",
+    stokers_bunk_cabin: "/images/covers/the-stoker.jpg",
+    default: "/images/covers/the-stoker.jpg"
+  },
   'generic': {
     default: ""
   }
