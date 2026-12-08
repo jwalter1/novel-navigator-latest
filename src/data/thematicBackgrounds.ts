@@ -3946,6 +3946,126 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     staircase_corridor: "/images/covers/the-judgment.jpg",
     default: "/images/covers/the-judgment.jpg"
   },
+  'barnaby-rudge': {
+    clerkenwell_workshop: "/images/covers/barnaby-rudge.jpg",
+    london_streets_riots: "/images/covers/barnaby-rudge.jpg",
+    maypole_inn_chigwell: "/images/covers/barnaby-rudge.jpg",
+    newgate_prison_cells: "/images/covers/barnaby-rudge.jpg",
+    the_warren_estate: "/images/covers/barnaby-rudge.jpg",
+    default: "/images/covers/barnaby-rudge.jpg"
+  },
+  'the-mystery-of-edwin-drood': {
+    cathedral_crypt_tower: "/images/covers/the-mystery-of-edwin-drood.jpg",
+    cloisterham_cathedral: "/images/covers/the-mystery-of-edwin-drood.jpg",
+    london_opium_den: "/images/covers/the-mystery-of-edwin-drood.jpg",
+    nuns_house_garden: "/images/covers/the-mystery-of-edwin-drood.jpg",
+    staple_inn_chambers: "/images/covers/the-mystery-of-edwin-drood.jpg",
+    default: "/images/covers/the-mystery-of-edwin-drood.jpg"
+  },
+  'sketches-by-boz': {
+    boarding_house_parlor: "/images/covers/sketches-by-boz.jpg",
+    gaslit_london_streets: "/images/covers/sketches-by-boz.jpg",
+    newgate_criminal_court: "/images/covers/sketches-by-boz.jpg",
+    parish_vestry_lane: "/images/covers/sketches-by-boz.jpg",
+    thames_river_gardens: "/images/covers/sketches-by-boz.jpg",
+    default: "/images/covers/sketches-by-boz.jpg"
+  },
+  'the-second-common-reader': {
+    bloomsbury_drawing_room: "/images/covers/the-second-common-reader.jpg",
+    candlelit_library_archive: "/images/covers/the-second-common-reader.jpg",
+    london_bookshop_window: "/images/covers/the-second-common-reader.jpg",
+    sussex_garden_study: "/images/covers/the-second-common-reader.jpg",
+    wessex_twilight_downs: "/images/covers/the-second-common-reader.jpg",
+    default: "/images/covers/the-second-common-reader.jpg"
+  },
+  'father-sergius': {
+    monastery_cloister: "/images/covers/father-sergius.jpg",
+    pashenka_cottage: "/images/covers/father-sergius.jpg",
+    petersburg_ballroom: "/images/covers/father-sergius.jpg",
+    siberian_road: "/images/covers/father-sergius.jpg",
+    tambov_hermitage: "/images/covers/father-sergius.jpg",
+    default: "/images/covers/father-sergius.jpg"
+  },
+  'what-i-believe': {
+    kremlin_gate: "/images/covers/what-i-believe.jpg",
+    moscow_study: "/images/covers/what-i-believe.jpg",
+    provincial_courthouse: "/images/covers/what-i-believe.jpg",
+    russian_meadow: "/images/covers/what-i-believe.jpg",
+    village_hearth: "/images/covers/what-i-believe.jpg",
+    default: "/images/covers/what-i-believe.jpg"
+  },
+  'the-fruits-of-enlightenment': {
+    grand_staircase_landing: "/images/covers/the-fruits-of-enlightenment.jpg",
+    moscow_entrance_hall: "/images/covers/the-fruits-of-enlightenment.jpg",
+    seance_drawing_room: "/images/covers/the-fruits-of-enlightenment.jpg",
+    servants_kitchen: "/images/covers/the-fruits-of-enlightenment.jpg",
+    zvezdintsef_study: "/images/covers/the-fruits-of-enlightenment.jpg",
+    default: "/images/covers/the-fruits-of-enlightenment.jpg"
+  },
+  'a-writers-diary': {
+    darovoye_birch_wood: "/images/covers/a-writers-diary.jpg",
+    moscow_assembly_hall: "/images/covers/a-writers-diary.jpg",
+    petersburg_courtroom: "/images/covers/a-writers-diary.jpg",
+    petersburg_desk: "/images/covers/a-writers-diary.jpg",
+    winter_nevsky_prospekt: "/images/covers/a-writers-diary.jpg",
+    default: "/images/covers/a-writers-diary.jpg"
+  },
+  'winter-notes-on-summer-impressions': {
+    london_crystal_palace: "/images/covers/winter-notes-on-summer-impressions.jpg",
+    paris_boulevard_cafe: "/images/covers/winter-notes-on-summer-impressions.jpg",
+    petersburg_winter_study: "/images/covers/winter-notes-on-summer-impressions.jpg",
+    prussian_railway_carriage: "/images/covers/winter-notes-on-summer-impressions.jpg",
+    whitechapel_night_alley: "/images/covers/winter-notes-on-summer-impressions.jpg",
+    default: "/images/covers/winter-notes-on-summer-impressions.jpg"
+  },
+  'letter-to-his-father': {
+    family_dining_room: "/images/covers/letter-to-his-father.jpg",
+    haberdashery_warehouse: "/images/covers/letter-to-his-father.jpg",
+    old_town_synagogue_lane: "/images/covers/letter-to-his-father.jpg",
+    prague_balcony_night: "/images/covers/letter-to-his-father.jpg",
+    schelesen_writing_table: "/images/covers/letter-to-his-father.jpg",
+    default: "/images/covers/letter-to-his-father.jpg"
+  },
+  'a-country-doctor': {
+    blizzard_carriage_road: "/images/covers/a-country-doctor.jpg",
+    endless_winter_wasteland: "/images/covers/a-country-doctor.jpg",
+    sickroom_candlelight: "/images/covers/a-country-doctor.jpg",
+    snowbound_courtyard: "/images/covers/a-country-doctor.jpg",
+    village_choir_threshold: "/images/covers/a-country-doctor.jpg",
+    default: "/images/covers/a-country-doctor.jpg"
+  },
+  'letters-to-milena': {
+    gmund_border_station: "/images/covers/letters-to-milena.jpg",
+    merano_sanatorium_balcony: "/images/covers/letters-to-milena.jpg",
+    prague_evening_study: "/images/covers/letters-to-milena.jpg",
+    vienna_literary_cafe: "/images/covers/letters-to-milena.jpg",
+    vienna_woods_pathway: "/images/covers/letters-to-milena.jpg",
+    default: "/images/covers/letters-to-milena.jpg"
+  },
+  'the-great-wall-of-china': {
+    architect_drafting_pavilion: "/images/covers/the-great-wall-of-china.jpg",
+    forbidden_palace_stairway: "/images/covers/the-great-wall-of-china.jpg",
+    northern_masonry_ridge: "/images/covers/the-great-wall-of-china.jpg",
+    southern_river_village: "/images/covers/the-great-wall-of-china.jpg",
+    twilight_courtyard_window: "/images/covers/the-great-wall-of-china.jpg",
+    default: "/images/covers/the-great-wall-of-china.jpg"
+  },
+  'the-common-reader': {
+    bloomsbury_reading_room: "/images/covers/the-common-reader.jpg",
+    elizabethan_playhouse_gallery: "/images/covers/the-common-reader.jpg",
+    georgian_parlour_desk: "/images/covers/the-common-reader.jpg",
+    norfolk_manor_library: "/images/covers/the-common-reader.jpg",
+    sussex_garden_study: "/images/covers/the-common-reader.jpg",
+    default: "/images/covers/the-common-reader.jpg"
+  },
+  'moments-of-being': {
+    cornish_garden_path: "/images/covers/moments-of-being.jpg",
+    gordon_square_bloomsbury: "/images/covers/moments-of-being.jpg",
+    hyde_park_gate_drawing_room: "/images/covers/moments-of-being.jpg",
+    monks_house_writing_lodge: "/images/covers/moments-of-being.jpg",
+    talland_house_nursery: "/images/covers/moments-of-being.jpg",
+    default: "/images/covers/moments-of-being.jpg"
+  },
   'generic': {
     default: ""
   }

@@ -899,6 +899,24 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "the-double": "russian",
   "the-judgment": "german",
 
+  "barnaby-rudge": "british",
+  "the-mystery-of-edwin-drood": "british",
+  "sketches-by-boz": "british",
+  "the-second-common-reader": "british",
+
+  "father-sergius": "russian",
+  "what-i-believe": "russian",
+  "the-fruits-of-enlightenment": "russian",
+  "a-writers-diary": "russian",
+  "winter-notes-on-summer-impressions": "russian",
+
+  "letter-to-his-father": "german",
+  "a-country-doctor": "german",
+  "letters-to-milena": "german",
+  "the-great-wall-of-china": "german",
+  "the-common-reader": "british",
+  "moments-of-being": "british",
+
   // German / Swiss / Austrian
   "grimms-fairy-tales": "german",
   steppenwolf: "german",

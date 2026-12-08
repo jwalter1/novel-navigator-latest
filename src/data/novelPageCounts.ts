@@ -427,7 +427,22 @@ export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {
   'martin-chuzzlewit': { abridged: 20, unabridged: 7171, total: 7171, abridgedHash: '730bf1e4cc3d86f3', unabridgedHash: '837969723bb68056' },
   'the-old-curiosity-shop': { abridged: 20, unabridged: 4094, total: 4094, abridgedHash: '54e845f276020049', unabridgedHash: 'e0e84b68ebbf8d6c' },
   'the-double': { abridged: 19, unabridged: 989, total: 989, abridgedHash: '1e5f8c868b43a52a', unabridgedHash: 'f195fd87678f0be4' },
-  'the-judgment': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'f57dafef8b161dcc', unabridgedHash: '979c5379ecc30b4a' }
+  'the-judgment': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'f57dafef8b161dcc', unabridgedHash: '979c5379ecc30b4a' },
+  'barnaby-rudge': { abridged: 36, unabridged: 4680, total: 4680, abridgedHash: '7ff5d81ae7b8e922', unabridgedHash: '9d1e02abc34acf60' },
+  'the-mystery-of-edwin-drood': { abridged: 32, unabridged: 2467, total: 2467, abridgedHash: '2944f62f86b2e45c', unabridgedHash: '12245cafeb5487d0' },
+  'sketches-by-boz': { abridged: 29, unabridged: 2749, total: 2749, abridgedHash: '4987e912a18e653a', unabridgedHash: '9b48264d61ed9dd1' },
+  'the-second-common-reader': { abridged: 16, unabridged: 44, total: 44, abridgedHash: '3253369614f8f509', unabridgedHash: 'ff74f0482a690047' },
+  'father-sergius': { abridged: 64, unabridged: 393, total: 393, abridgedHash: 'c6dcbd74571b9573', unabridgedHash: 'e52975bdd7f6446d' },
+  'what-i-believe': { abridged: 60, unabridged: 583, total: 583, abridgedHash: 'f5049dbbb0099ecf', unabridgedHash: 'f1d0c2549619f8a4' },
+  'the-fruits-of-enlightenment': { abridged: 62, unabridged: 1610, total: 1610, abridgedHash: '9845709a647eb185', unabridgedHash: 'abf0689e102b8ec6' },
+  'a-writers-diary': { abridged: 16, unabridged: 44, total: 44, abridgedHash: '8b3fd912e1b50cd9', unabridgedHash: '36363067ccdba158' },
+  'winter-notes-on-summer-impressions': { abridged: 16, unabridged: 44, total: 44, abridgedHash: '235c4169d7ce2609', unabridgedHash: 'f3ae31d40be684a3' },
+  'letter-to-his-father': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'ab2a2d79e3e1de46', unabridgedHash: '787617fadcd59b0a' },
+  'a-country-doctor': { abridged: 16, unabridged: 44, total: 44, abridgedHash: '576ca849a3e54461', unabridgedHash: '3238d20b9d76aa33' },
+  'letters-to-milena': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'bd6de36d13885f75', unabridgedHash: 'b3897f8eb280f42e' },
+  'the-great-wall-of-china': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'da85624efd8fb7aa', unabridgedHash: '0b4113d88f7a5b6c' },
+  'the-common-reader': { abridged: 33, unabridged: 569, total: 569, abridgedHash: '4cbb042d0419e52e', unabridgedHash: '933ea9de1a3485ae' },
+  'moments-of-being': { abridged: 16, unabridged: 44, total: 44, abridgedHash: 'ace42b521bf3c53e', unabridgedHash: '9dd17b7e8bbe21b1' }
 };
 
 export function getNovelDefaultTotalPages(novelId: string, version: string = 'unabridged'): number {
