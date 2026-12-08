@@ -1876,6 +1876,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
   const [selectedCrNovelId, setSelectedCrNovelId] = React.useState<string | null>(null);
   const [confirmClearCurrentlyReading, setConfirmClearCurrentlyReading] = React.useState(false);
+  const [isCurrentlyReadingCollapsed, setIsCurrentlyReadingCollapsed] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('novelNavigator.currentlyReadingCollapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [draggingCrId, setDraggingCrId] = React.useState<string | null>(null);
   const [crDragPreviewIds, setCrDragPreviewIds] = React.useState<string[] | null>(null);
   const [crDragOverlayMetrics, setCrDragOverlayMetrics] = React.useState<{
@@ -1884,6 +1891,29 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     initialX: number;
     initialY: number;
   } | null>(null);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(
+        'novelNavigator.currentlyReadingCollapsed',
+        String(isCurrentlyReadingCollapsed),
+      );
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, [isCurrentlyReadingCollapsed]);
+
+  const toggleCurrentlyReadingCollapsed = React.useCallback(() => {
+    if (draggingCrId) return;
+    setIsCurrentlyReadingCollapsed((prev) => {
+      const next = !prev;
+      if (next) {
+        setSelectedCrNovelId(null);
+        setConfirmClearCurrentlyReading(false);
+      }
+      return next;
+    });
+  }, [draggingCrId]);
 
   React.useEffect(() => {
     if (selectedCrNovelId && !baseCurrentlyReadingNovels.some((n) => n.id === selectedCrNovelId)) {
@@ -2941,10 +2971,34 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         {/* Currently Reading Shelf */}
         <section
           aria-label="Currently Reading"
-          className="mb-4"
+          className={cn(isCurrentlyReadingCollapsed ? "mb-3" : "mb-4")}
         >
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <div className="flex items-center gap-2">
+          <div className={cn(
+            "flex items-center justify-between gap-2",
+            isCurrentlyReadingCollapsed ? "mb-0" : "mb-2.5"
+          )}>
+            <button
+              type="button"
+              onClick={toggleCurrentlyReadingCollapsed}
+              aria-expanded={!isCurrentlyReadingCollapsed}
+              aria-controls="currently-reading-shelf-content"
+              title={isCurrentlyReadingCollapsed ? "Expand Currently Reading" : "Collapse Currently Reading"}
+              className={cn(
+                "group inline-flex items-center gap-2 -ml-1.5 px-1.5 py-0.5 rounded-md text-left transition-colors cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60",
+                isDarkMode
+                  ? "hover:bg-white/[0.05]"
+                  : "hover:bg-slate-900/[0.04]"
+              )}
+            >
+              <ChevronRight
+                className={cn(
+                  "w-4 h-4 shrink-0 transition-transform duration-200",
+                  !isCurrentlyReadingCollapsed && "rotate-90",
+                  isDarkMode
+                    ? "text-slate-400 group-hover:text-amber-400"
+                    : "text-slate-500 group-hover:text-amber-600"
+                )}
+              />
               <BookOpenCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <h2 className={cn(
                 "text-base md:text-lg font-serif font-bold",
@@ -2960,83 +3014,87 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   · {currentlyReadingNovels.length}
                 </span>
               )}
-            </div>
-            <div className="flex items-center gap-2.5 flex-wrap justify-end">
-              {canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
-                <span className={cn(
-                  "inline-flex items-center gap-1.5 text-[11px] font-sans select-none transition-colors",
-                  draggingCrId
-                    ? isDarkMode
-                      ? "text-amber-300 font-medium"
-                      : "text-amber-700 font-medium"
-                    : cn("hidden sm:inline-flex", isDarkMode ? "text-[#8d8275]" : "text-[#7a7064]")
-                )}>
-                  <GripVertical className="w-3 h-3 opacity-80" />
-                  <span>
-                    {draggingCrId && draggingCrPreviewIndex >= 0
-                      ? `Drop to place at #${draggingCrPreviewIndex + 1} · Esc to cancel`
-                      : 'Drag cards to reorder'}
+            </button>
+            {!isCurrentlyReadingCollapsed && (
+              <div className="flex items-center gap-2.5 flex-wrap justify-end">
+                {canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
+                  <span className={cn(
+                    "inline-flex items-center gap-1.5 text-[11px] font-sans select-none transition-colors",
+                    draggingCrId
+                      ? isDarkMode
+                        ? "text-amber-300 font-medium"
+                        : "text-amber-700 font-medium"
+                      : cn("hidden sm:inline-flex", isDarkMode ? "text-[#8d8275]" : "text-[#7a7064]")
+                  )}>
+                    <GripVertical className="w-3 h-3 opacity-80" />
+                    <span>
+                      {draggingCrId && draggingCrPreviewIndex >= 0
+                        ? `Drop to place at #${draggingCrPreviewIndex + 1} · Esc to cancel`
+                        : 'Drag cards to reorder'}
+                    </span>
                   </span>
-                </span>
-              )}
-              {currentlyReadingNovels.length > 0 &&
-                !draggingCrId &&
-                (onClearCurrentlyReading || onRemoveCurrentlyReading) && (
-                  confirmClearCurrentlyReading ? (
-                    <div className="inline-flex items-center gap-1.5 font-sans text-xs">
-                      <span className={cn(
-                        "font-medium",
-                        isDarkMode ? "text-red-400" : "text-red-600"
-                      )}>
-                        Clear all {currentlyReadingNovels.length}?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleClearCurrentlyReading}
-                        className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        Clear
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearCurrentlyReading(false)}
-                        className={cn(
-                          "px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
-                          isDarkMode
-                            ? "text-slate-300 hover:bg-white/10"
-                            : "text-slate-600 hover:bg-slate-200/80"
-                        )}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (currentlyReadingNovels.length > 1) {
-                          setConfirmClearCurrentlyReading(true);
-                        } else {
-                          handleClearCurrentlyReading();
-                        }
-                      }}
-                      className={cn(
-                        "inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-sans font-medium border transition-colors cursor-pointer whitespace-nowrap",
-                        isDarkMode
-                          ? "border-[#2a2e38] bg-[#16181d] text-slate-400 hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10"
-                          : "border-slate-200 bg-white/80 text-slate-600 hover:text-red-600 hover:border-red-300 hover:bg-red-50"
-                      )}
-                      aria-label="Clear Currently Reading shelf"
-                      title="Remove all books from Currently Reading"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      <span>Clear</span>
-                    </button>
-                  )
                 )}
-            </div>
+                {currentlyReadingNovels.length > 0 &&
+                  !draggingCrId &&
+                  (onClearCurrentlyReading || onRemoveCurrentlyReading) && (
+                    confirmClearCurrentlyReading ? (
+                      <div className="inline-flex items-center gap-1.5 font-sans text-xs">
+                        <span className={cn(
+                          "font-medium",
+                          isDarkMode ? "text-red-400" : "text-red-600"
+                        )}>
+                          Clear all {currentlyReadingNovels.length}?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleClearCurrentlyReading}
+                          className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearCurrentlyReading(false)}
+                          className={cn(
+                            "px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                            isDarkMode
+                              ? "text-slate-300 hover:bg-white/10"
+                              : "text-slate-600 hover:bg-slate-200/80"
+                          )}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (currentlyReadingNovels.length > 1) {
+                            setConfirmClearCurrentlyReading(true);
+                          } else {
+                            handleClearCurrentlyReading();
+                          }
+                        }}
+                        className={cn(
+                          "inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-sans font-medium border transition-colors cursor-pointer whitespace-nowrap",
+                          isDarkMode
+                            ? "border-[#2a2e38] bg-[#16181d] text-slate-400 hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10"
+                            : "border-slate-200 bg-white/80 text-slate-600 hover:text-red-600 hover:border-red-300 hover:bg-red-50"
+                        )}
+                        aria-label="Clear Currently Reading shelf"
+                        title="Remove all books from Currently Reading"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>Clear</span>
+                      </button>
+                    )
+                  )}
+              </div>
+            )}
           </div>
 
+          {!isCurrentlyReadingCollapsed && (
+            <div id="currently-reading-shelf-content">
           {currentlyReadingNovels.length === 0 ? (
             <div className={cn(
               "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
@@ -3434,6 +3492,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   </motion.div>
                 );
               })}
+            </div>
+          )}
             </div>
           )}
 
