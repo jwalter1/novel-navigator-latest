@@ -71,24 +71,48 @@ interface ConsecutiveDialogGroup {
   novelTitle: string;
   novelAuthor?: string;
   version: BookVersion;
+  versions: BookVersion[];
   chapterIndex: number;
   sceneIndex: number;
   chapterTitle?: string;
   sceneTitle?: string;
-  /** Entries ordered in natural reading order (ascending dialogueIndex) */
+  locationLine: string;
+  locationTooltip: string;
+  hasMultipleLocations: boolean;
+  hasMultipleVersions: boolean;
+  /** Entries ordered in natural reading order */
   items: ReadingHistoryEntry[];
   /** Most recently read entry in this group (default jump target) */
   latestEntry: ReadingHistoryEntry;
   earliestReadAt: number;
   latestReadAt: number;
-  minDialogueIndex: number;
-  maxDialogueIndex: number;
 }
 
 type DayWindowFilter = 'today' | '7d' | '30d' | 'all';
 
 const GROUPS_PAGE_SIZE = 40;
-const NEARBY_SCROLL_GAP_MS = 10 * 60 * 1000;
+const WORDS_PER_PAGE = 250;
+
+function formatPageNumber(words: number): { value: string; isSingular: boolean } {
+  const rounded = Math.round((words / WORDS_PER_PAGE) * 10) / 10;
+  if (rounded === 0) {
+    return { value: '<0.1', isSingular: false };
+  }
+  return {
+    value: rounded.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+    isSingular: rounded === 1,
+  };
+}
+
+function formatPageCountLabel(words: number): string {
+  const { value, isSingular } = formatPageNumber(words);
+  return `${value} ${isSingular ? 'page' : 'pages'}`;
+}
+
+function formatCompactPageCount(words: number): string {
+  const { value } = formatPageNumber(words);
+  return `${value}p`;
+}
 
 interface DailyTimelineItem {
   dateKey: string;
@@ -170,39 +194,15 @@ function isNarratorSpeaker(speakerName?: string, characterId?: string): boolean 
   return !name || id === 'narrator' || name === 'narrator';
 }
 
+function formatEntryLocation(entry: ReadingHistoryEntry): string {
+  return [entry.chapterTitle, entry.sceneTitle].filter(Boolean).join(' · ');
+}
+
 function canAppendToConsecutiveGroup(
   group: ConsecutiveDialogGroup,
   entry: ReadingHistoryEntry,
 ): boolean {
-  if (
-    group.dateKey !== entry.dateKey ||
-    group.novelId !== entry.novelId ||
-    group.version !== entry.version ||
-    group.chapterIndex !== entry.chapterIndex ||
-    group.sceneIndex !== entry.sceneIndex
-  ) {
-    return false;
-  }
-
-  // Strictly consecutive with the current span of dialogue indices
-  if (
-    entry.dialogueIndex >= group.minDialogueIndex - 1 &&
-    entry.dialogueIndex <= group.maxDialogueIndex + 1
-  ) {
-    return true;
-  }
-
-  // Allow a 1-line scroll skip when entries were read within a short continuous session
-  const timeGap = Math.abs(group.earliestReadAt - entry.readAt);
-  if (
-    timeGap <= NEARBY_SCROLL_GAP_MS &&
-    entry.dialogueIndex >= group.minDialogueIndex - 2 &&
-    entry.dialogueIndex <= group.maxDialogueIndex + 2
-  ) {
-    return true;
-  }
-
-  return false;
+  return group.dateKey === entry.dateKey && group.novelId === entry.novelId;
 }
 
 function buildConsecutiveGroups(
@@ -221,12 +221,6 @@ function buildConsecutiveGroups(
         current.latestReadAt = entry.readAt;
         current.latestEntry = entry;
       }
-      if (entry.dialogueIndex < current.minDialogueIndex) {
-        current.minDialogueIndex = entry.dialogueIndex;
-      }
-      if (entry.dialogueIndex > current.maxDialogueIndex) {
-        current.maxDialogueIndex = entry.dialogueIndex;
-      }
       if (!current.chapterTitle && entry.chapterTitle) {
         current.chapterTitle = entry.chapterTitle;
       }
@@ -241,27 +235,96 @@ function buildConsecutiveGroups(
         novelTitle: entry.novelTitle,
         novelAuthor: entry.novelAuthor,
         version: entry.version,
+        versions: [entry.version],
         chapterIndex: entry.chapterIndex,
         sceneIndex: entry.sceneIndex,
         chapterTitle: entry.chapterTitle,
         sceneTitle: entry.sceneTitle,
+        locationLine: formatEntryLocation(entry),
+        locationTooltip: formatEntryLocation(entry) || entry.version,
+        hasMultipleLocations: false,
+        hasMultipleVersions: false,
         items: [entry],
         latestEntry: entry,
         earliestReadAt: entry.readAt,
         latestReadAt: entry.readAt,
-        minDialogueIndex: entry.dialogueIndex,
-        maxDialogueIndex: entry.dialogueIndex,
       });
     }
   }
 
-  // Sort dialogs within each group in natural reading order (ascending dialogueIndex)
   for (const group of groups) {
+    const sceneKeys = new Set<string>();
+    const chapterKeys = new Set<number>();
+    const versionSet = new Set<BookVersion>();
+    for (const item of group.items) {
+      sceneKeys.add(`${item.chapterIndex}:${item.sceneIndex}`);
+      chapterKeys.add(item.chapterIndex);
+      versionSet.add(item.version);
+    }
+
+    const hasMultipleLocations = sceneKeys.size > 1;
+    const hasMultipleVersions = versionSet.size > 1;
+
     if (group.items.length > 1) {
-      group.items.sort(
-        (a, b) => a.dialogueIndex - b.dialogueIndex || a.readAt - b.readAt,
-      );
+      if (!hasMultipleLocations && !hasMultipleVersions) {
+        group.items.sort(
+          (a, b) => a.dialogueIndex - b.dialogueIndex || a.readAt - b.readAt,
+        );
+      } else {
+        group.items.sort(
+          (a, b) =>
+            a.readAt - b.readAt ||
+            a.chapterIndex - b.chapterIndex ||
+            a.sceneIndex - b.sceneIndex ||
+            a.dialogueIndex - b.dialogueIndex,
+        );
+      }
       group.id = `${group.items[0].id}__${group.items[group.items.length - 1].id}`;
+    }
+
+    group.versions = Array.from(versionSet);
+    group.version = group.latestEntry.version;
+    group.chapterIndex = group.latestEntry.chapterIndex;
+    group.sceneIndex = group.latestEntry.sceneIndex;
+    group.chapterTitle = group.latestEntry.chapterTitle;
+    group.sceneTitle = group.latestEntry.sceneTitle;
+    group.hasMultipleLocations = hasMultipleLocations;
+    group.hasMultipleVersions = hasMultipleVersions;
+
+    const firstItem = group.items[0];
+    const lastItem = group.items[group.items.length - 1];
+    const firstLoc = formatEntryLocation(firstItem);
+    const lastLoc = formatEntryLocation(lastItem);
+
+    if (!hasMultipleLocations) {
+      const singleLoc = formatEntryLocation(group.latestEntry);
+      group.locationLine = singleLoc;
+      group.locationTooltip = singleLoc
+        ? `${singleLoc} (${group.version})`
+        : group.version;
+    } else if (chapterKeys.size === 1) {
+      const chapterLabel =
+        group.latestEntry.chapterTitle ||
+        firstItem.chapterTitle ||
+        `Chapter ${group.latestEntry.chapterIndex + 1}`;
+      group.locationLine = `${chapterLabel} · ${sceneKeys.size} scenes`;
+      group.locationTooltip =
+        firstLoc && lastLoc && firstLoc !== lastLoc
+          ? `${firstLoc} → ${lastLoc}`
+          : group.locationLine;
+    } else {
+      const firstChap =
+        firstItem.chapterTitle || `Chapter ${firstItem.chapterIndex + 1}`;
+      const lastChap =
+        lastItem.chapterTitle || `Chapter ${lastItem.chapterIndex + 1}`;
+      group.locationLine =
+        firstChap !== lastChap
+          ? `${firstChap} → ${lastChap}`
+          : `${lastChap} · ${chapterKeys.size} chapters`;
+      group.locationTooltip =
+        firstLoc && lastLoc && firstLoc !== lastLoc
+          ? `${firstLoc} → ${lastLoc}`
+          : group.locationLine;
     }
   }
 
@@ -893,7 +956,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
           exit={{ opacity: 0 }}
           transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
           className={cn(
-            'fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-5 sm:pt-[max(1.25rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1.25rem,calc(env(safe-area-inset-bottom)+0.75rem))] bg-black/65 backdrop-blur-sm',
+            'fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-3 lg:p-5 sm:pt-[max(1rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] bg-black/65 backdrop-blur-sm',
             isMaximized && 'modal-maximized-backdrop',
           )}
           onClick={onClose}
@@ -919,7 +982,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
             }}
             onClick={(e) => e.stopPropagation()}
             className={cn(
-              'w-full max-w-6xl h-[100dvh] sm:h-auto sm:max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
+              'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
               isDarkMode
                 ? 'bg-[#15171c] border-[#2b2f3a] text-slate-100'
                 : 'bg-[#fcfcfb] border-slate-200 text-slate-900',
@@ -970,6 +1033,13 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         <span className="hidden sm:inline" aria-hidden="true">·</span>
                         <span className="hidden sm:inline">
                           {summaryStats.words.toLocaleString()} words
+                        </span>
+                        <span className="hidden sm:inline" aria-hidden="true">·</span>
+                        <span
+                          className="hidden sm:inline"
+                          title="Estimated at 250 words per page"
+                        >
+                          {formatPageCountLabel(summaryStats.words)}
                         </span>
                       </>
                     )}
@@ -1504,7 +1574,11 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                 onClick={() => handleTimelineDayClick(day.dateKey)}
                                 aria-current={isActive ? 'location' : undefined}
                                 aria-label={`${day.label}, ${day.dialogCount} ${day.dialogCount === 1 ? 'dialog' : 'dialogs'}`}
-                                title={`${day.label}: ${day.dialogCount.toLocaleString()} ${day.dialogCount === 1 ? 'dialog' : 'dialogs'}`}
+                                title={
+                                  day.wordCount > 0
+                                    ? `${day.label}: ${day.dialogCount.toLocaleString()} ${day.dialogCount === 1 ? 'dialog' : 'dialogs'} · ${day.wordCount.toLocaleString()} words · ${formatPageCountLabel(day.wordCount)}`
+                                    : `${day.label}: ${day.dialogCount.toLocaleString()} ${day.dialogCount === 1 ? 'dialog' : 'dialogs'}`
+                                }
                                 className={cn(
                                   'group relative w-full text-left pl-4 pr-1.5 py-1.5 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
                                   isActive
@@ -1606,7 +1680,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
               <div
                 ref={feedScrollRef}
                 onScroll={syncTimelineWithFeedScroll}
-                className="flex-1 min-w-0 overflow-y-auto overscroll-contain touch-pan-y"
+                className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y"
               >
               {isViewingOtherUser && isLoadingOtherUser ? (
                 <div className="py-16 text-center max-w-md mx-auto">
@@ -1772,13 +1846,13 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       <tr>
                         <th
                           scope="col"
-                          className="w-[82px] sm:w-[116px] py-2.5 pl-3 sm:pl-5 pr-2 font-semibold whitespace-nowrap"
+                          className="w-[92px] sm:w-[144px] lg:w-[152px] py-2.5 pl-3 sm:pl-5 pr-2 font-semibold whitespace-nowrap"
                         >
                           Time
                         </th>
                         <th
                           scope="col"
-                          className="w-[34%] sm:w-[25%] py-2.5 px-2 font-semibold whitespace-nowrap"
+                          className="w-[30%] sm:w-[25%] lg:w-[23%] py-2.5 px-2 font-semibold whitespace-nowrap"
                         >
                           Book &amp; Location
                         </th>
@@ -1790,13 +1864,13 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         </th>
                         <th
                           scope="col"
-                          className="hidden md:table-cell w-[86px] py-2.5 px-2 text-right font-semibold whitespace-nowrap"
+                          className="hidden lg:table-cell w-[152px] py-2.5 px-2 text-right font-semibold whitespace-nowrap"
                         >
                           Dialogs
                         </th>
                         <th
                           scope="col"
-                          className="w-[74px] sm:w-[92px] py-2.5 pl-2 pr-3 sm:pr-5 text-right font-semibold whitespace-nowrap"
+                          className="w-[84px] sm:w-[130px] py-2.5 pl-2 pr-3 sm:pr-5 text-right font-semibold whitespace-nowrap"
                         >
                           <span className="sr-only">Actions</span>
                         </th>
@@ -1832,21 +1906,25 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                             <td colSpan={5} className="py-2 px-3 sm:px-5">
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex items-center gap-2 min-w-0">
-                                  <h3 className="text-[11px] font-sans font-bold uppercase tracking-[0.14em] truncate">
+                                  <h3 className="text-[11px] font-sans font-bold uppercase tracking-[0.14em] shrink-0">
                                     {dayGroup.heading}
                                   </h3>
                                   <span
                                     className={cn(
-                                      'text-[11px] font-sans tabular-nums whitespace-nowrap',
+                                      'text-[11px] font-sans tabular-nums truncate',
                                       isDarkMode ? 'text-slate-400' : 'text-slate-500',
                                     )}
                                   >
                                     · {dayGroup.dialogCount.toLocaleString()}{' '}
                                     {dayGroup.dialogCount === 1 ? 'dialog' : 'dialogs'}
                                     {dayWordCount > 0 && (
-                                      <span className="hidden sm:inline">
+                                      <span
+                                        className="hidden sm:inline"
+                                        title="Estimated at 250 words per page"
+                                      >
                                         {' '}
-                                        · {dayWordCount.toLocaleString()} words
+                                        · {dayWordCount.toLocaleString()} words ·{' '}
+                                        {formatPageCountLabel(dayWordCount)}
                                       </span>
                                     )}
                                   </span>
@@ -1907,12 +1985,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                               (isSearching && isMulti);
 
                             const bookAccent = novelAccentMap.get(group.novelId);
-                            const locationLine = [
-                              group.chapterTitle,
-                              group.sceneTitle,
-                            ]
-                              .filter(Boolean)
-                              .join(' · ');
+                            const locationLine = group.locationLine;
+                            const versionLabel = group.hasMultipleVersions
+                              ? group.versions.join(' / ')
+                              : group.version;
                             const groupWordCount = group.items.reduce(
                               (acc, item) => acc + item.wordCount,
                               0,
@@ -1991,7 +2067,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                             group.latestReadAt,
                                           )}
                                           className={cn(
-                                            'block text-xs tabular-nums leading-snug whitespace-nowrap',
+                                            'block text-xs tabular-nums leading-snug sm:whitespace-nowrap',
                                             isDarkMode ? 'text-slate-300' : 'text-slate-700',
                                           )}
                                         >
@@ -2002,7 +2078,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                         </time>
                                         <span
                                           className={cn(
-                                            'md:hidden block mt-0.5 text-[11px] tabular-nums',
+                                            'lg:hidden block mt-0.5 text-[11px] tabular-nums',
                                             isMulti
                                               ? isDarkMode
                                                 ? 'text-amber-300/90 font-medium'
@@ -2015,6 +2091,18 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                           {group.items.length}{' '}
                                           {group.items.length === 1 ? 'dlg' : 'dlgs'}
                                         </span>
+                                        {groupWordCount > 0 && (
+                                          <span
+                                            className={cn(
+                                              'lg:hidden block text-[10px] tabular-nums leading-tight',
+                                              isDarkMode ? 'text-slate-500' : 'text-slate-400',
+                                            )}
+                                            title={`${groupWordCount.toLocaleString()} words · ${formatPageCountLabel(groupWordCount)} (250 words/page)`}
+                                          >
+                                            {groupWordCount.toLocaleString()}w ·{' '}
+                                            {formatCompactPageCount(groupWordCount)}
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                   </td>
@@ -2040,22 +2128,18 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                         'mt-0.5 text-[11px] leading-snug truncate',
                                         isDarkMode ? 'text-slate-400' : 'text-slate-500',
                                       )}
-                                      title={
-                                        locationLine
-                                          ? `${locationLine} (${group.version})`
-                                          : group.version
-                                      }
+                                      title={group.locationTooltip}
                                     >
                                       {locationLine ? (
                                         <>
                                           <span>{locationLine}</span>
                                           <span className="hidden lg:inline opacity-60">
                                             {' '}
-                                            · <span className="capitalize">{group.version}</span>
+                                            · <span className="capitalize">{versionLabel}</span>
                                           </span>
                                         </>
                                       ) : (
-                                        <span className="capitalize">{group.version}</span>
+                                        <span className="capitalize">{versionLabel}</span>
                                       )}
                                     </div>
                                   </td>
@@ -2064,7 +2148,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                   <td className="py-2.5 px-2 align-top min-w-0">
                                     <p
                                       className={cn(
-                                        'font-serif text-[13px] sm:text-sm leading-snug line-clamp-2',
+                                        'font-serif text-[13px] sm:text-sm leading-snug line-clamp-2 break-words',
                                         isDarkMode ? 'text-slate-200' : 'text-slate-800',
                                       )}
                                     >
@@ -2094,14 +2178,14 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                         +{group.items.length - 1} more{' '}
                                         {group.items.length - 1 === 1
                                           ? 'dialog'
-                                          : 'dialogs'}{' '}
-                                        in passage
+                                          : 'dialogs'}
+                                        {!group.hasMultipleLocations ? ' in passage' : ''}
                                       </span>
                                     )}
                                   </td>
 
-                                  {/* Count Column (md+) */}
-                                  <td className="hidden md:table-cell py-2.5 px-2 align-top text-right whitespace-nowrap">
+                                  {/* Count Column (lg+) */}
+                                  <td className="hidden lg:table-cell py-2.5 px-2 align-top text-right whitespace-nowrap">
                                     <div
                                       className={cn(
                                         'text-xs font-semibold tabular-nums leading-snug',
@@ -2122,8 +2206,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                           'mt-0.5 text-[11px] tabular-nums leading-snug',
                                           isDarkMode ? 'text-slate-500' : 'text-slate-400',
                                         )}
+                                        title={`${groupWordCount.toLocaleString()} words · ${formatPageCountLabel(groupWordCount)} (250 words/page)`}
                                       >
-                                        {groupWordCount.toLocaleString()}w
+                                        {groupWordCount.toLocaleString()}w ·{' '}
+                                        {formatCompactPageCount(groupWordCount)}
                                       </div>
                                     )}
                                   </td>
@@ -2222,6 +2308,20 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                           )}
                                         >
                                           {group.items.map((entry, idx) => {
+                                            const prevEntry =
+                                              idx > 0 ? group.items[idx - 1] : null;
+                                            const showLocationDivider =
+                                              (group.hasMultipleLocations ||
+                                                group.hasMultipleVersions) &&
+                                              (!prevEntry ||
+                                                prevEntry.chapterIndex !==
+                                                  entry.chapterIndex ||
+                                                prevEntry.sceneIndex !==
+                                                  entry.sceneIndex ||
+                                                prevEntry.version !== entry.version);
+                                            const entryLocationLabel =
+                                              formatEntryLocation(entry) ||
+                                              `Chapter ${entry.chapterIndex + 1}`;
                                             const showSpeaker = !isNarratorSpeaker(
                                               entry.speakerName,
                                               entry.characterId,
@@ -2231,124 +2331,144 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                               !expandedEntryIds[entry.id];
 
                                             return (
-                                              <div
-                                                key={entry.id}
-                                                className={cn(
-                                                  'group/sub px-3 py-2 flex items-start gap-3 transition-colors',
-                                                  isDarkMode
-                                                    ? 'hover:bg-white/[0.025]'
-                                                    : 'hover:bg-slate-50/80',
-                                                )}
-                                              >
-                                                <span
-                                                  className={cn(
-                                                    'w-6 shrink-0 text-[11px] font-sans tabular-nums pt-0.5 text-right',
-                                                    isDarkMode
-                                                      ? 'text-slate-500'
-                                                      : 'text-slate-400',
-                                                  )}
-                                                >
-                                                  {idx + 1}.
-                                                </span>
-                                                <div className="min-w-0 flex-1">
-                                                  <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-0.5">
-                                                    {showSpeaker && (
-                                                      <span
-                                                        className={cn(
-                                                          'text-[11px] font-sans font-semibold tracking-wide',
-                                                          isDarkMode
-                                                            ? 'text-amber-300/95'
-                                                            : 'text-amber-800',
-                                                        )}
-                                                      >
-                                                        {entry.speakerName}
+                                              <React.Fragment key={entry.id}>
+                                                {showLocationDivider && (
+                                                  <div
+                                                    className={cn(
+                                                      'px-3 py-1.5 text-[11px] font-sans font-medium flex items-center justify-between gap-2',
+                                                      isDarkMode
+                                                        ? 'bg-[#12151c] text-slate-400'
+                                                        : 'bg-slate-50/90 text-slate-500',
+                                                    )}
+                                                  >
+                                                    <span className="truncate">
+                                                      {entryLocationLabel}
+                                                    </span>
+                                                    {group.hasMultipleVersions && (
+                                                      <span className="capitalize shrink-0 opacity-75">
+                                                        {entry.version}
                                                       </span>
                                                     )}
-                                                    <span
-                                                      className={cn(
-                                                        'text-[11px] font-sans tabular-nums',
-                                                        isDarkMode
-                                                          ? 'text-slate-500'
-                                                          : 'text-slate-400',
-                                                      )}
-                                                    >
-                                                      {formatReadTime(entry.readAt)}
-                                                      {entry.wordCount > 0
-                                                        ? ` · ${entry.wordCount}w`
-                                                        : ''}
-                                                    </span>
                                                   </div>
-                                                  <p
+                                                )}
+                                                <div
+                                                  className={cn(
+                                                    'group/sub px-3 py-2 flex items-start gap-3 transition-colors',
+                                                    isDarkMode
+                                                      ? 'hover:bg-white/[0.025]'
+                                                      : 'hover:bg-slate-50/80',
+                                                  )}
+                                                >
+                                                  <span
                                                     className={cn(
-                                                      'font-serif text-[14px] leading-relaxed',
-                                                      isLongExpanded && 'line-clamp-4',
+                                                      'w-6 shrink-0 text-[11px] font-sans tabular-nums pt-0.5 text-right',
                                                       isDarkMode
-                                                        ? 'text-slate-100'
-                                                        : 'text-slate-800',
+                                                        ? 'text-slate-500'
+                                                        : 'text-slate-400',
                                                     )}
                                                   >
-                                                    {entry.text}
-                                                  </p>
-                                                  {entry.text.length > 360 && (
-                                                    <button
-                                                      type="button"
-                                                      onClick={() =>
-                                                        setExpandedEntryIds((prev) => ({
-                                                          ...prev,
-                                                          [entry.id]: !prev[entry.id],
-                                                        }))
-                                                      }
+                                                    {idx + 1}.
+                                                  </span>
+                                                  <div className="min-w-0 flex-1">
+                                                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mb-0.5">
+                                                      {showSpeaker && (
+                                                        <span
+                                                          className={cn(
+                                                            'text-[11px] font-sans font-semibold tracking-wide',
+                                                            isDarkMode
+                                                              ? 'text-amber-300/95'
+                                                              : 'text-amber-800',
+                                                          )}
+                                                        >
+                                                          {entry.speakerName}
+                                                        </span>
+                                                      )}
+                                                      <span
+                                                        className={cn(
+                                                          'text-[11px] font-sans tabular-nums',
+                                                          isDarkMode
+                                                            ? 'text-slate-500'
+                                                            : 'text-slate-400',
+                                                        )}
+                                                      >
+                                                        {formatReadTime(entry.readAt)}
+                                                        {entry.wordCount > 0
+                                                          ? ` · ${entry.wordCount.toLocaleString()}w · ${formatCompactPageCount(entry.wordCount)}`
+                                                          : ''}
+                                                      </span>
+                                                    </div>
+                                                    <p
                                                       className={cn(
-                                                        'mt-1 text-[11px] font-sans font-medium cursor-pointer',
+                                                        'font-serif text-[14px] leading-relaxed break-words',
+                                                        isLongExpanded && 'line-clamp-4',
                                                         isDarkMode
-                                                          ? 'text-amber-300 hover:text-amber-200'
-                                                          : 'text-amber-800 hover:text-amber-950',
+                                                          ? 'text-slate-100'
+                                                          : 'text-slate-800',
                                                       )}
                                                     >
-                                                      {expandedEntryIds[entry.id]
-                                                        ? 'Show less'
-                                                        : 'Read full dialog'}
-                                                    </button>
-                                                  )}
-                                                </div>
-                                                <div className="flex items-center gap-0.5 shrink-0 sm:opacity-50 sm:group-hover/sub:opacity-100 focus-within:opacity-100 transition-opacity">
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => handleJump(entry)}
-                                                    title="Jump to this specific dialog"
-                                                    aria-label="Jump to this specific dialog"
-                                                    className={cn(
-                                                      'h-6 w-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
-                                                      isDarkMode
-                                                        ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                                                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
+                                                      {entry.text}
+                                                    </p>
+                                                    {entry.text.length > 360 && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          setExpandedEntryIds((prev) => ({
+                                                            ...prev,
+                                                            [entry.id]: !prev[entry.id],
+                                                          }))
+                                                        }
+                                                        className={cn(
+                                                          'mt-1 text-[11px] font-sans font-medium cursor-pointer',
+                                                          isDarkMode
+                                                            ? 'text-amber-300 hover:text-amber-200'
+                                                            : 'text-amber-800 hover:text-amber-950',
+                                                        )}
+                                                      >
+                                                        {expandedEntryIds[entry.id]
+                                                          ? 'Show less'
+                                                          : 'Read full dialog'}
+                                                      </button>
                                                     )}
-                                                  >
-                                                    <ArrowUpRight className="w-3.5 h-3.5" />
-                                                  </button>
-                                                  {!isViewingOtherUser && (
+                                                  </div>
+                                                  <div className="flex items-center gap-0.5 shrink-0 sm:opacity-50 sm:group-hover/sub:opacity-100 focus-within:opacity-100 transition-opacity">
                                                     <button
                                                       type="button"
-                                                      onClick={() =>
-                                                        void deleteReadingHistoryEntry(
-                                                          entry.id,
-                                                          uid,
-                                                        )
-                                                      }
-                                                      title="Remove this dialog"
-                                                      aria-label="Remove this dialog from reading history"
+                                                      onClick={() => handleJump(entry)}
+                                                      title="Jump to this specific dialog"
+                                                      aria-label="Jump to this specific dialog"
                                                       className={cn(
-                                                        'h-6 w-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500',
+                                                        'h-6 w-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
                                                         isDarkMode
-                                                          ? 'text-slate-500 hover:text-red-400 hover:bg-white/5'
-                                                          : 'text-slate-400 hover:text-red-600 hover:bg-red-50',
+                                                          ? 'text-slate-400 hover:text-white hover:bg-white/10'
+                                                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
                                                       )}
                                                     >
-                                                      <Trash2 className="w-3 h-3" />
+                                                      <ArrowUpRight className="w-3.5 h-3.5" />
                                                     </button>
-                                                  )}
+                                                    {!isViewingOtherUser && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          void deleteReadingHistoryEntry(
+                                                            entry.id,
+                                                            uid,
+                                                          )
+                                                        }
+                                                        title="Remove this dialog"
+                                                        aria-label="Remove this dialog from reading history"
+                                                        className={cn(
+                                                          'h-6 w-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500',
+                                                          isDarkMode
+                                                            ? 'text-slate-500 hover:text-red-400 hover:bg-white/5'
+                                                            : 'text-slate-400 hover:text-red-600 hover:bg-red-50',
+                                                        )}
+                                                      >
+                                                        <Trash2 className="w-3 h-3" />
+                                                      </button>
+                                                    )}
+                                                  </div>
                                                 </div>
-                                              </div>
+                                              </React.Fragment>
                                             );
                                           })}
                                         </div>

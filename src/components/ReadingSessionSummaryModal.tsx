@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   formatHoursAndMinutes,
+  formatPageCount,
   getReadingGoalSummary,
   subscribeToReadingStats,
   ReadingGoalSummary,
@@ -340,7 +341,9 @@ export const ReadingSessionSummaryModal: React.FC<
                     <span>
                       {goalSummary.goalType === "minutes"
                         ? `${formatHoursAndMinutes(goalSummary.goalCurrent)} / ${formatHoursAndMinutes(goalSummary.goalTarget)}`
-                        : `${goalSummary.goalCurrent.toLocaleString()} / ${goalSummary.goalTarget.toLocaleString()} ${goalSummary.goalTarget === 1 ? "dialog" : "dialogs"}`}
+                        : goalSummary.goalType === "pages"
+                          ? `${formatPageCount(goalSummary.goalCurrent)} / ${goalSummary.goalTarget.toLocaleString()} ${goalSummary.goalTarget === 1 ? "page" : "pages"}`
+                          : `${goalSummary.goalCurrent.toLocaleString()} / ${goalSummary.goalTarget.toLocaleString()} ${goalSummary.goalTarget === 1 ? "dialog" : "dialogs"}`}
                     </span>
                   </span>
                 </div>

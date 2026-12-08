@@ -261,11 +261,12 @@ service cloud.firestore {
 
     function isValidReadingStats(data) {
       return data.keys().hasAll(['uid', 'goalType', 'dailyWordTarget', 'dailyMinuteTarget', 'dailyActivity', 'updatedAt']) &&
-             data.keys().hasOnly(['uid', 'goalType', 'dailyDialogTarget', 'dailyWordTarget', 'dailyMinuteTarget', 'dailyActivity', 'updatedAt', 'goalUpdatedAt']) &&
+             data.keys().hasOnly(['uid', 'goalType', 'dailyDialogTarget', 'dailyPageTarget', 'dailyWordTarget', 'dailyMinuteTarget', 'dailyActivity', 'updatedAt', 'goalUpdatedAt']) &&
              data.uid == request.auth.uid &&
              data.uid is string && data.uid.size() <= 128 &&
-             (data.goalType == 'dialogs' || data.goalType == 'words' || data.goalType == 'minutes') &&
+             (data.goalType == 'dialogs' || data.goalType == 'pages' || data.goalType == 'words' || data.goalType == 'minutes') &&
              (!('dailyDialogTarget' in data) || (data.dailyDialogTarget is number && data.dailyDialogTarget >= 1 && data.dailyDialogTarget <= 5000)) &&
+             (!('dailyPageTarget' in data) || (data.dailyPageTarget is number && data.dailyPageTarget >= 1 && data.dailyPageTarget <= 500)) &&
              data.dailyWordTarget is number && data.dailyWordTarget >= 50 && data.dailyWordTarget <= 50000 &&
              data.dailyMinuteTarget is number && data.dailyMinuteTarget >= 1 && data.dailyMinuteTarget <= 600 &&
              data.dailyActivity is map && data.dailyActivity.size() <= 120 &&

@@ -116,8 +116,9 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
-        "goalType": { "type": "string", "enum": ["dialogs", "words", "minutes"] },
+        "goalType": { "type": "string", "enum": ["dialogs", "pages", "words", "minutes"] },
         "dailyDialogTarget": { "type": "number" },
+        "dailyPageTarget": { "type": "number" },
         "dailyWordTarget": { "type": "number" },
         "dailyMinuteTarget": { "type": "number" },
         "dailyActivity": { "type": "object" },

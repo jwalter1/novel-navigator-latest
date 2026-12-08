@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  FileText,
   LayoutGrid,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -19,19 +20,23 @@ import {
   subscribeToReadingHistory,
 } from '../services/readingHistoryService';
 import {
+  WORDS_PER_PAGE,
+  wordsToPages,
+  formatPageCount,
   getLocalDateKey,
   ReadingGoalType,
   shiftLocalDateKey,
 } from '../services/readingStatsService';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
 
-export type CalendarDisplayMetric = 'time' | 'pages';
+export type CalendarDisplayMetric = 'dialogs' | 'pages' | 'time';
 
 interface ReadingCalendarHeatmapProps {
   uid?: string | null;
   isDarkMode?: boolean;
   goalType: ReadingGoalType;
   dailyDialogTarget?: number;
+  dailyPageTarget?: number;
   dailyWordTarget: number;
   dailyMinuteTarget: number;
   displayMetric?: CalendarDisplayMetric;
@@ -133,19 +138,20 @@ function buildNovelPieSlices(
   if (!summary || summary.perBook.length === 0) return [];
 
   const useTime = displayMetric === 'time';
+  const usePages = displayMetric === 'pages';
   const rawEntries = summary.perBook.filter((item) =>
-    useTime ? item.seconds > 0 : item.pages > 0,
+    useTime ? item.seconds > 0 : usePages ? item.words > 0 : item.pages > 0,
   );
   const candidates = rawEntries.length > 0 ? rawEntries : summary.perBook;
 
   const totalPrimary = candidates.reduce(
-    (acc, item) => acc + (useTime ? item.seconds : item.pages),
+    (acc, item) => acc + (useTime ? item.seconds : usePages ? item.words : item.pages),
     0,
   );
 
   const enriched = candidates
     .map((item, idx) => {
-      const primary = useTime ? item.seconds : item.pages;
+      const primary = useTime ? item.seconds : usePages ? item.words : item.pages;
       const fallback = useTime ? item.pages : item.seconds;
       const value =
         totalPrimary > 0 ? primary : fallback > 0 ? fallback : Math.max(1, item.sessionsCount);
@@ -213,6 +219,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
   isDarkMode = true,
   goalType,
   dailyDialogTarget,
+  dailyPageTarget,
   dailyWordTarget,
   dailyMinuteTarget,
   displayMetric: controlledMetric,
@@ -222,7 +229,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
   const [sessionsVersion, setSessionsVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [internalMetric, setInternalMetric] = useState<CalendarDisplayMetric>(() =>
-    goalType === 'minutes' ? 'time' : 'pages',
+    goalType === 'minutes' ? 'time' : goalType === 'pages' ? 'pages' : 'dialogs',
   );
   const [viewMode, setViewMode] = useState<'month' | 'overview'>('month');
   const [bookFilter, setBookFilter] = useState<string>('all');
@@ -460,11 +467,19 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
     return Math.max(12, maxVal);
   }, [dayMap]);
 
+  const maxDailyWords = useMemo(() => {
+    let maxVal = 0;
+    for (const entry of dayMap.values()) {
+      if (entry.words > maxVal) maxVal = entry.words;
+    }
+    return Math.max(WORDS_PER_PAGE * 10, maxVal);
+  }, [dayMap]);
+
   const getHeatmapLevel = useCallback(
     (summary: DaySessionSummary | undefined): HeatmapLevel => {
       if (!summary) return 0;
 
-      if (activeMetric === 'pages') {
+      if (activeMetric === 'dialogs') {
         if (summary.pages <= 0) return 0;
         if (goalType === 'dialogs' && dailyDialogTarget && dailyDialogTarget > 0) {
           const ratio = summary.pages / dailyDialogTarget;
@@ -480,6 +495,26 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
         return 1;
       }
 
+      if (activeMetric === 'pages') {
+        if (summary.words <= 0) return 0;
+        const pageWordTarget =
+          dailyPageTarget && dailyPageTarget > 0
+            ? dailyPageTarget * WORDS_PER_PAGE
+            : dailyWordTarget;
+        if (goalType === 'pages' && pageWordTarget > 0) {
+          const ratio = summary.words / pageWordTarget;
+          if (ratio >= 1) return 4;
+          if (ratio >= 0.65) return 3;
+          if (ratio >= 0.3) return 2;
+          return 1;
+        }
+        const ratio = summary.words / maxDailyWords;
+        if (ratio >= 0.8) return 4;
+        if (ratio >= 0.5) return 3;
+        if (ratio >= 0.2) return 2;
+        return 1;
+      }
+
       if (summary.seconds <= 0) return 0;
       const targetSeconds = Math.max(60, dailyMinuteTarget * 60);
       const ratio = summary.seconds / targetSeconds;
@@ -489,7 +524,16 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
       if (ratio >= 0.3) return 2;
       return 1;
     },
-    [activeMetric, maxDailyPages, dailyMinuteTarget, goalType, dailyDialogTarget],
+    [
+      activeMetric,
+      maxDailyPages,
+      maxDailyWords,
+      dailyMinuteTarget,
+      goalType,
+      dailyDialogTarget,
+      dailyPageTarget,
+      dailyWordTarget,
+    ],
   );
 
   const getLevelCellClass = (level: HeatmapLevel, isMonthTile: boolean): string => {
@@ -722,7 +766,11 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
     const summary = dayMap.get(hoverCard.dateKey);
     const hasMetricActivity = Boolean(
       summary &&
-        (activeMetric === 'time' ? summary.seconds > 0 : summary.pages > 0) &&
+        (activeMetric === 'time'
+          ? summary.seconds > 0
+          : activeMetric === 'pages'
+            ? summary.words > 0
+            : summary.pages > 0) &&
         hoverSlices.length > 0,
     );
     const hasActivity = hasMetricActivity;
@@ -784,9 +832,11 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                 isDarkMode ? 'text-amber-300' : 'text-amber-700',
               )}
             >
-              {activeMetric === 'pages'
+              {activeMetric === 'dialogs'
                 ? `${summary.pages.toLocaleString()} ${summary.pages === 1 ? 'dialog' : 'dialogs'}${summary.seconds > 0 ? ` · ${formatSessionDuration(summary.seconds)}` : ''}`
-                : `${formatSessionDuration(summary.seconds)}${summary.pages > 0 ? ` · ${summary.pages.toLocaleString()} ${summary.pages === 1 ? 'dialog' : 'dialogs'}` : ''}`}
+                : activeMetric === 'pages'
+                  ? `${formatPageCount(wordsToPages(summary.words))} ${wordsToPages(summary.words) === 1 ? 'page' : 'pages'}${summary.words > 0 ? ` · ${summary.words.toLocaleString()} words` : ''}`
+                  : `${formatSessionDuration(summary.seconds)}${summary.pages > 0 ? ` · ${summary.pages.toLocaleString()} ${summary.pages === 1 ? 'dialog' : 'dialogs'}` : ''}`}
             </span>
           ) : (
             <span
@@ -877,7 +927,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                       isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
                     )}
                   >
-                    {activeMetric === 'pages' ? (
+                    {activeMetric === 'dialogs' ? (
                       <>
                         <span>
                           {slice.pages.toLocaleString()}{' '}
@@ -887,6 +937,19 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                           <>
                             <span>·</span>
                             <span>{formatCompactDuration(slice.seconds)}</span>
+                          </>
+                        )}
+                      </>
+                    ) : activeMetric === 'pages' ? (
+                      <>
+                        <span>
+                          {formatPageCount(wordsToPages(slice.words))}{' '}
+                          {wordsToPages(slice.words) === 1 ? 'page' : 'pages'}
+                        </span>
+                        {slice.words > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>{slice.words.toLocaleString()} words</span>
                           </>
                         )}
                       </>
@@ -993,11 +1056,11 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
             >
               <button
                 type="button"
-                aria-pressed={activeMetric === 'time'}
-                onClick={() => setActiveMetric('time')}
+                aria-pressed={activeMetric === 'dialogs'}
+                onClick={() => setActiveMetric('dialogs')}
                 className={cn(
                   'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
-                  activeMetric === 'time'
+                  activeMetric === 'dialogs'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
                       : 'bg-white text-[#1a1a1a] shadow-sm'
@@ -1006,8 +1069,8 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                       : 'text-[#5c5348] hover:text-[#1a1a1a]',
                 )}
               >
-                <Clock3 className="w-3.5 h-3.5 shrink-0" />
-                <span>Time</span>
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>Dialogs</span>
               </button>
               <button
                 type="button"
@@ -1024,8 +1087,26 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                       : 'text-[#5c5348] hover:text-[#1a1a1a]',
                 )}
               >
-                <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                <span>Dialogs</span>
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>Pages</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeMetric === 'time'}
+                onClick={() => setActiveMetric('time')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
+                  activeMetric === 'time'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <Clock3 className="w-3.5 h-3.5 shrink-0" />
+                <span>Time</span>
               </button>
             </div>
 
@@ -1140,6 +1221,8 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                 const isToday = cell.dateKey === todayKey;
                 const isHovered = hoverCard?.dateKey === cell.dateKey;
                 const pages = cell.summary?.pages ?? 0;
+                const words = cell.summary?.words ?? 0;
+                const wordPages = wordsToPages(words);
                 const seconds = cell.summary?.seconds ?? 0;
                 const sessionCount = cell.summary?.sessions.length ?? 0;
 
@@ -1148,11 +1231,15 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                     ? seconds > 0
                       ? formatCompactDuration(seconds)
                       : ''
-                    : pages > 0
-                      ? pages >= 1000
-                        ? `${(pages / 1000).toFixed(1)}k`
-                        : `${pages} dlg`
-                      : '';
+                    : activeMetric === 'pages'
+                      ? words > 0
+                        ? `${formatPageCount(wordPages)}p`
+                        : ''
+                      : pages > 0
+                        ? pages >= 1000
+                          ? `${(pages / 1000).toFixed(1)}k`
+                          : `${pages} dlg`
+                        : '';
 
                 return (
                   <button
@@ -1188,13 +1275,17 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                       }
                     }}
                     aria-label={
-                      activeMetric === 'pages'
+                      activeMetric === 'dialogs'
                         ? pages > 0
                           ? `${cell.dateKey}: ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
                           : `${cell.dateKey}: No dialogs read`
-                        : seconds > 0
-                          ? `${cell.dateKey}: ${formatCompactDuration(seconds)}, ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
-                          : `${cell.dateKey}: No sessions logged`
+                        : activeMetric === 'pages'
+                          ? words > 0
+                            ? `${cell.dateKey}: ${formatPageCount(wordPages)} ${wordPages === 1 ? 'page' : 'pages'}`
+                            : `${cell.dateKey}: No pages read`
+                          : seconds > 0
+                            ? `${cell.dateKey}: ${formatCompactDuration(seconds)}, ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
+                            : `${cell.dateKey}: No sessions logged`
                     }
                     className={cn(
                       'relative rounded-lg border flex flex-col justify-between text-left transition-all',
@@ -1280,6 +1371,8 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                     {col.days.map((day) => {
                       const isHovered = hoverCard?.dateKey === day.dateKey;
                       const pages = day.summary?.pages ?? 0;
+                      const words = day.summary?.words ?? 0;
+                      const wordPages = wordsToPages(words);
                       const seconds = day.summary?.seconds ?? 0;
                       return (
                         <button
@@ -1314,9 +1407,11 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                             }
                           }}
                           aria-label={
-                            activeMetric === 'pages'
+                            activeMetric === 'dialogs'
                               ? `${day.dateKey}: ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
-                              : `${day.dateKey}: ${formatCompactDuration(seconds)}, ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
+                              : activeMetric === 'pages'
+                                ? `${day.dateKey}: ${formatPageCount(wordPages)} ${wordPages === 1 ? 'page' : 'pages'}`
+                                : `${day.dateKey}: ${formatCompactDuration(seconds)}, ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
                           }
                           className={cn(
                             'w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[3px] border transition-transform cursor-pointer hover:scale-110',
@@ -1350,7 +1445,9 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
               inspectedSummary &&
               (activeMetric === 'time'
                 ? inspectedSummary.seconds > 0
-                : inspectedSummary.pages > 0) ? (
+                : activeMetric === 'pages'
+                  ? inspectedSummary.words > 0
+                  : inspectedSummary.pages > 0) ? (
                 <span>
                   <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
                     {formatFullDateHeading(inspectedDateKey, todayKey)}
@@ -1359,12 +1456,20 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   {inspectedSummary.books.length}{' '}
                   {inspectedSummary.books.length === 1 ? 'novel' : 'novels'}
                   {' · '}
-                  {activeMetric === 'pages' ? (
+                  {activeMetric === 'dialogs' ? (
                     <>
                       {inspectedSummary.pages.toLocaleString()}{' '}
                       {inspectedSummary.pages === 1 ? 'dialog' : 'dialogs'}
                       {inspectedSummary.seconds > 0
                         ? ` · ${formatSessionDuration(inspectedSummary.seconds)}`
+                        : ''}
+                    </>
+                  ) : activeMetric === 'pages' ? (
+                    <>
+                      {formatPageCount(wordsToPages(inspectedSummary.words))}{' '}
+                      {wordsToPages(inspectedSummary.words) === 1 ? 'page' : 'pages'}
+                      {inspectedSummary.words > 0
+                        ? ` · ${inspectedSummary.words.toLocaleString()} words`
                         : ''}
                     </>
                   ) : (
@@ -1382,7 +1487,11 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                     {formatFullDateHeading(inspectedDateKey, todayKey)}
                   </strong>
                   {' · '}
-                  {activeMetric === 'pages' ? 'No dialogs read' : 'No sessions logged'}
+                  {activeMetric === 'dialogs'
+                    ? 'No dialogs read'
+                    : activeMetric === 'pages'
+                      ? 'No pages read'
+                      : 'No sessions logged'}
                 </span>
               )
             ) : allSessions.length === 0 && allHistoryEntries.length === 0 ? (
@@ -1399,7 +1508,13 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                 'w-3 h-3 rounded-[3px] border inline-block',
                 getLevelCellClass(0, false),
               )}
-              title={activeMetric === 'pages' ? 'No dialogs read' : 'No sessions'}
+              title={
+                activeMetric === 'dialogs'
+                  ? 'No dialogs read'
+                  : activeMetric === 'pages'
+                    ? 'No pages read'
+                    : 'No sessions'
+              }
             />
             <span
               className={cn(
@@ -1428,21 +1543,29 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                 getLevelCellClass(4, false),
               )}
               title={
-                activeMetric === 'pages'
+                activeMetric === 'dialogs'
                   ? goalType === 'dialogs'
                     ? 'Daily dialog target met'
                     : 'Peak dialogs read'
-                  : 'Daily time target met'
+                  : activeMetric === 'pages'
+                    ? goalType === 'pages'
+                      ? 'Daily page target met'
+                      : 'Peak pages read'
+                    : 'Daily time target met'
               }
             />
             <span>
-              {activeMetric === 'pages'
+              {activeMetric === 'dialogs'
                 ? goalType === 'dialogs'
                   ? 'Goal met'
                   : 'More'
-                : goalType === 'minutes'
-                  ? 'Goal met'
-                  : 'More'}
+                : activeMetric === 'pages'
+                  ? goalType === 'pages'
+                    ? 'Goal met'
+                    : 'More'
+                  : goalType === 'minutes'
+                    ? 'Goal met'
+                    : 'More'}
             </span>
           </div>
         </div>

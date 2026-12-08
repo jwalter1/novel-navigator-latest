@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ListPlus,
   Loader2,
@@ -14,6 +16,7 @@ import { resolveCoverImage, resolveCoverThumbnail } from "../lib/resolutionUtils
 import { resolveBackendUrl } from "../lib/platform";
 import { cn } from "@/lib/utils";
 import { apiFetch } from "../lib/apiAuthFetch";
+import { getQuickBookOverview } from "../data/novelShortOverviews";
 import {
   getUnimportedRelatedBooks,
   UnimportedBookEntry,
@@ -290,7 +293,9 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
   onSelectNovel,
   onOpenImportQueue,
 }) => {
-  const [expanded, setExpanded] = useState(false);
+  const sliderRef = useRef<HTMLDivElement | null>(null);
+  const [canScrollPrev, setCanScrollPrev] = useState(false);
+  const [canScrollNext, setCanScrollNext] = useState(false);
   const [visibleUnimportedCount, setVisibleUnimportedCount] = useState(
     INITIAL_UNIMPORTED_VISIBLE,
   );
@@ -312,9 +317,23 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     message: string;
   } | null>(null);
 
+  const updateSliderScrollState = useCallback(() => {
+    const el = sliderRef.current;
+    if (!el) {
+      setCanScrollPrev(false);
+      setCanScrollNext(false);
+      return;
+    }
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    setCanScrollPrev(el.scrollLeft > 4);
+    setCanScrollNext(maxScroll - el.scrollLeft > 4);
+  }, []);
+
   useEffect(() => {
     activeDiscoverNovelIdRef.current = currentMetadata.id;
-    setExpanded(false);
+    if (sliderRef.current) {
+      sliderRef.current.scrollTo({ left: 0, behavior: "auto" });
+    }
     setVisibleUnimportedCount(INITIAL_UNIMPORTED_VISIBLE);
     setIsLoadingMoreUnimported(false);
     setDiscoverError(null);
@@ -330,9 +349,38 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
   }, []);
 
   const relatedMatches = useMemo(
-    () => getRelatedNovels(currentMetadata, allNovels, 8),
+    () => getRelatedNovels(currentMetadata, allNovels, 12),
     [currentMetadata, allNovels],
   );
+
+  useEffect(() => {
+    const el = sliderRef.current;
+    updateSliderScrollState();
+    if (!el) return;
+    const onScroll = () => updateSliderScrollState();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => updateSliderScrollState());
+      ro.observe(el);
+    }
+    const rafId = window.requestAnimationFrame(() => updateSliderScrollState());
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      el.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+    };
+  }, [relatedMatches.length, currentMetadata.id, updateSliderScrollState]);
+
+  const scrollRelatedSlider = useCallback((direction: "prev" | "next") => {
+    const el = sliderRef.current;
+    if (!el) return;
+    const step = Math.max(220, el.clientWidth + 12);
+    el.scrollBy({
+      left: direction === "next" ? step : -step,
+      behavior: "smooth",
+    });
+  }, []);
 
   const importedQueueItems = useMemo(
     () => queueItems.filter((item) => item.status === "imported"),
@@ -609,8 +657,8 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     }
   };
 
-  const visibleMatches = expanded ? relatedMatches : relatedMatches.slice(0, 4);
-  const hasMore = relatedMatches.length > 4;
+  const showSliderControls =
+    canScrollPrev || canScrollNext || relatedMatches.length > 4;
 
   const visibleUnimported = unimportedMatches.slice(0, visibleUnimportedCount);
   const remainingBufferedCount = Math.max(
@@ -656,29 +704,65 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
               </span>
             </div>
 
-            {hasMore && (
-              <button
-                type="button"
-                onClick={() => setExpanded((prev) => !prev)}
-                className={cn(
-                  "inline-flex items-center gap-1 text-[11px] font-sans font-semibold uppercase tracking-wider px-2 py-1 rounded transition-colors cursor-pointer shrink-0 whitespace-nowrap",
-                  isDarkMode
-                    ? "text-amber-300/90 hover:bg-white/10 hover:text-amber-200"
-                    : "text-amber-700 hover:bg-amber-50 hover:text-amber-900",
-                )}
-              >
-                <span>{expanded ? "Show Less" : `Show More (${relatedMatches.length})`}</span>
-                {expanded ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
+            {showSliderControls && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  className={cn(
+                    "hidden sm:inline text-[11px] font-sans tabular-nums mr-1",
+                    isDarkMode ? "text-[#9c9284]" : "text-gray-500",
+                  )}
+                >
+                  {relatedMatches.length} books
+                </span>
+                <button
+                  type="button"
+                  onClick={() => scrollRelatedSlider("prev")}
+                  disabled={!canScrollPrev}
+                  aria-label="Scroll related books left"
+                  title="Previous related books"
+                  className={cn(
+                    "inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                    canScrollPrev
+                      ? isDarkMode
+                        ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
+                        : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
+                      : isDarkMode
+                        ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
+                        : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                  )}
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => scrollRelatedSlider("next")}
+                  disabled={!canScrollNext}
+                  aria-label="Scroll related books right"
+                  title="More related books"
+                  className={cn(
+                    "inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                    canScrollNext
+                      ? isDarkMode
+                        ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
+                        : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
+                      : isDarkMode
+                        ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
+                        : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                  )}
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {visibleMatches.map(({ novel: rel, reason }) => {
+          <div
+            ref={sliderRef}
+            role="region"
+            aria-label="Related books slider"
+            className="flex gap-3 overflow-x-auto scroll-smooth snap-x snap-mandatory no-scrollbar pb-1"
+          >
+            {relatedMatches.map(({ novel: rel, reason }) => {
               const coverUrl = resolveCoverImage(rel, rel.id);
               const thumbUrl = resolveCoverThumbnail(coverUrl);
               const resolvedFull = coverUrl ? resolveBackendUrl(coverUrl) : "";
@@ -687,13 +771,14 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                 resolvedThumb && resolvedThumb !== resolvedFull
                   ? resolvedThumb
                   : resolvedFull;
+              const premise = getQuickBookOverview(rel.id, rel.description);
               return (
                 <button
                   key={rel.id}
                   type="button"
                   onClick={() => onSelectNovel(rel.id)}
                   className={cn(
-                    "group text-left rounded-lg border p-2 transition-all duration-200 cursor-pointer flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                    "group shrink-0 snap-start w-[calc((100%-0.75rem)/2)] sm:w-[calc((100%-2.25rem)/4)] text-left rounded-lg border p-2 transition-all duration-200 cursor-pointer flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
                     isDarkMode
                       ? "bg-[#141210]/70 border-[#352c23] hover:bg-[#231e19] hover:border-amber-500/40"
                       : "bg-white/70 border-[#e2d8cb] hover:bg-white hover:border-amber-600/40 hover:shadow-sm",
@@ -756,13 +841,23 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   </h3>
                   <p
                     className={cn(
-                      "text-[11px] font-sans truncate mt-0.5",
+                      "text-[11px] font-sans truncate mt-0.5 w-full",
                       isDarkMode ? "text-[#a89b8b]" : "text-gray-600",
                     )}
                   >
                     {rel.author}
                     {rel.year ? ` · ${rel.year}` : ""}
                   </p>
+                  {premise && (
+                    <p
+                      className={cn(
+                        "text-[11px] font-sans leading-snug mt-1.5 line-clamp-3 w-full",
+                        isDarkMode ? "text-[#bfb5a8]/90" : "text-[#4b453e]",
+                      )}
+                    >
+                      {premise}
+                    </p>
+                  )}
                 </button>
               );
             })}

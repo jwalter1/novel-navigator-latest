@@ -55,6 +55,7 @@ export interface NovelMetadata {
   coverPrompt?: string;
   accentColor: string;
   homepage?: string;
+  wikipediaUrl?: string;
   goodreadsRating?: number;
   goodreadsUrl?: string;
   stylePrompt?: string;

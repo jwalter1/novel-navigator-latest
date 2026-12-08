@@ -27,6 +27,8 @@ import {
   resetProgress,
 } from '../services/progressService';
 import {
+  formatPageCount,
+  wordsToPages,
   getReadingGoalSummary,
   subscribeToReadingStats,
   ReadingGoalSummary,
@@ -1326,9 +1328,21 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   const [isImportQueueOpen, setIsImportQueueOpen] = React.useState(false);
   const [queuedBooksCount, setQueuedBooksCount] = React.useState<number>(() => getQueuedBooksCount(novels));
   const [readingHistoryCount, setReadingHistoryCount] = React.useState<number>(() => getReadingHistoryEntries(user?.uid).length);
-  const [latestHistoryEntry, setLatestHistoryEntry] = React.useState<ReadingHistoryEntry | null>(
-    () => getReadingHistoryEntries(user?.uid)[0] ?? null,
+  const [readingHistoryWords, setReadingHistoryWords] = React.useState<number>(() =>
+    getReadingHistoryEntries(user?.uid).reduce((acc, entry) => acc + (entry.wordCount || 0), 0),
   );
+  const [latestHistoryByNovel, setLatestHistoryByNovel] = React.useState<
+    Record<string, ReadingHistoryEntry>
+  >(() => {
+    const byNovel: Record<string, ReadingHistoryEntry> = {};
+    for (const entry of getReadingHistoryEntries(user?.uid)) {
+      const existing = byNovel[entry.novelId];
+      if (!existing || entry.readAt > existing.readAt) {
+        byNovel[entry.novelId] = entry;
+      }
+    }
+    return byNovel;
+  });
   const [contextMenu, setContextMenu] = React.useState<{
     novel: NovelMetadata;
     x: number;
@@ -1338,21 +1352,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   const [isConfirmingReset, setIsConfirmingReset] = React.useState(false);
   const [isConfirmingMarkComplete, setIsConfirmingMarkComplete] = React.useState(false);
   const [isMarkingComplete, setIsMarkingComplete] = React.useState(false);
-  const [beginReadingMenuPos, setBeginReadingMenuPos] = React.useState<{
-    top: number;
-    left: number;
-    side: 'right' | 'left';
-  } | null>(null);
   const [beginReadingSubmenu, setBeginReadingSubmenu] = React.useState<{
     version: BookVersion;
     top: number;
     left: number;
   } | null>(null);
-  const [expandedTouchBeginReading, setExpandedTouchBeginReading] = React.useState(false);
   const [expandedTouchVersion, setExpandedTouchVersion] = React.useState<BookVersion | null>(null);
   const contextMenuRef = React.useRef<HTMLDivElement | null>(null);
-  const beginReadingTriggerRef = React.useRef<HTMLButtonElement | null>(null);
-  const editionSubmenuRef = React.useRef<HTMLDivElement | null>(null);
   const submenuRef = React.useRef<HTMLDivElement | null>(null);
   const submenuCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -1366,70 +1372,30 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
   const closeBeginReadingMenus = React.useCallback(() => {
     clearSubmenuCloseTimer();
-    setBeginReadingMenuPos(null);
     setBeginReadingSubmenu(null);
   }, [clearSubmenuCloseTimer]);
 
   const scheduleSubmenuClose = React.useCallback(() => {
     clearSubmenuCloseTimer();
     submenuCloseTimerRef.current = setTimeout(() => {
-      setBeginReadingMenuPos(null);
       setBeginReadingSubmenu(null);
     }, 160);
   }, [clearSubmenuCloseTimer]);
-
-  const openBeginReadingMenu = React.useCallback(
-    (triggerEl: HTMLElement) => {
-      clearSubmenuCloseTimer();
-      const triggerRect = triggerEl.getBoundingClientRect();
-      const menuRect = contextMenuRef.current?.getBoundingClientRect() || triggerRect;
-      const editionWidth = 212;
-      const editionHeight = 136;
-      const margin = 12;
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
-
-      let side: 'right' | 'left' = 'right';
-      let left = menuRect.right + 4;
-      if (left + editionWidth + margin > vw) {
-        side = 'left';
-        left = Math.max(margin, menuRect.left - editionWidth - 4);
-      }
-
-      let top = triggerRect.top - 4;
-      if (top + editionHeight + margin > vh) {
-        top = Math.max(margin, vh - editionHeight - margin);
-      }
-      if (top < margin) top = margin;
-
-      setBeginReadingMenuPos({ top, left, side });
-    },
-    [clearSubmenuCloseTimer],
-  );
 
   const openBeginReadingSubmenu = React.useCallback(
     (triggerEl: HTMLElement, version: BookVersion) => {
       clearSubmenuCloseTimer();
       const triggerRect = triggerEl.getBoundingClientRect();
-      const editionRect = editionSubmenuRef.current?.getBoundingClientRect() || triggerRect;
+      const menuRect = contextMenuRef.current?.getBoundingClientRect() || triggerRect;
       const submenuWidth = 228;
       const submenuHeight = 140;
       const margin = 12;
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
 
-      const preferredSide = beginReadingMenuPos?.side || 'right';
-      let left: number;
-      if (preferredSide === 'left') {
-        left = editionRect.left - submenuWidth - 4;
-        if (left < margin) {
-          left = Math.min(vw - submenuWidth - margin, editionRect.right + 4);
-        }
-      } else {
-        left = editionRect.right + 4;
-        if (left + submenuWidth + margin > vw) {
-          left = Math.max(margin, editionRect.left - submenuWidth - 4);
-        }
+      let left = menuRect.right + 4;
+      if (left + submenuWidth + margin > vw) {
+        left = Math.max(margin, menuRect.left - submenuWidth - 4);
       }
 
       let top = triggerRect.top - 4;
@@ -1440,7 +1406,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
       setBeginReadingSubmenu({ version, top, left });
     },
-    [beginReadingMenuPos?.side, clearSubmenuCloseTimer],
+    [clearSubmenuCloseTimer],
   );
 
   React.useEffect(() => {
@@ -1474,16 +1440,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     setContextMenuPos((prev) =>
       prev && prev.left === left && prev.top === top ? prev : { left, top },
     );
-  }, [contextMenu, isConfirmingReset, isConfirmingMarkComplete, isMarkingComplete, expandedTouchBeginReading, expandedTouchVersion]);
+  }, [contextMenu, isConfirmingReset, isConfirmingMarkComplete, isMarkingComplete, expandedTouchVersion]);
 
   React.useEffect(() => {
     if (!contextMenu) return;
 
     const closeAllContextMenus = () => {
       setContextMenu(null);
-      setBeginReadingMenuPos(null);
       setBeginReadingSubmenu(null);
-      setExpandedTouchBeginReading(false);
       setExpandedTouchVersion(null);
       setIsConfirmingReset(false);
       setIsConfirmingMarkComplete(false);
@@ -1492,9 +1456,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     const handleMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       const inMain = contextMenuRef.current?.contains(target);
-      const inEditionSub = editionSubmenuRef.current?.contains(target);
       const inSub = submenuRef.current?.contains(target);
-      if (!inMain && !inEditionSub && !inSub) {
+      if (!inMain && !inSub) {
         closeAllContextMenus();
       }
     };
@@ -1572,9 +1535,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     setIsConfirmingReset(false);
     setIsConfirmingMarkComplete(false);
     setIsMarkingComplete(false);
-    setBeginReadingMenuPos(null);
     setBeginReadingSubmenu(null);
-    setExpandedTouchBeginReading(false);
     setExpandedTouchVersion(null);
     setContextMenu({
       novel,
@@ -1666,10 +1627,19 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     const refreshHistory = () => {
       const entries = getReadingHistoryEntries(user?.uid);
       const nextCount = entries.length;
-      const nextLatest = entries[0] ?? null;
+      let nextWords = 0;
+      const nextByNovel: Record<string, ReadingHistoryEntry> = {};
+      for (const entry of entries) {
+        nextWords += entry.wordCount || 0;
+        const existing = nextByNovel[entry.novelId];
+        if (!existing || entry.readAt > existing.readAt) {
+          nextByNovel[entry.novelId] = entry;
+        }
+      }
       setReadingHistoryCount((prev) => (prev === nextCount ? prev : nextCount));
-      setLatestHistoryEntry((prev) =>
-        JSON.stringify(prev) === JSON.stringify(nextLatest) ? prev : nextLatest,
+      setReadingHistoryWords((prev) => (prev === nextWords ? prev : nextWords));
+      setLatestHistoryByNovel((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextByNovel) ? prev : nextByNovel,
       );
     };
     refreshHistory();
@@ -2234,7 +2204,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       .filter((n): n is NovelMetadata => Boolean(n && n.available !== false));
   }, [currentlyReadingNovelIds, novels]);
 
-  const mostRecentReading = React.useMemo(() => {
+  const mostRecentReadings = React.useMemo(() => {
     const availableById = new Map<string, NovelMetadata>();
     for (const n of novels) {
       if (n.available !== false) {
@@ -2242,70 +2212,84 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       }
     }
 
-    let bestNovel: NovelMetadata | null = null;
-    let bestTs = 0;
+    const candidates = new Map<
+      string,
+      { novel: NovelMetadata; timestamp: number; matchedHistory: ReadingHistoryEntry | null }
+    >();
 
     for (const [id, ts] of Object.entries(novelLastOpened)) {
-      if (ts > bestTs) {
+      if (ts > 0) {
         const match = availableById.get(id);
         if (match) {
-          bestNovel = match;
-          bestTs = ts;
+          candidates.set(id, { novel: match, timestamp: ts, matchedHistory: null });
         }
       }
     }
 
-    let matchedHistory: ReadingHistoryEntry | null = null;
-    if (latestHistoryEntry) {
-      const histNovel = availableById.get(latestHistoryEntry.novelId);
-      if (histNovel && latestHistoryEntry.readAt >= bestTs) {
-        bestNovel = histNovel;
-        bestTs = latestHistoryEntry.readAt;
-        matchedHistory = latestHistoryEntry;
-      } else if (histNovel && bestNovel && histNovel.id === bestNovel.id) {
-        matchedHistory = latestHistoryEntry;
+    for (const [id, entry] of Object.entries(latestHistoryByNovel)) {
+      if (!entry || entry.readAt <= 0) continue;
+      const histNovel = availableById.get(id);
+      if (!histNovel) continue;
+      const existing = candidates.get(id);
+      if (!existing) {
+        candidates.set(id, {
+          novel: histNovel,
+          timestamp: entry.readAt,
+          matchedHistory: entry,
+        });
+      } else {
+        existing.matchedHistory = entry;
+        if (entry.readAt > existing.timestamp) {
+          existing.timestamp = entry.readAt;
+        }
       }
     }
 
-    if (!bestNovel || bestTs <= 0) return null;
+    return Array.from(candidates.values())
+      .sort((a, b) => {
+        if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
+        return a.novel.title.localeCompare(b.novel.title);
+      })
+      .slice(0, 3)
+      .map(({ novel: itemNovel, timestamp, matchedHistory }) => {
+        const activeEdition = novelActiveEdition[itemNovel.id];
+        const defaultVersion: BookVersion =
+          itemNovel.allowedVersions && !itemNovel.allowedVersions.includes('unabridged')
+            ? 'abridged'
+            : 'unabridged';
+        const editionVersion: BookVersion =
+          matchedHistory?.version || activeEdition?.version || defaultVersion;
+        const totalPages =
+          activeEdition?.total && activeEdition.total > 0
+            ? activeEdition.total
+            : novelPageProgress[itemNovel.id]?.total ||
+              getNovelDefaultTotalPages(itemNovel.id, editionVersion) ||
+              1;
+        const readPages =
+          activeEdition?.read ?? novelPageProgress[itemNovel.id]?.read ?? 0;
+        const percent = Math.min(
+          100,
+          Math.max(0, activeEdition?.percent ?? novelCompletions[itemNovel.id] ?? 0),
+        );
 
-    const activeEdition = novelActiveEdition[bestNovel.id];
-    const defaultVersion: BookVersion =
-      bestNovel.allowedVersions && !bestNovel.allowedVersions.includes('unabridged')
-        ? 'abridged'
-        : 'unabridged';
-    const editionVersion: BookVersion =
-      matchedHistory?.version || activeEdition?.version || defaultVersion;
-    const totalPages =
-      activeEdition?.total && activeEdition.total > 0
-        ? activeEdition.total
-        : novelPageProgress[bestNovel.id]?.total ||
-          getNovelDefaultTotalPages(bestNovel.id, editionVersion) ||
-          1;
-    const readPages =
-      activeEdition?.read ?? novelPageProgress[bestNovel.id]?.read ?? 0;
-    const percent = Math.min(
-      100,
-      Math.max(0, activeEdition?.percent ?? novelCompletions[bestNovel.id] ?? 0),
-    );
+        const locationText =
+          matchedHistory?.chapterTitle ||
+          activeEdition?.chapterTitle ||
+          (matchedHistory && typeof matchedHistory.chapterIndex === 'number'
+            ? `Ch. ${matchedHistory.chapterIndex + 1}`
+            : '');
 
-    const locationText =
-      matchedHistory?.chapterTitle ||
-      activeEdition?.chapterTitle ||
-      (matchedHistory && typeof matchedHistory.chapterIndex === 'number'
-        ? `Ch. ${matchedHistory.chapterIndex + 1}`
-        : '');
-
-    return {
-      novel: bestNovel,
-      timestamp: bestTs,
-      editionVersion,
-      readPages,
-      totalPages,
-      percent,
-      locationText,
-    };
-  }, [novels, novelLastOpened, latestHistoryEntry, novelActiveEdition, novelPageProgress, novelCompletions]);
+        return {
+          novel: itemNovel,
+          timestamp,
+          editionVersion,
+          readPages,
+          totalPages,
+          percent,
+          locationText,
+        };
+      });
+  }, [novels, novelLastOpened, latestHistoryByNovel, novelActiveEdition, novelPageProgress, novelCompletions]);
 
   const [selectedCrNovelId, setSelectedCrNovelId] = React.useState<string | null>(null);
   const [confirmClearCurrentlyReading, setConfirmClearCurrentlyReading] = React.useState(false);
@@ -3042,17 +3026,23 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               )}
               title="Open reading goal and streak details"
             >
-              <span>
-                <strong
-                  className={cn(
-                    "font-semibold",
-                    isDarkMode ? "text-slate-100" : "text-slate-900"
-                  )}
-                >
-                  {totalPagesRead.toLocaleString()}
-                </strong>{' '}
-                {totalPagesRead === 1 ? 'dialog' : 'dialogs'}
-              </span>
+              {(() => {
+                const totalWordsRead = Math.max(goalSummary.totalWords, readingHistoryWords);
+                const totalWordPages = wordsToPages(totalWordsRead);
+                return (
+                  <span title={`${totalWordsRead.toLocaleString()} words read (250 words/page)`}>
+                    <strong
+                      className={cn(
+                        "font-semibold",
+                        isDarkMode ? "text-slate-100" : "text-slate-900"
+                      )}
+                    >
+                      {formatPageCount(totalWordPages)}
+                    </strong>{' '}
+                    {totalWordPages === 1 ? 'page' : 'pages'}
+                  </span>
+                );
+              })()}
               <span className="opacity-40" aria-hidden="true">·</span>
               <span>
                 {(() => {
@@ -3134,7 +3124,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 title={
                   goalSummary.goalType === 'minutes'
                     ? `Today: ${goalSummary.todayMinutes}m / ${goalSummary.dailyMinuteTarget}m daily time goal`
-                    : `Today: ${goalSummary.todayDialogues.toLocaleString()} / ${goalSummary.dailyDialogTarget.toLocaleString()} dialogs daily goal`
+                    : goalSummary.goalType === 'pages'
+                      ? `Today: ${formatPageCount(goalSummary.todayPages)} / ${goalSummary.dailyPageTarget.toLocaleString()} pages daily goal (250 words/page)`
+                      : `Today: ${goalSummary.todayDialogues.toLocaleString()} / ${goalSummary.dailyDialogTarget.toLocaleString()} dialogs daily goal`
                 }
                 className={cn(
                   goalSummary.goalMetToday
@@ -3234,166 +3226,140 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
       {/* Novel Grid */}
       <main className="max-w-7xl mx-auto px-4 pt-4 pb-8 md:pt-5 md:pb-10">
-        {/* Slim Most Recent Reading Strip */}
-        {mostRecentReading && (
+        {/* Slim Most Recent Reading Strip (up to 3 most recent) */}
+        {mostRecentReadings.length > 0 && (
           <section aria-label="Most Recent" className="pb-2.5">
+            <div className="flex items-center gap-1.5 mb-1.5 px-0.5">
+              <span
+                className={cn(
+                  "text-[11px] font-sans font-semibold uppercase tracking-[0.14em]",
+                  isDarkMode ? "text-amber-400" : "text-amber-700",
+                )}
+              >
+                Most Recent
+              </span>
+            </div>
             <div
-              onMouseEnter={() =>
-                schedulePrefetch(
-                  mostRecentReading.novel.id,
-                  mostRecentReading.editionVersion,
-                )
-              }
-              onMouseLeave={cancelScheduledPrefetch}
-              onPointerDown={() =>
-                triggerImmediatePrefetch(
-                  mostRecentReading.novel.id,
-                  mostRecentReading.editionVersion,
-                )
-              }
               className={cn(
-                "rounded-lg border px-3 py-1.5 sm:px-3.5 sm:py-2 flex items-center justify-between gap-3 transition-colors font-sans",
-                isDarkMode
-                  ? "bg-[#16181e] border-[#262a34] text-slate-100"
-                  : "bg-white border-slate-200/90 text-slate-900",
+                "grid gap-2",
+                mostRecentReadings.length === 1
+                  ? "grid-cols-1"
+                  : mostRecentReadings.length === 2
+                    ? "grid-cols-1 md:grid-cols-2"
+                    : "grid-cols-1 md:grid-cols-3",
               )}
             >
-              <button
-                type="button"
-                onClick={() => onSelect(mostRecentReading.novel.id)}
-                className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded"
-                title={`Open ${mostRecentReading.novel.title}`}
-              >
+              {mostRecentReadings.map((recent) => (
                 <div
-                  className="relative w-6 h-9 rounded-[3px] overflow-hidden shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/10"
-                  style={{ backgroundColor: mostRecentReading.novel.accentColor }}
-                >
-                  <div className="w-full h-full flex items-center justify-center p-0.5 text-center">
-                    <span className="text-[5px] font-serif font-bold text-white leading-tight line-clamp-2">
-                      {mostRecentReading.novel.title}
-                    </span>
-                  </div>
-                  {Boolean(
-                    mostRecentReading.novel.coverImage &&
-                      !coverErrorIds[mostRecentReading.novel.id],
-                  ) && (
-                    <LandingCoverImage
-                      src={mostRecentReading.novel.coverImage}
-                      alt={mostRecentReading.novel.title}
-                      priority
-                      className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
-                      onError={() =>
-                        setCoverErrorIds((prev) =>
-                          prev[mostRecentReading.novel.id]
-                            ? prev
-                            : { ...prev, [mostRecentReading.novel.id]: true },
-                        )
-                      }
-                    />
+                  key={recent.novel.id}
+                  onMouseEnter={() =>
+                    schedulePrefetch(recent.novel.id, recent.editionVersion)
+                  }
+                  onMouseLeave={cancelScheduledPrefetch}
+                  onPointerDown={() =>
+                    triggerImmediatePrefetch(recent.novel.id, recent.editionVersion)
+                  }
+                  className={cn(
+                    "rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center justify-between gap-2.5 transition-colors font-sans min-w-0",
+                    isDarkMode
+                      ? "bg-[#16181e] border-[#262a34] text-slate-100"
+                      : "bg-white border-slate-200/90 text-slate-900",
                   )}
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className={cn(
-                        "text-[11px] font-semibold whitespace-nowrap shrink-0",
-                        isDarkMode ? "text-amber-400" : "text-amber-700",
-                      )}
-                    >
-                      Most Recent
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "text-[11px] shrink-0",
-                        isDarkMode ? "text-slate-600" : "text-slate-300",
-                      )}
-                    >
-                      ·
-                    </span>
-                    <span className="font-serif font-bold text-xs sm:text-[13px] truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
-                      {mostRecentReading.novel.title}
-                    </span>
-                    <span
-                      className={cn(
-                        "hidden sm:inline-flex items-center gap-1.5 text-[11px] truncate",
-                        isDarkMode ? "text-slate-400" : "text-slate-500",
-                      )}
-                    >
-                      <span aria-hidden="true">·</span>
-                      <span className="truncate">{mostRecentReading.novel.author}</span>
-                      {mostRecentReading.locationText && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate max-w-[200px]">
-                            {mostRecentReading.locationText}
-                          </span>
-                        </>
-                      )}
-                      <span aria-hidden="true">·</span>
-                      <span className="whitespace-nowrap shrink-0 tabular-nums">
-                        {formatRecentTimestamp(mostRecentReading.timestamp)}
-                      </span>
-                    </span>
-                  </div>
-                  <p
-                    className={cn(
-                      "sm:hidden text-[10.5px] truncate mt-0.5 tabular-nums",
-                      isDarkMode ? "text-slate-400" : "text-slate-500",
-                    )}
-                  >
-                    {mostRecentReading.locationText
-                      ? `${mostRecentReading.locationText} · `
-                      : `${mostRecentReading.novel.author} · `}
-                    {mostRecentReading.percent}% · {formatRecentTimestamp(mostRecentReading.timestamp)}
-                  </p>
-                </div>
-              </button>
-
-              <div className="flex items-center gap-2.5 shrink-0">
-                <div className="hidden md:flex items-center gap-2">
-                  <div
-                    className={cn(
-                      "w-16 h-1 rounded-full overflow-hidden",
-                      isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80",
-                    )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelect(recent.novel.id)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded"
+                    title={`Open ${recent.novel.title}`}
                   >
                     <div
-                      className="h-full rounded-full bg-amber-500 transition-all duration-300"
-                      style={{ width: `${mostRecentReading.percent}%` }}
-                    />
-                  </div>
-                  <span
-                    className={cn(
-                      "text-[11px] font-medium tabular-nums whitespace-nowrap",
-                      isDarkMode ? "text-slate-400" : "text-slate-600",
-                    )}
-                  >
-                    {mostRecentReading.percent}%
-                  </span>
-                </div>
+                      className="relative w-6 h-9 rounded-[3px] overflow-hidden shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/10"
+                      style={{ backgroundColor: recent.novel.accentColor }}
+                    >
+                      <div className="w-full h-full flex items-center justify-center p-0.5 text-center">
+                        <span className="text-[5px] font-serif font-bold text-white leading-tight line-clamp-2">
+                          {recent.novel.title}
+                        </span>
+                      </div>
+                      {Boolean(
+                        recent.novel.coverImage && !coverErrorIds[recent.novel.id],
+                      ) && (
+                        <LandingCoverImage
+                          src={recent.novel.coverImage}
+                          alt={recent.novel.title}
+                          priority
+                          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+                          onError={() =>
+                            setCoverErrorIds((prev) =>
+                              prev[recent.novel.id]
+                                ? prev
+                                : { ...prev, [recent.novel.id]: true },
+                            )
+                          }
+                        />
+                      )}
+                    </div>
 
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => {
-                    if (onBeginReading) {
-                      onBeginReading(
-                        mostRecentReading.novel.id,
-                        mostRecentReading.editionVersion,
-                        readerViewMode,
-                      );
-                    } else {
-                      onSelect(mostRecentReading.novel.id);
-                    }
-                  }}
-                  className="h-7 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Play className="w-2.5 h-2.5 fill-current shrink-0" />
-                  <span>{mostRecentReading.readPages > 0 ? 'Continue' : 'Open'}</span>
-                </Button>
-              </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-serif font-bold text-xs sm:text-[13px] leading-snug truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                        {recent.novel.title}
+                      </div>
+                      <p
+                        className={cn(
+                          "text-[10.5px] truncate mt-0.5 tabular-nums",
+                          isDarkMode ? "text-slate-400" : "text-slate-500",
+                        )}
+                      >
+                        {recent.locationText
+                          ? `${recent.locationText} · `
+                          : `${recent.novel.author} · `}
+                        {formatRecentTimestamp(recent.timestamp)}
+                      </p>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <div
+                          className={cn(
+                            "flex-1 max-w-[76px] h-1 rounded-full overflow-hidden",
+                            isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80",
+                          )}
+                        >
+                          <div
+                            className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                            style={{ width: `${recent.percent}%` }}
+                          />
+                        </div>
+                        <span
+                          className={cn(
+                            "text-[10px] font-medium tabular-nums whitespace-nowrap",
+                            isDarkMode ? "text-slate-400" : "text-slate-600",
+                          )}
+                        >
+                          {recent.percent}%
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      if (onBeginReading) {
+                        onBeginReading(
+                          recent.novel.id,
+                          recent.editionVersion,
+                          readerViewMode,
+                        );
+                      } else {
+                        onSelect(recent.novel.id);
+                      }
+                    }}
+                    className="h-7 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                    <span>{recent.readPages > 0 ? 'Continue' : 'Open'}</span>
+                  </Button>
+                </div>
+              ))}
             </div>
           </section>
         )}
@@ -4787,6 +4753,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       isDarkMode={isDarkMode}
                       goalType={goalSummary.goalType}
                       dailyDialogTarget={goalSummary.dailyDialogTarget}
+                      dailyPageTarget={goalSummary.dailyPageTarget}
                       dailyWordTarget={goalSummary.dailyWordTarget}
                       dailyMinuteTarget={goalSummary.dailyMinuteTarget}
                     />
@@ -4993,157 +4960,137 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   Read &amp; Explore
                 </div>
 
-                {/* Combined Begin Reading (Level 1 -> Level 2: Edition -> Level 3: Reader Type) */}
-                {onBeginReading && (supportsAbridged || supportsUnabridged) && (
-                  <div>
-                    <button
-                      ref={beginReadingTriggerRef}
-                      type="button"
-                      role="menuitem"
-                      aria-haspopup="menu"
-                      aria-expanded={Boolean(beginReadingMenuPos) || expandedTouchBeginReading}
-                      onMouseEnter={(e) => {
-                        openBeginReadingMenu(e.currentTarget);
-                      }}
-                      onMouseLeave={scheduleSubmenuClose}
-                      onKeyDown={(e) => {
-                        if (e.key === 'ArrowRight') {
-                          e.preventDefault();
-                          openBeginReadingMenu(e.currentTarget);
-                          window.setTimeout(() => {
-                            const firstEnabled = editionSubmenuRef.current?.querySelector('button:not(:disabled)') as HTMLButtonElement | null;
-                            firstEnabled?.focus();
-                          }, 0);
-                        }
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const isTouchOnly =
-                          typeof window !== 'undefined' &&
-                          window.matchMedia('(hover: none)').matches;
-                        if (isTouchOnly) {
-                          setExpandedTouchBeginReading((prev) => {
-                            const next = !prev;
-                            if (!next) setExpandedTouchVersion(null);
-                            return next;
-                          });
-                          return;
-                        }
-                        if (beginReadingMenuPos) {
-                          closeBeginReadingMenus();
-                        } else {
-                          openBeginReadingMenu(e.currentTarget);
-                        }
-                      }}
-                      className={cn(
-                        "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
-                        beginReadingMenuPos
-                          ? isDarkMode
-                            ? "bg-[#2a231c] text-amber-200"
-                            : "bg-[#eee8dc] text-[#1a1a1a]"
-                          : isDarkMode
-                            ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                            : "hover:bg-[#eee8dc] text-[#1a1a1a]"
-                      )}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Play className="w-3.5 h-3.5 text-amber-500 fill-amber-500/20 shrink-0" />
-                        <span className="truncate">Begin Reading</span>
-                      </span>
-                      <ChevronRight className="w-3.5 h-3.5 opacity-55 shrink-0" />
-                    </button>
+                {/* Split Begin Reading: Unabridged & Abridged (Level 1 -> Reader Type Submenu) */}
+                {onBeginReading && (supportsUnabridged || supportsAbridged) && (
+                  <>
+                    {(['unabridged', 'abridged'] as BookVersion[]).map((versionOption) => {
+                      const supported =
+                        versionOption === 'abridged' ? supportsAbridged : supportsUnabridged;
+                      const isSubmenuOpen = beginReadingSubmenu?.version === versionOption;
+                      const isTouchExpanded = expandedTouchVersion === versionOption;
+                      const editionLabel = versionOption === 'abridged' ? 'Abridged' : 'Unabridged';
 
-                    {/* Touch fallback inline Level 2 (Edition) & Level 3 (Reader Type) */}
-                    {expandedTouchBeginReading && (
-                      <div className={cn(
-                        "mt-0.5 ml-4 pl-2 border-l space-y-0.5",
-                        isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
-                      )}>
-                        {(['abridged', 'unabridged'] as BookVersion[]).map((versionOption) => {
-                          const supported =
-                            versionOption === 'abridged' ? supportsAbridged : supportsUnabridged;
-                          const isExpanded = expandedTouchVersion === versionOption;
-                          return (
-                            <div key={versionOption}>
+                      return (
+                        <div key={versionOption}>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            data-version={versionOption}
+                            aria-haspopup="menu"
+                            aria-expanded={isSubmenuOpen || isTouchExpanded}
+                            disabled={!supported}
+                            onMouseEnter={(e) => {
+                              if (!supported) {
+                                closeBeginReadingMenus();
+                                return;
+                              }
+                              openBeginReadingSubmenu(e.currentTarget, versionOption);
+                            }}
+                            onMouseLeave={scheduleSubmenuClose}
+                            onKeyDown={(e) => {
+                              if (!supported) return;
+                              if (e.key === 'ArrowRight') {
+                                e.preventDefault();
+                                openBeginReadingSubmenu(e.currentTarget, versionOption);
+                                window.setTimeout(() => {
+                                  submenuRef.current?.querySelector('button')?.focus();
+                                }, 0);
+                              }
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!supported) return;
+                              const isTouchOnly =
+                                typeof window !== 'undefined' &&
+                                window.matchMedia('(hover: none)').matches;
+                              if (isTouchOnly) {
+                                setExpandedTouchVersion((prev) =>
+                                  prev === versionOption ? null : versionOption
+                                );
+                                return;
+                              }
+                              closeBeginReadingMenus();
+                              setContextMenu(null);
+                              onBeginReading(targetNovel.id, versionOption, readerViewMode);
+                            }}
+                            className={cn(
+                              "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors",
+                              !supported
+                                ? "opacity-40 cursor-not-allowed"
+                                : cn(
+                                    "cursor-pointer",
+                                    isSubmenuOpen
+                                      ? isDarkMode
+                                        ? "bg-[#2a231c] text-amber-200"
+                                        : "bg-[#eee8dc] text-[#1a1a1a]"
+                                      : isDarkMode
+                                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                  )
+                            )}
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <Play className="w-3.5 h-3.5 text-amber-500 fill-amber-500/20 shrink-0" />
+                              <span className="truncate">Begin Reading ({editionLabel})</span>
+                            </span>
+                            {supported ? (
+                              <ChevronRight
+                                className={cn(
+                                  "w-3.5 h-3.5 opacity-55 shrink-0 transition-transform",
+                                  isTouchExpanded && "rotate-90"
+                                )}
+                              />
+                            ) : (
+                              <span className="text-[9px] uppercase tracking-wider opacity-70 shrink-0">
+                                N/A
+                              </span>
+                            )}
+                          </button>
+
+                          {/* Touch fallback inline Reader Type options */}
+                          {supported && isTouchExpanded && (
+                            <div className={cn(
+                              "mt-0.5 ml-4 pl-2 border-l space-y-0.5",
+                              isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
+                            )}>
                               <button
                                 type="button"
                                 role="menuitem"
-                                disabled={!supported}
-                                aria-expanded={isExpanded}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (!supported) return;
-                                  setExpandedTouchVersion((prev) =>
-                                    prev === versionOption ? null : versionOption
-                                  );
+                                onClick={() => {
+                                  setExpandedTouchVersion(null);
+                                  setContextMenu(null);
+                                  onBeginReading(targetNovel.id, versionOption, 'visual');
                                 }}
                                 className={cn(
-                                  "w-full px-2 py-1 rounded-md flex items-center justify-between gap-2 text-left text-[11px] font-medium",
-                                  !supported
-                                    ? "opacity-40 cursor-not-allowed"
-                                    : cn(
-                                        "cursor-pointer",
-                                        isDarkMode
-                                          ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                                          : "hover:bg-[#eee8dc] text-[#1a1a1a]"
-                                      )
+                                  "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
+                                  isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
                                 )}
                               >
-                                <span>{versionOption === 'abridged' ? 'Abridged' : 'Unabridged'}</span>
-                                {supported ? (
-                                  <ChevronRight className={cn("w-3 h-3 opacity-55 transition-transform", isExpanded && "rotate-90")} />
-                                ) : (
-                                  <span className="text-[9px] uppercase tracking-wider opacity-70">N/A</span>
-                                )}
+                                <ImageIcon className="w-3 h-3 text-amber-500 shrink-0" />
+                                <span>Visual Stage</span>
                               </button>
-
-                              {supported && isExpanded && (
-                                <div className={cn(
-                                  "mt-0.5 ml-3.5 pl-2 border-l space-y-0.5",
-                                  isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
-                                )}>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setExpandedTouchBeginReading(false);
-                                      setExpandedTouchVersion(null);
-                                      setContextMenu(null);
-                                      onBeginReading(targetNovel.id, versionOption, 'visual');
-                                    }}
-                                    className={cn(
-                                      "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
-                                      isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
-                                    )}
-                                  >
-                                    <ImageIcon className="w-3 h-3 text-amber-500 shrink-0" />
-                                    <span>Visual Stage</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    role="menuitem"
-                                    onClick={() => {
-                                      setExpandedTouchBeginReading(false);
-                                      setExpandedTouchVersion(null);
-                                      setContextMenu(null);
-                                      onBeginReading(targetNovel.id, versionOption, 'stacked');
-                                    }}
-                                    className={cn(
-                                      "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
-                                      isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
-                                    )}
-                                  >
-                                    <List className="w-3 h-3 text-amber-500 shrink-0" />
-                                    <span>Stacked List</span>
-                                  </button>
-                                </div>
-                              )}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setExpandedTouchVersion(null);
+                                  setContextMenu(null);
+                                  onBeginReading(targetNovel.id, versionOption, 'stacked');
+                                }}
+                                className={cn(
+                                  "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
+                                  isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                )}
+                              >
+                                <List className="w-3 h-3 text-amber-500 shrink-0" />
+                                <span>Stacked List</span>
+                              </button>
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </>
                 )}
 
                 {/* Progress */}
@@ -5292,123 +5239,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             )}
           </div>
 
-          {/* Level 2 Submenu: Edition (Abridged / Unabridged) */}
-          {beginReadingMenuPos && onBeginReading && (
-            <div
-              ref={editionSubmenuRef}
-              role="menu"
-              aria-label="Choose edition to begin reading"
-              onMouseEnter={clearSubmenuCloseTimer}
-              onMouseLeave={scheduleSubmenuClose}
-              onClick={(e) => e.stopPropagation()}
-              onContextMenu={(e) => e.preventDefault()}
-              onKeyDown={(e) => {
-                if (e.key === 'ArrowLeft') {
-                  e.preventDefault();
-                  closeBeginReadingMenus();
-                  beginReadingTriggerRef.current?.focus();
-                }
-              }}
-              style={{
-                left: `${beginReadingMenuPos.left}px`,
-                top: `${beginReadingMenuPos.top}px`,
-              }}
-              className={cn(
-                "fixed z-[253] w-52 rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none p-1.5 space-y-0.5 text-xs",
-                isDarkMode
-                  ? "bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]"
-                  : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1a1a1a]"
-              )}
-            >
-              <div className={cn(
-                "px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-widest",
-                isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
-              )}>
-                Edition
-              </div>
-
-              {(['unabridged', 'abridged'] as BookVersion[]).map((versionOption) => {
-                const supported =
-                  versionOption === 'abridged' ? supportsAbridged : supportsUnabridged;
-                const isSubmenuOpen = beginReadingSubmenu?.version === versionOption;
-                return (
-                  <button
-                    key={versionOption}
-                    type="button"
-                    role="menuitem"
-                    data-version={versionOption}
-                    aria-haspopup="menu"
-                    aria-expanded={isSubmenuOpen}
-                    disabled={!supported}
-                    onMouseEnter={(e) => {
-                      if (!supported) {
-                        clearSubmenuCloseTimer();
-                        setBeginReadingSubmenu(null);
-                        return;
-                      }
-                      openBeginReadingSubmenu(e.currentTarget, versionOption);
-                    }}
-                    onKeyDown={(e) => {
-                      if (!supported) return;
-                      if (e.key === 'ArrowRight') {
-                        e.preventDefault();
-                        openBeginReadingSubmenu(e.currentTarget, versionOption);
-                        window.setTimeout(() => {
-                          submenuRef.current?.querySelector('button')?.focus();
-                        }, 0);
-                      }
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (!supported) return;
-                      closeBeginReadingMenus();
-                      setContextMenu(null);
-                      onBeginReading(targetNovel.id, versionOption, readerViewMode);
-                    }}
-                    className={cn(
-                      "w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors",
-                      !supported
-                        ? "opacity-40 cursor-not-allowed"
-                        : cn(
-                            "cursor-pointer",
-                            isSubmenuOpen
-                              ? isDarkMode
-                                ? "bg-[#2a231c] text-amber-200"
-                                : "bg-[#eee8dc] text-[#1a1a1a]"
-                              : isDarkMode
-                                ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                                : "hover:bg-[#eee8dc] text-[#1a1a1a]"
-                          )
-                    )}
-                  >
-                    <span className="min-w-0">
-                      <span className="block font-medium leading-tight">
-                        {versionOption === 'abridged' ? 'Abridged' : 'Unabridged'}
-                      </span>
-                      <span className={cn(
-                        "block text-[10px] leading-tight mt-0.5",
-                        isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
-                      )}>
-                        {versionOption === 'abridged'
-                          ? 'Condensed key scenes'
-                          : 'Complete original text'}
-                      </span>
-                    </span>
-                    {supported ? (
-                      <ChevronRight className="w-3.5 h-3.5 opacity-55 shrink-0" />
-                    ) : (
-                      <span className="text-[9px] uppercase tracking-wider opacity-70 shrink-0">
-                        N/A
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Level 3 Submenu: Reader Type for Abridged / Unabridged */}
-          {beginReadingMenuPos && beginReadingSubmenu && onBeginReading && (
+          {/* Level 2 Submenu: Reader Type for Abridged / Unabridged */}
+          {beginReadingSubmenu && onBeginReading && (
             <div
               ref={submenuRef}
               role="menu"
@@ -5422,7 +5254,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   e.preventDefault();
                   const prevVersion = beginReadingSubmenu.version;
                   setBeginReadingSubmenu(null);
-                  const btn = editionSubmenuRef.current?.querySelector(`button[data-version="${prevVersion}"]`) as HTMLButtonElement | null;
+                  const btn = contextMenuRef.current?.querySelector(`button[data-version="${prevVersion}"]`) as HTMLButtonElement | null;
                   btn?.focus();
                 }
               }}

@@ -9,6 +9,7 @@ import {
   History,
   CalendarDays,
   Clock3,
+  FileText,
   Sparkles,
   Check,
 } from 'lucide-react';
@@ -31,6 +32,9 @@ import { User } from '../firebase';
 import { NovelMetadata } from '../types';
 import { NOVELS_METADATA } from '../data/novels/metadata';
 import {
+  WORDS_PER_PAGE,
+  wordsToPages,
+  formatPageCount,
   formatHoursAndMinutes,
   getLast30DaysReadingChart,
   getLocalDateKey,
@@ -65,7 +69,7 @@ export type GoalStreakModalTab =
   | 'sessions'
   | 'goal';
 
-export type ReadingDisplayMetric = 'time' | 'pages';
+export type ReadingDisplayMetric = 'dialogs' | 'pages' | 'time';
 
 interface GoalStreakModalProps {
   isOpen: boolean;
@@ -88,7 +92,8 @@ interface StackedDayBookBreakdown {
   needsLightRingInDark: boolean;
   seconds: number;
   words: number;
-  pages: number;
+  dialogs: number;
+  wordPages: number;
   sessionCount: number;
   chapterTitle?: string;
 }
@@ -98,7 +103,7 @@ interface Stacked30DayPoint {
   label: string;
   fullDate: string;
   dialogues: number;
-  pages: number;
+  wordPages: number;
   words: number;
   totalSeconds: number;
   goalMet: boolean;
@@ -116,7 +121,8 @@ interface ActiveBookSeries {
   coverImage?: string;
   totalSeconds: number;
   totalWords: number;
-  totalPages: number;
+  totalDialogs: number;
+  totalWordPages: number;
 }
 
 function TooltipCoverThumb({
@@ -221,13 +227,18 @@ function ChartTooltip({
         ? seriesToNovelId.get(hoveredDataKey) ?? null
         : null;
 
-  const isDialogsMode = displayMetric === 'pages';
+  const isDialogsMode = displayMetric === 'dialogs';
+  const isPagesMode = displayMetric === 'pages';
+  const isTimeMode = displayMetric === 'time';
   const showActiveGoalStatus =
     (isDialogsMode && goalType === 'dialogs') ||
-    (!isDialogsMode && goalType === 'minutes');
+    (isPagesMode && goalType === 'pages') ||
+    (isTimeMode && goalType === 'minutes');
   const currentGoalMetricValue = isDialogsMode
-    ? point.pages
-    : point.totalSeconds / 60;
+    ? point.dialogues
+    : isPagesMode
+      ? point.wordPages
+      : point.totalSeconds / 60;
   const goalPct =
     goalTarget > 0
       ? Math.min(999, Math.round((currentGoalMetricValue / goalTarget) * 100))
@@ -244,21 +255,29 @@ function ChartTooltip({
     hoveredNovelId === '__other__' &&
     Number(point.book_other || 0) > 0;
 
-  const hasAnyMetric = isDialogsMode ? point.pages > 0 : point.totalSeconds > 0;
+  const hasAnyMetric = isDialogsMode
+    ? point.dialogues > 0
+    : isPagesMode
+      ? point.words > 0
+      : point.totalSeconds > 0;
 
   const headerRightText = showActiveGoalStatus
     ? point.goalMet
       ? 'Goal met'
-      : point.totalSeconds > 0 || point.words > 0 || point.pages > 0
+      : point.totalSeconds > 0 || point.words > 0 || point.dialogues > 0
         ? `${Math.min(99, goalPct)}% of goal`
         : 'No reading'
     : isDialogsMode
-      ? point.pages > 0
-        ? `${point.pages.toLocaleString()} ${point.pages === 1 ? 'dialog' : 'dialogs'}`
+      ? point.dialogues > 0
+        ? `${point.dialogues.toLocaleString()} ${point.dialogues === 1 ? 'dialog' : 'dialogs'}`
         : 'No reading'
-      : point.totalSeconds > 0
-        ? formatDayDuration(point.totalSeconds, 0)
-        : 'No reading';
+      : isPagesMode
+        ? point.words > 0
+          ? `${formatPageCount(point.wordPages)} ${point.wordPages === 1 ? 'page' : 'pages'}`
+          : 'No reading'
+        : point.totalSeconds > 0
+          ? formatDayDuration(point.totalSeconds, 0)
+          : 'No reading';
 
   const headerRightTone =
     showActiveGoalStatus && point.goalMet
@@ -327,8 +346,8 @@ function ChartTooltip({
                       isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
                     )}
                   >
-                    {activeBook.pages.toLocaleString()}{' '}
-                    {activeBook.pages === 1 ? 'dialog' : 'dialogs'}
+                    {activeBook.dialogs.toLocaleString()}{' '}
+                    {activeBook.dialogs === 1 ? 'dialog' : 'dialogs'}
                   </span>
                   {activeBook.seconds > 0 ? (
                     <>
@@ -342,6 +361,29 @@ function ChartTooltip({
                     </>
                   ) : null}
                 </>
+              ) : isPagesMode ? (
+                <>
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                    )}
+                  >
+                    {formatPageCount(activeBook.wordPages)}{' '}
+                    {activeBook.wordPages === 1 ? 'page' : 'pages'}
+                  </span>
+                  {activeBook.words > 0 ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeBook.words.toLocaleString()} words</span>
+                    </>
+                  ) : activeBook.seconds > 0 ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatDayDuration(activeBook.seconds, 0)}</span>
+                    </>
+                  ) : null}
+                </>
               ) : (
                 <>
                   <span
@@ -352,12 +394,12 @@ function ChartTooltip({
                   >
                     {formatDayDuration(activeBook.seconds, 0)}
                   </span>
-                  {activeBook.pages > 0 ? (
+                  {activeBook.dialogs > 0 ? (
                     <>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {activeBook.pages.toLocaleString()}{' '}
-                        {activeBook.pages === 1 ? 'dialog' : 'dialogs'}
+                        {activeBook.dialogs.toLocaleString()}{' '}
+                        {activeBook.dialogs === 1 ? 'dialog' : 'dialogs'}
                       </span>
                     </>
                   ) : activeBook.words > 0 ? (
@@ -392,7 +434,9 @@ function ChartTooltip({
           <div>
             {isDialogsMode
               ? `${Number(point.book_other || 0).toLocaleString()} ${Number(point.book_other || 0) === 1 ? 'dialog' : 'dialogs'}`
-              : formatDayDuration(Math.round(Number(point.book_other || 0) * 60), 0)}
+              : isPagesMode
+                ? `${formatPageCount(Number(point.book_other || 0))} ${Number(point.book_other || 0) === 1 ? 'page' : 'pages'}`
+                : formatDayDuration(Math.round(Number(point.book_other || 0) * 60), 0)}
           </div>
         </div>
       ) : (
@@ -403,12 +447,16 @@ function ChartTooltip({
           )}
         >
           {isDialogsMode
-            ? point.pages > 0
-              ? `${point.pages.toLocaleString()} ${point.pages === 1 ? 'dialog' : 'dialogs'}${point.totalSeconds > 0 ? ` · ${formatDayDuration(point.totalSeconds, 0)}` : ''}`
+            ? point.dialogues > 0
+              ? `${point.dialogues.toLocaleString()} ${point.dialogues === 1 ? 'dialog' : 'dialogs'}${point.totalSeconds > 0 ? ` · ${formatDayDuration(point.totalSeconds, 0)}` : ''}`
               : 'No reading logged'
-            : point.totalSeconds > 0
-              ? `${formatDayDuration(point.totalSeconds, 0)}${point.pages > 0 ? ` · ${point.pages.toLocaleString()} ${point.pages === 1 ? 'dialog' : 'dialogs'}` : ''}`
-              : 'No reading logged'}
+            : isPagesMode
+              ? point.words > 0
+                ? `${formatPageCount(point.wordPages)} ${point.wordPages === 1 ? 'page' : 'pages'} · ${point.words.toLocaleString()} words`
+                : 'No reading logged'
+              : point.totalSeconds > 0
+                ? `${formatDayDuration(point.totalSeconds, 0)}${point.dialogues > 0 ? ` · ${point.dialogues.toLocaleString()} ${point.dialogues === 1 ? 'dialog' : 'dialogs'}` : ''}`
+                : 'No reading logged'}
         </div>
       )}
     </div>
@@ -429,7 +477,7 @@ export function GoalStreakModal({
   const [sessionsVersion, setSessionsVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<GoalStreakModalTab>(initialTab);
-  const [displayMetric, setDisplayMetric] = useState<ReadingDisplayMetric>('pages');
+  const [displayMetric, setDisplayMetric] = useState<ReadingDisplayMetric>('dialogs');
   const [hoveredLegendNovelId, setHoveredLegendNovelId] = useState<string | null>(null);
   const [suggestedGoalApplied, setSuggestedGoalApplied] = useState(false);
   const suggestedGoalTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -470,11 +518,13 @@ export function GoalStreakModal({
     activeBookSeries,
     hasUnattributedSeries,
     total30DaySeconds,
-    total30DayPages,
+    total30DayDialogs,
+    total30DayWordPages,
   } = useMemo(() => {
     const firstDateKey = raw30DayStats[0]?.dateKey || '';
     const lastDateKey = raw30DayStats[raw30DayStats.length - 1]?.dateKey || '';
     const metricIsTime = displayMetric === 'time';
+    const metricIsPages = displayMetric === 'pages';
 
     // Map dateKey -> novelId -> accumulated metrics from sessions + reading history
     const dayBookMap = new Map<
@@ -488,8 +538,8 @@ export function GoalStreakModal({
           seconds: number;
           sessionWords: number;
           historyWords: number;
-          sessionPages: number;
-          historyPages: number;
+          sessionDialogs: number;
+          historyDialogs: number;
           sessionCount: number;
           latestEndedAt: number;
           chapterTitle?: string;
@@ -512,7 +562,7 @@ export function GoalStreakModal({
       if (prev) {
         prev.seconds += s.durationSeconds;
         prev.sessionWords += s.wordsRead;
-        prev.sessionPages += s.passagesRead;
+        prev.sessionDialogs += s.passagesRead;
         prev.sessionCount += 1;
         if (s.endedAt >= prev.latestEndedAt) {
           prev.latestEndedAt = s.endedAt;
@@ -526,8 +576,8 @@ export function GoalStreakModal({
           seconds: s.durationSeconds,
           sessionWords: s.wordsRead,
           historyWords: 0,
-          sessionPages: s.passagesRead,
-          historyPages: 0,
+          sessionDialogs: s.passagesRead,
+          historyDialogs: 0,
           sessionCount: 1,
           latestEndedAt: s.endedAt,
           chapterTitle: s.chapterTitle,
@@ -548,7 +598,7 @@ export function GoalStreakModal({
 
       const prev = byBook.get(h.novelId);
       if (prev) {
-        prev.historyPages += 1;
+        prev.historyDialogs += 1;
         prev.historyWords += h.wordCount;
         if (h.readAt >= prev.latestEndedAt) {
           prev.latestEndedAt = h.readAt;
@@ -562,8 +612,8 @@ export function GoalStreakModal({
           seconds: 0,
           sessionWords: 0,
           historyWords: h.wordCount,
-          sessionPages: 0,
-          historyPages: 1,
+          sessionDialogs: 0,
+          historyDialogs: 1,
           sessionCount: 0,
           latestEndedAt: h.readAt,
           chapterTitle: h.chapterTitle,
@@ -578,37 +628,45 @@ export function GoalStreakModal({
         novelTitle: string;
         totalSeconds: number;
         totalWords: number;
-        totalPages: number;
+        totalDialogs: number;
       }
     >();
 
     for (const byBook of dayBookMap.values()) {
       for (const entry of byBook.values()) {
         const entryWords = entry.historyWords > 0 ? entry.historyWords : entry.sessionWords;
-        const entryPages = entry.historyPages > 0 ? entry.historyPages : entry.sessionPages;
+        const entryDialogs = entry.historyDialogs > 0 ? entry.historyDialogs : entry.sessionDialogs;
         const prevTot = bookTotals.get(entry.novelId);
         if (prevTot) {
           prevTot.totalSeconds += entry.seconds;
           prevTot.totalWords += entryWords;
-          prevTot.totalPages += entryPages;
+          prevTot.totalDialogs += entryDialogs;
         } else {
           bookTotals.set(entry.novelId, {
             novelId: entry.novelId,
             novelTitle: entry.novelTitle,
             totalSeconds: entry.seconds,
             totalWords: entryWords,
-            totalPages: entryPages,
+            totalDialogs: entryDialogs,
           });
         }
       }
     }
 
     const seriesList: ActiveBookSeries[] = Array.from(bookTotals.values())
-      .filter((item) => (metricIsTime ? item.totalSeconds > 0 : item.totalPages > 0))
+      .filter((item) =>
+        metricIsTime
+          ? item.totalSeconds > 0
+          : metricIsPages
+            ? item.totalWords > 0
+            : item.totalDialogs > 0,
+      )
       .sort((a, b) =>
         metricIsTime
-          ? b.totalSeconds - a.totalSeconds || b.totalPages - a.totalPages
-          : b.totalPages - a.totalPages || b.totalSeconds - a.totalSeconds,
+          ? b.totalSeconds - a.totalSeconds || b.totalDialogs - a.totalDialogs
+          : metricIsPages
+            ? b.totalWords - a.totalWords || b.totalSeconds - a.totalSeconds
+            : b.totalDialogs - a.totalDialogs || b.totalSeconds - a.totalSeconds,
       )
       .map((item, idx) => {
         const meta = novelMetaById.get(item.novelId);
@@ -627,19 +685,21 @@ export function GoalStreakModal({
           coverImage: meta?.coverImage,
           totalSeconds: item.totalSeconds,
           totalWords: item.totalWords,
-          totalPages: item.totalPages,
+          totalDialogs: item.totalDialogs,
+          totalWordPages: wordsToPages(item.totalWords),
         };
       });
 
     let foundUnattributed = false;
     let sum30DaySeconds = 0;
-    let sum30DayPages = 0;
+    let sum30DayDialogs = 0;
+    let sum30DayWords = 0;
 
     const points: Stacked30DayPoint[] = raw30DayStats.map((day) => {
       const byBook = dayBookMap.get(day.dateKey);
       let sessionSecondsSum = 0;
       let attributedWordsSum = 0;
-      let attributedPagesSum = 0;
+      let attributedDialogsSum = 0;
       const breakdowns: StackedDayBookBreakdown[] = [];
 
       const point: Stacked30DayPoint = {
@@ -647,7 +707,7 @@ export function GoalStreakModal({
         label: day.label,
         fullDate: day.fullDate,
         dialogues: day.dialogues,
-        pages: day.dialogues,
+        wordPages: day.pages,
         words: day.words,
         totalSeconds: day.seconds,
         goalMet: day.goalMet,
@@ -659,7 +719,7 @@ export function GoalStreakModal({
         entry: NonNullable<ReturnType<NonNullable<typeof byBook>['get']>>;
         seconds: number;
         words: number;
-        pages: number;
+        dialogs: number;
       }> = [];
 
       for (const book of seriesList) {
@@ -670,17 +730,17 @@ export function GoalStreakModal({
             ? entry.historyWords
             : entry.sessionWords
           : 0;
-        const pages = entry
-          ? entry.historyPages > 0
-            ? entry.historyPages
-            : entry.sessionPages
+        const dialogs = entry
+          ? entry.historyDialogs > 0
+            ? entry.historyDialogs
+            : entry.sessionDialogs
           : 0;
         sessionSecondsSum += seconds;
         attributedWordsSum += words;
-        attributedPagesSum += pages;
+        attributedDialogsSum += dialogs;
 
-        if (entry && (seconds > 0 || pages > 0)) {
-          rawBookRows.push({ book, entry, seconds, words, pages });
+        if (entry && (seconds > 0 || dialogs > 0 || words > 0)) {
+          rawBookRows.push({ book, entry, seconds, words, dialogs });
         } else {
           point[book.seriesKey] = 0;
         }
@@ -689,33 +749,35 @@ export function GoalStreakModal({
       // Reconcile per-book segments against authoritative readingStatsService daily totals
       // so the chart bars, tooltip percentages, and landing-page daily goal always agree.
       const isToday = day.dateKey === goalSummary.todayKey;
-      const authoritativePages =
-        day.dialogues > 0 || isToday ? day.dialogues : attributedPagesSum;
+      const authoritativeDialogs =
+        day.dialogues > 0 || isToday ? day.dialogues : attributedDialogsSum;
+      const authoritativeWords =
+        day.words > 0 || isToday ? day.words : attributedWordsSum;
       const authoritativeSeconds =
         day.seconds > 0 || isToday ? day.seconds : sessionSecondsSum;
 
       // Apportion integer dialog counts if raw per-book counts exceed authoritative daily dialogs
-      const scaledPagesByKey = new Map<string, number>();
-      if (attributedPagesSum > authoritativePages && attributedPagesSum > 0) {
-        const ratio = authoritativePages / attributedPagesSum;
+      const scaledDialogsByKey = new Map<string, number>();
+      if (attributedDialogsSum > authoritativeDialogs && attributedDialogsSum > 0) {
+        const ratio = authoritativeDialogs / attributedDialogsSum;
         const floors = rawBookRows.map((r) => {
-          const exact = r.pages * ratio;
+          const exact = r.dialogs * ratio;
           const floored = Math.floor(exact);
           return { key: r.book.seriesKey, floored, frac: exact - floored };
         });
         let remainder =
-          authoritativePages - floors.reduce((acc, item) => acc + item.floored, 0);
+          authoritativeDialogs - floors.reduce((acc, item) => acc + item.floored, 0);
         const byFrac = [...floors].sort((a, b) => b.frac - a.frac);
         for (let i = 0; i < byFrac.length && remainder > 0; i++) {
           byFrac[i].floored += 1;
           remainder -= 1;
         }
         for (const item of floors) {
-          scaledPagesByKey.set(item.key, item.floored);
+          scaledDialogsByKey.set(item.key, item.floored);
         }
       } else {
         for (const r of rawBookRows) {
-          scaledPagesByKey.set(r.book.seriesKey, r.pages);
+          scaledDialogsByKey.set(r.book.seriesKey, r.dialogs);
         }
       }
 
@@ -723,21 +785,37 @@ export function GoalStreakModal({
         sessionSecondsSum > authoritativeSeconds && sessionSecondsSum > 0
           ? authoritativeSeconds / sessionSecondsSum
           : 1;
+      const wordScaleRatio =
+        attributedWordsSum > authoritativeWords && attributedWordsSum > 0
+          ? authoritativeWords / attributedWordsSum
+          : 1;
 
-      let plottedPagesSum = 0;
+      let plottedDialogsSum = 0;
+      let plottedWordsSum = 0;
       let plottedSecondsSum = 0;
 
       for (const r of rawBookRows) {
-        const displayPages = scaledPagesByKey.get(r.book.seriesKey) ?? 0;
+        const displayDialogs = scaledDialogsByKey.get(r.book.seriesKey) ?? 0;
+        const displayWords = Math.round(r.words * wordScaleRatio);
+        const displayWordPages = wordsToPages(displayWords);
         const displaySeconds = Math.round(r.seconds * timeScaleRatio);
-        plottedPagesSum += displayPages;
+        plottedDialogsSum += displayDialogs;
+        plottedWordsSum += displayWords;
         plottedSecondsSum += displaySeconds;
 
         point[r.book.seriesKey] = metricIsTime
           ? Number((displaySeconds / 60).toFixed(2))
-          : displayPages;
+          : metricIsPages
+            ? Number((displayWords / WORDS_PER_PAGE).toFixed(2))
+            : displayDialogs;
 
-        if (metricIsTime ? displaySeconds > 0 : displayPages > 0) {
+        if (
+          metricIsTime
+            ? displaySeconds > 0
+            : metricIsPages
+              ? displayWords > 0
+              : displayDialogs > 0
+        ) {
           const meta = novelMetaById.get(r.book.novelId);
           breakdowns.push({
             novelId: r.book.novelId,
@@ -748,8 +826,9 @@ export function GoalStreakModal({
             barColor: r.book.barColor,
             needsLightRingInDark: r.book.needsLightRingInDark,
             seconds: displaySeconds,
-            words: r.words,
-            pages: displayPages,
+            words: displayWords,
+            dialogs: displayDialogs,
+            wordPages: displayWordPages,
             sessionCount: r.entry.sessionCount,
             chapterTitle: r.entry.chapterTitle,
           });
@@ -757,15 +836,21 @@ export function GoalStreakModal({
       }
 
       breakdowns.sort((a, b) =>
-        metricIsTime ? b.seconds - a.seconds : b.pages - a.pages,
+        metricIsTime
+          ? b.seconds - a.seconds
+          : metricIsPages
+            ? b.words - a.words
+            : b.dialogs - a.dialogs,
       );
 
       point.totalSeconds = authoritativeSeconds;
-      point.words = day.words > 0 || isToday ? day.words : attributedWordsSum;
-      point.pages = authoritativePages;
+      point.words = authoritativeWords;
+      point.dialogues = authoritativeDialogs;
+      point.wordPages = wordsToPages(authoritativeWords);
 
       sum30DaySeconds += point.totalSeconds;
-      sum30DayPages += point.pages;
+      sum30DayDialogs += point.dialogues;
+      sum30DayWords += point.words;
 
       // Include any recorded daily activity not backed by saved sessions/history
       if (metricIsTime) {
@@ -776,8 +861,16 @@ export function GoalStreakModal({
         } else {
           point.book_other = 0;
         }
+      } else if (metricIsPages) {
+        const remainderPages = (authoritativeWords - plottedWordsSum) / WORDS_PER_PAGE;
+        if (remainderPages >= 0.1) {
+          foundUnattributed = true;
+          point.book_other = Number(remainderPages.toFixed(2));
+        } else {
+          point.book_other = 0;
+        }
       } else {
-        const remainder = authoritativePages - plottedPagesSum;
+        const remainder = authoritativeDialogs - plottedDialogsSum;
         if (remainder >= 1) {
           foundUnattributed = true;
           point.book_other = Math.round(remainder);
@@ -794,7 +887,8 @@ export function GoalStreakModal({
       activeBookSeries: seriesList,
       hasUnattributedSeries: foundUnattributed,
       total30DaySeconds: sum30DaySeconds,
-      total30DayPages: sum30DayPages,
+      total30DayDialogs: sum30DayDialogs,
+      total30DayWordPages: wordsToPages(sum30DayWords),
     };
   }, [
     raw30DayStats,
@@ -813,6 +907,9 @@ export function GoalStreakModal({
   const [draftDialogTarget, setDraftDialogTarget] = useState<string>(() =>
     String(goalSummary.dailyDialogTarget),
   );
+  const [draftPageTarget, setDraftPageTarget] = useState<string>(() =>
+    String(goalSummary.dailyPageTarget),
+  );
   const [draftHours, setDraftHours] = useState<string>(() =>
     String(Math.floor(goalSummary.dailyMinuteTarget / 60)),
   );
@@ -826,6 +923,7 @@ export function GoalStreakModal({
   const syncDraftFromSummary = (summary: ReadingGoalSummary) => {
     setDraftGoalType(summary.goalType);
     setDraftDialogTarget(String(summary.dailyDialogTarget));
+    setDraftPageTarget(String(summary.dailyPageTarget));
     setDraftHours(String(Math.floor(summary.dailyMinuteTarget / 60)));
     setDraftMinutes(String(summary.dailyMinuteTarget % 60));
   };
@@ -853,14 +951,20 @@ export function GoalStreakModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    const current = getReadingGoalSummary();
     setActiveTab(initialTab);
-    setDisplayMetric('pages');
+    setDisplayMetric(
+      current.goalType === 'minutes'
+        ? 'time'
+        : current.goalType === 'pages'
+          ? 'pages'
+          : 'dialogs',
+    );
     setHoveredLegendNovelId(null);
     setSuggestedGoalApplied(false);
     setStatsVersion((v) => v + 1);
     setSessionsVersion((v) => v + 1);
     setHistoryVersion((v) => v + 1);
-    const current = getReadingGoalSummary();
     syncDraftFromSummary(current);
     setIsDraftDirty(false);
     setSavedNotice(false);
@@ -893,6 +997,13 @@ export function GoalStreakModal({
     flashSavedNotice();
   };
 
+  const handleSelectPagePreset = (preset: number) => {
+    setDraftPageTarget(String(preset));
+    setIsDraftDirty(false);
+    updateReadingGoal({ goalType: 'pages', dailyPageTarget: preset }, user?.uid);
+    flashSavedNotice();
+  };
+
   const handleSelectTimePreset = (totalMins: number) => {
     setDraftHours(String(Math.floor(totalMins / 60)));
     setDraftMinutes(String(totalMins % 60));
@@ -916,6 +1027,13 @@ export function GoalStreakModal({
       );
       setDraftHours(String(Math.floor(combined / 60)));
       setDraftMinutes(String(combined % 60));
+    } else if (draftGoalType === 'pages') {
+      const numeric = parseInt(draftPageTarget, 10);
+      const target = Number.isFinite(numeric)
+        ? Math.max(1, Math.min(500, numeric))
+        : goalSummary.dailyPageTarget;
+      updateReadingGoal({ goalType: 'pages', dailyPageTarget: target }, user?.uid);
+      setDraftPageTarget(String(target));
     } else {
       const numeric = parseInt(draftDialogTarget, 10);
       const target = Number.isFinite(numeric)
@@ -931,11 +1049,13 @@ export function GoalStreakModal({
   const goalReferenceValue =
     displayMetric === 'time'
       ? goalSummary.dailyMinuteTarget
-      : goalSummary.dailyDialogTarget;
+      : displayMetric === 'pages'
+        ? goalSummary.dailyPageTarget
+        : goalSummary.dailyDialogTarget;
   const showGoalReferenceLine = goalReferenceValue > 0;
 
   // Compute 30-day average, active-day average, and a rounded suggested daily goal
-  // for the currently displayed chart metric (Dialogs or Time).
+  // for the currently displayed chart metric (Dialogs, Pages, or Time).
   const chartAverages = useMemo(() => {
     const totalDays = Math.max(1, stackedChartData.length);
     if (displayMetric === 'time') {
@@ -965,12 +1085,44 @@ export function GoalStreakModal({
       };
     }
 
+    if (displayMetric === 'pages') {
+      let activeDays = 0;
+      let totalWordPages = 0;
+      for (const pt of stackedChartData) {
+        if (pt.words > 0) {
+          activeDays += 1;
+          totalWordPages += pt.words / WORDS_PER_PAGE;
+        }
+      }
+      const overallAvg = totalWordPages / totalDays;
+      const activeAvg = activeDays > 0 ? totalWordPages / activeDays : 0;
+      const blended = activeDays > 0 ? (activeAvg + overallAvg) / 2 : 0;
+      let suggested = 0;
+      if (blended > 0) {
+        let rounded: number;
+        if (blended < 10) {
+          rounded = Math.max(1, Math.round(blended));
+        } else if (blended < 50) {
+          rounded = Math.round(blended / 5) * 5;
+        } else {
+          rounded = Math.round(blended / 10) * 10;
+        }
+        suggested = Math.max(1, Math.min(500, rounded));
+      }
+      return {
+        activeDays,
+        overallAvg,
+        activeAvg,
+        suggested,
+      };
+    }
+
     let activeDays = 0;
     let totalDialogs = 0;
     for (const pt of stackedChartData) {
-      if (pt.pages > 0) {
+      if (pt.dialogues > 0) {
         activeDays += 1;
-        totalDialogs += pt.pages;
+        totalDialogs += pt.dialogues;
       }
     }
     const overallAvg = totalDialogs / totalDays;
@@ -1004,6 +1156,9 @@ export function GoalStreakModal({
       goalSummary.goalType === 'minutes' &&
       goalSummary.dailyMinuteTarget === chartAverages.suggested) ||
       (displayMetric === 'pages' &&
+        goalSummary.goalType === 'pages' &&
+        goalSummary.dailyPageTarget === chartAverages.suggested) ||
+      (displayMetric === 'dialogs' &&
         goalSummary.goalType === 'dialogs' &&
         goalSummary.dailyDialogTarget === chartAverages.suggested));
 
@@ -1017,6 +1172,15 @@ export function GoalStreakModal({
       setIsDraftDirty(false);
       updateReadingGoal(
         { goalType: 'minutes', dailyMinuteTarget: targetMins },
+        user?.uid,
+      );
+    } else if (displayMetric === 'pages') {
+      const targetPages = chartAverages.suggested;
+      setDraftGoalType('pages');
+      setDraftPageTarget(String(targetPages));
+      setIsDraftDirty(false);
+      updateReadingGoal(
+        { goalType: 'pages', dailyPageTarget: targetPages },
         user?.uid,
       );
     } else {
@@ -1042,10 +1206,14 @@ export function GoalStreakModal({
     let maxVal = showGoalReferenceLine ? goalReferenceValue : 0;
     for (const point of stackedChartData) {
       const dayVal =
-        displayMetric === 'time' ? point.totalSeconds / 60 : point.pages;
+        displayMetric === 'time'
+          ? point.totalSeconds / 60
+          : displayMetric === 'pages'
+            ? point.wordPages
+            : point.dialogues;
       if (dayVal > maxVal) maxVal = dayVal;
     }
-    const floorMin = displayMetric === 'pages' ? 4 : 1;
+    const floorMin = displayMetric === 'dialogs' ? 4 : displayMetric === 'pages' ? 2 : 1;
     return Math.max(floorMin, Math.ceil(maxVal * 1.15));
   }, [stackedChartData, showGoalReferenceLine, goalReferenceValue, displayMetric]);
 
@@ -1057,13 +1225,22 @@ export function GoalStreakModal({
   const goalReferenceLabel =
     displayMetric === 'time'
       ? `Goal: ${formatHoursAndMinutes(goalSummary.dailyMinuteTarget)}`
-      : `Goal: ${goalSummary.dailyDialogTarget.toLocaleString()} ${goalSummary.dailyDialogTarget === 1 ? 'dialog' : 'dialogs'}`;
+      : displayMetric === 'pages'
+        ? `Goal: ${goalSummary.dailyPageTarget.toLocaleString()} ${goalSummary.dailyPageTarget === 1 ? 'page' : 'pages'}`
+        : `Goal: ${goalSummary.dailyDialogTarget.toLocaleString()} ${goalSummary.dailyDialogTarget === 1 ? 'dialog' : 'dialogs'}`;
 
   const draftTimePreviewMinutes = useMemo(() => {
     const h = Math.max(0, Math.min(10, parseInt(draftHours || '0', 10) || 0));
     const m = Math.max(0, Math.min(59, parseInt(draftMinutes || '0', 10) || 0));
     return Math.max(1, Math.min(600, h * 60 + m));
   }, [draftHours, draftMinutes]);
+
+  const draftPagePreviewCount = useMemo(() => {
+    const numeric = parseInt(draftPageTarget || '0', 10);
+    return Number.isFinite(numeric)
+      ? Math.max(1, Math.min(500, numeric))
+      : goalSummary.dailyPageTarget;
+  }, [draftPageTarget, goalSummary.dailyPageTarget]);
 
   const seriesToNovelId = useMemo(() => {
     const map = new Map<string, string>();
@@ -1327,6 +1504,7 @@ export function GoalStreakModal({
                   isDarkMode={isDarkMode}
                   goalType={goalSummary.goalType}
                   dailyDialogTarget={goalSummary.dailyDialogTarget}
+                  dailyPageTarget={goalSummary.dailyPageTarget}
                   dailyWordTarget={goalSummary.dailyWordTarget}
                   dailyMinuteTarget={goalSummary.dailyMinuteTarget}
                   displayMetric={displayMetric}
@@ -1365,7 +1543,9 @@ export function GoalStreakModal({
                         <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
                           {goalSummary.goalType === 'minutes'
                             ? formatHoursAndMinutes(goalSummary.dailyMinuteTarget)
-                            : `${goalSummary.dailyDialogTarget.toLocaleString()} ${goalSummary.dailyDialogTarget === 1 ? 'dialog' : 'dialogs'}`}
+                            : goalSummary.goalType === 'pages'
+                              ? `${goalSummary.dailyPageTarget.toLocaleString()} ${goalSummary.dailyPageTarget === 1 ? 'page' : 'pages'}`
+                              : `${goalSummary.dailyDialogTarget.toLocaleString()} ${goalSummary.dailyDialogTarget === 1 ? 'dialog' : 'dialogs'}`}
                         </strong>{' '}
                         / day
                       </p>
@@ -1381,7 +1561,7 @@ export function GoalStreakModal({
                   <div className="space-y-3">
                     <div
                       className={cn(
-                        'inline-flex items-center p-1 rounded-lg border',
+                        'inline-flex flex-wrap items-center p-1 rounded-lg border gap-0.5',
                         isDarkMode
                           ? 'bg-[#120f0c] border-[#2e2822]'
                           : 'bg-[#f4f0e8] border-[#e2dad0]',
@@ -1406,6 +1586,26 @@ export function GoalStreakModal({
                         )}
                       >
                         Dialogs per day
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftGoalType('pages');
+                          setDraftPageTarget(String(goalSummary.dailyPageTarget));
+                          setIsDraftDirty(true);
+                        }}
+                        className={cn(
+                          'px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                          draftGoalType === 'pages'
+                            ? isDarkMode
+                              ? 'bg-[#2a231c] text-white shadow-sm'
+                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                            : isDarkMode
+                              ? 'text-[#9c9284] hover:text-white'
+                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                        )}
+                      >
+                        Pages per day
                       </button>
                       <button
                         type="button"
@@ -1463,28 +1663,46 @@ export function GoalStreakModal({
                                 {preset.toLocaleString()} dialogs
                               </button>
                             ))
-                          : [15, 30, 45, 60, 90, 120].map((presetMins) => {
-                              const currentDraftMins =
-                                (parseInt(draftHours || '0', 10) || 0) * 60 +
-                                (parseInt(draftMinutes || '0', 10) || 0);
-                              return (
+                          : draftGoalType === 'pages'
+                            ? [5, 10, 20, 40, 60].map((preset) => (
                                 <button
-                                  key={presetMins}
+                                  key={preset}
                                   type="button"
-                                  onClick={() => handleSelectTimePreset(presetMins)}
+                                  onClick={() => handleSelectPagePreset(preset)}
                                   className={cn(
                                     'px-3 py-1.5 rounded-md text-xs font-medium border transition-colors tabular-nums whitespace-nowrap shrink-0 cursor-pointer',
-                                    currentDraftMins === presetMins
+                                    draftPageTarget === String(preset)
                                       ? 'bg-amber-600 border-amber-600 text-white'
                                       : isDarkMode
                                         ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
                                         : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
                                   )}
                                 >
-                                  {formatHoursAndMinutes(presetMins)}
+                                  {preset.toLocaleString()} pages
                                 </button>
-                              );
-                            })}
+                              ))
+                            : [15, 30, 45, 60, 90, 120].map((presetMins) => {
+                                const currentDraftMins =
+                                  (parseInt(draftHours || '0', 10) || 0) * 60 +
+                                  (parseInt(draftMinutes || '0', 10) || 0);
+                                return (
+                                  <button
+                                    key={presetMins}
+                                    type="button"
+                                    onClick={() => handleSelectTimePreset(presetMins)}
+                                    className={cn(
+                                      'px-3 py-1.5 rounded-md text-xs font-medium border transition-colors tabular-nums whitespace-nowrap shrink-0 cursor-pointer',
+                                      currentDraftMins === presetMins
+                                        ? 'bg-amber-600 border-amber-600 text-white'
+                                        : isDarkMode
+                                          ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
+                                          : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
+                                    )}
+                                  >
+                                    {formatHoursAndMinutes(presetMins)}
+                                  </button>
+                                );
+                              })}
                       </div>
                     </div>
                   </div>
@@ -1561,6 +1779,42 @@ export function GoalStreakModal({
                           ({formatHoursAndMinutes(draftTimePreviewMinutes)})
                         </span>
                       </div>
+                    ) : draftGoalType === 'pages' ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={draftPageTarget}
+                          onChange={(e) => {
+                            setDraftPageTarget(e.target.value);
+                            setIsDraftDirty(true);
+                          }}
+                          aria-label="Daily reading page target"
+                          className={cn(
+                            'w-24 h-9 text-xs tabular-nums',
+                            isDarkMode
+                              ? 'bg-[#120f0c] border-[#383027] text-white'
+                              : 'bg-white border-[#dcd4c8]',
+                          )}
+                        />
+                        <span
+                          className={cn(
+                            'text-xs whitespace-nowrap',
+                            isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
+                          )}
+                        >
+                          pages / day
+                        </span>
+                        <span
+                          className={cn(
+                            'text-xs tabular-nums',
+                            isDarkMode ? 'text-[#b8afa2]' : 'text-[#5c5348]',
+                          )}
+                        >
+                          (250 words/page · {(draftPagePreviewCount * WORDS_PER_PAGE).toLocaleString()} words)
+                        </span>
+                      </div>
                     ) : (
                       <div className="flex items-center gap-2">
                         <Input
@@ -1633,19 +1887,33 @@ export function GoalStreakModal({
                             />
                             <span>
                               {goalReferenceLabel} / day
-                              {((displayMetric === 'pages' && goalSummary.goalType === 'minutes') ||
-                                (displayMetric === 'time' && goalSummary.goalType === 'dialogs')) && (
+                              {!(
+                                (displayMetric === 'dialogs' && goalSummary.goalType === 'dialogs') ||
+                                (displayMetric === 'pages' && goalSummary.goalType === 'pages') ||
+                                (displayMetric === 'time' && goalSummary.goalType === 'minutes')
+                              ) && (
                                 <span className="opacity-70">
                                   {' '}
-                                  · Active goal: {goalSummary.goalType === 'minutes' ? 'Time' : 'Dialogs'} ({goalSummary.goalPercent}% today)
+                                  · Active goal:{' '}
+                                  {goalSummary.goalType === 'minutes'
+                                    ? 'Time'
+                                    : goalSummary.goalType === 'pages'
+                                      ? 'Pages'
+                                      : 'Dialogs'}{' '}
+                                  ({goalSummary.goalPercent}% today)
                                 </span>
                               )}
                             </span>
                           </>
+                        ) : displayMetric === 'dialogs' ? (
+                          <span>
+                            {total30DayDialogs.toLocaleString()}{' '}
+                            {total30DayDialogs === 1 ? 'dialog' : 'dialogs'} in 30d
+                          </span>
                         ) : displayMetric === 'pages' ? (
                           <span>
-                            {total30DayPages.toLocaleString()}{' '}
-                            {total30DayPages === 1 ? 'dialog' : 'dialogs'} in 30d
+                            {formatPageCount(total30DayWordPages)}{' '}
+                            {total30DayWordPages === 1 ? 'page' : 'pages'} in 30d
                           </span>
                         ) : (
                           <span>
@@ -1666,6 +1934,28 @@ export function GoalStreakModal({
                       >
                         <button
                           type="button"
+                          aria-pressed={displayMetric === 'dialogs'}
+                          onClick={() => {
+                            setDisplayMetric('dialogs');
+                            setHoveredLegendNovelId(null);
+                            setSuggestedGoalApplied(false);
+                          }}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
+                            displayMetric === 'dialogs'
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-white shadow-sm'
+                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : isDarkMode
+                                ? 'text-[#9c9284] hover:text-white'
+                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                          )}
+                        >
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span>Dialogs</span>
+                        </button>
+                        <button
+                          type="button"
                           aria-pressed={displayMetric === 'pages'}
                           onClick={() => {
                             setDisplayMetric('pages');
@@ -1683,8 +1973,8 @@ export function GoalStreakModal({
                                 : 'text-[#5c5348] hover:text-[#1a1a1a]',
                           )}
                         >
-                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                          <span>Dialogs</span>
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          <span>Pages</span>
                         </button>
                         <button
                           type="button"
@@ -1727,7 +2017,9 @@ export function GoalStreakModal({
                         <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
                           {displayMetric === 'time'
                             ? `${formatHoursAndMinutes(Math.round(chartAverages.overallAvg))}/day`
-                            : `${Math.round(chartAverages.overallAvg).toLocaleString()} dialogs/day`}
+                            : displayMetric === 'pages'
+                              ? `${formatPageCount(chartAverages.overallAvg)} pages/day`
+                              : `${Math.round(chartAverages.overallAvg).toLocaleString()} dialogs/day`}
                         </strong>
                       </span>
                       {chartAverages.activeDays > 0 && (
@@ -1738,7 +2030,9 @@ export function GoalStreakModal({
                             <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
                               {displayMetric === 'time'
                                 ? `${formatHoursAndMinutes(Math.round(chartAverages.activeAvg))}/day`
-                                : `${Math.round(chartAverages.activeAvg).toLocaleString()} dialogs/day`}
+                                : displayMetric === 'pages'
+                                  ? `${formatPageCount(chartAverages.activeAvg)} pages/day`
+                                  : `${Math.round(chartAverages.activeAvg).toLocaleString()} dialogs/day`}
                             </strong>
                           </span>
                         </>
@@ -1771,7 +2065,9 @@ export function GoalStreakModal({
                               Goal updated to{' '}
                               {displayMetric === 'time'
                                 ? `${formatHoursAndMinutes(chartAverages.suggested)}/day`
-                                : `${chartAverages.suggested.toLocaleString()} dialogs/day`}
+                                : displayMetric === 'pages'
+                                  ? `${chartAverages.suggested.toLocaleString()} ${chartAverages.suggested === 1 ? 'page' : 'pages'}/day`
+                                  : `${chartAverages.suggested.toLocaleString()} dialogs/day`}
                             </span>
                           </>
                         ) : isGoalMatchingSuggested ? (
@@ -1781,7 +2077,9 @@ export function GoalStreakModal({
                               Matches suggested (
                               {displayMetric === 'time'
                                 ? `${formatHoursAndMinutes(chartAverages.suggested)}/day`
-                                : `${chartAverages.suggested.toLocaleString()}/day`}
+                                : displayMetric === 'pages'
+                                  ? `${chartAverages.suggested.toLocaleString()} ${chartAverages.suggested === 1 ? 'page' : 'pages'}/day`
+                                  : `${chartAverages.suggested.toLocaleString()}/day`}
                               )
                             </span>
                           </>
@@ -1792,7 +2090,9 @@ export function GoalStreakModal({
                               Set goal to{' '}
                               {displayMetric === 'time'
                                 ? `${formatHoursAndMinutes(chartAverages.suggested)}/day`
-                                : `${chartAverages.suggested.toLocaleString()} dialogs/day`}
+                                : displayMetric === 'pages'
+                                  ? `${chartAverages.suggested.toLocaleString()} ${chartAverages.suggested === 1 ? 'page' : 'pages'}/day`
+                                  : `${chartAverages.suggested.toLocaleString()} dialogs/day`}
                             </span>
                           </>
                         )}
@@ -1915,9 +2215,11 @@ export function GoalStreakModal({
                               isDarkMode ? 'text-[#9c9284]' : 'text-[#6b6257]',
                             )}
                           >
-                            {displayMetric === 'pages'
-                              ? `${book.totalPages.toLocaleString()} ${book.totalPages === 1 ? 'dialog' : 'dialogs'}`
-                              : formatDayDuration(book.totalSeconds, 0)}
+                            {displayMetric === 'dialogs'
+                              ? `${book.totalDialogs.toLocaleString()} ${book.totalDialogs === 1 ? 'dialog' : 'dialogs'}`
+                              : displayMetric === 'pages'
+                                ? `${formatPageCount(book.totalWordPages)} ${book.totalWordPages === 1 ? 'page' : 'pages'}`
+                                : formatDayDuration(book.totalSeconds, 0)}
                           </span>
                         </span>
                       ))}

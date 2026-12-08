@@ -10,7 +10,9 @@ import {
   isFirestoreQuotaExceeded,
 } from '../firebase';
 
-export type ReadingGoalType = 'dialogs' | 'minutes';
+export const WORDS_PER_PAGE = 250;
+
+export type ReadingGoalType = 'dialogs' | 'pages' | 'minutes';
 
 export interface DailyActivityRecord {
   dialogues: number;
@@ -21,6 +23,7 @@ export interface DailyActivityRecord {
 export interface ReadingGoalSettings {
   goalType: ReadingGoalType;
   dailyDialogTarget: number;
+  dailyPageTarget: number;
   dailyWordTarget: number;
   dailyMinuteTarget: number;
 }
@@ -35,8 +38,11 @@ export interface ReadingGoalSummary extends ReadingGoalSettings {
   todayKey: string;
   todayDialogues: number;
   todayWords: number;
+  todayPages: number;
   todaySeconds: number;
   todayMinutes: number;
+  totalWords: number;
+  totalPages: number;
   totalSeconds: number;
   totalMinutes: number;
   goalCurrent: number;
@@ -55,6 +61,7 @@ export interface DailyReadingChartPoint {
   fullDate: string;
   dialogues: number;
   words: number;
+  pages: number;
   minutes: number;
   seconds: number;
   goalMet: boolean;
@@ -73,6 +80,7 @@ const VISITED_STORAGE_KEY = 'visual_library_daily_visited_v1';
 const MAX_STORED_DAYS = 90;
 
 const DEFAULT_DIALOG_TARGET = 25;
+const DEFAULT_PAGE_TARGET = 10;
 const DEFAULT_WORD_TARGET = 500;
 const DEFAULT_MINUTE_TARGET = 15;
 
@@ -231,9 +239,31 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).filter(Boolean).length;
 }
 
+export function wordsToPages(words: number): number {
+  const safe = Math.max(0, Number(words) || 0);
+  return Math.round((safe / WORDS_PER_PAGE) * 10) / 10;
+}
+
+export function formatPageCount(pages: number): string {
+  const safe = Math.max(0, Number(pages) || 0);
+  const rounded = Math.round(safe * 10) / 10;
+  return rounded.toLocaleString(undefined, { maximumFractionDigits: 1 });
+}
+
+function normalizeGoalType(raw: unknown): ReadingGoalType {
+  if (raw === 'minutes') return 'minutes';
+  if (raw === 'pages' || raw === 'words') return 'pages';
+  return 'dialogs';
+}
+
 function clampDialogTarget(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_DIALOG_TARGET;
   return Math.max(1, Math.min(5000, Math.round(value)));
+}
+
+function clampPageTarget(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_PAGE_TARGET;
+  return Math.max(1, Math.min(500, Math.round(value)));
 }
 
 function clampWordTarget(value: number): number {
@@ -281,6 +311,7 @@ function createDefaultState(): ReadingStatsState {
   return {
     goalType: 'dialogs',
     dailyDialogTarget: DEFAULT_DIALOG_TARGET,
+    dailyPageTarget: DEFAULT_PAGE_TARGET,
     dailyWordTarget: DEFAULT_WORD_TARGET,
     dailyMinuteTarget: DEFAULT_MINUTE_TARGET,
     dailyActivity: {},
@@ -295,17 +326,25 @@ function parseStoredStats(raw: string | null): ReadingStatsState | null {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
 
-    const goalType: ReadingGoalType = parsed.goalType === 'minutes' ? 'minutes' : 'dialogs';
+    const goalType: ReadingGoalType = normalizeGoalType(parsed.goalType);
     const dailyDialogTarget = clampDialogTarget(
       Number(parsed.dailyDialogTarget ?? DEFAULT_DIALOG_TARGET),
     );
     const dailyWordTarget = clampWordTarget(Number(parsed.dailyWordTarget ?? DEFAULT_WORD_TARGET));
+    const dailyPageTarget = clampPageTarget(
+      parsed.dailyPageTarget !== undefined
+        ? Number(parsed.dailyPageTarget)
+        : parsed.goalType === 'words'
+          ? Math.round(dailyWordTarget / WORDS_PER_PAGE)
+          : DEFAULT_PAGE_TARGET,
+    );
     const dailyMinuteTarget = clampMinuteTarget(
       Number(parsed.dailyMinuteTarget ?? DEFAULT_MINUTE_TARGET),
     );
     const hasCustomGoal =
       goalType !== 'dialogs' ||
       dailyDialogTarget !== DEFAULT_DIALOG_TARGET ||
+      dailyPageTarget !== DEFAULT_PAGE_TARGET ||
       dailyWordTarget !== DEFAULT_WORD_TARGET ||
       dailyMinuteTarget !== DEFAULT_MINUTE_TARGET;
 
@@ -319,6 +358,7 @@ function parseStoredStats(raw: string | null): ReadingStatsState | null {
     return {
       goalType,
       dailyDialogTarget,
+      dailyPageTarget,
       dailyWordTarget,
       dailyMinuteTarget,
       dailyActivity: pruneDailyActivity(parsed.dailyActivity),
@@ -348,8 +388,9 @@ function saveLocalReadingStats(state: ReadingStatsState, uidOverride?: string | 
   try {
     const uid = uidOverride !== undefined ? uidOverride : resolveEffectiveUid();
     const sanitized: ReadingStatsState = {
-      goalType: state.goalType === 'minutes' ? 'minutes' : 'dialogs',
+      goalType: normalizeGoalType(state.goalType),
       dailyDialogTarget: clampDialogTarget(state.dailyDialogTarget),
+      dailyPageTarget: clampPageTarget(state.dailyPageTarget),
       dailyWordTarget: clampWordTarget(state.dailyWordTarget),
       dailyMinuteTarget: clampMinuteTarget(state.dailyMinuteTarget),
       dailyActivity: pruneDailyActivity(state.dailyActivity),
@@ -437,9 +478,7 @@ function mergeLocalAndCloudState(
   const preferCloudGoal = cloudGoalMs >= localGoalMs;
 
   const nextGoalType: ReadingGoalType = preferCloudGoal
-    ? cloud?.goalType === 'minutes'
-      ? 'minutes'
-      : 'dialogs'
+    ? normalizeGoalType(cloud?.goalType)
     : localState.goalType;
 
   const nextDialogTarget = preferCloudGoal
@@ -449,6 +488,16 @@ function mergeLocalAndCloudState(
   const nextWordTarget = preferCloudGoal
     ? clampWordTarget(Number(cloud?.dailyWordTarget ?? localState.dailyWordTarget))
     : localState.dailyWordTarget;
+
+  const nextPageTarget = preferCloudGoal
+    ? clampPageTarget(
+        cloud?.dailyPageTarget !== undefined
+          ? Number(cloud.dailyPageTarget)
+          : cloud?.goalType === 'words'
+            ? Math.round(nextWordTarget / WORDS_PER_PAGE)
+            : localState.dailyPageTarget,
+      )
+    : localState.dailyPageTarget;
 
   const nextMinuteTarget = preferCloudGoal
     ? clampMinuteTarget(Number(cloud?.dailyMinuteTarget ?? localState.dailyMinuteTarget))
@@ -479,6 +528,7 @@ function mergeLocalAndCloudState(
   const mergedState: ReadingStatsState = {
     goalType: nextGoalType,
     dailyDialogTarget: nextDialogTarget,
+    dailyPageTarget: nextPageTarget,
     dailyWordTarget: nextWordTarget,
     dailyMinuteTarget: nextMinuteTarget,
     dailyActivity: mergedActivity,
@@ -489,6 +539,7 @@ function mergeLocalAndCloudState(
   const changedFromLocal =
     mergedState.goalType !== localState.goalType ||
     mergedState.dailyDialogTarget !== localState.dailyDialogTarget ||
+    mergedState.dailyPageTarget !== localState.dailyPageTarget ||
     mergedState.dailyWordTarget !== localState.dailyWordTarget ||
     mergedState.dailyMinuteTarget !== localState.dailyMinuteTarget ||
     mergedState.goalUpdatedAt !== localState.goalUpdatedAt ||
@@ -644,8 +695,9 @@ export async function syncReadingStatsToCloud(
   const path = `users/${uid}/readingStats/summary`;
   const payload: Record<string, any> = {
     uid,
-    goalType: state.goalType === 'minutes' ? 'minutes' : 'dialogs',
+    goalType: normalizeGoalType(state.goalType),
     dailyDialogTarget: clampDialogTarget(state.dailyDialogTarget),
+    dailyPageTarget: clampPageTarget(state.dailyPageTarget),
     dailyWordTarget: clampWordTarget(state.dailyWordTarget),
     dailyMinuteTarget: clampMinuteTarget(state.dailyMinuteTarget),
     dailyActivity: pruneDailyActivity(state.dailyActivity),
@@ -712,6 +764,7 @@ export async function syncReadingStatsFromCloud(uid: string): Promise<ReadingSta
           Boolean(freshLocal.goalUpdatedAt) ||
           freshLocal.goalType !== 'dialogs' ||
           freshLocal.dailyDialogTarget !== DEFAULT_DIALOG_TARGET ||
+          freshLocal.dailyPageTarget !== DEFAULT_PAGE_TARGET ||
           freshLocal.dailyWordTarget !== DEFAULT_WORD_TARGET ||
           freshLocal.dailyMinuteTarget !== DEFAULT_MINUTE_TARGET;
 
@@ -855,10 +908,16 @@ export function updateReadingGoal(
       updates.dailyDialogTarget !== undefined
         ? clampDialogTarget(updates.dailyDialogTarget)
         : state.dailyDialogTarget,
+    dailyPageTarget:
+      updates.dailyPageTarget !== undefined
+        ? clampPageTarget(updates.dailyPageTarget)
+        : state.dailyPageTarget,
     dailyWordTarget:
       updates.dailyWordTarget !== undefined
         ? clampWordTarget(updates.dailyWordTarget)
-        : state.dailyWordTarget,
+        : updates.dailyPageTarget !== undefined
+          ? clampWordTarget(clampPageTarget(updates.dailyPageTarget) * WORDS_PER_PAGE)
+          : state.dailyWordTarget,
     dailyMinuteTarget:
       updates.dailyMinuteTarget !== undefined
         ? clampMinuteTarget(updates.dailyMinuteTarget)
@@ -880,6 +939,9 @@ export function isGoalMetForDay(
   if (settings.goalType === 'minutes') {
     return record.seconds >= settings.dailyMinuteTarget * 60;
   }
+  if (settings.goalType === 'pages') {
+    return record.words >= settings.dailyPageTarget * WORDS_PER_PAGE;
+  }
   return record.dialogues >= settings.dailyDialogTarget;
 }
 
@@ -892,25 +954,43 @@ export function getReadingGoalSummary(
   const todayRecord = sanitizeDailyRecord(state.dailyActivity[todayKey]);
 
   const todayMinutes = Math.floor(todayRecord.seconds / 60);
+  const todayPages = wordsToPages(todayRecord.words);
   let totalSeconds = 0;
+  let totalWords = 0;
   for (const key of Object.keys(state.dailyActivity)) {
-    totalSeconds += sanitizeDailyRecord(state.dailyActivity[key]).seconds;
+    const rec = sanitizeDailyRecord(state.dailyActivity[key]);
+    totalSeconds += rec.seconds;
+    totalWords += rec.words;
   }
   const totalMinutes = Math.floor(totalSeconds / 60);
+  const totalPages = wordsToPages(totalWords);
 
   const goalTarget =
-    state.goalType === 'minutes' ? state.dailyMinuteTarget : state.dailyDialogTarget;
+    state.goalType === 'minutes'
+      ? state.dailyMinuteTarget
+      : state.goalType === 'pages'
+        ? state.dailyPageTarget
+        : state.dailyDialogTarget;
   const goalCurrent =
-    state.goalType === 'minutes' ? todayMinutes : todayRecord.dialogues;
+    state.goalType === 'minutes'
+      ? todayMinutes
+      : state.goalType === 'pages'
+        ? todayPages
+        : todayRecord.dialogues;
   const goalMetToday = isGoalMetForDay(todayRecord, state);
   const rawGoalPercent =
     goalTarget > 0
       ? state.goalType === 'minutes'
         ? Math.round((todayRecord.seconds / (goalTarget * 60)) * 100)
-        : Math.round((todayRecord.dialogues / goalTarget) * 100)
+        : state.goalType === 'pages'
+          ? Math.round((todayRecord.words / (goalTarget * WORDS_PER_PAGE)) * 100)
+          : Math.round((todayRecord.dialogues / goalTarget) * 100)
       : 0;
   const goalPercent = goalMetToday ? 100 : Math.min(99, rawGoalPercent);
-  const remaining = Math.max(0, goalTarget - goalCurrent);
+  const remaining =
+    state.goalType === 'pages'
+      ? Math.max(0, Math.round((goalTarget - todayPages) * 10) / 10)
+      : Math.max(0, goalTarget - goalCurrent);
 
   // Current streak: consecutive days ending today (or yesterday if today is still in progress)
   let currentStreak = 0;
@@ -943,13 +1023,17 @@ export function getReadingGoalSummary(
   return {
     goalType: state.goalType,
     dailyDialogTarget: state.dailyDialogTarget,
+    dailyPageTarget: state.dailyPageTarget,
     dailyWordTarget: state.dailyWordTarget,
     dailyMinuteTarget: state.dailyMinuteTarget,
     todayKey,
     todayDialogues: todayRecord.dialogues,
     todayWords: todayRecord.words,
+    todayPages,
     todaySeconds: todayRecord.seconds,
     todayMinutes,
+    totalWords,
+    totalPages,
     totalSeconds,
     totalMinutes,
     goalCurrent,
@@ -990,6 +1074,7 @@ export function getLast30DaysReadingChart(
       fullDate,
       dialogues: rec.dialogues,
       words: rec.words,
+      pages: wordsToPages(rec.words),
       minutes: Math.round((rec.seconds / 60) * 10) / 10,
       seconds: rec.seconds,
       goalMet: isGoalMetForDay(rec, state),

@@ -96,6 +96,11 @@ import {
   audioPlaybackProgressStore,
   silentPlaybackProgressStore,
 } from "./lib/audioProgressStore";
+import { getBookWikipediaUrl } from "./lib/wikipediaUrl";
+import {
+  getQuickBookOverview,
+  wrapTooltipTwoLines,
+} from "./data/novelShortOverviews";
 import {
   NOVEL_VOICE_ASSIGNMENTS,
   DEFAULT_NARRATOR_VOICE,
@@ -2262,9 +2267,15 @@ export default function App() {
   }, [novel]);
 
   useEffect(() => {
-    // Only update progress if we have a novel loaded and it matches the current selection
-    // to prevent "cross-contamination" during transitions
-    if (selectedNovelId && novel && novel.metadata.id === selectedNovelId) {
+    // Only update progress once the reading view has actually opened (!isMenuOpen)
+    // and the loaded novel matches the current selection to prevent title-page views
+    // or transitions from bumping a book into Most Recent.
+    if (
+      !isMenuOpen &&
+      selectedNovelId &&
+      novel &&
+      novel.metadata.id === selectedNovelId
+    ) {
       const currentVersion =
         novel.version || bookVersions[selectedNovelId] || "unabridged";
 
@@ -2286,6 +2297,7 @@ export default function App() {
       }
     }
   }, [
+    isMenuOpen,
     selectedNovelId,
     currentChapterIndex,
     currentSceneIndex,
@@ -9598,6 +9610,12 @@ Keep the response concise and formatted with markdown.`;
                   <div
                     onMouseEnter={handleTitleCoverHoverStart}
                     onMouseLeave={handleTitleCoverHoverEnd}
+                    title={wrapTooltipTwoLines(
+                      getQuickBookOverview(
+                        activeTitleMetadata.id,
+                        activeTitleMetadata.description,
+                      ) || activeTitleMetadata.title,
+                    )}
                     className="relative w-48 sm:w-56 md:w-64 aspect-[2/3] rounded-lg overflow-hidden shadow-2xl shadow-black/40 ring-1 ring-black/10 dark:ring-white/10 bg-black/10 dark:bg-black/40 flex items-center justify-center"
                   >
                     {titleCoverUrl ? (
@@ -9843,32 +9861,56 @@ Keep the response concise and formatted with markdown.`;
                         </a>
                       )}
                       {activeTitleMetadata.title && (
-                        <a
-                          href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
-                            activeTitleMetadata.title,
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={`Search YouTube for "${activeTitleMetadata.title}"`}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
-                            isDarkMode
-                              ? "text-amber-300/90 hover:text-amber-200"
-                              : "text-amber-700 hover:text-amber-900",
-                          )}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <svg
-                            viewBox="0 0 24 24"
-                            aria-hidden="true"
-                            className="w-3.5 h-3.5 shrink-0 text-red-500"
-                            fill="currentColor"
+                        <>
+                          <a
+                            href={`https://www.youtube.com/results?search_query=${encodeURIComponent(
+                              activeTitleMetadata.title,
+                            )}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Search YouTube for "${activeTitleMetadata.title}"`}
+                            className={cn(
+                              "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
+                              isDarkMode
+                                ? "text-amber-300/90 hover:text-amber-200"
+                                : "text-amber-700 hover:text-amber-900",
+                            )}
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-                          </svg>
-                          <span>Search on YouTube</span>
-                          <ExternalLink className="w-3 h-3 opacity-80" />
-                        </a>
+                            <svg
+                              viewBox="0 0 24 24"
+                              aria-hidden="true"
+                              className="w-3.5 h-3.5 shrink-0 text-red-500"
+                              fill="currentColor"
+                            >
+                              <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
+                            </svg>
+                            <span>Search on YouTube</span>
+                            <ExternalLink className="w-3 h-3 opacity-80" />
+                          </a>
+                          <a
+                            href={getBookWikipediaUrl(activeTitleMetadata)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Open Wikipedia entry for "${activeTitleMetadata.title}"`}
+                            className={cn(
+                              "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
+                              isDarkMode
+                                ? "text-amber-300/90 hover:text-amber-200"
+                                : "text-amber-700 hover:text-amber-900",
+                            )}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-[3px] text-[10px] leading-none font-serif font-bold shrink-0 border border-current/40"
+                            >
+                              W
+                            </span>
+                            <span>Wikipedia</span>
+                            <ExternalLink className="w-3 h-3 opacity-80" />
+                          </a>
+                        </>
                       )}
                     </div>
                   )}

@@ -576,6 +576,31 @@ export function getQuickBookOverview(
   return `${words.slice(0, 15).join(' ').replace(/[,;:\-–—]+$/, '')}…`;
 }
 
+export function wrapTooltipTwoLines(text: string): string {
+  const cleaned = text.trim().replace(/\s+/g, ' ');
+  if (cleaned.length < 36) return cleaned;
+
+  const words = cleaned.split(' ');
+  if (words.length < 4) return cleaned;
+
+  const half = cleaned.length / 2;
+  let bestSplitIdx = -1;
+  let bestDiff = Infinity;
+  let runningLen = 0;
+
+  for (let i = 0; i < words.length - 1; i++) {
+    runningLen += (i > 0 ? 1 : 0) + words[i].length;
+    const diff = Math.abs(runningLen - half);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestSplitIdx = i + 1;
+    }
+  }
+
+  if (bestSplitIdx <= 0 || bestSplitIdx >= words.length) return cleaned;
+  return `${words.slice(0, bestSplitIdx).join(' ')}\n${words.slice(bestSplitIdx).join(' ')}`;
+}
+
 const AUTHOR_CACHE_STORAGE_KEY = 'author_bibliographies_cache_v2';
 
 /**
