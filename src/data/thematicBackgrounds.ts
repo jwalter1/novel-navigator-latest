@@ -4210,6 +4210,148 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     stokers_bunk_cabin: "/images/covers/the-stoker.jpg",
     default: "/images/covers/the-stoker.jpg"
   },
+  'cosmos': {
+    alexandria_great_library: "/images/covers/cosmos.jpg",
+    pale_blue_earth_horizon: "/images/covers/cosmos.jpg",
+    prague_astronomer_study: "/images/covers/cosmos.jpg",
+    shores_of_cosmic_ocean: "/images/covers/cosmos.jpg",
+    stellar_nursery_nebula: "/images/covers/cosmos.jpg",
+    voyager_outer_planets_deck: "/images/covers/cosmos.jpg",
+    default: "/images/covers/cosmos.jpg"
+  },
+  'the-art-of-loving': {
+    bustling_city_promenade: "/images/covers/the-art-of-loving.jpg",
+    conservatory_rehearsal_room: "/images/covers/the-art-of-loving.jpg",
+    hearthlit_family_parlor: "/images/covers/the-art-of-loving.jpg",
+    quiet_hillside_terrace: "/images/covers/the-art-of-loving.jpg",
+    sunlit_courtyard_garden: "/images/covers/the-art-of-loving.jpg",
+    wood_paneled_analyst_study: "/images/covers/the-art-of-loving.jpg",
+    default: "/images/covers/the-art-of-loving.jpg"
+  },
+  'escape-from-freedom': {
+    exile_seminar_library: "/images/covers/escape-from-freedom.jpg",
+    harbor_dawn_promenade: "/images/covers/escape-from-freedom.jpg",
+    medieval_guild_square: "/images/covers/escape-from-freedom.jpg",
+    metropolitan_commuter_plaza: "/images/covers/escape-from-freedom.jpg",
+    reformation_printing_house: "/images/covers/escape-from-freedom.jpg",
+    weimar_twilight_street: "/images/covers/escape-from-freedom.jpg",
+    default: "/images/covers/escape-from-freedom.jpg"
+  },
+  'the-denial-of-death': {
+    candlelit_studio_atelier: "/images/covers/the-denial-of-death.jpg",
+    cedar_view_study: "/images/covers/the-denial-of-death.jpg",
+    civic_auditorium_balcony: "/images/covers/the-denial-of-death.jpg",
+    classical_museum_gallery: "/images/covers/the-denial-of-death.jpg",
+    psychiatric_seminar_room: "/images/covers/the-denial-of-death.jpg",
+    twilight_hospital_window: "/images/covers/the-denial-of-death.jpg",
+    default: "/images/covers/the-denial-of-death.jpg"
+  },
+  'zen-and-the-art-of-motorcycle-maintenance': {
+    alpine_mountain_pass: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg",
+    bozeman_porch_twilight: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg",
+    garage_workbench: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg",
+    pacific_coast_cliff: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg",
+    prairie_highway_dawn: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg",
+    roadside_camp_dusk: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg",
+    default: "/images/covers/zen-and-the-art-of-motorcycle-maintenance.jpg"
+  },
+  'mere-christianity': {
+    bbc_broadcast_studio: "/images/covers/mere-christianity.jpg",
+    chapel_stained_glass: "/images/covers/mere-christianity.jpg",
+    great_hall_doors: "/images/covers/mere-christianity.jpg",
+    hearthside_common_room: "/images/covers/mere-christianity.jpg",
+    oxford_cloister_dusk: "/images/covers/mere-christianity.jpg",
+    wartime_tea_room: "/images/covers/mere-christianity.jpg",
+    default: "/images/covers/mere-christianity.jpg"
+  },
+  'guns-germs-and-steel': {
+    cajamarca_plaza: "/images/covers/guns-germs-and-steel.jpg",
+    cartography_hall: "/images/covers/guns-germs-and-steel.jpg",
+    fertile_crescent_terraces: "/images/covers/guns-germs-and-steel.jpg",
+    new_guinea_coast: "/images/covers/guns-germs-and-steel.jpg",
+    savanna_highlands: "/images/covers/guns-germs-and-steel.jpg",
+    silk_road_foundry: "/images/covers/guns-germs-and-steel.jpg",
+    default: "/images/covers/guns-germs-and-steel.jpg"
+  },
+  'sapiens-a-brief-history-of-humankind': {
+    biotech_starlight_lab: "/images/covers/sapiens-a-brief-history-of-humankind.jpg",
+    cartographers_observatory: "/images/covers/sapiens-a-brief-history-of-humankind.jpg",
+    imperial_harbor_square: "/images/covers/sapiens-a-brief-history-of-humankind.jpg",
+    industrial_clocktower: "/images/covers/sapiens-a-brief-history-of-humankind.jpg",
+    mesopotamian_granary: "/images/covers/sapiens-a-brief-history-of-humankind.jpg",
+    savanna_firelight_cave: "/images/covers/sapiens-a-brief-history-of-humankind.jpg",
+    default: "/images/covers/sapiens-a-brief-history-of-humankind.jpg"
+  },
+  'the-war-of-the-worlds': {
+    dead_london_primrose_hill: "/images/covers/the-war-of-the-worlds.jpg",
+    horsell_common_crater: "/images/covers/the-war-of-the-worlds.jpg",
+    london_exodus_road: "/images/covers/the-war-of-the-worlds.jpg",
+    sheen_ruined_house: "/images/covers/the-war-of-the-worlds.jpg",
+    thames_valley_ferry: "/images/covers/the-war-of-the-worlds.jpg",
+    woking_cottage_lane: "/images/covers/the-war-of-the-worlds.jpg",
+    default: "/images/covers/the-war-of-the-worlds.jpg"
+  },
+  'twenty-thousand-leagues-under-the-sea': {
+    abraham_lincoln_deck: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg",
+    antarctic_ice_barrier: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg",
+    maelstrom_storm_seas: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg",
+    nautilus_grand_saloon: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg",
+    submarine_coral_forest: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg",
+    sunken_atlantis_ruins: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg",
+    default: "/images/covers/twenty-thousand-leagues-under-the-sea.jpg"
+  },
+  'around-the-world-in-eighty-days': {
+    american_prairie_railroad: "/images/covers/around-the-world-in-eighty-days.jpg",
+    atlantic_steamer_deck: "/images/covers/around-the-world-in-eighty-days.jpg",
+    hong_kong_harbor_sail: "/images/covers/around-the-world-in-eighty-days.jpg",
+    indian_jungle_temple: "/images/covers/around-the-world-in-eighty-days.jpg",
+    london_reform_club: "/images/covers/around-the-world-in-eighty-days.jpg",
+    suez_oriental_harbor: "/images/covers/around-the-world-in-eighty-days.jpg",
+    default: "/images/covers/around-the-world-in-eighty-days.jpg"
+  },
+  'a-dolls-house': {
+    helmer_christmas_parlor: "/images/covers/a-dolls-house.jpg",
+    helmer_study_threshold: "/images/covers/a-dolls-house.jpg",
+    masquerade_candlelit_salon: "/images/covers/a-dolls-house.jpg",
+    midnight_doorway_snow: "/images/covers/a-dolls-house.jpg",
+    winter_parlor_dusk: "/images/covers/a-dolls-house.jpg",
+    default: "/images/covers/a-dolls-house.jpg"
+  },
+  'cyrano-de-bergerac': {
+    arras_siege_ramparts: "/images/covers/cyrano-de-bergerac.jpg",
+    convent_autumn_garden: "/images/covers/cyrano-de-bergerac.jpg",
+    hotel_de_bourgogne_hall: "/images/covers/cyrano-de-bergerac.jpg",
+    ragueneau_pastry_shop: "/images/covers/cyrano-de-bergerac.jpg",
+    roxane_moonlit_balcony: "/images/covers/cyrano-de-bergerac.jpg",
+    default: "/images/covers/cyrano-de-bergerac.jpg"
+  },
+  'the-cherry-orchard': {
+    candlelit_estate_ballroom: "/images/covers/the-cherry-orchard.jpg",
+    nursery_blossoming_dawn: "/images/covers/the-cherry-orchard.jpg",
+    open_meadow_shrine: "/images/covers/the-cherry-orchard.jpg",
+    stripped_autumn_nursery: "/images/covers/the-cherry-orchard.jpg",
+    default: "/images/covers/the-cherry-orchard.jpg"
+  },
+  'uncle-vanya': {
+    manor_drawing_room: "/images/covers/uncle-vanya.jpg",
+    manor_garden_samovar: "/images/covers/uncle-vanya.jpg",
+    stormlit_dining_room: "/images/covers/uncle-vanya.jpg",
+    voitski_study_autumn: "/images/covers/uncle-vanya.jpg",
+    default: "/images/covers/uncle-vanya.jpg"
+  },
+  'the-seagull': {
+    lakeside_park_stage: "/images/covers/the-seagull.jpg",
+    manor_dining_room_departure: "/images/covers/the-seagull.jpg",
+    sunlit_croquet_lawn: "/images/covers/the-seagull.jpg",
+    treplieff_writing_room: "/images/covers/the-seagull.jpg",
+    default: "/images/covers/the-seagull.jpg"
+  },
+  'the-importance-of-being-earnest': {
+    half_moon_street_flat: "/images/covers/the-importance-of-being-earnest.jpg",
+    woolton_manor_drawing_room: "/images/covers/the-importance-of-being-earnest.jpg",
+    woolton_manor_rose_garden: "/images/covers/the-importance-of-being-earnest.jpg",
+    default: "/images/covers/the-importance-of-being-earnest.jpg"
+  },
   'generic': {
     default: ""
   }

@@ -939,6 +939,27 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "uncles-dream": "russian",
   "the-stoker": "german",
 
+  "cosmos": "american",
+  "the-art-of-loving": "german",
+  "escape-from-freedom": "german",
+  "the-denial-of-death": "american",
+
+  "zen-and-the-art-of-motorcycle-maintenance": "american",
+  "mere-christianity": "british",
+  "guns-germs-and-steel": "american",
+  "sapiens-a-brief-history-of-humankind": "european",
+
+  "the-war-of-the-worlds": "british",
+  "twenty-thousand-leagues-under-the-sea": "french",
+  "around-the-world-in-eighty-days": "british",
+  "a-dolls-house": "european",
+  "cyrano-de-bergerac": "french",
+
+  "the-cherry-orchard": "russian",
+  "uncle-vanya": "russian",
+  "the-seagull": "russian",
+  "the-importance-of-being-earnest": "british",
+
   // German / Swiss / Austrian
   "grimms-fairy-tales": "german",
   steppenwolf: "german",

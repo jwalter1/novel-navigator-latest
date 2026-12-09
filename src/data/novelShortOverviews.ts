@@ -463,6 +463,23 @@ export const NOVEL_SHORT_OVERVIEWS: Record<string, string> = {
   'the-village-of-stepanchikovo': 'A pompous, manipulative parasite tyrannizes a gullible country estate until a visiting nephew challenges him.',
   'uncles-dream': 'An ambitious provincial mother schemes to marry her proud daughter to a wealthy, senile prince.',
   'the-stoker': 'An exiled teenage traveler arrives in a bustling harbor and impulsively defends a mistreated ship’s stoker.',
+  'cosmos': 'Carl Sagan\'s luminous cosmic voyage across galaxies, ancient libraries, stellar fire, and Earth\'s fragile destiny.',
+  'the-art-of-loving': 'Erich Fromm\'s humanistic exploration of mature love as an active art of care, respect, and discipline.',
+  'escape-from-freedom': 'Erich Fromm\'s urgent psychological inquiry into why anxious modern citizens surrender liberty to authority or conformity.',
+  'the-denial-of-death': 'Ernest Becker\'s Pulitzer-winning inquiry into how mortality anxiety drives human heroism, cultural illusions, and humble compassion.',
+  'zen-and-the-art-of-motorcycle-maintenance': 'A father and son ride westward across America, searching for harmony between technology, sanity, and Quality.',
+  'mere-christianity': 'Wartime talks explore moral law, free will, virtue, and grace to illuminate shared Christian belief.',
+  'guns-germs-and-steel': 'A sweeping inquiry shows how geography, crops, livestock, and microbes shaped diverging human civilizations.',
+  'sapiens-a-brief-history-of-humankind': 'A grand history traces how shared fictions, farming, money, and science transformed Homo sapiens.',
+  'the-war-of-the-worlds': 'Martian tripods invade Victorian England, unleashing heat-rays and chaos until Earth\'s humblest organisms seal their doom.',
+  'twenty-thousand-leagues-under-the-sea': 'Castaways aboard Captain Nemo\'s electric submarine Nautilus explore sunken ruins, polar ice, and the abyssal oceans.',
+  'around-the-world-in-eighty-days': 'Imperturbable gentleman Phileas Fogg wagers his fortune to circle the globe in eighty days while pursued worldwide.',
+  'a-dolls-house': 'When a secret forgery threatens her marriage, Nora Helmer awakens from domestic illusions to claim her freedom.',
+  'cyrano-de-bergerac': 'Brilliant, self-conscious swordsman-poet Cyrano lends his eloquence to a handsome rival to woo the woman he loves.',
+  'the-cherry-orchard': 'An indebted aristocratic family watches helplessly as their cherished Russian cherry orchard faces auction and social change.',
+  'uncle-vanya': 'An elderly professor\'s visit ignites unrequited longing, quiet despair, and upheaval on a rural Russian estate.',
+  'the-seagull': 'Four tangled artists confront fame, creative disillusionment, and unrequited love beside a moonlit Russian lake.',
+  'the-importance-of-being-earnest': 'Two witty Victorian bachelors spin absurd double identities to win their loves while dodging formidable Lady Bracknell.',
 };
 
 const BOILERPLATE_QUEUE_NOTE_RE =
