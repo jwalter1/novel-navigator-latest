@@ -17,6 +17,7 @@ import {
   formatPageCount,
   getReadingGoalSummary,
   subscribeToReadingStats,
+  wordsToPages,
   ReadingGoalSummary,
 } from "../services/readingStatsService";
 import { BookVersion } from "../types";
@@ -255,7 +256,7 @@ export const ReadingSessionSummaryModal: React.FC<
                     : "bg-white border-[#e2dacb] divide-[#e2dacb]",
                 )}
               >
-                {/* Metric 1: Words Read */}
+                {/* Metric 1: Pages Read */}
                 <div className="p-5 flex flex-col justify-between gap-2">
                   <div
                     className={cn(
@@ -264,11 +265,11 @@ export const ReadingSessionSummaryModal: React.FC<
                     )}
                   >
                     <BookOpen className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
-                    <span>Words Read</span>
+                    <span>Pages Read</span>
                   </div>
                   <div className="pt-1">
                     <div className="text-3xl sm:text-4xl font-serif font-bold tabular-nums leading-none">
-                      {session.wordsRead.toLocaleString()}
+                      {formatPageCount(wordsToPages(session.wordsRead))}
                     </div>
                     <p
                       className={cn(

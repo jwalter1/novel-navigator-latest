@@ -241,19 +241,18 @@ export function countWords(text: string): number {
 
 export function wordsToPages(words: number): number {
   const safe = Math.max(0, Number(words) || 0);
-  return Math.round((safe / WORDS_PER_PAGE) * 10) / 10;
+  return Math.round(safe / WORDS_PER_PAGE);
 }
 
 export function formatPageCount(pages: number): string {
   const safe = Math.max(0, Number(pages) || 0);
-  const rounded = Math.round(safe * 10) / 10;
-  return rounded.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return Math.round(safe).toLocaleString();
 }
 
 function normalizeGoalType(raw: unknown): ReadingGoalType {
   if (raw === 'minutes') return 'minutes';
-  if (raw === 'pages' || raw === 'words') return 'pages';
-  return 'dialogs';
+  if (raw === 'dialogs') return 'dialogs';
+  return 'pages';
 }
 
 function clampDialogTarget(value: number): number {
@@ -309,7 +308,7 @@ function pruneDailyActivity(
  */
 function createDefaultState(): ReadingStatsState {
   return {
-    goalType: 'dialogs',
+    goalType: 'pages',
     dailyDialogTarget: DEFAULT_DIALOG_TARGET,
     dailyPageTarget: DEFAULT_PAGE_TARGET,
     dailyWordTarget: DEFAULT_WORD_TARGET,
@@ -326,7 +325,7 @@ function parseStoredStats(raw: string | null): ReadingStatsState | null {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
 
-    const goalType: ReadingGoalType = normalizeGoalType(parsed.goalType);
+    const rawGoalType: ReadingGoalType = normalizeGoalType(parsed.goalType);
     const dailyDialogTarget = clampDialogTarget(
       Number(parsed.dailyDialogTarget ?? DEFAULT_DIALOG_TARGET),
     );
@@ -341,8 +340,15 @@ function parseStoredStats(raw: string | null): ReadingStatsState | null {
     const dailyMinuteTarget = clampMinuteTarget(
       Number(parsed.dailyMinuteTarget ?? DEFAULT_MINUTE_TARGET),
     );
+    const isUntouchedLegacyDialogDefault =
+      !isValidIsoTimestamp(parsed.goalUpdatedAt) &&
+      rawGoalType === 'dialogs' &&
+      dailyDialogTarget === DEFAULT_DIALOG_TARGET &&
+      dailyPageTarget === DEFAULT_PAGE_TARGET &&
+      dailyMinuteTarget === DEFAULT_MINUTE_TARGET;
+    const goalType: ReadingGoalType = isUntouchedLegacyDialogDefault ? 'pages' : rawGoalType;
     const hasCustomGoal =
-      goalType !== 'dialogs' ||
+      goalType !== 'pages' ||
       dailyDialogTarget !== DEFAULT_DIALOG_TARGET ||
       dailyPageTarget !== DEFAULT_PAGE_TARGET ||
       dailyWordTarget !== DEFAULT_WORD_TARGET ||
@@ -762,7 +768,7 @@ export async function syncReadingStatsFromCloud(uid: string): Promise<ReadingSta
         const hasLocalData =
           Object.keys(freshLocal.dailyActivity).length > 0 ||
           Boolean(freshLocal.goalUpdatedAt) ||
-          freshLocal.goalType !== 'dialogs' ||
+          freshLocal.goalType !== 'pages' ||
           freshLocal.dailyDialogTarget !== DEFAULT_DIALOG_TARGET ||
           freshLocal.dailyPageTarget !== DEFAULT_PAGE_TARGET ||
           freshLocal.dailyWordTarget !== DEFAULT_WORD_TARGET ||
@@ -971,13 +977,17 @@ export function getReadingGoalSummary(
       : state.goalType === 'pages'
         ? state.dailyPageTarget
         : state.dailyDialogTarget;
+  const goalMetToday = isGoalMetForDay(todayRecord, state);
+  const rawPageCurrent =
+    !goalMetToday && goalTarget > 0 && todayPages >= goalTarget
+      ? Math.max(0, goalTarget - 1)
+      : todayPages;
   const goalCurrent =
     state.goalType === 'minutes'
       ? todayMinutes
       : state.goalType === 'pages'
-        ? todayPages
+        ? rawPageCurrent
         : todayRecord.dialogues;
-  const goalMetToday = isGoalMetForDay(todayRecord, state);
   const rawGoalPercent =
     goalTarget > 0
       ? state.goalType === 'minutes'
@@ -987,10 +997,7 @@ export function getReadingGoalSummary(
           : Math.round((todayRecord.dialogues / goalTarget) * 100)
       : 0;
   const goalPercent = goalMetToday ? 100 : Math.min(99, rawGoalPercent);
-  const remaining =
-    state.goalType === 'pages'
-      ? Math.max(0, Math.round((goalTarget - todayPages) * 10) / 10)
-      : Math.max(0, goalTarget - goalCurrent);
+  const remaining = Math.max(0, goalTarget - goalCurrent);
 
   // Current streak: consecutive days ending today (or yesterday if today is still in progress)
   let currentStreak = 0;

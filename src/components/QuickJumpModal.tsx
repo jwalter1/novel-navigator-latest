@@ -17,7 +17,22 @@ import {
   searchChaptersAndScenes,
   splitHighlightSegments,
 } from "../lib/quickJumpSearch";
+import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
 import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+
+function countSceneWords(dialogue?: Array<{ text?: string }>): number {
+  if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < dialogue.length; i++) {
+    total += countWords(dialogue[i]?.text || "");
+  }
+  return total;
+}
+
+function wordsToRoundedPages(words: number): number {
+  if (words <= 0) return 0;
+  return Math.max(1, Math.round(words / WORDS_PER_PAGE));
+}
 
 interface QuickJumpModalProps {
   isOpen: boolean;
@@ -41,6 +56,7 @@ interface ChapterTreeEntry {
   chapterIndex: number;
   chapterNumber: number;
   hasIntro: boolean;
+  totalWords: number;
   totalPages: number;
   scenes: Array<{
     id: string;
@@ -106,10 +122,11 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
       const hasIntro =
         chapter.scenes.length > 0 && chapter.scenes[0].id === introId;
 
-      const totalPages = chapter.scenes.reduce(
-        (sum, sc) => sum + (sc.dialogue?.length || 0),
+      const totalWords = chapter.scenes.reduce(
+        (sum, sc) => sum + countSceneWords(sc.dialogue),
         0,
       );
+      const totalPages = wordsToRoundedPages(totalWords);
 
       const scenes = chapter.scenes
         .map((sc, sceneIndex) => ({
@@ -117,7 +134,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
           title: sc.title,
           sceneIndex,
           displaySceneNumber: hasIntro ? sceneIndex : sceneIndex + 1,
-          pageCount: sc.dialogue?.length || 0,
+          pageCount: wordsToRoundedPages(countSceneWords(sc.dialogue)),
           isIntro: hasIntro && sceneIndex === 0,
         }))
         .filter((s) => !s.isIntro)
@@ -128,6 +145,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
         chapterIndex,
         chapterNumber,
         hasIntro,
+        totalWords,
         totalPages,
         scenes,
       };
@@ -136,15 +154,15 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
 
   const bookTotals = useMemo(() => {
     let totalScenes = 0;
-    let totalPages = 0;
+    let totalWords = 0;
     for (const entry of chapterEntries) {
       totalScenes += entry.scenes.length;
-      totalPages += entry.totalPages;
+      totalWords += entry.totalWords;
     }
     return {
       chapters: chapterEntries.length,
       scenes: totalScenes,
-      pages: totalPages,
+      pages: wordsToRoundedPages(totalWords),
     };
   }, [chapterEntries]);
 
@@ -457,13 +475,19 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
     const sceneCount = entry?.scenes.length ?? item.sceneCount;
     const pageCount =
       item.kind === "chapter"
-        ? entry?.totalPages ?? item.dialogueCount
-        : item.dialogueCount;
+        ? entry?.totalPages ?? 0
+        : entry?.scenes.find((s) => s.sceneIndex === item.sceneIndex)
+            ?.pageCount ??
+          wordsToRoundedPages(
+            countSceneWords(
+              chapters[item.chapterIndex]?.scenes?.[item.sceneIndex]?.dialogue,
+            ),
+          );
 
     const metaLabel =
       item.kind === "chapter"
-        ? `${sceneCount} ${sceneCount === 1 ? "scene" : "scenes"} · ${pageCount} ${pageCount === 1 ? "dialog" : "dialogs"}`
-        : `${pageCount} ${pageCount === 1 ? "dialog" : "dialogs"}`;
+        ? `${sceneCount} ${sceneCount === 1 ? "scene" : "scenes"} · ${pageCount.toLocaleString()} ${pageCount === 1 ? "page" : "pages"}`
+        : `${pageCount.toLocaleString()} ${pageCount === 1 ? "page" : "pages"}`;
 
     return (
       <div
@@ -814,7 +838,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                     >
                       {query.trim()
                         ? `${flatResults.length} ${flatResults.length === 1 ? "match" : "matches"}`
-                        : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "ch" : "chs"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages} ${bookTotals.pages === 1 ? "dialog" : "dialogs"}`}
+                        : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "ch" : "chs"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages.toLocaleString()} ${bookTotals.pages === 1 ? "page" : "pages"}`}
                     </span>
 
                     {isTreeMode && expandableChapterIndices.length > 0 && (
@@ -998,8 +1022,8 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                     {entry.scenes.length === 1
                                       ? "scene"
                                       : "scenes"}{" "}
-                                    · {entry.totalPages}{" "}
-                                    {entry.totalPages === 1 ? "dialog" : "dialogs"}
+                                    · {entry.totalPages.toLocaleString()}{" "}
+                                    {entry.totalPages === 1 ? "page" : "pages"}
                                     {!isExpanded &&
                                       entry.bookmarkedSceneCount > 0 && (
                                         <span
@@ -1182,10 +1206,10 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                                   : "text-[#7a6b58]",
                                               )}
                                             >
-                                              {scene.pageCount}{" "}
+                                              {scene.pageCount.toLocaleString()}{" "}
                                               {scene.pageCount === 1
-                                                ? "dialog"
-                                                : "dialogs"}
+                                                ? "page"
+                                                : "pages"}
                                             </span>
                                           </button>
 

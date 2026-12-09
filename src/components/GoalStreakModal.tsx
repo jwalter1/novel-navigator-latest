@@ -370,19 +370,14 @@ function ChartTooltip({
                     )}
                   >
                     {formatPageCount(activeBook.wordPages)}{' '}
-                    {activeBook.wordPages === 1 ? 'page' : 'pages'}
+                    {Math.round(activeBook.wordPages) === 1 ? 'page' : 'pages'}
                   </span>
-                  {activeBook.words > 0 ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{activeBook.words.toLocaleString()} words</span>
-                    </>
-                  ) : activeBook.seconds > 0 ? (
+                  {activeBook.seconds > 0 && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span>{formatDayDuration(activeBook.seconds, 0)}</span>
                     </>
-                  ) : null}
+                  )}
                 </>
               ) : (
                 <>
@@ -394,20 +389,15 @@ function ChartTooltip({
                   >
                     {formatDayDuration(activeBook.seconds, 0)}
                   </span>
-                  {activeBook.dialogs > 0 ? (
+                  {activeBook.words > 0 && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {activeBook.dialogs.toLocaleString()}{' '}
-                        {activeBook.dialogs === 1 ? 'dialog' : 'dialogs'}
+                        {formatPageCount(activeBook.wordPages)}{' '}
+                        {Math.round(activeBook.wordPages) === 1 ? 'page' : 'pages'}
                       </span>
                     </>
-                  ) : activeBook.words > 0 ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{activeBook.words.toLocaleString()} words</span>
-                    </>
-                  ) : null}
+                  )}
                 </>
               )}
             </div>
@@ -435,7 +425,7 @@ function ChartTooltip({
             {isDialogsMode
               ? `${Number(point.book_other || 0).toLocaleString()} ${Number(point.book_other || 0) === 1 ? 'dialog' : 'dialogs'}`
               : isPagesMode
-                ? `${formatPageCount(Number(point.book_other || 0))} ${Number(point.book_other || 0) === 1 ? 'page' : 'pages'}`
+                ? `${formatPageCount(Number(point.book_other || 0))} ${Math.round(Number(point.book_other || 0)) === 1 ? 'page' : 'pages'}`
                 : formatDayDuration(Math.round(Number(point.book_other || 0) * 60), 0)}
           </div>
         </div>
@@ -452,10 +442,10 @@ function ChartTooltip({
               : 'No reading logged'
             : isPagesMode
               ? point.words > 0
-                ? `${formatPageCount(point.wordPages)} ${point.wordPages === 1 ? 'page' : 'pages'} · ${point.words.toLocaleString()} words`
+                ? `${formatPageCount(point.wordPages)} ${Math.round(point.wordPages) === 1 ? 'page' : 'pages'}${point.totalSeconds > 0 ? ` · ${formatDayDuration(point.totalSeconds, 0)}` : ''}`
                 : 'No reading logged'
               : point.totalSeconds > 0
-                ? `${formatDayDuration(point.totalSeconds, 0)}${point.dialogues > 0 ? ` · ${point.dialogues.toLocaleString()} ${point.dialogues === 1 ? 'dialog' : 'dialogs'}` : ''}`
+                ? `${formatDayDuration(point.totalSeconds, 0)}${point.words > 0 ? ` · ${formatPageCount(point.wordPages)} ${Math.round(point.wordPages) === 1 ? 'page' : 'pages'}` : ''}`
                 : 'No reading logged'}
         </div>
       )}
@@ -477,7 +467,7 @@ export function GoalStreakModal({
   const [sessionsVersion, setSessionsVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<GoalStreakModalTab>(initialTab);
-  const [displayMetric, setDisplayMetric] = useState<ReadingDisplayMetric>('dialogs');
+  const [displayMetric, setDisplayMetric] = useState<ReadingDisplayMetric>('pages');
   const [hoveredLegendNovelId, setHoveredLegendNovelId] = useState<string | null>(null);
   const [suggestedGoalApplied, setSuggestedGoalApplied] = useState(false);
   const suggestedGoalTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -956,9 +946,9 @@ export function GoalStreakModal({
     setDisplayMetric(
       current.goalType === 'minutes'
         ? 'time'
-        : current.goalType === 'pages'
-          ? 'pages'
-          : 'dialogs',
+        : current.goalType === 'dialogs'
+          ? 'dialogs'
+          : 'pages',
     );
     setHoveredLegendNovelId(null);
     setSuggestedGoalApplied(false);
@@ -1570,26 +1560,6 @@ export function GoalStreakModal({
                       <button
                         type="button"
                         onClick={() => {
-                          setDraftGoalType('dialogs');
-                          setDraftDialogTarget(String(goalSummary.dailyDialogTarget));
-                          setIsDraftDirty(true);
-                        }}
-                        className={cn(
-                          'px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
-                          draftGoalType === 'dialogs'
-                            ? isDarkMode
-                              ? 'bg-[#2a231c] text-white shadow-sm'
-                              : 'bg-white text-[#1a1a1a] shadow-sm'
-                            : isDarkMode
-                              ? 'text-[#9c9284] hover:text-white'
-                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
-                        )}
-                      >
-                        Dialogs per day
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
                           setDraftGoalType('pages');
                           setDraftPageTarget(String(goalSummary.dailyPageTarget));
                           setIsDraftDirty(true);
@@ -1606,6 +1576,26 @@ export function GoalStreakModal({
                         )}
                       >
                         Pages per day
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftGoalType('dialogs');
+                          setDraftDialogTarget(String(goalSummary.dailyDialogTarget));
+                          setIsDraftDirty(true);
+                        }}
+                        className={cn(
+                          'px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                          draftGoalType === 'dialogs'
+                            ? isDarkMode
+                              ? 'bg-[#2a231c] text-white shadow-sm'
+                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                            : isDarkMode
+                              ? 'text-[#9c9284] hover:text-white'
+                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                        )}
+                      >
+                        Dialogs per day
                       </button>
                       <button
                         type="button"
@@ -1934,28 +1924,6 @@ export function GoalStreakModal({
                       >
                         <button
                           type="button"
-                          aria-pressed={displayMetric === 'dialogs'}
-                          onClick={() => {
-                            setDisplayMetric('dialogs');
-                            setHoveredLegendNovelId(null);
-                            setSuggestedGoalApplied(false);
-                          }}
-                          className={cn(
-                            'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
-                            displayMetric === 'dialogs'
-                              ? isDarkMode
-                                ? 'bg-[#2a231c] text-white shadow-sm'
-                                : 'bg-white text-[#1a1a1a] shadow-sm'
-                              : isDarkMode
-                                ? 'text-[#9c9284] hover:text-white'
-                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
-                          )}
-                        >
-                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                          <span>Dialogs</span>
-                        </button>
-                        <button
-                          type="button"
                           aria-pressed={displayMetric === 'pages'}
                           onClick={() => {
                             setDisplayMetric('pages');
@@ -1975,6 +1943,28 @@ export function GoalStreakModal({
                         >
                           <FileText className="w-3.5 h-3.5 shrink-0" />
                           <span>Pages</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={displayMetric === 'dialogs'}
+                          onClick={() => {
+                            setDisplayMetric('dialogs');
+                            setHoveredLegendNovelId(null);
+                            setSuggestedGoalApplied(false);
+                          }}
+                          className={cn(
+                            'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
+                            displayMetric === 'dialogs'
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-white shadow-sm'
+                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : isDarkMode
+                                ? 'text-[#9c9284] hover:text-white'
+                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                          )}
+                        >
+                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                          <span>Dialogs</span>
                         </button>
                         <button
                           type="button"
@@ -2018,7 +2008,7 @@ export function GoalStreakModal({
                           {displayMetric === 'time'
                             ? `${formatHoursAndMinutes(Math.round(chartAverages.overallAvg))}/day`
                             : displayMetric === 'pages'
-                              ? `${formatPageCount(chartAverages.overallAvg)} pages/day`
+                              ? `${formatPageCount(chartAverages.overallAvg)} ${Math.round(chartAverages.overallAvg) === 1 ? 'page' : 'pages'}/day`
                               : `${Math.round(chartAverages.overallAvg).toLocaleString()} dialogs/day`}
                         </strong>
                       </span>
@@ -2031,7 +2021,7 @@ export function GoalStreakModal({
                               {displayMetric === 'time'
                                 ? `${formatHoursAndMinutes(Math.round(chartAverages.activeAvg))}/day`
                                 : displayMetric === 'pages'
-                                  ? `${formatPageCount(chartAverages.activeAvg)} pages/day`
+                                  ? `${formatPageCount(chartAverages.activeAvg)} ${Math.round(chartAverages.activeAvg) === 1 ? 'page' : 'pages'}/day`
                                   : `${Math.round(chartAverages.activeAvg).toLocaleString()} dialogs/day`}
                             </strong>
                           </span>

@@ -33,7 +33,7 @@ import {
   subscribeToReadingStats,
   ReadingGoalSummary,
 } from '../services/readingStatsService';
-import { getNovelDefaultTotalPages } from '../data/novelPageCounts';
+import { getNovelBookPageCount } from '../data/novelPageCounts';
 import { AuthorFilterDropdown } from './AuthorFilterDropdown';
 import {
   getImportQueueItems,
@@ -498,7 +498,8 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       isDarkMode ? "text-slate-400" : "text-slate-600"
                     )}
                   >
-                    {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ·{' '}
+                    {readPages.toLocaleString()}/{totalPages.toLocaleString()}{' '}
+                    {totalPages === 1 ? 'page' : 'pages'} ·{' '}
                     <strong
                       className={cn(
                         "font-semibold",
@@ -965,8 +966,8 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
             {isAvailable && (
               <span className={cn('text-[10.5px] mt-0.5', mutedText)}>
                 {readPages > 0 || isCompleted
-                  ? `${readPages.toLocaleString()} / ${totalPages.toLocaleString()} dialogs`
-                  : `${totalPages.toLocaleString()} dialogs`}
+                  ? `${readPages.toLocaleString()} / ${totalPages.toLocaleString()} ${totalPages === 1 ? 'page' : 'pages'}`
+                  : `${totalPages.toLocaleString()} ${totalPages === 1 ? 'page' : 'pages'}`}
               </span>
             )}
           </div>
@@ -2263,7 +2264,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           activeEdition?.total && activeEdition.total > 0
             ? activeEdition.total
             : novelPageProgress[itemNovel.id]?.total ||
-              getNovelDefaultTotalPages(itemNovel.id, editionVersion) ||
+              getNovelBookPageCount(itemNovel.id, editionVersion) ||
               1;
         const readPages =
           activeEdition?.read ?? novelPageProgress[itemNovel.id]?.read ?? 0;
@@ -3550,7 +3551,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
                 const totalPages = activeEdition?.total && activeEdition.total > 0
                   ? activeEdition.total
-                  : (novelPageProgress[crNovel.id]?.total || getNovelDefaultTotalPages(crNovel.id, editionVersion));
+                  : (novelPageProgress[crNovel.id]?.total || getNovelBookPageCount(crNovel.id, editionVersion));
                 const readPages = activeEdition?.read ?? novelPageProgress[crNovel.id]?.read ?? 0;
                 const percent = activeEdition?.percent ?? novelCompletions[crNovel.id] ?? 0;
                 const lastOpenedTs = novelLastOpened[crNovel.id] || 0;
@@ -3792,7 +3793,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 "text-[10.5px] tabular-nums shrink-0",
                                 isDarkMode ? "text-slate-400" : "text-slate-600"
                               )}>
-                                {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ·{' '}
+                                {readPages.toLocaleString()}/{totalPages.toLocaleString()}{' '}
+                                {totalPages === 1 ? 'page' : 'pages'} ·{' '}
                                 <strong className="font-semibold text-amber-600 dark:text-amber-400">
                                   {percent}%
                                 </strong>
@@ -3923,7 +3925,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
             const totalPages = activeEdition?.total && activeEdition.total > 0
               ? activeEdition.total
-              : (novelPageProgress[draggedNovel.id]?.total || getNovelDefaultTotalPages(draggedNovel.id, editionVersion));
+              : (novelPageProgress[draggedNovel.id]?.total || getNovelBookPageCount(draggedNovel.id, editionVersion));
             const readPages = activeEdition?.read ?? novelPageProgress[draggedNovel.id]?.read ?? 0;
             const percent = activeEdition?.percent ?? novelCompletions[draggedNovel.id] ?? 0;
             const lastOpenedTs = novelLastOpened[draggedNovel.id] || 0;
@@ -4023,7 +4025,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           "text-[10.5px] tabular-nums shrink-0",
                           isDarkMode ? "text-slate-400" : "text-slate-600"
                         )}>
-                          {readPages.toLocaleString()}/{totalPages.toLocaleString()} dialogs ·{' '}
+                          {readPages.toLocaleString()}/{totalPages.toLocaleString()}{' '}
+                          {totalPages === 1 ? 'page' : 'pages'} ·{' '}
                           <strong className="font-semibold text-amber-600 dark:text-amber-400">
                             {percent}%
                           </strong>
@@ -4376,7 +4379,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 ? activeEdition.total
                 : pageInfo && pageInfo.total > 0
                   ? pageInfo.total
-                  : getNovelDefaultTotalPages(novel.id, editionVersion);
+                  : getNovelBookPageCount(novel.id, editionVersion);
             const readPages = activeEdition?.read ?? pageInfo?.read ?? 0;
             const percent =
               activeEdition?.percent ??
@@ -4802,7 +4805,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         const pageInfo = novelPageProgress[targetNovel.id];
         const totalPages = (pageInfo && pageInfo.total > 0)
           ? pageInfo.total
-          : getNovelDefaultTotalPages(targetNovel.id, 'unabridged');
+          : getNovelBookPageCount(targetNovel.id, 'unabridged');
         const readPages = pageInfo?.read || 0;
         const percent = novelCompletions[targetNovel.id] ?? (totalPages > 0 ? Math.min(100, Math.round((readPages / totalPages) * 100)) : 0);
         const hasProgress = readPages > 0 || isCompleted;

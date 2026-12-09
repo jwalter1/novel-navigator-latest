@@ -72,8 +72,9 @@ const STORAGE_KEY = 'visual_library_import_queue_v1';
 const DELETED_KEY = 'visual_library_import_queue_deleted_v1';
 const DELETED_BOOKS_KEY = 'visual_library_import_queue_deleted_books_v1';
 const SEED_VERSION_KEY = 'visual_library_import_queue_seed_version_v1';
-const MAX_STORED_ITEMS = 600;
-const CLOUD_QUERY_LIMIT = 500;
+const REQUESTED_ADDITIONS_VERSION_KEY = 'visual_library_import_queue_requested_version_v1';
+const MAX_STORED_ITEMS = 1200;
+const CLOUD_QUERY_LIMIT = 1000;
 const ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
 const SAFE_HTTP_URL_REGEX = /^https?:\/\/.+/i;
 const ADMIN_EMAIL = 'jwalter1@gmail.com';
@@ -469,68 +470,104 @@ function markCuratedSeedApplied(): void {
   }
 }
 
+function getAppliedRequestedAdditionsVersion(): string | null {
+  try {
+    return localStorage.getItem(REQUESTED_ADDITIONS_VERSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function markRequestedAdditionsApplied(version: string): void {
+  try {
+    localStorage.setItem(REQUESTED_ADDITIONS_VERSION_KEY, version);
+  } catch {
+    // ignore storage warnings
+  }
+}
+
 async function applyCuratedSeedBatchIfNeeded(
   existingItems: ImportQueueItem[],
   options?: { cloudHasItems?: boolean },
 ): Promise<{ items: ImportQueueItem[]; addedAny: boolean }> {
-  if (hasAppliedCuratedSeed()) {
+  const needsInitialSeed = !hasAppliedCuratedSeed();
+  const {
+    CURATED_IMPORT_QUEUE_SEED,
+    REQUESTED_IMPORT_QUEUE_ADDITIONS,
+    REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION,
+  } = await import('../data/curatedImportQueueSeed');
+  const needsRequestedAdditions =
+    REQUESTED_IMPORT_QUEUE_ADDITIONS.length > 0 &&
+    getAppliedRequestedAdditionsVersion() !== REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION;
+
+  if (!needsInitialSeed && !needsRequestedAdditions) {
     return { items: existingItems, addedAny: false };
   }
 
-  // If the shared Firestore queue already has documents, never resurrect missing
-  // seed items (they may have been intentionally deleted from the queue).
-  if (options?.cloudHasItems) {
-    markCuratedSeedApplied();
-    return { items: existingItems, addedAny: false };
-  }
-
-  const { CURATED_IMPORT_QUEUE_SEED } = await import('../data/curatedImportQueueSeed');
   const deleted = getDeletedIds();
   const deletedBooks = getDeletedBookKeys();
   const next = [...existingItems];
   const existingIds = new Set(existingItems.map((i) => i.id));
   const baseTs = Date.now();
   let addedAny = false;
+  let offset = 0;
 
-  for (let i = 0; i < CURATED_IMPORT_QUEUE_SEED.length; i++) {
-    const entry = CURATED_IMPORT_QUEUE_SEED[i];
-    if (
-      deleted.has(entry.id) ||
-      deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)) ||
-      existingIds.has(entry.id)
-    ) {
-      continue;
+  const enqueueEntries = (entries: typeof CURATED_IMPORT_QUEUE_SEED) => {
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (
+        deleted.has(entry.id) ||
+        deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)) ||
+        existingIds.has(entry.id)
+      ) {
+        continue;
+      }
+      if (findMatchingLibraryNovel(entry.title, entry.author, NOVELS_METADATA)) continue;
+      if (findDuplicateQueueItem(entry.title, entry.author, next)) continue;
+
+      const ts = Math.max(1, baseTs - offset);
+      offset += 1;
+      const clean = sanitizeImportQueueItem(
+        {
+          id: entry.id,
+          title: entry.title,
+          author: entry.author,
+          year: entry.year,
+          genre: entry.genre,
+          priority: entry.priority,
+          status: 'queued',
+          sourceUrl: entry.sourceUrl,
+          notes: entry.notes,
+          createdByUid: 'local',
+          createdAt: ts,
+          updatedAt: ts,
+          localOnly: true,
+        },
+        { forceLocalOnly: true },
+      );
+
+      if (clean) {
+        next.push(clean);
+        existingIds.add(clean.id);
+        addedAny = true;
+      }
     }
-    if (findMatchingLibraryNovel(entry.title, entry.author, NOVELS_METADATA)) continue;
-    if (findDuplicateQueueItem(entry.title, entry.author, next)) continue;
+  };
 
-    const ts = Math.max(1, baseTs - i);
-    const clean = sanitizeImportQueueItem(
-      {
-        id: entry.id,
-        title: entry.title,
-        author: entry.author,
-        year: entry.year,
-        genre: entry.genre,
-        priority: entry.priority,
-        status: 'queued',
-        notes: entry.notes,
-        createdByUid: 'local',
-        createdAt: ts,
-        updatedAt: ts,
-        localOnly: true,
-      },
-      { forceLocalOnly: true },
-    );
-
-    if (clean) {
-      next.push(clean);
-      existingIds.add(clean.id);
-      addedAny = true;
+  if (needsInitialSeed) {
+    // If the shared Firestore queue already has documents, never resurrect missing
+    // initial seed items (they may have been intentionally deleted from the queue).
+    if (!options?.cloudHasItems) {
+      enqueueEntries(CURATED_IMPORT_QUEUE_SEED);
     }
+    markCuratedSeedApplied();
   }
 
-  markCuratedSeedApplied();
+  if (needsRequestedAdditions) {
+    enqueueEntries(REQUESTED_IMPORT_QUEUE_ADDITIONS);
+    markRequestedAdditionsApplied(REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION);
+  }
+
   if (!addedAny) {
     return { items: existingItems, addedAny: false };
   }
@@ -644,6 +681,7 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
   try {
     let changed = false;
     const next: ImportQueueItem[] = [];
+    const toPromote: ImportQueueItem[] = [];
     const cloudSnapshot = lastCloudItems ?? [];
 
     for (const item of current) {
@@ -661,23 +699,44 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
         continue;
       }
 
-      const promoted: ImportQueueItem = {
+      toPromote.push(item);
+    }
+
+    const BATCH_SIZE = 40;
+    for (let start = 0; start < toPromote.length; start += BATCH_SIZE) {
+      const chunk = toPromote.slice(start, start + BATCH_SIZE);
+      const promotedChunk = chunk.map((item) => ({
         ...item,
         createdByUid: user.uid,
-        status: isAdminUser(user) ? item.status : 'queued',
+        status: isAdminUser(user) ? item.status : ('queued' as ImportQueueStatus),
         localOnly: false,
-      };
+      }));
+
       try {
-        const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
-        if (ok) {
-          next.push(promoted);
-          changed = true;
-        } else {
-          next.push(item);
+        const batch = writeBatch(db);
+        for (const promoted of promotedChunk) {
+          batch.set(doc(db, 'importQueue', promoted.id), toFirestorePayload(promoted, user.uid));
         }
+        await batch.commit();
+        next.push(...promotedChunk);
+        changed = true;
       } catch {
-        // Leave item localOnly so it can be retried later
-        next.push(item);
+        // Fall back to per-item promotion so one invalid/conflicting doc never blocks the rest
+        for (let i = 0; i < chunk.length; i++) {
+          const item = chunk[i];
+          const promoted = promotedChunk[i];
+          try {
+            const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
+            if (ok) {
+              next.push(promoted);
+              changed = true;
+            } else {
+              next.push(item);
+            }
+          } catch {
+            next.push(item);
+          }
+        }
       }
     }
 

@@ -2,6 +2,7 @@ import { apiFetch as fetch } from '../lib/apiAuthFetch';
 import { NOVELS_METADATA } from '../data/novels/metadata';
 import { getNovelData } from '../data/bookData';
 import {
+  getNovelBookPageCount,
   getNovelDefaultTotalPages,
   getNovelExpectedStructureHash,
 } from '../data/novelPageCounts';
@@ -11,6 +12,7 @@ import {
 } from '../lib/progressChecksums';
 import { BookVersion } from '../types';
 import { beginCloudSyncOperation } from './cloudSyncStatusService';
+import { countWords, WORDS_PER_PAGE } from './readingStatsService';
 
 
 export interface ProgressSummary {
@@ -18,10 +20,38 @@ export interface ProgressSummary {
   rawReadPages: number;
   totalSegments: number;
   percent: number;
+  readWords?: number;
+  totalWords?: number;
+  readBookPages?: number;
+  totalBookPages?: number;
   chapterTitle?: string;
   sceneTitle?: string;
   progressHash: string;
   structureHash: string;
+}
+
+function countSceneDialogueWords(dialogue: any[]): number {
+  if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < dialogue.length; i++) {
+    total += countWords(dialogue[i]?.text);
+  }
+  return total;
+}
+
+function wordsToRoundedBookTotalPages(words: number): number {
+  if (words <= 0) return 0;
+  return Math.max(1, Math.round(words / WORDS_PER_PAGE));
+}
+
+function wordsToRoundedReadBookPages(
+  readWords: number,
+  totalBookPages: number,
+  isFullyRead: boolean,
+): number {
+  if (totalBookPages <= 0) return 0;
+  if (isFullyRead) return totalBookPages;
+  return Math.min(totalBookPages, Math.max(0, Math.round(readWords / WORDS_PER_PAGE)));
 }
 
 export interface ProgressData {
@@ -133,17 +163,30 @@ function computeProgressSummary(progress: ProgressData, chapters: any[]): Progre
   let totalSegments = 0;
   let readSegments = 0;
   let rawReadPages = 0;
+  let totalWords = 0;
+  let readWords = 0;
 
   chapters.forEach((chapter, chIdx) => {
     const scenes = Array.isArray(chapter?.scenes) ? chapter.scenes : [];
     scenes.forEach((scene: any, scIdx: number) => {
-      const sceneLen = Array.isArray(scene?.dialogue) ? scene.dialogue.length : 0;
+      const dialogue = Array.isArray(scene?.dialogue) ? scene.dialogue : [];
+      const sceneLen = dialogue.length;
       totalSegments += sceneLen;
+      const sceneWords = countSceneDialogueWords(dialogue);
+      totalWords += sceneWords;
       const key = `${chIdx}:${scIdx}`;
       const maxDialogue = progress.sceneProgress[key];
       if (maxDialogue !== undefined) {
         rawReadPages += maxDialogue + 1;
-        readSegments += Math.min(sceneLen, maxDialogue + 1);
+        const reachedCount = Math.min(sceneLen, maxDialogue + 1);
+        readSegments += reachedCount;
+        if (reachedCount >= sceneLen) {
+          readWords += sceneWords;
+        } else {
+          for (let dIdx = 0; dIdx < reachedCount; dIdx++) {
+            readWords += countWords(dialogue[dIdx]?.text);
+          }
+        }
       }
     });
   });
@@ -152,7 +195,14 @@ function computeProgressSummary(progress: ProgressData, chapters: any[]): Progre
     return undefined;
   }
 
-  const percent = Math.min(100, Math.round((readSegments / totalSegments) * 100));
+  const isFullyRead = readSegments >= totalSegments;
+  const percent = isFullyRead
+    ? 100
+    : totalWords > 0
+      ? Math.min(100, Math.round((readWords / totalWords) * 100))
+      : Math.min(100, Math.round((readSegments / totalSegments) * 100));
+  const totalBookPages = wordsToRoundedBookTotalPages(totalWords);
+  const readBookPages = wordsToRoundedReadBookPages(readWords, totalBookPages, isFullyRead);
   const pos = progress.lastPosition;
   const posChapter = pos ? chapters[pos.chapterIndex] : undefined;
   const posScene = posChapter && pos ? posChapter.scenes?.[pos.sceneIndex] : undefined;
@@ -162,6 +212,10 @@ function computeProgressSummary(progress: ProgressData, chapters: any[]): Progre
     rawReadPages,
     totalSegments,
     percent,
+    readWords,
+    totalWords,
+    readBookPages,
+    totalBookPages,
     ...(posChapter?.title ? { chapterTitle: posChapter.title } : {}),
     ...(posScene?.title ? { sceneTitle: posScene.title } : {}),
     progressHash: computeProgressCoreHash(progress.sceneProgress, progress.lastPosition),
@@ -500,54 +554,108 @@ export async function loadProgressFromCloud(
   }
 }
 
-export function getSceneCompletion(novelId: string, chapterIndex: number, sceneIndex: number, totalDialogue: number, version?: string): number {
+export function getSceneCompletion(
+  novelId: string,
+  chapterIndex: number,
+  sceneIndex: number,
+  totalDialogue: number,
+  version?: string,
+  sceneDialogue?: Array<{ text?: string }>,
+): number {
   const progress = getProgress(novelId, version);
   const key = `${chapterIndex}:${sceneIndex}`;
   const maxReached = progress.sceneProgress[key];
   if (maxReached === undefined) return 0;
   // If they reached the last index, it's 100%
   if (maxReached >= totalDialogue - 1) return 100;
+  if (Array.isArray(sceneDialogue) && sceneDialogue.length > 0) {
+    const totalWords = countSceneDialogueWords(sceneDialogue);
+    if (totalWords > 0) {
+      const limit = Math.min(sceneDialogue.length, maxReached + 1);
+      let readWords = 0;
+      for (let i = 0; i < limit; i++) {
+        readWords += countWords(sceneDialogue[i]?.text || '');
+      }
+      return Math.min(100, Math.round((readWords / totalWords) * 100));
+    }
+  }
   return Math.round(((maxReached + 1) / totalDialogue) * 100);
 }
 
 export function getChapterCompletion(novelId: string, chapterIndex: number, chapters: any[], version?: string): number {
   const chapter = chapters[chapterIndex];
   if (!chapter) return 0;
-  
+
   let totalSegments = 0;
   let readSegments = 0;
+  let totalWords = 0;
+  let readWords = 0;
   const progress = getProgress(novelId, version);
-  
+
   chapter.scenes.forEach((scene: any, idx: number) => {
-    totalSegments += scene.dialogue.length;
+    const dialogue = Array.isArray(scene?.dialogue) ? scene.dialogue : [];
+    const sceneLen = dialogue.length;
+    totalSegments += sceneLen;
+    const sceneWords = countSceneDialogueWords(dialogue);
+    totalWords += sceneWords;
     const key = `${chapterIndex}:${idx}`;
     const maxReached = progress.sceneProgress[key];
     if (maxReached !== undefined) {
-      readSegments += Math.min(scene.dialogue.length, maxReached + 1);
+      const reachedCount = Math.min(sceneLen, maxReached + 1);
+      readSegments += reachedCount;
+      if (reachedCount >= sceneLen) {
+        readWords += sceneWords;
+      } else {
+        for (let dIdx = 0; dIdx < reachedCount; dIdx++) {
+          readWords += countWords(dialogue[dIdx]?.text);
+        }
+      }
     }
   });
-  
+
   if (totalSegments === 0) return 0;
+  if (readSegments >= totalSegments) return 100;
+  if (totalWords > 0) {
+    return Math.min(100, Math.round((readWords / totalWords) * 100));
+  }
   return Math.min(100, Math.round((readSegments / totalSegments) * 100));
 }
 
 export function getBookCompletion(novelId: string, chapters: any[], version?: string): number {
   let totalSegments = 0;
   let readSegments = 0;
+  let totalWords = 0;
+  let readWords = 0;
   const progress = getProgress(novelId, version);
-  
+
   chapters.forEach((chapter, chIdx) => {
     chapter.scenes.forEach((scene: any, scIdx: number) => {
-      totalSegments += scene.dialogue.length;
+      const dialogue = Array.isArray(scene?.dialogue) ? scene.dialogue : [];
+      const sceneLen = dialogue.length;
+      totalSegments += sceneLen;
+      const sceneWords = countSceneDialogueWords(dialogue);
+      totalWords += sceneWords;
       const key = `${chIdx}:${scIdx}`;
       const maxReached = progress.sceneProgress[key];
       if (maxReached !== undefined) {
-        readSegments += Math.min(scene.dialogue.length, maxReached + 1);
+        const reachedCount = Math.min(sceneLen, maxReached + 1);
+        readSegments += reachedCount;
+        if (reachedCount >= sceneLen) {
+          readWords += sceneWords;
+        } else {
+          for (let dIdx = 0; dIdx < reachedCount; dIdx++) {
+            readWords += countWords(dialogue[dIdx]?.text);
+          }
+        }
       }
     });
   });
-  
+
   if (totalSegments === 0) return 0;
+  if (readSegments >= totalSegments) return 100;
+  if (totalWords > 0) {
+    return Math.min(100, Math.round((readWords / totalWords) * 100));
+  }
   return Math.min(100, Math.round((readSegments / totalSegments) * 100));
 }
 
@@ -979,8 +1087,19 @@ export async function getNovelsPageProgress(): Promise<Record<string, { read: nu
       if (hasProgress) {
         const summary = await resolveProgressSummary(metadata.id, version, progress);
         if (summary) {
-          read = summary.readSegments;
-          total = summary.totalSegments;
+          const catalogBookPages = getNovelBookPageCount(metadata.id, version);
+          total =
+            typeof summary.totalBookPages === 'number' && summary.totalBookPages > 0
+              ? summary.totalBookPages
+              : catalogBookPages;
+          read =
+            typeof summary.readBookPages === 'number'
+              ? summary.readBookPages
+              : summary.percent >= 100
+                ? total
+                : total > 0 && summary.totalSegments > 0
+                  ? Math.min(total, Math.round((summary.readSegments / summary.totalSegments) * total))
+                  : 0;
         }
       }
     } catch (e) {
@@ -988,7 +1107,7 @@ export async function getNovelsPageProgress(): Promise<Record<string, { read: nu
     }
 
     if (total === 0) {
-      total = getNovelDefaultTotalPages(metadata.id, version);
+      total = getNovelBookPageCount(metadata.id, version);
     }
     progressMap[metadata.id] = { read, total };
   }
@@ -1080,10 +1199,24 @@ function computeNovelLandingEntrySync(
 
     if (isValidProgressSummary(progress.summary, progress, metadata.id, version)) {
       const summary = progress.summary;
-      pagesReadContribution += summary.rawReadPages ?? summary.readSegments;
-      const readSegments = summary.readSegments;
-      const totalSegments = summary.totalSegments;
+      const catalogBookPages = getNovelBookPageCount(metadata.id, typedVersion);
+      const totalBookPages =
+        typeof summary.totalBookPages === 'number' && summary.totalBookPages > 0
+          ? summary.totalBookPages
+          : catalogBookPages;
+      const readBookPages =
+        typeof summary.readBookPages === 'number'
+          ? summary.readBookPages
+          : summary.percent >= 100
+            ? totalBookPages
+            : totalBookPages > 0 && summary.totalSegments > 0
+              ? Math.min(
+                  totalBookPages,
+                  Math.round((summary.readSegments / summary.totalSegments) * totalBookPages),
+                )
+              : 0;
       const completion = summary.percent;
+      pagesReadContribution += readBookPages;
 
       if (completion >= 2) {
         anyProgress = true;
@@ -1093,14 +1226,14 @@ function computeNovelLandingEntrySync(
       }
 
       if (typedVersion === primaryVersion) {
-        primaryRead = readSegments;
-        primaryTotal = totalSegments;
+        primaryRead = readBookPages;
+        primaryTotal = totalBookPages;
       }
 
       const editionCandidate: ActiveReadingEditionInfo = {
         version: typedVersion,
-        read: readSegments,
-        total: totalSegments,
+        read: readBookPages,
+        total: totalBookPages,
         percent: completion,
         chapterTitle: summary.chapterTitle,
         sceneTitle: summary.sceneTitle,
@@ -1131,24 +1264,35 @@ function computeNovelLandingEntrySync(
           rawRead += val + 1;
         }
       }
-      const fallbackTotal = getNovelDefaultTotalPages(metadata.id, typedVersion);
-      const clampedRead = fallbackTotal > 0 ? Math.min(fallbackTotal, rawRead) : rawRead;
+      const fallbackSegmentTotal = getNovelDefaultTotalPages(metadata.id, typedVersion);
+      const clampedSegmentRead =
+        fallbackSegmentTotal > 0 ? Math.min(fallbackSegmentTotal, rawRead) : rawRead;
       const fallbackPercent =
-        fallbackTotal > 0 ? Math.min(100, Math.round((clampedRead / fallbackTotal) * 100)) : 0;
+        fallbackSegmentTotal > 0
+          ? Math.min(100, Math.round((clampedSegmentRead / fallbackSegmentTotal) * 100))
+          : 0;
+      const fallbackBookPages = getNovelBookPageCount(metadata.id, typedVersion);
+      const estimatedReadBookPages =
+        fallbackBookPages > 0 && fallbackSegmentTotal > 0
+          ? Math.min(
+              fallbackBookPages,
+              Math.round((clampedSegmentRead / fallbackSegmentTotal) * fallbackBookPages),
+            )
+          : 0;
 
-      pagesReadContribution += rawRead;
+      pagesReadContribution += estimatedReadBookPages;
       if (fallbackPercent >= 2) {
         anyProgress = true;
       }
       if (typedVersion === primaryVersion) {
-        primaryRead = clampedRead;
-        primaryTotal = fallbackTotal;
+        primaryRead = estimatedReadBookPages;
+        primaryTotal = fallbackBookPages;
       }
 
       const editionCandidate: ActiveReadingEditionInfo = {
         version: typedVersion,
-        read: clampedRead,
-        total: fallbackTotal,
+        read: estimatedReadBookPages,
+        total: fallbackBookPages,
         percent: fallbackPercent,
         updatedAt: progress.updatedAt,
       };
@@ -1164,11 +1308,15 @@ function computeNovelLandingEntrySync(
   }
 
   if (primaryTotal === 0) {
-    primaryTotal = getNovelDefaultTotalPages(metadata.id, primaryVersion);
+    primaryTotal = getNovelBookPageCount(metadata.id, primaryVersion);
   }
 
   const completion =
-    primaryTotal > 0 ? Math.min(100, Math.round((primaryRead / primaryTotal) * 100)) : 0;
+    bestEdition && bestEdition.version === primaryVersion
+      ? bestEdition.percent
+      : primaryTotal > 0
+        ? Math.min(100, Math.round((primaryRead / primaryTotal) * 100))
+        : 0;
 
   const activeEdition: ActiveReadingEditionInfo = bestEdition || {
     version: primaryVersion,

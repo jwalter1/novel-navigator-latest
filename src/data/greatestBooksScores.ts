@@ -576,6 +576,7 @@ export const UNIMPORTED_GREATEST_BOOKS_SCORES: Record<string, number> = {
   'history of the decline and fall of the roman empire': 90,
   'decline and fall of the roman empire': 90,
   'varieties of religious experience': 90,
+  'education of henry adams': 90,
   'brief history of time': 90,
   'adventures of tom sawyer': 90,
   'dracula': 90,

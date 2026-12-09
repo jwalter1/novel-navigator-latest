@@ -229,7 +229,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
   const [sessionsVersion, setSessionsVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [internalMetric, setInternalMetric] = useState<CalendarDisplayMetric>(() =>
-    goalType === 'minutes' ? 'time' : goalType === 'pages' ? 'pages' : 'dialogs',
+    goalType === 'minutes' ? 'time' : goalType === 'dialogs' ? 'dialogs' : 'pages',
   );
   const [viewMode, setViewMode] = useState<'month' | 'overview'>('month');
   const [bookFilter, setBookFilter] = useState<string>('all');
@@ -835,8 +835,8 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
               {activeMetric === 'dialogs'
                 ? `${summary.pages.toLocaleString()} ${summary.pages === 1 ? 'dialog' : 'dialogs'}${summary.seconds > 0 ? ` · ${formatSessionDuration(summary.seconds)}` : ''}`
                 : activeMetric === 'pages'
-                  ? `${formatPageCount(wordsToPages(summary.words))} ${wordsToPages(summary.words) === 1 ? 'page' : 'pages'}${summary.words > 0 ? ` · ${summary.words.toLocaleString()} words` : ''}`
-                  : `${formatSessionDuration(summary.seconds)}${summary.pages > 0 ? ` · ${summary.pages.toLocaleString()} ${summary.pages === 1 ? 'dialog' : 'dialogs'}` : ''}`}
+                  ? `${formatPageCount(wordsToPages(summary.words))} ${wordsToPages(summary.words) === 1 ? 'page' : 'pages'}${summary.seconds > 0 ? ` · ${formatSessionDuration(summary.seconds)}` : ''}`
+                  : `${formatSessionDuration(summary.seconds)}${summary.words > 0 ? ` · ${formatPageCount(wordsToPages(summary.words))} ${wordsToPages(summary.words) === 1 ? 'page' : 'pages'}` : ''}`}
             </span>
           ) : (
             <span
@@ -946,22 +946,22 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                           {formatPageCount(wordsToPages(slice.words))}{' '}
                           {wordsToPages(slice.words) === 1 ? 'page' : 'pages'}
                         </span>
-                        {slice.words > 0 && (
+                        {slice.seconds > 0 && (
                           <>
                             <span>·</span>
-                            <span>{slice.words.toLocaleString()} words</span>
+                            <span>{formatCompactDuration(slice.seconds)}</span>
                           </>
                         )}
                       </>
                     ) : (
                       <>
                         <span>{formatCompactDuration(slice.seconds)}</span>
-                        {slice.pages > 0 && (
+                        {slice.words > 0 && (
                           <>
                             <span>·</span>
                             <span>
-                              {slice.pages.toLocaleString()}{' '}
-                              {slice.pages === 1 ? 'dialog' : 'dialogs'}
+                              {formatPageCount(wordsToPages(slice.words))}{' '}
+                              {wordsToPages(slice.words) === 1 ? 'page' : 'pages'}
                             </span>
                           </>
                         )}
@@ -1056,24 +1056,6 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
             >
               <button
                 type="button"
-                aria-pressed={activeMetric === 'dialogs'}
-                onClick={() => setActiveMetric('dialogs')}
-                className={cn(
-                  'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
-                  activeMetric === 'dialogs'
-                    ? isDarkMode
-                      ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm'
-                    : isDarkMode
-                      ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
-                )}
-              >
-                <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                <span>Dialogs</span>
-              </button>
-              <button
-                type="button"
                 aria-pressed={activeMetric === 'pages'}
                 onClick={() => setActiveMetric('pages')}
                 className={cn(
@@ -1089,6 +1071,24 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
                 <span>Pages</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeMetric === 'dialogs'}
+                onClick={() => setActiveMetric('dialogs')}
+                className={cn(
+                  'px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer',
+                  activeMetric === 'dialogs'
+                    ? isDarkMode
+                      ? 'bg-[#2a231c] text-white shadow-sm'
+                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                    : isDarkMode
+                      ? 'text-[#9c9284] hover:text-white'
+                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                )}
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>Dialogs</span>
               </button>
               <button
                 type="button"
@@ -1284,7 +1284,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                             ? `${cell.dateKey}: ${formatPageCount(wordPages)} ${wordPages === 1 ? 'page' : 'pages'}`
                             : `${cell.dateKey}: No pages read`
                           : seconds > 0
-                            ? `${cell.dateKey}: ${formatCompactDuration(seconds)}, ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
+                            ? `${cell.dateKey}: ${formatCompactDuration(seconds)}, ${formatPageCount(wordPages)} ${wordPages === 1 ? 'page' : 'pages'}`
                             : `${cell.dateKey}: No sessions logged`
                     }
                     className={cn(
@@ -1411,7 +1411,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                               ? `${day.dateKey}: ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
                               : activeMetric === 'pages'
                                 ? `${day.dateKey}: ${formatPageCount(wordPages)} ${wordPages === 1 ? 'page' : 'pages'}`
-                                : `${day.dateKey}: ${formatCompactDuration(seconds)}, ${pages} ${pages === 1 ? 'dialog' : 'dialogs'}`
+                                : `${day.dateKey}: ${formatCompactDuration(seconds)}, ${formatPageCount(wordPages)} ${wordPages === 1 ? 'page' : 'pages'}`
                           }
                           className={cn(
                             'w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-[3px] border transition-transform cursor-pointer hover:scale-110',
@@ -1468,15 +1468,15 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                     <>
                       {formatPageCount(wordsToPages(inspectedSummary.words))}{' '}
                       {wordsToPages(inspectedSummary.words) === 1 ? 'page' : 'pages'}
-                      {inspectedSummary.words > 0
-                        ? ` · ${inspectedSummary.words.toLocaleString()} words`
+                      {inspectedSummary.seconds > 0
+                        ? ` · ${formatSessionDuration(inspectedSummary.seconds)}`
                         : ''}
                     </>
                   ) : (
                     <>
                       {formatSessionDuration(inspectedSummary.seconds)}
-                      {inspectedSummary.pages > 0
-                        ? ` · ${inspectedSummary.pages.toLocaleString()} ${inspectedSummary.pages === 1 ? 'dialog' : 'dialogs'}`
+                      {inspectedSummary.words > 0
+                        ? ` · ${formatPageCount(wordsToPages(inspectedSummary.words))} ${wordsToPages(inspectedSummary.words) === 1 ? 'page' : 'pages'}`
                         : ''}
                     </>
                   )}

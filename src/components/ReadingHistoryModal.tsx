@@ -94,12 +94,9 @@ const GROUPS_PAGE_SIZE = 40;
 const WORDS_PER_PAGE = 250;
 
 function formatPageNumber(words: number): { value: string; isSingular: boolean } {
-  const rounded = Math.round((words / WORDS_PER_PAGE) * 10) / 10;
-  if (rounded === 0) {
-    return { value: '<0.1', isSingular: false };
-  }
+  const rounded = Math.round(Math.max(0, words) / WORDS_PER_PAGE);
   return {
-    value: rounded.toLocaleString(undefined, { maximumFractionDigits: 1 }),
+    value: rounded.toLocaleString(),
     isSingular: rounded === 1,
   };
 }

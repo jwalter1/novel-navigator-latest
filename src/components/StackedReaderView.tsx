@@ -82,6 +82,7 @@ import {
   StackedRowHandlers,
   StackedFontSizePreset,
 } from "./StackedDialogueRow";
+import type { QuoteSharePayload } from "../lib/quoteImageGenerator";
 
 type FontSizePreset = StackedFontSizePreset;
 
@@ -262,6 +263,7 @@ export interface StackedReaderViewProps {
   }) => void;
   vocabLookup?: ReaderVocabLookup | null;
   onVocabWordHover?: (targetEl: HTMLElement | null) => void;
+  onShareQuote?: (payload: QuoteSharePayload) => void;
 }
 
 export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
@@ -358,6 +360,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   onWordDoubleClick,
   vocabLookup = null,
   onVocabWordHover,
+  onShareQuote,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const clickSelectTimerRef = useRef<number | null>(null);
@@ -1818,6 +1821,19 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     onCopyLine: (rowKey, text, speakerName) => {
       void handleCopyLine(rowKey, text, speakerName);
     },
+    onShareLine: onShareQuote
+      ? (text, speakerName, chapterIndex) => {
+          const chapterObj = chapters[chapterIndex];
+          onShareQuote({
+            text,
+            bookTitle: novel.metadata.title,
+            author: novel.metadata.author,
+            chapterTitle: chapterObj?.title,
+            characterName: speakerName !== "Narrator" ? speakerName : undefined,
+            coverImage: novel.metadata.coverImage,
+          });
+        }
+      : undefined,
     onWordDoubleClick,
     onDoubleClickText: (e, text, cIdx, sIdx, dIdx) => {
       if (clickSelectTimerRef.current !== null) {

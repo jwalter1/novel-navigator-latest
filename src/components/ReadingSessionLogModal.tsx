@@ -21,7 +21,12 @@ import {
   ReadingSessionRecord,
   subscribeToReadingSessions,
 } from '../services/readingSessionsService';
-import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
+import {
+  formatPageCount,
+  getLocalDateKey,
+  shiftLocalDateKey,
+  wordsToPages,
+} from '../services/readingStatsService';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
 import { ReadingTimeline } from './ReadingTimeline';
 import { NovelMetadata } from '../types';
@@ -508,10 +513,10 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
             )}
           >
             <BookOpen className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
-            <span>Total Words Read</span>
+            <span>Total Pages Read</span>
           </div>
           <div className="text-2xl font-sans font-semibold tabular-nums tracking-tight">
-            {totals.words.toLocaleString()}
+            {formatPageCount(wordsToPages(totals.words))}
           </div>
           <div
             className={cn(
@@ -903,7 +908,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
           </p>
           <p className="text-xs max-w-md mx-auto leading-relaxed">
             Each time you open a novel, read passages, and exit the reader, your
-            session word count and active reading time will be archived here.
+            session page count and active reading time will be archived here.
           </p>
         </div>
       ) : filteredSessions.length === 0 ? (
@@ -970,7 +975,10 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                     isDarkMode ? 'text-[#b5a48e]' : 'text-[#57493a]',
                   )}
                 >
-                  <span>{group.totalWords.toLocaleString()} words</span>
+                  <span>
+                    {formatPageCount(wordsToPages(group.totalWords))}{' '}
+                    {wordsToPages(group.totalWords) === 1 ? 'page' : 'pages'}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span>{formatSessionDuration(group.totalSeconds)}</span>
                   <span aria-hidden="true">·</span>
@@ -1103,7 +1111,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                                 isDarkMode ? 'text-[#f3ede4]' : 'text-[#1c1917]',
                               )}
                             >
-                              {session.wordsRead.toLocaleString()}{' '}
+                              {formatPageCount(wordsToPages(session.wordsRead))}{' '}
                               <span
                                 className={cn(
                                   'text-xs font-sans font-normal tracking-normal',
@@ -1112,7 +1120,9 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                                     : 'text-[#5e5040]',
                                 )}
                               >
-                                words
+                                {wordsToPages(session.wordsRead) === 1
+                                  ? 'page'
+                                  : 'pages'}
                               </span>
                             </div>
                             <div

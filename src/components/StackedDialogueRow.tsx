@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Loader2,
   StickyNote,
+  Share2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Character, DialogueLine, Scene } from "../types";
@@ -90,6 +91,11 @@ export interface StackedRowHandlers {
     sceneIndex?: number,
   ) => void;
   onCopyLine: (rowKey: string, text: string, speakerName: string) => void;
+  onShareLine?: (
+    text: string,
+    speakerName: string,
+    chapterIndex: number,
+  ) => void;
   onWordDoubleClick?: (params: {
     element: HTMLElement;
     text: string;
@@ -795,6 +801,28 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   <Copy className="w-2.5 h-2.5" />
                 )}
               </button>
+              {handlersRef.current?.onShareLine && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current?.onShareLine?.(
+                      line.text,
+                      speakerName,
+                      cIdx,
+                    );
+                  }}
+                  title="Share Quote Image (Instagram, X, Pinterest)"
+                  className={cn(
+                    "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
+                    isDarkMode
+                      ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
+                      : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                  )}
+                >
+                  <Share2 className="w-2.5 h-2.5" />
+                </button>
+              )}
             </div>
 
             {activeStatus && (

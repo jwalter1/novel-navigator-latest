@@ -15,7 +15,22 @@ import {
   searchChaptersAndScenes,
   splitHighlightSegments,
 } from "../lib/quickJumpSearch";
+import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
 import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+
+function countSceneWords(dialogue?: Array<{ text?: string }>): number {
+  if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < dialogue.length; i++) {
+    total += countWords(dialogue[i]?.text || "");
+  }
+  return total;
+}
+
+function wordsToRoundedPages(words: number): number {
+  if (words <= 0) return 0;
+  return Math.max(1, Math.round(words / WORDS_PER_PAGE));
+}
 
 interface ChapterTreeModalProps {
   isOpen: boolean;
@@ -38,6 +53,7 @@ interface ChapterTreeEntry {
   chapterIndex: number;
   chapterNumber: number;
   hasIntro: boolean;
+  totalWords: number;
   totalPages: number;
   scenes: Array<{
     id: string;
@@ -83,10 +99,11 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
       const hasIntro =
         chapter.scenes.length > 0 && chapter.scenes[0].id === introId;
 
-      const totalPages = chapter.scenes.reduce(
-        (sum, sc) => sum + (sc.dialogue?.length || 0),
+      const totalWords = chapter.scenes.reduce(
+        (sum, sc) => sum + countSceneWords(sc.dialogue),
         0,
       );
+      const totalPages = wordsToRoundedPages(totalWords);
 
       const scenes = chapter.scenes
         .map((sc, sceneIndex) => ({
@@ -94,7 +111,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
           title: sc.title,
           sceneIndex,
           displaySceneNumber: hasIntro ? sceneIndex : sceneIndex + 1,
-          pageCount: sc.dialogue?.length || 0,
+          pageCount: wordsToRoundedPages(countSceneWords(sc.dialogue)),
           isIntro: hasIntro && sceneIndex === 0,
         }))
         .filter((s) => !s.isIntro)
@@ -105,6 +122,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
         chapterIndex,
         chapterNumber,
         hasIntro,
+        totalWords,
         totalPages,
         scenes,
       };
@@ -113,15 +131,15 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
 
   const bookTotals = useMemo(() => {
     let totalScenes = 0;
-    let totalPages = 0;
+    let totalWords = 0;
     for (const entry of chapterEntries) {
       totalScenes += entry.scenes.length;
-      totalPages += entry.totalPages;
+      totalWords += entry.totalWords;
     }
     return {
       chapters: chapterEntries.length,
       scenes: totalScenes,
-      pages: totalPages,
+      pages: wordsToRoundedPages(totalWords),
     };
   }, [chapterEntries]);
 
@@ -415,7 +433,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
               <span className="tabular-nums truncate">
                 {query.trim()
                   ? `${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`
-                  : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "chapter" : "chapters"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages} ${bookTotals.pages === 1 ? "dialog" : "dialogs"}`}
+                  : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "chapter" : "chapters"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages.toLocaleString()} ${bookTotals.pages === 1 ? "page" : "pages"}`}
               </span>
               {!query.trim() && expandableChapterIndices.length > 0 && (
                 <button
@@ -463,10 +481,20 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                             ? item.sceneIndex
                             : item.sceneIndex + 1
                           : 0;
+                      const matchedScenePageCount =
+                        item.kind === "scene"
+                          ? entry?.scenes.find((s) => s.sceneIndex === item.sceneIndex)
+                              ?.pageCount ??
+                            wordsToRoundedPages(
+                              countSceneWords(
+                                chapters[item.chapterIndex]?.scenes?.[item.sceneIndex]?.dialogue,
+                              ),
+                            )
+                          : entry?.totalPages ?? 0;
                       const metaLabel =
                         item.kind === "chapter"
-                          ? `${entry?.scenes.length ?? item.sceneCount} ${(entry?.scenes.length ?? item.sceneCount) === 1 ? "scene" : "scenes"} · ${entry?.totalPages ?? item.dialogueCount} ${(entry?.totalPages ?? item.dialogueCount) === 1 ? "dialog" : "dialogs"}`
-                          : `${item.dialogueCount} ${item.dialogueCount === 1 ? "dialog" : "dialogs"}`;
+                          ? `${entry?.scenes.length ?? item.sceneCount} ${(entry?.scenes.length ?? item.sceneCount) === 1 ? "scene" : "scenes"} · ${matchedScenePageCount.toLocaleString()} ${matchedScenePageCount === 1 ? "page" : "pages"}`
+                          : `${matchedScenePageCount.toLocaleString()} ${matchedScenePageCount === 1 ? "page" : "pages"}`;
 
                       return (
                         <div
@@ -688,8 +716,8 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                               >
                                 {entry.scenes.length}{" "}
                                 {entry.scenes.length === 1 ? "scene" : "scenes"}{" "}
-                                · {entry.totalPages}{" "}
-                                {entry.totalPages === 1 ? "dialog" : "dialogs"}
+                                · {entry.totalPages.toLocaleString()}{" "}
+                                {entry.totalPages === 1 ? "page" : "pages"}
                                 {!isExpanded &&
                                   entry.bookmarkedSceneCount > 0 && (
                                     <span
@@ -845,10 +873,10 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                               : "text-[#7a6b58]",
                                           )}
                                         >
-                                          {scene.pageCount}{" "}
+                                          {scene.pageCount.toLocaleString()}{" "}
                                           {scene.pageCount === 1
-                                            ? "dialog"
-                                            : "dialogs"}
+                                            ? "page"
+                                            : "pages"}
                                         </span>
                                       </button>
 

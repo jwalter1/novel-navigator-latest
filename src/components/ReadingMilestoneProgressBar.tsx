@@ -3,6 +3,16 @@ import { motion, useReducedMotion } from "motion/react";
 import { Compass, Flag, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Chapter } from "../types";
+import { countWords } from "../services/readingStatsService";
+
+function countDialogueWords(dialogue?: Array<{ text?: string }>): number {
+  if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
+  let total = 0;
+  for (let i = 0; i < dialogue.length; i++) {
+    total += countWords(dialogue[i]?.text || "");
+  }
+  return total;
+}
 
 export interface ChapterSpan {
   chapterIndex: number;
@@ -149,8 +159,13 @@ export function computeReadingMilestones(
     };
   }
 
-  // Compute dialogue-weighted span for every chapter
+  // Compute word/page-weighted span for every chapter
   const chapterWeights = safeChapters.map((ch) => {
+    const words = (ch.scenes ?? []).reduce(
+      (sum, scene) => sum + countDialogueWords(scene.dialogue),
+      0,
+    );
+    if (words > 0) return words;
     const count = (ch.scenes ?? []).reduce(
       (sum, scene) => sum + Math.max(0, scene.dialogue?.length ?? 0),
       0,
@@ -203,14 +218,22 @@ export function computeReadingMilestones(
     const chScenes = safeChapters[safeChIdx]?.scenes ?? [];
     const safeScIdx = Math.max(0, Math.min(Math.max(0, chScenes.length - 1), currentSceneIndex));
     for (let s = 0; s < safeScIdx; s++) {
-      elapsed += chScenes[s]?.dialogue?.length ?? 0;
+      const scWords = countDialogueWords(chScenes[s]?.dialogue);
+      elapsed += scWords > 0 ? scWords : chScenes[s]?.dialogue?.length ?? 0;
     }
-    const activeSceneLen = chScenes[safeScIdx]?.dialogue?.length ?? 0;
+    const activeSceneDialogue = chScenes[safeScIdx]?.dialogue ?? [];
+    const activeSceneLen = activeSceneDialogue.length;
     const clampedDial =
       activeSceneLen > 0
         ? Math.max(0, Math.min(activeSceneLen - 1, currentDialogueIndex))
         : 0;
-    elapsed += activeSceneLen > 0 ? clampedDial + 1 : 0;
+    if (activeSceneLen > 0) {
+      let activeElapsedWords = 0;
+      for (let d = 0; d <= clampedDial; d++) {
+        activeElapsedWords += countWords(activeSceneDialogue[d]?.text || "");
+      }
+      elapsed += activeElapsedWords > 0 ? activeElapsedWords : clampedDial + 1;
+    }
     exactPercent = Math.max(0, Math.min(100, (elapsed / totalWeight) * 100));
   }
 

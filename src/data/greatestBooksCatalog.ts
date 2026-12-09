@@ -7,6 +7,7 @@ export interface GreatestBooksCatalogEntry {
   year: string;
   genre: string;
   priority: ImportQueuePriority;
+  sourceUrl?: string;
   notes?: string;
 }
 
@@ -537,6 +538,16 @@ export const GREATEST_BOOKS_MASTER_CATALOG: GreatestBooksCatalogEntry[] = [
     genre: 'Philosophy',
     priority: 'normal',
     notes: 'Public domain (Project Gutenberg).',
+  },
+  {
+    id: 'iq_gb_the_education_of_henry_adams',
+    title: 'The Education of Henry Adams',
+    author: 'Henry Adams',
+    year: '1918',
+    genre: 'Nonfiction',
+    priority: 'normal',
+    sourceUrl: 'https://www.gutenberg.org/ebooks/2044',
+    notes: 'Public domain (Project Gutenberg); Pulitzer Prize winner and #1 on the Modern Library 100 Best Nonfiction list.',
   },
   {
     id: 'iq_gb_a_brief_history_of_time',

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   X,
   BookA,
+  Share2,
 } from "lucide-react";
 import Markdown from "react-markdown";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ interface ReaderSideNotesPanelProps {
   onEditHighlightNote: (highlight: Highlight) => void;
   onDeleteHighlight: (highlight: Highlight) => void;
   onCopyHighlight: (highlight: Highlight) => void;
+  onShareHighlight?: (highlight: Highlight) => void;
   onAddHighlightToVocab?: (
     highlight: Highlight,
   ) => Promise<{ added?: boolean; alreadyExists?: boolean; error?: string } | void> | void;
@@ -68,6 +70,7 @@ export function ReaderSideNotesPanel({
   onEditHighlightNote,
   onDeleteHighlight,
   onCopyHighlight,
+  onShareHighlight,
   onAddHighlightToVocab,
   onEditBookmarkNote,
   onOpenChat,
@@ -327,6 +330,22 @@ export function ReaderSideNotesPanel({
                     <Copy className="w-3.5 h-3.5" />
                   )}
                 </Button>
+                {onShareHighlight && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className={cn(
+                      "h-7 w-7 rounded-none cursor-pointer",
+                      actionBtnClass,
+                    )}
+                    onClick={() => onShareHighlight(highlight)}
+                    title="Share Quote Image (Instagram, X, Pinterest)"
+                    aria-label="Share quote image"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"

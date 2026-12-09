@@ -43,8 +43,10 @@ import {
 } from '../services/readingSessionsService';
 import {
   formatHoursAndMinutes,
+  formatPageCount,
   getLocalDateKey,
   shiftLocalDateKey,
+  wordsToPages,
 } from '../services/readingStatsService';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
 
@@ -503,7 +505,9 @@ function BarHoverTooltip({
             Session duration
           </span>
           <span className="font-semibold">
-            {formatSessionDuration(data.durationSeconds)} · {data.wordsRead.toLocaleString()} words
+            {formatSessionDuration(data.durationSeconds)} ·{' '}
+            {formatPageCount(wordsToPages(data.wordsRead))}{' '}
+            {wordsToPages(data.wordsRead) === 1 ? 'page' : 'pages'}
           </span>
         </div>
       </div>
@@ -1523,10 +1527,10 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
             )}
           >
             <BookOpen className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
-            <span>Volume Read</span>
+            <span>Pages Read</span>
           </div>
           <div className="text-xl sm:text-2xl font-sans font-semibold tabular-nums tracking-tight">
-            {totals.totalWords.toLocaleString()}
+            {formatPageCount(wordsToPages(totals.totalWords))}
           </div>
           <div
             className={cn(
@@ -1985,7 +1989,10 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                             {group.sessions.length === 1 ? 'session' : 'sessions'}
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>{group.totalWords.toLocaleString()} words</span>
+                          <span>
+                            {formatPageCount(wordsToPages(group.totalWords))}{' '}
+                            {wordsToPages(group.totalWords) === 1 ? 'page' : 'pages'}
+                          </span>
                         </div>
                       </div>
 
@@ -2178,7 +2185,10 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                           {group.sessions.length === 1 ? 'session' : 'sessions'}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{group.totalWords.toLocaleString()} words</span>
+                        <span>
+                          {formatPageCount(wordsToPages(group.totalWords))}{' '}
+                          {wordsToPages(group.totalWords) === 1 ? 'page' : 'pages'}
+                        </span>
                       </div>
                     </div>
 
@@ -2505,7 +2515,8 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                                     : 'text-[#5e5040]'
                                 }
                               >
-                                {session.wordsRead.toLocaleString()} words
+                                {formatPageCount(wordsToPages(session.wordsRead))}{' '}
+                                {wordsToPages(session.wordsRead) === 1 ? 'page' : 'pages'}
                               </span>
                               {wpm && (
                                 <>
@@ -3046,7 +3057,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 <strong className="font-semibold">
                   {formatSessionDuration(todaySummary.totalSeconds)}
                 </strong>{' '}
-                · {todaySummary.totalWords.toLocaleString()}w
+                · {formatPageCount(wordsToPages(todaySummary.totalWords))}p
               </span>
             ) : (
               <span className={isDarkMode ? 'text-slate-500' : 'text-slate-400'}>
@@ -3209,7 +3220,10 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               <span className="opacity-40" aria-hidden="true">
                 ·
               </span>
-              <span>{todaySummary.totalWords.toLocaleString()} words</span>
+              <span>
+                {formatPageCount(wordsToPages(todaySummary.totalWords))}{' '}
+                {wordsToPages(todaySummary.totalWords) === 1 ? 'page' : 'pages'}
+              </span>
             </div>
           ) : (
             <span
@@ -3331,7 +3345,8 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                       </span>{' '}
                       · {book.sessionsCount}{' '}
                       {book.sessionsCount === 1 ? 'session' : 'sessions'} ·{' '}
-                      {book.words.toLocaleString()} words
+                      {formatPageCount(wordsToPages(book.words))}{' '}
+                      {wordsToPages(book.words) === 1 ? 'page' : 'pages'}
                     </div>
                   </div>
                 </div>

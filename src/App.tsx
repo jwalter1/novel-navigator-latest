@@ -52,7 +52,9 @@ import {
   BookA,
   Music,
   Film,
+  Share2,
 } from "lucide-react";
+import type { QuoteSharePayload } from "./lib/quoteImageGenerator";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -262,6 +264,9 @@ const VocabularyBuilderModal = lazy(() =>
 const StackedReaderView = lazy(() =>
   import("./components/StackedReaderView").then((m) => ({ default: m.StackedReaderView })),
 );
+const QuoteShareModal = lazy(() =>
+  import("./components/QuoteShareModal").then((m) => ({ default: m.QuoteShareModal })),
+);
 
 function ModalLoadingFallback({ isDarkMode }: { isDarkMode: boolean }) {
   return (
@@ -301,7 +306,10 @@ import {
   isWindowUnloading,
   NOVELS_METADATA,
 } from "./data/bookData";
-import { getNovelDefaultTotalPages } from "./data/novelPageCounts";
+import {
+  getNovelBookPageCount,
+  getNovelDefaultTotalPages,
+} from "./data/novelPageCounts";
 import {
   soundscapeEngine,
   SoundscapeType,
@@ -341,6 +349,7 @@ import {
   recordReadingSeconds,
   setActiveReadingStatsUser,
   syncReadingStatsFromCloud,
+  WORDS_PER_PAGE,
 } from "./services/readingStatsService";
 import {
   deleteReadingSession,
@@ -533,6 +542,7 @@ export default function App() {
   const [isTopSceneMenuOpen, setIsTopSceneMenuOpen] = useState(false);
   const [isNavOpen, setIsNavOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
+  const [quoteSharePayload, setQuoteSharePayload] = useState<QuoteSharePayload | null>(null);
   const [bookmarksInitialNovelId, setBookmarksInitialNovelId] = useState<string | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [requestedChatId, setRequestedChatId] = useState<string | null>(null);
@@ -898,53 +908,103 @@ export default function App() {
         ? metaForVersion.allowedVersions[0]
         : rawVersion;
 
-    const defaultTotal = getNovelDefaultTotalPages(selectedNovelId, version);
+    const defaultSegmentTotal = getNovelDefaultTotalPages(selectedNovelId, version);
+    const catalogBookPages = getNovelBookPageCount(selectedNovelId, version);
     const progress = getProgress(selectedNovelId, version);
 
     if (!isCurrentNovelLoaded || !novel) {
+      if (
+        progress.summary &&
+        typeof progress.summary.totalBookPages === "number" &&
+        progress.summary.totalBookPages > 0
+      ) {
+        return {
+          readPages: progress.summary.readBookPages ?? 0,
+          totalPages: progress.summary.totalBookPages,
+          completionPercent: progress.summary.percent,
+        };
+      }
       let localRead = 0;
       for (const maxReached of Object.values(progress.sceneProgress || {})) {
         if (typeof maxReached === "number" && maxReached >= 0) {
           localRead += maxReached + 1;
         }
       }
-      const clampedRead =
-        defaultTotal > 0 ? Math.min(defaultTotal, localRead) : localRead;
+      const clampedSegmentRead =
+        defaultSegmentTotal > 0 ? Math.min(defaultSegmentTotal, localRead) : localRead;
       const pct =
-        defaultTotal > 0
-          ? Math.min(100, Math.round((clampedRead / defaultTotal) * 100))
+        typeof progress.summary?.percent === "number"
+          ? progress.summary.percent
+          : defaultSegmentTotal > 0
+            ? Math.min(100, Math.round((clampedSegmentRead / defaultSegmentTotal) * 100))
+            : 0;
+      const estimatedReadPages =
+        catalogBookPages > 0 && defaultSegmentTotal > 0
+          ? pct >= 100
+            ? catalogBookPages
+            : Math.min(
+                catalogBookPages,
+                Math.round((clampedSegmentRead / defaultSegmentTotal) * catalogBookPages),
+              )
           : 0;
       return {
-        readPages: clampedRead,
-        totalPages: defaultTotal,
+        readPages: estimatedReadPages,
+        totalPages: catalogBookPages,
         completionPercent: pct,
       };
     }
 
-    let total = 0;
-    let read = 0;
+    let totalSegments = 0;
+    let readSegments = 0;
+    let totalWords = 0;
+    let readWords = 0;
 
     novel.chapters?.forEach((chapter, chIdx) => {
       chapter.scenes?.forEach((scene: any, scIdx: number) => {
-        const sceneLen = scene.dialogue?.length || 0;
-        total += sceneLen;
+        const dialogue = Array.isArray(scene?.dialogue) ? scene.dialogue : [];
+        const sceneLen = dialogue.length;
+        totalSegments += sceneLen;
+        let sceneWords = 0;
+        for (let dIdx = 0; dIdx < sceneLen; dIdx++) {
+          sceneWords += countWords(dialogue[dIdx]?.text || "");
+        }
+        totalWords += sceneWords;
         const key = `${chIdx}:${scIdx}`;
         const maxReached = progress.sceneProgress[key];
         if (maxReached !== undefined) {
-          read += Math.min(sceneLen, maxReached + 1);
+          const reachedCount = Math.min(sceneLen, maxReached + 1);
+          readSegments += reachedCount;
+          if (reachedCount >= sceneLen) {
+            readWords += sceneWords;
+          } else {
+            for (let dIdx = 0; dIdx < reachedCount; dIdx++) {
+              readWords += countWords(dialogue[dIdx]?.text || "");
+            }
+          }
         }
       });
     });
 
-    const resolvedTotal = total || defaultTotal;
-    const pct =
-      resolvedTotal > 0
-        ? Math.min(100, Math.round((read / resolvedTotal) * 100))
+    const isFullyRead = totalSegments > 0 && readSegments >= totalSegments;
+    const resolvedTotalBookPages =
+      totalWords > 0
+        ? Math.max(1, Math.round(totalWords / WORDS_PER_PAGE))
+        : catalogBookPages;
+    const resolvedReadBookPages = isFullyRead
+      ? resolvedTotalBookPages
+      : Math.min(
+          resolvedTotalBookPages,
+          Math.max(0, Math.round(readWords / WORDS_PER_PAGE)),
+        );
+    const pct = isFullyRead
+      ? 100
+      : totalWords > 0
+        ? Math.min(100, Math.round((readWords / totalWords) * 100))
         : getBookCompletion(selectedNovelId, novel.chapters, version);
 
     return {
-      readPages: read,
-      totalPages: resolvedTotal,
+      readPages: resolvedReadBookPages,
+      totalPages: resolvedTotalBookPages,
       completionPercent: pct,
     };
   }, [selectedNovelId, novel, bookVersions, isMenuOpen, progressRefreshKey]);
@@ -6295,6 +6355,25 @@ Keep the response concise and formatted with markdown.`;
     }
   };
 
+  const handleOpenQuoteShare = useCallback((payload: QuoteSharePayload) => {
+    handleStopAudio();
+    setQuoteSharePayload(payload);
+  }, []);
+
+  const handleShareHighlightQuote = useCallback(
+    (highlight: Highlight) => {
+      const meta = allMetadata.find((m) => m.id === highlight.novelId);
+      handleOpenQuoteShare({
+        text: highlight.text,
+        bookTitle: meta?.title || novel?.metadata?.title || highlight.novelId,
+        author: meta?.author || novel?.metadata?.author || "",
+        chapterTitle: highlight.chapterTitle,
+        coverImage: meta?.coverImage || novel?.metadata?.coverImage,
+      });
+    },
+    [allMetadata, novel, handleOpenQuoteShare],
+  );
+
   const handleLoadHighlight = (highlight: Highlight) => {
     lastActionTime.current = Date.now();
     void jumpToSavedLocation({
@@ -8793,6 +8872,10 @@ Keep the response concise and formatted with markdown.`;
       setIsVocabularyOpen(false);
       return;
     }
+    if (quoteSharePayload) {
+      setQuoteSharePayload(null);
+      return;
+    }
     if (isBookmarksOpen) {
       setIsBookmarksOpen(false);
       return;
@@ -8937,6 +9020,7 @@ Keep the response concise and formatted with markdown.`;
         isChapterMenuOpen ||
         isQuickJumpOpen ||
         isBookmarksOpen ||
+        Boolean(quoteSharePayload) ||
         isVocabularyOpen ||
         Boolean(annotationDialogState) ||
         isChatOpen ||
@@ -9062,6 +9146,7 @@ Keep the response concise and formatted with markdown.`;
         isChapterMenuOpen ||
         isQuickJumpOpen ||
         isBookmarksOpen ||
+        Boolean(quoteSharePayload) ||
         Boolean(annotationDialogState) ||
         isChatOpen ||
         isSettingsOpen ||
@@ -9107,6 +9192,7 @@ Keep the response concise and formatted with markdown.`;
     isChapterMenuOpen,
     isQuickJumpOpen,
     isBookmarksOpen,
+    quoteSharePayload,
     annotationDialogState,
     isChatOpen,
     isSettingsOpen,
@@ -9979,7 +10065,7 @@ Keep the response concise and formatted with markdown.`;
 
                   <div className="flex flex-col items-center md:items-start gap-2.5 mb-4">
                     <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-4 gap-y-2 text-[10px] uppercase tracking-widest font-bold">
-                      {/* Total Dialogs */}
+                      {/* Total Pages */}
                       <div
                         className={cn(
                           "flex items-center gap-1.5",
@@ -9987,14 +10073,15 @@ Keep the response concise and formatted with markdown.`;
                         )}
                       >
                         <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span>Total Dialogs:</span>
+                        <span>Total Pages:</span>
                         <span
                           className={cn(
                             "font-bold",
                             isDarkMode ? "text-[#f5efe6]" : "text-[#1a1a1a]",
                           )}
                         >
-                          {novelTotalPages} {novelTotalPages === 1 ? "dialog" : "dialogs"}
+                          {novelTotalPages.toLocaleString()}{" "}
+                          {novelTotalPages === 1 ? "page" : "pages"}
                         </span>
                       </div>
 
@@ -10031,7 +10118,7 @@ Keep the response concise and formatted with markdown.`;
                           )}
                           metaLabel={
                             novelTotalPages > 0
-                              ? `${readPages}/${novelTotalPages} ${novelTotalPages === 1 ? "dialog" : "dialogs"}`
+                              ? `${readPages.toLocaleString()}/${novelTotalPages.toLocaleString()} ${novelTotalPages === 1 ? "page" : "pages"}`
                               : undefined
                           }
                           isDarkMode={isDarkMode}
@@ -10808,6 +10895,7 @@ Keep the response concise and formatted with markdown.`;
               });
             }
           }}
+          onShareQuote={handleOpenQuoteShare}
           sideNotesSlot={
             hasSideLoadedNotes ? (
               <Suspense fallback={null}>
@@ -10843,6 +10931,7 @@ Keep the response concise and formatted with markdown.`;
                 }}
                 onDeleteHighlight={handleDeleteHighlight}
                 onCopyHighlight={handleCopyHighlight}
+                onShareHighlight={handleShareHighlightQuote}
                 onAddHighlightToVocab={handleAddHighlightToVocab}
                 onEditBookmarkNote={(bookmark) => {
                   setAnnotationDialogState({
@@ -12386,11 +12475,36 @@ Keep the response concise and formatted with markdown.`;
                 ))}
               </div>
 
-              <div className="flex gap-2 shrink-0">
+              <div className="flex gap-1.5 sm:gap-2 shrink-0">
+                {currentDialogue?.text && novel && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-xs sm:text-sm text-white/60 hover:text-white hover:bg-white/10 dark:hover:bg-white/10 dark:hover:text-white px-2.5 sm:px-3 whitespace-nowrap"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const speakerObj = currentDialogue.characterId
+                        ? novel.characters?.[currentDialogue.characterId]
+                        : undefined;
+                      handleOpenQuoteShare({
+                        text: currentDialogue.text,
+                        bookTitle: novel.metadata.title,
+                        author: novel.metadata.author,
+                        chapterTitle: currentChapter?.title,
+                        characterName: speakerObj?.name,
+                        coverImage: novel.metadata.coverImage,
+                      });
+                    }}
+                    title="Share Quote Image (Instagram, X, Pinterest)"
+                  >
+                    <Share2 className="w-4 h-4 sm:mr-1.5 text-amber-300 shrink-0" />
+                    <span className="hidden sm:inline">Share Quote</span>
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"
-                  className="text-xs sm:text-sm text-white/60 hover:text-white hover:bg-white/10 dark:hover:bg-white/10 dark:hover:text-white px-2.5 sm:px-3"
+                  className="text-xs sm:text-sm text-white/60 hover:text-white hover:bg-white/10 dark:hover:bg-white/10 dark:hover:text-white px-2.5 sm:px-3 whitespace-nowrap"
                   onClick={(e) => {
                     e.stopPropagation();
                     handleStopAudio();
@@ -12526,6 +12640,7 @@ Keep the response concise and formatted with markdown.`;
               }}
               onDeleteHighlight={handleDeleteHighlight}
               onCopyHighlight={handleCopyHighlight}
+              onShareHighlight={handleShareHighlightQuote}
               onAddHighlightToVocab={handleAddHighlightToVocab}
               onEditBookmarkNote={(bookmark) => {
                 setAnnotationDialogState({
@@ -12622,6 +12737,7 @@ Keep the response concise and formatted with markdown.`;
                 }}
                 onDeleteHighlight={handleDeleteHighlight}
                 onCopyHighlight={handleCopyHighlight}
+                onShareHighlight={handleShareHighlightQuote}
                 onAddHighlightToVocab={handleAddHighlightToVocab}
                 onEditBookmarkNote={(bookmark) => {
                   setAnnotationDialogState({
@@ -13051,6 +13167,46 @@ Keep the response concise and formatted with markdown.`;
                 <Button
                   size="sm"
                   variant="ghost"
+                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2c241a] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2c241a] transition-colors cursor-pointer h-auto whitespace-nowrap"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!novel || !selectedText.trim()) return;
+                    const cIdx =
+                      selectionLocationRef.current?.chapterIndex ??
+                      currentChapterIndex;
+                    const sIdx =
+                      selectionLocationRef.current?.sceneIndex ??
+                      currentSceneIndex;
+                    const dIdx =
+                      selectionLocationRef.current?.dialogueIndex ??
+                      currentDialogueIndex;
+                    const targetChap = chapters[cIdx] || currentChapter;
+                    const targetLine =
+                      targetChap?.scenes?.[sIdx]?.dialogue?.[dIdx];
+                    const speakerObj = targetLine?.characterId
+                      ? novel.characters?.[targetLine.characterId]
+                      : undefined;
+                    const textToShare = selectedText.trim();
+                    clearAllTextSelection();
+                    handleOpenQuoteShare({
+                      text: textToShare,
+                      bookTitle: novel.metadata.title,
+                      author: novel.metadata.author,
+                      chapterTitle: targetChap?.title,
+                      characterName: speakerObj?.name,
+                      coverImage: novel.metadata.coverImage,
+                    });
+                  }}
+                  title="Share quote image on Instagram, X, or Pinterest"
+                >
+                  <Share2 className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-300 group-hover:text-amber-800 transition-colors shrink-0" />
+                  <span>Share Quote</span>
+                </Button>
+                <div className="h-[1px] w-full bg-[#d4c5b0]/20 my-0.5" />
+                <Button
+                  size="sm"
+                  variant="ghost"
                   disabled={!selectedVocabWord}
                   className={cn(
                     "group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium transition-colors h-auto whitespace-nowrap",
@@ -13320,6 +13476,21 @@ Keep the response concise and formatted with markdown.`;
                 copiedHighlightId={copiedHighlightId}
                 onSyncCloud={handleRefreshProgress}
                 canSyncCloud={Boolean(user)}
+                onShareQuoteImage={handleOpenQuoteShare}
+              />
+            </Suspense>
+          )}
+        </AnimatePresence>
+
+        {/* Aesthetic Quote Image Share Modal */}
+        <AnimatePresence>
+          {quoteSharePayload && (
+            <Suspense fallback={<ModalLoadingFallback isDarkMode={isDarkMode} />}>
+              <QuoteShareModal
+                isOpen={Boolean(quoteSharePayload)}
+                onClose={() => setQuoteSharePayload(null)}
+                payload={quoteSharePayload}
+                isDarkMode={isDarkMode}
               />
             </Suspense>
           )}

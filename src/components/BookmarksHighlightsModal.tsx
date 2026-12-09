@@ -27,6 +27,7 @@ import {
   List,
   Layers,
   RotateCcw,
+  Image as ImageIcon,
 } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { Button } from '@/components/ui/button';
@@ -38,6 +39,7 @@ import { extractSingleVocabWord } from '../lib/vocabularyExtractor';
 import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
 import { NovelMetadata } from '../types';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import type { QuoteSharePayload } from '../lib/quoteImageGenerator';
 
 interface BookmarksHighlightsModalProps {
   isOpen: boolean;
@@ -64,6 +66,7 @@ interface BookmarksHighlightsModalProps {
   copiedHighlightId: string | null;
   onSyncCloud?: () => Promise<void>;
   canSyncCloud?: boolean;
+  onShareQuoteImage?: (payload: QuoteSharePayload) => void;
 }
 
 export function BookmarksHighlightsModal({
@@ -89,6 +92,7 @@ export function BookmarksHighlightsModal({
   copiedHighlightId,
   onSyncCloud,
   canSyncCloud = false,
+  onShareQuoteImage,
 }: BookmarksHighlightsModalProps) {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [searchQuery, setSearchQuery] = useState('');
@@ -176,9 +180,9 @@ export function BookmarksHighlightsModal({
   }, [isOpen]);
 
   const novelMetaMap = useMemo(() => {
-    const map = new Map<string, { title: string; author?: string }>();
+    const map = new Map<string, { title: string; author?: string; coverImage?: string }>();
     for (const n of novels) {
-      map.set(n.id, { title: n.title, author: n.author });
+      map.set(n.id, { title: n.title, author: n.author, coverImage: n.coverImage });
     }
     return map;
   }, [novels]);
@@ -846,6 +850,7 @@ export function BookmarksHighlightsModal({
     payload: SharePayload,
     targetId: string,
     layout: 'dropdown' | 'inline',
+    quoteCardPayload?: QuoteSharePayload,
   ) => {
     const gmailHref = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(payload.title)}&body=${encodeURIComponent(truncateText(payload.fullText, 2500))}`;
     const xHref = `https://x.com/intent/tweet?text=${encodeURIComponent(payload.xText)}`;
@@ -868,6 +873,21 @@ export function BookmarksHighlightsModal({
 
     return (
       <>
+        {onShareQuoteImage && quoteCardPayload && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShareMenuTarget(null);
+              onShareQuoteImage(quoteCardPayload);
+            }}
+            className={itemClass}
+            title="Create aesthetic quote image for Instagram, X, or Pinterest"
+          >
+            <ImageIcon className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>Quote Image</span>
+          </button>
+        )}
         <a
           href={gmailHref}
           target="_blank"
@@ -1766,6 +1786,20 @@ export function BookmarksHighlightsModal({
                             getBookmarkSharePayload(bookmark),
                             `bookmark:${bookmark.id}`,
                             'inline',
+                            bookmark.previewText?.trim()
+                              ? {
+                                  text: bookmark.previewText.trim(),
+                                  bookTitle:
+                                    novelMetaMap.get(bookmark.novelId)?.title ||
+                                    bookmark.novelId,
+                                  author:
+                                    novelMetaMap.get(bookmark.novelId)?.author ||
+                                    '',
+                                  chapterTitle: bookmark.chapterTitle,
+                                  coverImage:
+                                    novelMetaMap.get(bookmark.novelId)?.coverImage,
+                                }
+                              : undefined,
                           )}
                         </div>
                       )}
@@ -2270,6 +2304,18 @@ export function BookmarksHighlightsModal({
                             getHighlightSharePayload(highlight),
                             `highlight:${highlight.id}`,
                             'inline',
+                            {
+                              text: highlight.text,
+                              bookTitle:
+                                novelMetaMap.get(highlight.novelId)?.title ||
+                                highlight.novelId,
+                              author:
+                                novelMetaMap.get(highlight.novelId)?.author ||
+                                '',
+                              chapterTitle: highlight.chapterTitle,
+                              coverImage:
+                                novelMetaMap.get(highlight.novelId)?.coverImage,
+                            },
                           )}
                         </div>
                       )}

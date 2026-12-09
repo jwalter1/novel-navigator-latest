@@ -75,7 +75,14 @@ export function ProgressView({
       }> = [];
 
       chapter.scenes.forEach((scene, sIdx) => {
-        const scenePercent = getSceneCompletion(novelId, cIdx, sIdx, scene.dialogue.length, version);
+        const scenePercent = getSceneCompletion(
+          novelId,
+          cIdx,
+          sIdx,
+          scene.dialogue.length,
+          version,
+          scene.dialogue,
+        );
         const isIncomplete = scenePercent < 100;
         if (isIncomplete) {
           incompleteCount += 1;
