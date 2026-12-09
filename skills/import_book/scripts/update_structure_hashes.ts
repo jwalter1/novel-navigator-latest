@@ -24,9 +24,26 @@ function resolveNovelDir(bookId: string): string {
   return path.resolve(process.cwd(), `public/data/novels/${bookId}`);
 }
 
+const WORDS_PER_PAGE = 250;
+
+function computeBookPages(chapters: Chapter[]): number {
+  let words = 0;
+  for (const ch of chapters) {
+    for (const sc of ch.scenes || []) {
+      for (const line of sc.dialogue || []) {
+        const text = (line.text || '').trim();
+        if (text) words += text.split(/\s+/).length;
+      }
+    }
+  }
+  return Math.max(1, Math.round(words / WORDS_PER_PAGE));
+}
+
 export function computeEditionStructureHashes(bookId: string): {
   abridgedHash?: string;
   unabridgedHash?: string;
+  abridgedBookPages?: number;
+  unabridgedBookPages?: number;
 } {
   const meta = NOVELS_METADATA.find((m) => m.id === bookId);
   const hideChapterNumbering = meta?.hideChapterNumbering;
@@ -45,6 +62,7 @@ export function computeEditionStructureHashes(bookId: string): {
           abridgedHash: computeNovelStructureHash(
             prepareRuntimeChapters(abridgedChapters, hideChapterNumbering),
           ),
+          abridgedBookPages: computeBookPages(abridgedChapters),
         }
       : {}),
     ...(unabridgedChapters
@@ -52,6 +70,7 @@ export function computeEditionStructureHashes(bookId: string): {
           unabridgedHash: computeNovelStructureHash(
             prepareRuntimeChapters(unabridgedChapters, hideChapterNumbering),
           ),
+          unabridgedBookPages: computeBookPages(unabridgedChapters),
         }
       : {}),
   };
@@ -78,6 +97,8 @@ function main() {
       total: info.total,
       ...(hashes.abridgedHash ? { abridgedHash: hashes.abridgedHash } : info.abridgedHash ? { abridgedHash: info.abridgedHash } : {}),
       ...(hashes.unabridgedHash ? { unabridgedHash: hashes.unabridgedHash } : info.unabridgedHash ? { unabridgedHash: info.unabridgedHash } : {}),
+      ...(hashes.abridgedBookPages !== undefined ? { abridgedBookPages: hashes.abridgedBookPages } : info.abridgedBookPages !== undefined ? { abridgedBookPages: info.abridgedBookPages } : {}),
+      ...(hashes.unabridgedBookPages !== undefined ? { unabridgedBookPages: hashes.unabridgedBookPages } : info.unabridgedBookPages !== undefined ? { unabridgedBookPages: info.unabridgedBookPages } : {}),
     };
     updatedMap[bookId] = nextInfo;
     updatedCount++;
@@ -90,6 +111,8 @@ function main() {
     '  total: number;',
     '  abridgedHash?: string;',
     '  unabridgedHash?: string;',
+    '  abridgedBookPages?: number;',
+    '  unabridgedBookPages?: number;',
     '}',
     '',
     'export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {',
@@ -103,6 +126,8 @@ function main() {
     props.push(`total: ${info.total}`);
     if (info.abridgedHash) props.push(`abridgedHash: '${info.abridgedHash}'`);
     if (info.unabridgedHash) props.push(`unabridgedHash: '${info.unabridgedHash}'`);
+    if (info.abridgedBookPages !== undefined) props.push(`abridgedBookPages: ${info.abridgedBookPages}`);
+    if (info.unabridgedBookPages !== undefined) props.push(`unabridgedBookPages: ${info.unabridgedBookPages}`);
     const comma = idx < allEntries.length - 1 ? ',' : '';
     lines.push(`  '${bookId}': { ${props.join(', ')} }${comma}`);
   });
@@ -126,6 +151,15 @@ function main() {
     '    return item.abridgedHash || item.unabridgedHash;',
     '  }',
     '  return item.unabridgedHash || item.abridgedHash;',
+    '}',
+    '',
+    "export function getNovelBookPageCount(novelId: string, version: string = 'unabridged'): number {",
+    '  const item = NOVEL_PAGE_COUNTS[novelId];',
+    '  if (!item) return 0;',
+    "  if (version === 'abridged') {",
+    '    return item.abridgedBookPages ?? item.unabridgedBookPages ?? 0;',
+    '  }',
+    '  return item.unabridgedBookPages ?? item.abridgedBookPages ?? 0;',
     '}',
     '',
   );
