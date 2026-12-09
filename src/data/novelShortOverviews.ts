@@ -489,6 +489,31 @@ export const NOVEL_SHORT_OVERVIEWS: Record<string, string> = {
   'gone-with-the-wind': 'A willful Southern belle fights through war, ruin, and ruthless bargains to keep her family’s land.',
   'henderson-the-rain-king': 'A boisterous millionaire journeys deep into remote Africa seeking courage, genuine meaning, and inner peace.',
   'the-problems-of-philosophy': 'A lucid philosophical inquiry moves from doubting a simple table to knowledge, truth, and wonder.',
+  'the-world-crisis': 'An eyewitness history chronicles the naval rivalries, fateful gambles, and upheaval of the First World War.',
+  'the-adventures-of-sherlock-holmes': 'A razor-sharp detective and his loyal physician unravel twelve baffling mysteries across fog-draped Victorian London.',
+  'a-room-with-a-view': 'Sunlit Florence awakens a sheltered young Englishwoman, forcing a choice between polite convention and honest passion.',
+  'the-yellow-wallpaper': 'Confined to an attic nursery, a restless woman descends into haunting obsession with shifting yellow wallpaper.',
+  'little-women': 'Four spirited New England sisters navigate wartime hardship, artistic dreams, heartbreak, and enduring family love.',
+  'the-legend-of-sleepy-hollow': 'A superstitious country schoolmaster courts a wealthy heiress until a midnight phantom chases him from the glen.',
+  'the-blue-castle': 'Convinced she has one year to live, a repressed woman defies her family for wilderness love.',
+  'a-modest-proposal': 'A deadpan economic pamphlet exposes brutal colonial indifference toward Irish poverty through shocking ironic logic.',
+  'the-enchiridion': 'A concise Stoic manual teaches how to separate inner freedom from fortune and meet adversity calmly.',
+  'lysistrata': 'Exhausted by endless war, Greek women seize the citadel and launch a comic strike for peace.',
+  'the-everlasting': 'A scarred historian slips into a repeating time loop to save a legendary knight from propaganda.',
+  'the-tainted-cup': 'An eccentric blindfolded detective and her memory-enhanced assistant hunt a botanical killer threatening imperial sea walls.',
+  'someone-you-can-build-a-nest-in': 'A shapeshifting woodland monster falls for a kind healer whose cruel noble family hunts her down.',
+  'a-desolation-called-peace': 'Two diplomats risk everything at the imperial frontier to communicate with an incomprehensible alien hive armada.',
+  'network-effect': 'A sarcastic rogue security construct races across a wormhole to rescue its hijacked sentient starship friend.',
+  'foundation-and-empire': 'After surviving the decaying Empire’s last great general, the galactic sanctuary confronts an unforeseeable mutant conqueror.',
+  'second-foundation': 'A secret order of mental scientists outwits a psychic warlord and hides its refuge in plain sight.',
+  'foundations-edge': 'An exiled councilman and a scholar discover a living planetary consciousness and decide humanity’s galactic future.',
+  'foundation-and-earth': 'Three voyagers cross forgotten ancient worlds searching for lost Earth and the hidden truth behind galactic unity.',
+  'prelude-to-foundation': 'Fleeing imperial agents across a sprawling planet-city, a young mathematician discovers how to calculate human history.',
+  'forward-the-foundation': 'Through political storms and personal loss, an aging mathematician completes his grand equation to shorten galactic darkness.',
+  'the-conquest-of-happiness': 'Diagnosing everyday misery in envy and self-absorption, a candid guide charts practical paths to joy.',
+  'exhalation': 'Nine luminous speculative stories probe time, entropy, digital personhood, memory, and free will.',
+  'three-moments-of-an-explosion': 'Surreal stories unveil floating London icebergs, spectral oil rigs, arcane card suits, and eerie wonder.',
+  'hugo-and-nebula-masters': 'Ninety-nine landmark science fiction and fantasy tales journey across star empires, mythic cities, and living worlds.',
 };
 
 const BOILERPLATE_QUEUE_NOTE_RE =
@@ -686,7 +711,7 @@ export function buildImportQueueNotesByNovelId(
     const matched =
       (item.importedNovelId ? novelById.get(item.importedNovelId) ?? null : null) ??
       findMatchingLibraryNovel(item.title, item.author, novels);
-    if (matched) {
+    if (matched && matched.id !== 'hugo-and-nebula-masters') {
       result[matched.id] = cleaned;
     }
   }

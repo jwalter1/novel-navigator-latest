@@ -1,19 +1,19 @@
 # Importing New Books Process
 
-This repository includes a project-level book import skill at `skills/import_book/SKILL.md`, a preflight gate at `skills/import_book/scripts/check_import_prereqs.ts`, a queue reader at `skills/import_book/scripts/next_queued_book.ts`, a voice auto-matcher script at `skills/import_book/scripts/assign_voices.ts`, and an automated validator at `skills/import_book/scripts/validate_book.ts`. Follow this pipeline whenever adding a new book to `data/novels/<book-id>/` and registering its catalog entry in `src/data/novels/metadata.ts`.
+This repository includes a project-level book import skill at `skills/import_book/SKILL.md`, a preflight gate at `skills/import_book/scripts/check_import_prereqs.ts`, a queue reader at `skills/import_book/scripts/next_queued_book.ts`, a voice auto-matcher script at `skills/import_book/scripts/assign_voices.ts`, a structure checksum updater at `skills/import_book/scripts/update_structure_hashes.ts`, an automated validator at `skills/import_book/scripts/validate_book.ts`, and an S3 static-asset sync/cleanup script at `skills/import_book/scripts/sync_static_assets.ts`.
 
 ---
 
 ## Core Architectural Patterns
 
-1. **On-Demand Gzipped Static JSON (`data/novels/<book-id>/*.json.gz`)**:
-   `src/data/bookData.ts` automatically fetches `/data/novels/<book-id>/{characters,abridged,unabridged}.json` at runtime for any book registered in `NOVELS_METADATA`, served by `server.ts` directly from `data/novels/<book-id>/*.json.gz` (outside `public/` so Vite never duplicates book datasets into `dist/`). Do **not** manually edit `bookData.ts` when adding a new book.
+1. **On-Demand Gzipped JSON + AWS S3 Static Asset Offloading (`novel-data/<book-id>/*.json.gz`)**:
+   `src/data/bookData.ts` automatically fetches `/data/novels/<book-id>/{characters,abridged,unabridged}.json` at runtime for any book registered in `NOVELS_METADATA`. `server.ts` serves `/data/novels/:novelId/:fileName`, `/images/covers/*`, `/images/covers/thumbs/*`, and `/audio/*` from local disk when staged, otherwise transparently from **AWS S3** (`novel-data/*`, `covers/*`, `covers/thumbs/*`, `ambient-audio/*`) with LRU caching, ETag/304, gzip passthrough, and HTTP Range streaming. After validation, run `sync_static_assets.ts --clean` to upload and remove local staged copies so production builds stay well under the 250 MB limit (~60 MB). Do **not** manually edit `bookData.ts` when adding a new book.
 2. **Direct ElevenLabs Voice Library Playback (Zero Custom Slot Consumption)**:
    ElevenLabs public Voice Library voices (`POST /api/tts/elevenlabs/search-library`) synthesize directly via `POST /api/tts/elevenlabs` by `voice_id` without calling `add-shared-voice` and without consuming account voice slots. Every character in `characters.json.gz` must carry a real ElevenLabs `voiceId` (15+ alphanumeric chars), a human-readable `voiceName`, and `voiceProvider: "ElevenLabs"`. Runtime playback resolves `voiceIdOverrides[id] || character.voiceId` immediately, backed by S3 `metadata/all_voice_assignments.json`.
 3. **Reader Pacing, Intro Slides & Motion Transitions**:
    `bookData.ts` injects 1 intro slide per chapter (`totalDialogs = sum(scene.dialogue.length) + chapters.length`, displayed as **dialogs** in the UI). Visual Stage Reader (`DialoguePageTurn.tsx`) and Stacked Reader (`StackedReaderView.tsx`) animate transitions keyed on `(chapterIndex, sceneIndex, dialogueIndex)`, and render parallel Modern English automatically whenever `DialogueLine.modernText` is present.
-4. **Cover-Only Import & S3 Thematic Background Fallback Resolution**:
-   During import, generate **only the book's cover art** (`static-media/images/covers/<book-id>.jpg` + `static-media/images/covers/thumbs/<book-id>.jpg`) and map every `scene.background` key + `default` inside `NOVEL_THEMES['<book-id>']` (`src/data/thematicBackgrounds.ts`) to `"/images/covers/<book-id>.jpg"`. Bespoke 16:9 S3 thematic background plates (`backgrounds/fallbacks/<book-id>/<key>.jpg`) are generated separately via `generate-thematic-backgrounds` (see `BACKGROUND_RESOLUTION_SPEC.md`).
+4. **Cover-Only Import, S3 Thematic Backgrounds & Active Gemini Models**:
+   During import, generate **only the book's cover art** (`static-media/images/covers/<book-id>.jpg` + `static-media/images/covers/thumbs/<book-id>.jpg`) and map every `scene.background` key + `default` inside `NOVEL_THEMES['<book-id>']` (`src/data/thematicBackgrounds.ts`) to `"/images/covers/<book-id>.jpg"`. Bespoke 16:9 S3 thematic background plates (`backgrounds/fallbacks/<book-id>/<key>.jpg`) are generated separately via `generate-thematic-backgrounds`. Runtime Gemini calls use `gemini-4-hydrogen` (text/prompting), `gemini-3.1-flash-lite-image` / `gemini-nano-banana-3` (images), `gemini-3.8-flash-lite-tts` (fallback TTS), and `gemini-omni-1.2-flash` (`v1beta` cover animation).
 
 ---
 
@@ -58,7 +58,7 @@ Create three compact JSON files using kebab-case `<book-id>` conforming to `src/
 
 ## 3. Cover Illustration & Thumbnail (1 Image Per Book)
 
-Generate a single 3:4 full-bleed painterly illustration (zero text, zero titles, zero borders, zero watermarks), optimize it into **both** files, and visually verify via `view_file`:
+Generate a single 3:4 full-bleed classic book cover illustration (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3` style, with the exact book title and author elegantly integrated in classic serif book-cover typography, zero white margins, zero physical canvas edges, and zero watermarks), optimize it into **both** files, and visually verify via `view_file`:
 
 ```text
 static-media/images/covers/<book-id>.jpg         (600x900>, progressive JPEG q78)
@@ -69,13 +69,14 @@ Remove ONLY the temporary generated cover file from `src/assets/images/` via `rm
 
 ---
 
-## 4. Register Catalog Metadata (`src/data/novels/metadata.ts`)
+## 4. Register Catalog Metadata & Short Overview (`src/data/novels/metadata.ts`, `src/data/novelShortOverviews.ts`)
 
 Append a `NovelMetadata` object to `NOVELS_METADATA`:
 
 - Include `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, **`hideChapterNumbering: true`**, and `importedAt`.
 - Assign genres strictly from the existing audited 25-genre taxonomy (zero singleton genres):
   `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
+- Add a crisp **~10–15 word** standalone premise (free of character/author names or award/edition boilerplate) to `NOVEL_SHORT_OVERVIEWS` in `src/data/novelShortOverviews.ts`.
 
 ---
 
@@ -106,7 +107,11 @@ npx tsx skills/import_book/scripts/assign_voices.ts <book-id>
 editionTotal = sum(scene.dialogue.length) + chapters.length
 ```
 
-Add `'<book-id>': { abridged, unabridged, total: unabridged }` to `NOVEL_PAGE_COUNTS`.
+Add `'<book-id>': { abridged, unabridged, total: unabridged }` to `NOVEL_PAGE_COUNTS`, then compute and write structure checksums (`abridgedHash`, `unabridgedHash`, and book page estimates):
+
+```bash
+npx tsx skills/import_book/scripts/update_structure_hashes.ts <book-id>
+```
 
 ---
 
@@ -117,12 +122,13 @@ Add `'<book-id>': { abridged, unabridged, total: unabridged }` to `NOVEL_PAGE_CO
 
 ---
 
-## 9. Validate & Build
+## 9. Validate, Sync to AWS S3 & Build
 
-Run the automated import validator, TypeScript check, Vite build, and queue verification:
+Run the automated import validator, sync and offload staged `.json.gz` + cover + thumbnail files to AWS S3 (`--clean` verifies live HTTP `200` S3 serving before removing local copies), then run TypeScript lint, Vite build, and queue verification:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
+npx tsx skills/import_book/scripts/sync_static_assets.ts --clean
 npm run lint
 npm run build
 npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15

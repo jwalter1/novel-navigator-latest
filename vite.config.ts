@@ -57,36 +57,42 @@ export default defineConfig(({mode}) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}', 'pwa-*.png', 'apple-touch-icon.png'],
-          globIgnores: [
-            '**/AdminPanel-*.js',
-            '**/BackgroundSelector-*.js',
-            '**/ImageGenerator-*.js',
-            '**/vendor-jszip-*.js',
-            '**/vendor-charts-*.js',
-            '**/top100000CommonWords-*.js',
-            '**/thematicBackgrounds-*.js',
-            '**/greatestBooksCatalog-*.js',
-            '**/unimportedRelatedCatalog-*.js',
-            '**/curatedImportQueueSeed-*.js',
-            '**/ImportQueueModal-*.js',
-            '**/RelationshipMapModal-*.js',
-            '**/VocabularyBuilderModal-*.js',
-            '**/geist-cyrillic-*.woff2',
-            '**/geist-latin-ext-*.woff2',
-          ],
-          maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/privacy\/?$/, /^\/account-deletion\/?$/],
+          globPatterns: ['icon.svg', 'pwa-*.png', 'apple-touch-icon.png'],
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({request, url}) =>
+                request.mode === 'navigate' &&
+                !url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/__/'),
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'app-shell-html-v1',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
             {
               urlPattern: ({url}) =>
                 url.pathname.startsWith('/assets/') &&
-                (url.pathname.endsWith('.js') || url.pathname.endsWith('.woff2')),
+                (url.pathname.endsWith('.js') ||
+                  url.pathname.endsWith('.css') ||
+                  url.pathname.endsWith('.woff2')),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'lazy-app-chunks-cache-v1',
+                cacheName: 'app-static-assets-cache-v2',
                 expiration: {
-                  maxEntries: 80,
+                  maxEntries: 120,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {

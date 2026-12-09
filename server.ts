@@ -519,6 +519,102 @@ function invalidateS3CoverCache(keyOrPrefix: string): void {
   }
 }
 
+// In-memory LRU cache for S3-backed gzipped novel datasets (/data/novels/*)
+const S3_NOVEL_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const S3_NOVEL_CACHE_TTL_MS = 30 * 60_000;
+interface S3NovelCacheEntry {
+  gzBuffer: Buffer;
+  etag: string;
+  expiresAt: number;
+}
+const s3NovelDataCache = new Map<string, S3NovelCacheEntry>();
+let s3NovelDataCacheBytes = 0;
+
+function getCachedS3NovelData(key: string): S3NovelCacheEntry | null {
+  const entry = s3NovelDataCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    s3NovelDataCache.delete(key);
+    s3NovelDataCacheBytes = Math.max(0, s3NovelDataCacheBytes - entry.gzBuffer.length);
+    return null;
+  }
+  s3NovelDataCache.delete(key);
+  s3NovelDataCache.set(key, entry);
+  return entry;
+}
+
+function setCachedS3NovelData(key: string, gzBuffer: Buffer): S3NovelCacheEntry {
+  const existing = s3NovelDataCache.get(key);
+  if (existing) {
+    s3NovelDataCacheBytes = Math.max(0, s3NovelDataCacheBytes - existing.gzBuffer.length);
+    s3NovelDataCache.delete(key);
+  }
+  const etag = `"${crypto.createHash("sha1").update(gzBuffer).digest("hex").slice(0, 20)}"`;
+  const entry: S3NovelCacheEntry = {
+    gzBuffer,
+    etag,
+    expiresAt: Date.now() + S3_NOVEL_CACHE_TTL_MS,
+  };
+  if (gzBuffer.length <= 8 * 1024 * 1024) {
+    s3NovelDataCache.set(key, entry);
+    s3NovelDataCacheBytes += gzBuffer.length;
+    while (s3NovelDataCacheBytes > S3_NOVEL_CACHE_MAX_BYTES && s3NovelDataCache.size > 0) {
+      const oldestKey = s3NovelDataCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = s3NovelDataCache.get(oldestKey);
+      if (oldest) s3NovelDataCacheBytes = Math.max(0, s3NovelDataCacheBytes - oldest.gzBuffer.length);
+      s3NovelDataCache.delete(oldestKey);
+    }
+  }
+  return entry;
+}
+
+// In-memory LRU cache for S3-backed ambient audio files (/audio/*)
+const S3_AUDIO_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+const S3_AUDIO_CACHE_TTL_MS = 60 * 60_000;
+const s3AudioCache = new Map<string, S3CoverCacheEntry>();
+let s3AudioCacheBytes = 0;
+
+function getCachedS3Audio(key: string): S3CoverCacheEntry | null {
+  const entry = s3AudioCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    s3AudioCache.delete(key);
+    s3AudioCacheBytes = Math.max(0, s3AudioCacheBytes - entry.buffer.length);
+    return null;
+  }
+  s3AudioCache.delete(key);
+  s3AudioCache.set(key, entry);
+  return entry;
+}
+
+function setCachedS3Audio(key: string, buffer: Buffer, contentType: string): S3CoverCacheEntry {
+  const existing = s3AudioCache.get(key);
+  if (existing) {
+    s3AudioCacheBytes = Math.max(0, s3AudioCacheBytes - existing.buffer.length);
+    s3AudioCache.delete(key);
+  }
+  const etag = `"${crypto.createHash("sha1").update(buffer).digest("hex").slice(0, 20)}"`;
+  const entry: S3CoverCacheEntry = {
+    buffer,
+    contentType,
+    etag,
+    expiresAt: Date.now() + S3_AUDIO_CACHE_TTL_MS,
+  };
+  if (buffer.length <= 4 * 1024 * 1024) {
+    s3AudioCache.set(key, entry);
+    s3AudioCacheBytes += buffer.length;
+    while (s3AudioCacheBytes > S3_AUDIO_CACHE_MAX_BYTES && s3AudioCache.size > 0) {
+      const oldestKey = s3AudioCache.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = s3AudioCache.get(oldestKey);
+      if (oldest) s3AudioCacheBytes = Math.max(0, s3AudioCacheBytes - oldest.buffer.length);
+      s3AudioCache.delete(oldestKey);
+    }
+  }
+  return entry;
+}
+
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
@@ -615,8 +711,8 @@ async function startServer() {
     sendStandaloneHtml(res, cachedMarketingPageHtml);
   });
 
-  // Serve pre-compressed novel JSON data from data/novels/ (outside public/ to avoid dist duplication)
-  app.get("/data/novels/:novelId/:fileName", (req, res) => {
+  // Serve pre-compressed novel JSON data from local data/novels/ or AWS S3 fallback (novel-data/*)
+  app.get("/data/novels/:novelId/:fileName", async (req, res) => {
     const { novelId, fileName } = req.params;
     if (
       !/^[a-z0-9-]+$/i.test(novelId) ||
@@ -674,6 +770,64 @@ async function startServer() {
       });
       return readStream.pipe(gunzip).pipe(res);
     }
+
+    // S3 fallback for offloaded pre-compressed novel datasets
+    const client = getS3Client();
+    const bucket = process.env.AWS_S3_BUCKET_NAME;
+    if (client && bucket) {
+      const s3Key = `novel-data/${novelId}/${fileName}.gz`;
+      const sendGzEntry = (entry: S3NovelCacheEntry) => {
+        res.removeHeader("Pragma");
+        res.removeHeader("Expires");
+        res.removeHeader("Surrogate-Control");
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.setHeader("Vary", "Accept-Encoding");
+        res.setHeader("ETag", entry.etag);
+        if (req.headers["if-none-match"] === entry.etag) {
+          return res.status(304).end();
+        }
+        const acceptEncoding = String(req.headers["accept-encoding"] || "");
+        if (acceptEncoding.includes("gzip")) {
+          res.setHeader("Content-Encoding", "gzip");
+          res.setHeader("Content-Length", String(entry.gzBuffer.length));
+          return res.status(200).send(entry.gzBuffer);
+        }
+        try {
+          const plain = zlib.gunzipSync(entry.gzBuffer);
+          res.setHeader("Content-Length", String(plain.length));
+          return res.status(200).send(plain);
+        } catch (err) {
+          console.error(`[Novels S3] Gunzip error for ${s3Key}:`, err);
+          return res.status(500).json({ error: "Failed to decompress novel data" });
+        }
+      };
+
+      const cached = getCachedS3NovelData(s3Key);
+      if (cached) {
+        return sendGzEntry(cached);
+      }
+      try {
+        const response = await withS3GetSlot(() =>
+          sendS3WithRetry(() =>
+            client.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key })),
+          ),
+        );
+        if (response.Body) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of response.Body as any) {
+            chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+          }
+          const gzBuf = Buffer.concat(chunks);
+          const entry = setCachedS3NovelData(s3Key, gzBuf);
+          return sendGzEntry(entry);
+        }
+      } catch (err: any) {
+        if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+          console.warn(`[Novels S3 Fallback] Failed for ${s3Key}:`, err?.message || err);
+        }
+      }
+    }
     return res.status(404).json({ error: "Novel data not found" });
   });
 
@@ -693,7 +847,63 @@ async function startServer() {
       },
     }),
     async (req, res) => {
-      // Fallback 1: if a cover thumbnail is missing on disk, serve the full local cover if present
+      // Helper to fetch and serve an S3 cover/thumbnail key with LRU cache + ETag
+      const tryServeCoverFromS3 = async (candidateKeys: string[]): Promise<boolean> => {
+        const client = getS3Client();
+        const bucket = process.env.AWS_S3_BUCKET_NAME;
+        if (!client || !bucket) return false;
+        for (const s3Key of candidateKeys) {
+          const cached = getCachedS3Cover(s3Key);
+          if (cached) {
+            res.removeHeader("Pragma");
+            res.removeHeader("Expires");
+            res.removeHeader("Surrogate-Control");
+            res.setHeader("Content-Type", cached.contentType);
+            res.setHeader("Content-Length", String(cached.buffer.length));
+            res.setHeader("ETag", cached.etag);
+            res.setHeader("Cache-Control", "public, max-age=2592000");
+            if (req.headers["if-none-match"] === cached.etag) {
+              res.status(304).end();
+              return true;
+            }
+            res.status(200).send(cached.buffer);
+            return true;
+          }
+          try {
+            const response = await withS3GetSlot(() =>
+              sendS3WithRetry(() =>
+                client.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key })),
+              ),
+            );
+            if (response.Body) {
+              const chunks: Buffer[] = [];
+              for await (const chunk of response.Body as any) {
+                chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+              }
+              const buf = Buffer.concat(chunks);
+              const contentType =
+                response.ContentType || (s3Key.endsWith(".jpg") || s3Key.endsWith(".jpeg") ? "image/jpeg" : "image/png");
+              const entry = setCachedS3Cover(s3Key, buf, contentType);
+              res.removeHeader("Pragma");
+              res.removeHeader("Expires");
+              res.removeHeader("Surrogate-Control");
+              res.setHeader("Content-Type", entry.contentType);
+              res.setHeader("Content-Length", String(entry.buffer.length));
+              res.setHeader("ETag", entry.etag);
+              res.setHeader("Cache-Control", "public, max-age=2592000");
+              res.status(200).send(entry.buffer);
+              return true;
+            }
+          } catch (err: any) {
+            if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+              console.warn(`[Cover S3 Fallback] Failed for ${s3Key}:`, err?.message || err);
+            }
+          }
+        }
+        return false;
+      };
+
+      // Fallback 1: if a cover thumbnail is missing on disk, serve local full cover or S3 thumbnail/cover
       const coverThumbMatch = req.path.match(
         /^\/covers\/thumbs\/([a-z0-9._-]+)\.jpg$/i,
       );
@@ -709,62 +919,19 @@ async function startServer() {
             return res.sendFile(fullLocalPath);
           }
         }
+        if (await tryServeCoverFromS3([`covers/thumbs/${slug}.jpg`, `covers/${slug}.jpg`, `covers/${slug}.png`])) {
+          return;
+        }
       }
 
-      // Fallback 2: serve missing local cover art from S3 if not bundled on disk
+      // Fallback 2: serve missing local cover art from S3 (prefer optimized progressive JPEG over legacy PNG)
       const coverMatch = req.path.match(
         /^\/covers\/([a-z0-9._-]+)\.(?:jpg|jpeg|png|webp)$/i,
       );
       if (coverMatch) {
-        const client = getS3Client();
-        const bucket = process.env.AWS_S3_BUCKET_NAME;
-        if (client && bucket) {
-          const slug = coverMatch[1];
-          const candidateKeys = [`covers/${slug}.png`, `covers/${slug}.jpg`];
-          for (const s3Key of candidateKeys) {
-            const cached = getCachedS3Cover(s3Key);
-            if (cached) {
-              res.removeHeader("Pragma");
-              res.removeHeader("Expires");
-              res.removeHeader("Surrogate-Control");
-              res.setHeader("Content-Type", cached.contentType);
-              res.setHeader("Content-Length", String(cached.buffer.length));
-              res.setHeader("ETag", cached.etag);
-              res.setHeader("Cache-Control", "public, max-age=2592000");
-              if (req.headers["if-none-match"] === cached.etag) {
-                return res.status(304).end();
-              }
-              return res.status(200).send(cached.buffer);
-            }
-            try {
-              const response = await withS3GetSlot(() =>
-                sendS3WithRetry(() =>
-                  client.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key })),
-                ),
-              );
-              if (response.Body) {
-                const chunks: Buffer[] = [];
-                for await (const chunk of response.Body as any) {
-                  chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-                }
-                const buf = Buffer.concat(chunks);
-                const contentType = response.ContentType || "image/png";
-                const entry = setCachedS3Cover(s3Key, buf, contentType);
-                res.removeHeader("Pragma");
-                res.removeHeader("Expires");
-                res.removeHeader("Surrogate-Control");
-                res.setHeader("Content-Type", entry.contentType);
-                res.setHeader("Content-Length", String(entry.buffer.length));
-                res.setHeader("ETag", entry.etag);
-                res.setHeader("Cache-Control", "public, max-age=2592000");
-                return res.status(200).send(entry.buffer);
-              }
-            } catch (err: any) {
-              if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
-                console.warn(`[Cover S3 Fallback] Failed for ${s3Key}:`, err?.message || err);
-              }
-            }
-          }
+        const slug = coverMatch[1];
+        if (await tryServeCoverFromS3([`covers/${slug}.jpg`, `covers/${slug}.png`])) {
+          return;
         }
       }
 
@@ -829,7 +996,72 @@ async function startServer() {
         res.setHeader("Cache-Control", "public, max-age=2592000");
       },
     }),
-    (_req, res) => {
+    async (req, res) => {
+      const audioMatch = req.path.match(/^\/([a-z0-9._-]+\.(?:mp3|wav|ogg|m4a))$/i);
+      if (audioMatch) {
+        const fileName = audioMatch[1];
+        const s3Key = `ambient-audio/${fileName}`;
+        const sendAudioEntry = (entry: S3CoverCacheEntry) => {
+          res.removeHeader("Pragma");
+          res.removeHeader("Expires");
+          res.removeHeader("Surrogate-Control");
+          res.setHeader("Content-Type", entry.contentType);
+          res.setHeader("Accept-Ranges", "bytes");
+          res.setHeader("ETag", entry.etag);
+          res.setHeader("Cache-Control", "public, max-age=2592000");
+          if (req.headers["if-none-match"] === entry.etag) {
+            return res.status(304).end();
+          }
+          const rangeHeader = req.headers.range;
+          const total = entry.buffer.length;
+          if (rangeHeader) {
+            const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+            if (match) {
+              const start = match[1] ? parseInt(match[1], 10) : 0;
+              const end = match[2] ? Math.min(parseInt(match[2], 10), total - 1) : total - 1;
+              if (start >= 0 && start <= end && start < total) {
+                const slice = entry.buffer.subarray(start, end + 1);
+                res.setHeader("Content-Range", `bytes ${start}-${end}/${total}`);
+                res.setHeader("Content-Length", String(slice.length));
+                return res.status(206).send(slice);
+              }
+            }
+          }
+          res.setHeader("Content-Length", String(total));
+          return res.status(200).send(entry.buffer);
+        };
+
+        const cached = getCachedS3Audio(s3Key);
+        if (cached) {
+          return sendAudioEntry(cached);
+        }
+
+        const client = getS3Client();
+        const bucket = process.env.AWS_S3_BUCKET_NAME;
+        if (client && bucket) {
+          try {
+            const response = await withS3GetSlot(() =>
+              sendS3WithRetry(() =>
+                client.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key })),
+              ),
+            );
+            if (response.Body) {
+              const chunks: Buffer[] = [];
+              for await (const chunk of response.Body as any) {
+                chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+              }
+              const buf = Buffer.concat(chunks);
+              const contentType = response.ContentType || "audio/mpeg";
+              const entry = setCachedS3Audio(s3Key, buf, contentType);
+              return sendAudioEntry(entry);
+            }
+          } catch (err: any) {
+            if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+              console.warn(`[Audio S3 Fallback] Failed for ${s3Key}:`, err?.message || err);
+            }
+          }
+        }
+      }
       res.status(404).type("text/plain").send("Audio not found");
     },
   );
@@ -1600,13 +1832,40 @@ async function startServer() {
       }
 
       if (client && bucket) {
-        await client.send(new PutObjectCommand({
-          Bucket: bucket,
-          Key: s3Key,
-          Body: rawBuffer,
-          ContentType: 'image/png',
-        }));
+        const uploads: Promise<unknown>[] = [
+          client.send(new PutObjectCommand({
+            Bucket: bucket,
+            Key: s3Key,
+            Body: rawBuffer,
+            ContentType: 'image/png',
+            CacheControl: 'public, max-age=2592000',
+          })),
+        ];
+        if (fs.existsSync(localJpgPath)) {
+          uploads.push(
+            client.send(new PutObjectCommand({
+              Bucket: bucket,
+              Key: `covers/${novelId}.jpg`,
+              Body: fs.readFileSync(localJpgPath),
+              ContentType: 'image/jpeg',
+              CacheControl: 'public, max-age=2592000',
+            })),
+          );
+        }
+        if (fs.existsSync(localThumbPath)) {
+          uploads.push(
+            client.send(new PutObjectCommand({
+              Bucket: bucket,
+              Key: `covers/thumbs/${novelId}.jpg`,
+              Body: fs.readFileSync(localThumbPath),
+              ContentType: 'image/jpeg',
+              CacheControl: 'public, max-age=2592000',
+            })),
+          );
+        }
+        await Promise.all(uploads);
         invalidateS3CoverCache(`covers/${novelId}`);
+        invalidateS3CoverCache(`covers/thumbs/${novelId}`);
       }
 
       const novelEntryRegex = new RegExp(`({[\\s\\S]*?id:\\s*['"]${novelId}['"][\\s\\S]*?coverImage:\\s*['"])([^'"]*)(['"][\\s\\S]*?})`, "m");
@@ -2213,6 +2472,44 @@ async function startServer() {
       }
     } catch (error: any) {
       if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
+        // Graceful fallback: legacy backgrounds/fallbacks/*.png URLs transparently serve converted progressive .jpg
+        if (/^backgrounds\/fallbacks\/.+\.png$/i.test(keyStr)) {
+          const jpgKey = keyStr.replace(/\.png$/i, '.jpg');
+          try {
+            const fallbackArgs: any = { Bucket: bucket, Key: jpgKey };
+            if (req.headers.range) fallbackArgs.Range = req.headers.range;
+            const fallbackRes = await withS3GetSlot(() =>
+              sendS3WithRetry(() => client.send(new GetObjectCommand(fallbackArgs))),
+            );
+            if (req.headers.range && fallbackRes.$metadata?.httpStatusCode === 206) {
+              res.status(206);
+            } else {
+              res.status(200);
+            }
+            res.setHeader('Content-Type', fallbackRes.ContentType || 'image/jpeg');
+            if (fallbackRes.ContentRange) res.setHeader('Content-Range', fallbackRes.ContentRange);
+            res.setHeader('Accept-Ranges', fallbackRes.AcceptRanges || 'bytes');
+            if (fallbackRes.ContentLength !== undefined) {
+              res.setHeader('Content-Length', fallbackRes.ContentLength);
+            }
+            res.removeHeader('Pragma');
+            res.removeHeader('Expires');
+            res.removeHeader('Surrogate-Control');
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            if (fallbackRes.Body) {
+              const stream = fallbackRes.Body as any;
+              stream.on('error', (err: any) => {
+                if (!res.headersSent) {
+                  res.status(isTransientS3NetworkError(err) ? 503 : 400).json({ error: 'S3 Get stream failed' });
+                }
+              });
+              stream.pipe(res);
+              return;
+            }
+          } catch {
+            // Fall through to 404 below
+          }
+        }
         // Quiet 404s
         return res.status(404).json({ error: "Object not found" });
       }
@@ -5180,9 +5477,14 @@ Rules:
     }
   });
 
-  // Vite middleware for development (falls back to static dist/ if vite devDependency is omitted in production)
+  // Vite middleware for development only; published builds with dist/index.html always serve prebuilt dist/
+  // even when Cloud Run does not explicitly set NODE_ENV=production.
+  const hasBuiltDist =
+    fs.existsSync(path.join(process.cwd(), "dist", "index.html")) ||
+    fs.existsSync(path.join(__dirname, "dist", "index.html"));
+  const isExplicitDev = process.env.NODE_ENV === "development";
   let createViteServer: (typeof import("vite"))["createServer"] | null = null;
-  if (process.env.NODE_ENV !== "production") {
+  if (isExplicitDev || (!hasBuiltDist && process.env.NODE_ENV !== "production")) {
     try {
       const viteMod = await import("vite");
       createViteServer = viteMod.createServer;
@@ -5353,6 +5655,231 @@ self.addEventListener("activate", (event) => {
       }
     });
 
+    internalImportApp.post("/internal/s3/sync-static-assets", async (req, res) => {
+      const client = getS3Client();
+      const bucket = process.env.AWS_S3_BUCKET_NAME;
+      if (!client || !bucket) {
+        res.status(503).json({
+          error: "S3_NOT_CONFIGURED",
+          message: "Real AWS S3 credentials are required to sync static assets.",
+        });
+        return;
+      }
+      const force = Boolean(req.body?.force);
+      const onlyScope = typeof req.body?.scope === "string" ? req.body.scope : "all";
+      const tasks: Array<{ filePath: string; key: string; contentType: string; cacheControl: string }> = [];
+
+      if (onlyScope === "all" || onlyScope === "novels") {
+        const novelsRoot = path.join(process.cwd(), "data", "novels");
+        if (fs.existsSync(novelsRoot)) {
+          for (const novelDir of fs.readdirSync(novelsRoot)) {
+            const fullNovelDir = path.join(novelsRoot, novelDir);
+            if (!fs.statSync(fullNovelDir).isDirectory()) continue;
+            for (const fname of fs.readdirSync(fullNovelDir)) {
+              if (!fname.endsWith(".json.gz")) continue;
+              tasks.push({
+                filePath: path.join(fullNovelDir, fname),
+                key: `novel-data/${novelDir}/${fname}`,
+                contentType: "application/gzip",
+                cacheControl: "public, max-age=86400",
+              });
+            }
+          }
+        }
+      }
+
+      if (onlyScope === "all" || onlyScope === "covers") {
+        const coversDir = path.join(staticMediaDir, "images", "covers");
+        if (fs.existsSync(coversDir)) {
+          for (const fname of fs.readdirSync(coversDir)) {
+            const fullPath = path.join(coversDir, fname);
+            if (!fs.statSync(fullPath).isFile()) continue;
+            if (!/\.(?:jpg|jpeg|png|webp)$/i.test(fname)) continue;
+            tasks.push({
+              filePath: fullPath,
+              key: `covers/${fname}`,
+              contentType: getImageMimeType(fname),
+              cacheControl: "public, max-age=2592000",
+            });
+          }
+        }
+        const thumbsDir = path.join(coversDir, "thumbs");
+        if (fs.existsSync(thumbsDir)) {
+          for (const fname of fs.readdirSync(thumbsDir)) {
+            const fullPath = path.join(thumbsDir, fname);
+            if (!fs.statSync(fullPath).isFile()) continue;
+            if (!/\.(?:jpg|jpeg|png|webp)$/i.test(fname)) continue;
+            tasks.push({
+              filePath: fullPath,
+              key: `covers/thumbs/${fname}`,
+              contentType: getImageMimeType(fname),
+              cacheControl: "public, max-age=2592000",
+            });
+          }
+        }
+      }
+
+      if (onlyScope === "all" || onlyScope === "audio") {
+        const audioDir = path.join(staticMediaDir, "audio");
+        if (fs.existsSync(audioDir)) {
+          for (const fname of fs.readdirSync(audioDir)) {
+            const fullPath = path.join(audioDir, fname);
+            if (!fs.statSync(fullPath).isFile()) continue;
+            if (!/\.(?:mp3|wav|ogg|m4a)$/i.test(fname)) continue;
+            tasks.push({
+              filePath: fullPath,
+              key: `ambient-audio/${fname}`,
+              contentType: fname.endsWith(".mp3") ? "audio/mpeg" : "application/octet-stream",
+              cacheControl: "public, max-age=2592000",
+            });
+          }
+        }
+      }
+
+      if (onlyScope === "all" || onlyScope === "backgrounds") {
+        const bgDir = path.join(staticMediaDir, "images", "backgrounds");
+        if (fs.existsSync(bgDir)) {
+          for (const filePath of walkLocalBackgroundFiles(bgDir)) {
+            const relPath = path.relative(bgDir, filePath).split(path.sep).join("/");
+            const key = relPath.includes("/")
+              ? `backgrounds/fallbacks/${relPath}`
+              : `backgrounds/${relPath}`;
+            tasks.push({
+              filePath,
+              key,
+              contentType: getImageMimeType(filePath),
+              cacheControl: "public, max-age=31536000, immutable",
+            });
+          }
+        }
+      }
+
+      try {
+        // Pre-list existing S3 objects by prefix to skip identical-size files cleanly
+        const existingSizes = new Map<string, number>();
+        if (!force) {
+          const prefixes: string[] = [];
+          if (onlyScope === "all" || onlyScope === "novels") prefixes.push("novel-data/");
+          if (onlyScope === "all" || onlyScope === "covers") prefixes.push("covers/");
+          if (onlyScope === "all" || onlyScope === "audio") prefixes.push("ambient-audio/");
+          if (onlyScope === "all" || onlyScope === "backgrounds") prefixes.push("backgrounds/");
+          for (const prefix of prefixes) {
+            let token: string | undefined;
+            do {
+              const listRes = await sendS3WithRetry(() =>
+                client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token })),
+              );
+              for (const item of listRes.Contents || []) {
+                if (item.Key && typeof item.Size === "number") {
+                  existingSizes.set(item.Key, item.Size);
+                }
+              }
+              token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+            } while (token);
+          }
+        }
+
+        let uploaded = 0;
+        let skipped = 0;
+        let cursor = 0;
+        const CONCURRENCY = 16;
+
+        const worker = async () => {
+          while (cursor < tasks.length) {
+            const task = tasks[cursor++];
+            const stat = fs.statSync(task.filePath);
+            if (!force && existingSizes.get(task.key) === stat.size) {
+              skipped++;
+              continue;
+            }
+            const body = fs.readFileSync(task.filePath);
+            await sendS3WithRetry(() =>
+              client.send(
+                new PutObjectCommand({
+                  Bucket: bucket,
+                  Key: task.key,
+                  Body: body,
+                  ContentType: task.contentType,
+                  CacheControl: task.cacheControl,
+                }),
+              ),
+            );
+            uploaded++;
+          }
+        };
+
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tasks.length) }, () => worker()));
+        res.json({ success: true, total: tasks.length, uploaded, skipped });
+      } catch (err: any) {
+        console.error("[Import IPC] Static asset S3 sync failed:", err);
+        res.status(500).json({ error: "S3_SYNC_FAILED", message: err?.message || "Failed to sync static assets to S3." });
+      }
+    });
+
+    internalImportApp.post("/internal/s3/delete-replaced-png-backdrops", async (req, res) => {
+      const client = getS3Client();
+      const bucket = process.env.AWS_S3_BUCKET_NAME;
+      if (!client || !bucket) {
+        res.status(503).json({
+          error: "S3_NOT_CONFIGURED",
+          message: "Real AWS S3 credentials are required.",
+        });
+        return;
+      }
+      const rawKeys = Array.isArray(req.body?.keys) ? req.body.keys : [];
+      const validPngKeys: string[] = rawKeys.filter(
+        (k: unknown): k is string =>
+          typeof k === "string" &&
+          /^backgrounds\/fallbacks\/[a-z0-9._-]+\/[a-z0-9._-]+\.png$/i.test(k) &&
+          !k.includes(".."),
+      );
+      if (validPngKeys.length === 0) {
+        res.status(400).json({ error: "INVALID_KEYS", message: "No valid backgrounds/fallbacks/*.png keys provided." });
+        return;
+      }
+      try {
+        // Safety gate: list all existing .jpg keys under backgrounds/fallbacks/ and ONLY delete PNGs whose .jpg counterpart exists
+        const existingJpgKeys = new Set<string>();
+        let token: string | undefined;
+        do {
+          const listRes = await sendS3WithRetry(() =>
+            client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: "backgrounds/fallbacks/", ContinuationToken: token })),
+          );
+          for (const item of listRes.Contents || []) {
+            if (item.Key && item.Key.toLowerCase().endsWith(".jpg") && (item.Size || 0) > 1024) {
+              existingJpgKeys.add(item.Key);
+            }
+          }
+          token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+        } while (token);
+
+        const safeToDelete = validPngKeys.filter((pngKey) =>
+          existingJpgKeys.has(pngKey.replace(/\.png$/i, ".jpg")),
+        );
+        const skippedMissingJpg = validPngKeys.filter(
+          (pngKey) => !existingJpgKeys.has(pngKey.replace(/\.png$/i, ".jpg")),
+        );
+
+        let deleted = 0;
+        for (let i = 0; i < safeToDelete.length; i += 100) {
+          const batch = safeToDelete.slice(i, i + 100);
+          await sendS3WithRetry(() =>
+            client.send(
+              new DeleteObjectsCommand({
+                Bucket: bucket,
+                Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
+              }),
+            ),
+          );
+          deleted += batch.length;
+        }
+        res.json({ success: true, requested: validPngKeys.length, deleted, skippedMissingJpg });
+      } catch (err: any) {
+        console.error("[Import IPC] Delete replaced PNG backdrops failed:", err);
+        res.status(500).json({ error: "S3_DELETE_FAILED", message: err?.message || "Failed to delete PNG backdrops." });
+      }
+    });
+
     const ipcServer = http.createServer(internalImportApp);
     ipcServer.on("error", (err) => {
       console.warn("[Import IPC] Local socket unavailable:", err.message);
@@ -5377,13 +5904,160 @@ self.addEventListener("activate", (event) => {
     const distPath = fs.existsSync(path.join(process.cwd(), 'dist'))
       ? path.join(process.cwd(), 'dist')
       : path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
+    const resolvedDistRoot = path.resolve(distPath);
+    const noCacheFiles = new Set(['index.html', 'sw.js', 'registerSW.js', 'manifest.webmanifest']);
+    const COMPRESSIBLE_MIME: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.txt': 'text/plain; charset=utf-8',
+    };
+    const distCompressedCache = new Map<
+      string,
+      { br: Buffer; gz: Buffer; etag: string; contentType: string; cacheControl: string }
+    >();
+
+    const getCacheControlForDistFile = (filePath: string): string => {
+      const base = path.basename(filePath);
+      if (noCacheFiles.has(base)) return 'no-cache, no-store, must-revalidate';
+      if (filePath.includes(`${path.sep}assets${path.sep}`)) return 'public, max-age=31536000, immutable';
+      return 'public, max-age=3600';
+    };
+
+    const getOrBuildCompressedEntry = (fullPath: string) => {
+      const ext = path.extname(fullPath).toLowerCase();
+      const contentType = COMPRESSIBLE_MIME[ext];
+      if (!contentType) return null;
+      let entry = distCompressedCache.get(fullPath);
+      if (!entry) {
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          return null;
+        }
+        if (!stat.isFile() || stat.size < 512 || stat.size > 5 * 1024 * 1024) return null;
+        const raw = fs.readFileSync(fullPath);
+        const br = zlib.brotliCompressSync(raw, {
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+        });
+        const gz = zlib.gzipSync(raw, { level: 6 });
+        const etag = `"${crypto.createHash('sha1').update(raw).digest('hex').slice(0, 20)}"`;
+        entry = {
+          br,
+          gz,
+          etag,
+          contentType,
+          cacheControl: getCacheControlForDistFile(fullPath),
+        };
+        distCompressedCache.set(fullPath, entry);
+      }
+      return entry;
+    };
+
+    const applyDistCacheHeaders = (res: express.Response, filePath: string, cacheControl: string) => {
+      if (!noCacheFiles.has(path.basename(filePath))) {
+        res.removeHeader('Pragma');
+        res.removeHeader('Expires');
+        res.removeHeader('Surrogate-Control');
+      }
+      res.setHeader('Cache-Control', cacheControl);
+    };
+
+    const sendCompressedDistFile = (req: express.Request, res: express.Response, fullPath: string): boolean => {
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      const wantsBr = /\bbr\b/i.test(acceptEncoding);
+      const wantsGzip = /\bgzip\b/i.test(acceptEncoding);
+      if (!wantsBr && !wantsGzip) return false;
+
+      const entry = getOrBuildCompressedEntry(fullPath);
+      if (!entry) return false;
+
+      const encoding = wantsBr ? 'br' : 'gzip';
+      const body = wantsBr ? entry.br : entry.gz;
+      res.setHeader('Content-Type', entry.contentType);
+      applyDistCacheHeaders(res, fullPath, entry.cacheControl);
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('ETag', entry.etag);
+      res.setHeader('Content-Encoding', encoding);
+      res.setHeader('Content-Length', String(body.length));
+      if (!noCacheFiles.has(path.basename(fullPath)) && req.headers['if-none-match'] === entry.etag) {
+        res.status(304).end();
+        return true;
+      }
+      if (req.method === 'HEAD') {
+        res.status(200).end();
+      } else {
+        res.status(200).send(body);
+      }
+      return true;
+    };
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      if (req.path === '/' || req.path.startsWith('/api/')) return next();
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(req.path);
+      } catch {
+        return next();
+      }
+      const candidate = path.resolve(resolvedDistRoot, `.${decodedPath}`);
+      if (!candidate.startsWith(`${resolvedDistRoot}${path.sep}`)) return next();
+      if (sendCompressedDistFile(req, res, candidate)) return;
+      next();
+    });
+
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          applyDistCacheHeaders(res, filePath, getCacheControlForDistFile(filePath));
+        },
+      }),
+    );
     app.get('*', (req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      // Never serve index.html for missing JS/CSS/Wasm/media assets (prevents strict MIME type errors)
+      if (
+        req.path.startsWith('/assets/') ||
+        req.path.startsWith('/api/') ||
+        /\.(?:js|mjs|cjs|ts|tsx|css|wasm|map|json|png|jpg|jpeg|webp|svg|ico|woff|woff2|mp3|mp4|webmanifest)$/i.test(
+          req.path,
+        )
+      ) {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.status(404).type('text/plain').send('Asset not found');
+      }
+      const indexFile = path.join(resolvedDistRoot, 'index.html');
+      if (sendCompressedDistFile(req, res, indexFile)) return;
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(indexFile);
     });
 
     const prodServer = app.listen(PORT, "0.0.0.0", () => {
-      console.log(`Server running on http://0.0.0.0:${PORT}`);
+      console.log(`Server running on http://0.0.0.0:${PORT} (static dist)`);
+      // Pre-warm critical entry assets asynchronously after listen so first requests don't stall on compression
+      setImmediate(() => {
+        try {
+          const indexFile = path.join(resolvedDistRoot, 'index.html');
+          getOrBuildCompressedEntry(indexFile);
+          const indexHtml = fs.readFileSync(indexFile, 'utf8');
+          const matches = indexHtml.matchAll(/(?:src|href)="(\/assets\/[^"]+\.(?:js|css))"/g);
+          for (const m of matches) {
+            const rel = m[1];
+            const full = path.resolve(resolvedDistRoot, `.${rel}`);
+            if (full.startsWith(`${resolvedDistRoot}${path.sep}`)) {
+              getOrBuildCompressedEntry(full);
+            }
+          }
+        } catch {
+          // Non-fatal; files compress lazily on demand
+        }
+      });
     });
     prodServer.requestTimeout = 360_000;
   }

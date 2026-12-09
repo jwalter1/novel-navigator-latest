@@ -30,37 +30,62 @@ if (standalonePage) {
       <StandaloneView />
     </StrictMode>,
   );
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      (window as Window & {__dismissColdSplash?: () => void}).__dismissColdSplash?.();
+    });
+  });
 } else {
   installApiAuthFetchInterceptor();
   initNativeShell(true);
 
+  if (typeof window !== 'undefined') {
+    window.addEventListener('vite:preloadError', (event) => {
+      const reloadKey = 'nn_preload_reload_once';
+      try {
+        if (!sessionStorage.getItem(reloadKey)) {
+          sessionStorage.setItem(reloadKey, '1');
+          event.preventDefault();
+          window.location.reload();
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    });
+  }
+
   if (!isNativeApp() && typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     if (import.meta.env.PROD) {
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (refreshing) return;
-        refreshing = true;
-        window.location.reload();
-      });
-
-      const updateSW = registerSW({
-        immediate: true,
-        onRegisteredSW(_swUrl, registration) {
-          if (!registration) return;
-          void registration.update().catch(() => {});
-          window.setInterval(() => {
+      const startSwRegistration = () => {
+        const updateSW = registerSW({
+          immediate: true,
+          onRegisteredSW(_swUrl, registration) {
+            if (!registration) return;
             void registration.update().catch(() => {});
-          }, 5 * 60 * 1000);
-          document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible') {
+            window.setInterval(() => {
               void registration.update().catch(() => {});
-            }
-          });
-        },
-        onNeedRefresh() {
-          void updateSW(true);
-        },
-      });
+            }, 5 * 60 * 1000);
+            document.addEventListener('visibilitychange', () => {
+              if (document.visibilityState === 'visible') {
+                void registration.update().catch(() => {});
+              }
+            });
+          },
+          onNeedRefresh() {
+            void updateSW(false);
+          },
+        });
+      };
+
+      const scheduleSwRegistration = () => {
+        window.setTimeout(startSwRegistration, 2000);
+      };
+
+      if (document.readyState === 'complete') {
+        scheduleSwRegistration();
+      } else {
+        window.addEventListener('load', scheduleSwRegistration, {once: true});
+      }
     } else {
       void navigator.serviceWorker
         .getRegistrations()

@@ -24,8 +24,279 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="alternate icon" type="image/png" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;0,700;1,300;1,400;1,500;1,600;1,700&display=swap"
+      />
+    </noscript>
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('themePreference') === 'light') {
+            document.documentElement.classList.remove('dark');
+            document.documentElement.setAttribute('data-splash-theme', 'light');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#f5f5f0');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style id="nn-cold-splash-style">
+      html,
+      body {
+        background-color: #0f0d0b;
+      }
+
+      html[data-splash-theme="light"],
+      html[data-splash-theme="light"] body {
+        background-color: #f5f5f0;
+      }
+
+      #nn-cold-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background-color: #0f0d0b;
+        background-image: radial-gradient(
+          circle at 50% 42%,
+          rgba(200, 169, 126, 0.08) 0%,
+          rgba(15, 13, 11, 0) 62%
+        );
+        color: #ece6dd;
+        font-family: "Cormorant Garamond", Georgia, "Times New Roman", serif;
+        opacity: 1;
+        transform: scale(1);
+        transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1),
+          transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+        will-change: opacity, transform;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+
+      html[data-splash-theme="light"] #nn-cold-splash {
+        background-color: #f5f5f0;
+        background-image: radial-gradient(
+          circle at 50% 42%,
+          rgba(139, 108, 66, 0.08) 0%,
+          rgba(245, 245, 240, 0) 62%
+        );
+        color: #1a1a1a;
+      }
+
+      #nn-cold-splash.nn-splash-exit {
+        opacity: 0;
+        transform: scale(1.015);
+        pointer-events: none;
+      }
+
+      .nn-splash-inner {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        max-width: 340px;
+      }
+
+      .nn-splash-emblem {
+        width: 56px;
+        height: 56px;
+        margin-bottom: 20px;
+        color: #c8a97e;
+        opacity: 1;
+      }
+
+      html[data-splash-theme="light"] .nn-splash-emblem {
+        color: #7c5e36;
+      }
+
+      .nn-splash-title {
+        margin: 0;
+        font-size: clamp(1.85rem, 4vw, 2.35rem);
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        line-height: 1.15;
+        opacity: 1;
+      }
+
+      .nn-splash-rule {
+        width: 44px;
+        height: 1px;
+        margin: 14px 0 12px;
+        background: rgba(200, 169, 126, 0.42);
+        opacity: 1;
+      }
+
+      html[data-splash-theme="light"] .nn-splash-rule {
+        background: rgba(124, 94, 54, 0.34);
+      }
+
+      .nn-splash-subtitle {
+        margin: 0;
+        font-size: 1.05rem;
+        font-style: italic;
+        font-weight: 400;
+        letter-spacing: 0.02em;
+        color: rgba(236, 230, 221, 0.72);
+        opacity: 1;
+      }
+
+      html[data-splash-theme="light"] .nn-splash-subtitle {
+        color: rgba(26, 26, 26, 0.68);
+      }
+
+      .nn-splash-track {
+        position: relative;
+        width: 132px;
+        height: 2px;
+        margin-top: 28px;
+        border-radius: 9999px;
+        overflow: hidden;
+        background: rgba(200, 169, 126, 0.16);
+      }
+
+      html[data-splash-theme="light"] .nn-splash-track {
+        background: rgba(124, 94, 54, 0.15);
+      }
+
+      .nn-splash-bar {
+        position: absolute;
+        inset: 0;
+        width: 48%;
+        border-radius: 9999px;
+        background: linear-gradient(
+          90deg,
+          rgba(200, 169, 126, 0) 0%,
+          rgba(200, 169, 126, 0.85) 50%,
+          rgba(200, 169, 126, 0) 100%
+        );
+        transform: translateX(-110%);
+        animation: nnSplashGlide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+
+      html[data-splash-theme="light"] .nn-splash-bar {
+        background: linear-gradient(
+          90deg,
+          rgba(124, 94, 54, 0) 0%,
+          rgba(124, 94, 54, 0.78) 50%,
+          rgba(124, 94, 54, 0) 100%
+        );
+      }
+
+      @keyframes nnSplashGlide {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(230%);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .nn-splash-bar {
+          width: 100%;
+          transform: none;
+          animation: none;
+          opacity: 0.45;
+        }
+        #nn-cold-splash {
+          transition: opacity 120ms linear;
+          transform: none;
+        }
+      }
+    </style>
   </head>
   <body>
+    <div id="nn-cold-splash" role="status" aria-live="polite" aria-label="Loading Novel Navigator">
+      <div class="nn-splash-inner">
+        <svg
+          class="nn-splash-emblem"
+          viewBox="0 0 64 64"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path
+            d="M10 18.5C10 16.567 11.567 15 13.5 15H26C29.314 15 32 17.686 32 21V49C32 46.239 29.761 44 27 44H13.5C11.567 44 10 42.433 10 40.5V18.5Z"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M54 18.5C54 16.567 52.433 15 50.5 15H38C34.686 15 32 17.686 32 21V49C32 46.239 34.239 44 37 44H50.5C52.433 44 54 42.433 54 40.5V18.5Z"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M17 24H25.5M17 30H25.5M17 36H22.5M38.5 24H47M38.5 30H47M38.5 36H44"
+            stroke="currentColor"
+            stroke-opacity="0.55"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          />
+        </svg>
+        <h1 class="nn-splash-title">Novel Navigator</h1>
+        <div class="nn-splash-rule" aria-hidden="true"></div>
+        <p class="nn-splash-subtitle">Classic literature, illustrated &amp; voiced</p>
+        <div class="nn-splash-track" aria-hidden="true">
+          <div class="nn-splash-bar"></div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var startedAt = Date.now();
+        var reducedMotion = false;
+        try {
+          reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        } catch (e) {}
+        var MIN_VISIBLE_MS = reducedMotion ? 0 : 220;
+        var dismissed = false;
+
+        function runExit() {
+          var el = document.getElementById('nn-cold-splash');
+          if (!el) return;
+          el.classList.add('nn-splash-exit');
+          window.setTimeout(function () {
+            if (el && el.parentNode) el.parentNode.removeChild(el);
+            var styleEl = document.getElementById('nn-cold-splash-style');
+            if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+            document.documentElement.removeAttribute('data-splash-theme');
+          }, 340);
+        }
+
+        window.__dismissColdSplash = function () {
+          if (dismissed) return;
+          dismissed = true;
+          var remaining = Math.max(0, MIN_VISIBLE_MS - (Date.now() - startedAt));
+          if (remaining > 0) {
+            window.setTimeout(runExit, remaining);
+          } else {
+            runExit();
+          }
+        };
+        // Safety net in case hydration is unexpectedly delayed
+        window.setTimeout(function () {
+          if (typeof window.__dismissColdSplash === 'function') {
+            window.__dismissColdSplash();
+          }
+        }, 4000);
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -7,36 +7,14 @@ import { NOVEL_PAGE_COUNTS } from '../../../src/data/novelPageCounts';
 import { NOVEL_SHORT_OVERVIEWS } from '../../../src/data/novelShortOverviews';
 import { getGreatestBooksScore } from '../../../src/data/greatestBooksScores';
 import { getGreatestAuthorScore } from '../../../src/data/greatestAuthorsScores';
-import { HUGO_NEBULA_AND_REQUESTED_ADDITIONS } from '../../../src/data/requestedImportQueueAdditions';
-import { computeEditionStructureHashes } from './update_structure_hashes';
-import { Chapter, NovelMetadata, StaticNovelData } from '../../../src/types';
+import {
+  computeEditionStructureHashesFromChapters,
+} from './update_structure_hashes';
+import { Chapter, StaticNovelData } from '../../../src/types';
 
-function normalizeAwardTitle(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/^the\s+/, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
+const LOCAL_APP_URL = (process.env.LOCAL_APP_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
 
-const HUGO_NEBULA_AWARD_REGEX = /\b(hugo|nebula)\s+award/i;
-
-const HUGO_NEBULA_TITLES = new Set(
-  HUGO_NEBULA_AND_REQUESTED_ADDITIONS
-    .filter((entry) => HUGO_NEBULA_AWARD_REGEX.test(entry.notes || ''))
-    .map((entry) => normalizeAwardTitle(entry.title))
-    .filter(Boolean)
-);
-
-function isHugoOrNebulaWinner(meta: NovelMetadata): boolean {
-  if (HUGO_NEBULA_AWARD_REGEX.test(meta.description || '')) return true;
-  const normalizedTitle = normalizeAwardTitle(meta.title);
-  if (normalizedTitle && HUGO_NEBULA_TITLES.has(normalizedTitle)) return true;
-  return false;
-}
-
-function readNovelJson(novelDir: string, fileName: string): any {
+async function readNovelJson(bookId: string, novelDir: string, fileName: string): Promise<any> {
   const rawPath = path.join(novelDir, fileName);
   const gzPath = `${rawPath}.gz`;
   if (fs.existsSync(rawPath)) {
@@ -45,7 +23,26 @@ function readNovelJson(novelDir: string, fileName: string): any {
   if (fs.existsSync(gzPath)) {
     return JSON.parse(zlib.gunzipSync(fs.readFileSync(gzPath)).toString('utf-8'));
   }
-  throw new Error(`Missing novel JSON file: ${rawPath} (or ${gzPath})`);
+  // Fallback to S3-backed local server for already-offloaded books
+  const url = `${LOCAL_APP_URL}/data/novels/${encodeURIComponent(bookId)}/${fileName}`;
+  try {
+    const res = await fetch(url);
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // fall through to clear error below
+  }
+  throw new Error(`Missing novel JSON file: ${rawPath} (or ${gzPath}), and S3 fallback ${url} failed`);
+}
+
+async function checkRemoteAssetExists(urlPath: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${LOCAL_APP_URL}${urlPath}`, { method: 'HEAD' });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 function resolveNovelDir(bookId: string): string {
@@ -103,8 +100,7 @@ function validateEdition(
   label: string,
   chapters: Chapter[],
   characters: StaticNovelData['characters'],
-  backgrounds: Record<string, string>,
-  allowEmptyBackgroundPlaceholder = false
+  backgrounds: Record<string, string>
 ): number {
   let rawDialogue = 0;
   const seenSceneIds = new Set<string>();
@@ -136,10 +132,7 @@ function validateEdition(
           `${label}: Scene "${scene.id}" has ${scene.dialogue.length} pages (exceeds max 20)`
         );
       }
-      const hasBackgroundKey = allowEmptyBackgroundPlaceholder
-        ? Object.prototype.hasOwnProperty.call(backgrounds, scene.background)
-        : Boolean(backgrounds[scene.background]);
-      if (!hasBackgroundKey) {
+      if (!backgrounds[scene.background]) {
         throw new Error(
           `${label}: Scene "${scene.id}" uses unmapped background "${scene.background}"`
         );
@@ -167,9 +160,9 @@ async function validateBook(bookId: string) {
   const novelDir = resolveNovelDir(bookId);
 
   const novelData: StaticNovelData = {
-    characters: readNovelJson(novelDir, 'characters.json'),
-    chapters: readNovelJson(novelDir, 'unabridged.json'),
-    abridgedChapters: readNovelJson(novelDir, 'abridged.json'),
+    characters: await readNovelJson(bookId, novelDir, 'characters.json'),
+    chapters: await readNovelJson(bookId, novelDir, 'unabridged.json'),
+    abridgedChapters: await readNovelJson(bookId, novelDir, 'abridged.json'),
   };
 
   if (!novelData.characters || Array.isArray(novelData.characters) || typeof novelData.characters !== 'object') {
@@ -198,29 +191,26 @@ async function validateBook(bookId: string) {
     throw new Error(`Metadata for "${bookId}" must set hideChapterNumbering: true`);
   }
 
-  const skipCoverAllowed = isHugoOrNebulaWinner(meta);
-  const coverSkipped = skipCoverAllowed && !meta.coverImage?.trim();
-
-  if (!coverSkipped) {
-    if (!meta.coverImage || !meta.coverImage.trim()) {
+  if (!meta.coverImage || !meta.coverImage.trim()) {
+    throw new Error(`Missing coverImage in metadata for "${bookId}"`);
+  }
+  if (!meta.coverImage.startsWith('/api/s3/get') && !meta.coverImage.startsWith('http')) {
+    const staticCoverPath = path.resolve(process.cwd(), `static-media${meta.coverImage}`);
+    const publicCoverPath = path.resolve(process.cwd(), `public${meta.coverImage}`);
+    const hasLocalCover = fs.existsSync(staticCoverPath) || fs.existsSync(publicCoverPath);
+    if (!hasLocalCover && !(await checkRemoteAssetExists(meta.coverImage))) {
       throw new Error(
-        `Missing coverImage in metadata for "${bookId}" (cover generation may only be skipped for Hugo or Nebula award winners)`
+        `Missing cover image at ${staticCoverPath} (or ${publicCoverPath}) and S3 fallback ${LOCAL_APP_URL}${meta.coverImage}`
       );
     }
-    if (!meta.coverImage.startsWith('/api/s3/get') && !meta.coverImage.startsWith('http')) {
-      const staticCoverPath = path.resolve(process.cwd(), `static-media${meta.coverImage}`);
-      const publicCoverPath = path.resolve(process.cwd(), `public${meta.coverImage}`);
-      if (!fs.existsSync(staticCoverPath) && !fs.existsSync(publicCoverPath)) {
-        throw new Error(`Missing cover image at ${staticCoverPath} (or ${publicCoverPath})`);
-      }
-      if (meta.coverImage.startsWith('/images/covers/')) {
-        const thumbFilename = path.basename(meta.coverImage);
-        const staticThumbPath = path.resolve(process.cwd(), `static-media/images/covers/thumbs/${thumbFilename}`);
-        if (!fs.existsSync(staticThumbPath)) {
-          throw new Error(
-            `Missing cover thumbnail at ${staticThumbPath} (generate 200x300> JPEG q72 progressive)`
-          );
-        }
+    if (meta.coverImage.startsWith('/images/covers/')) {
+      const thumbFilename = path.basename(meta.coverImage);
+      const staticThumbPath = path.resolve(process.cwd(), `static-media/images/covers/thumbs/${thumbFilename}`);
+      const thumbUrl = `/images/covers/thumbs/${thumbFilename}`;
+      if (!fs.existsSync(staticThumbPath) && !(await checkRemoteAssetExists(thumbUrl))) {
+        throw new Error(
+          `Missing cover thumbnail at ${staticThumbPath} and S3 fallback ${LOCAL_APP_URL}${thumbUrl} (generate 200x300> JPEG q72 progressive)`
+        );
       }
     }
   }
@@ -271,10 +261,7 @@ async function validateBook(bookId: string) {
   }
 
   const backgrounds = NOVEL_THEMES[bookId];
-  const hasDefaultBackground = coverSkipped
-    ? Boolean(backgrounds && Object.prototype.hasOwnProperty.call(backgrounds, 'default'))
-    : Boolean(backgrounds && backgrounds.default);
-  if (!hasDefaultBackground) {
+  if (!backgrounds || !backgrounds.default) {
     throw new Error(`Missing NOVEL_THEMES['${bookId}'] entry or default background`);
   }
 
@@ -304,15 +291,13 @@ async function validateBook(bookId: string) {
     'unabridged',
     novelData.chapters,
     novelData.characters,
-    backgrounds,
-    coverSkipped
+    backgrounds
   );
   const abridgedTotal = validateEdition(
     'abridged',
     novelData.abridgedChapters,
     novelData.characters,
-    backgrounds,
-    coverSkipped
+    backgrounds
   );
 
   const recorded = NOVEL_PAGE_COUNTS[bookId];
@@ -326,7 +311,11 @@ async function validateBook(bookId: string) {
       `Page count mismatch for "${bookId}": recorded=${JSON.stringify(recorded)}, computed={ abridged: ${abridgedTotal}, unabridged: ${unabridgedTotal} }`
     );
   }
-  const expectedHashes = computeEditionStructureHashes(bookId);
+  const expectedHashes = computeEditionStructureHashesFromChapters(
+    bookId,
+    novelData.chapters,
+    novelData.abridgedChapters,
+  );
   if (
     (expectedHashes.abridgedHash && recorded.abridgedHash !== expectedHashes.abridgedHash) ||
     (expectedHashes.unabridgedHash && recorded.unabridgedHash !== expectedHashes.unabridgedHash)
@@ -369,9 +358,8 @@ async function validateBook(bookId: string) {
   const authorScore = getGreatestAuthorScore(meta.author);
   const authorScoreLabel = authorScore !== null ? `${authorScore}/100` : 'unranked';
 
-  const coverNote = coverSkipped ? ', cover=skipped (Hugo/Nebula)' : '';
   console.log(
-    `OK "${bookId}": unabridged=${unabridgedTotal} dialogs (${novelData.chapters.length} ch), abridged=${abridgedTotal} dialogs (${novelData.abridgedChapters.length} ch), characters=${Object.keys(novelData.characters).length}, bookScore=${greatestBooksScore}/100, authorScore=${authorScoreLabel}${coverNote}`
+    `OK "${bookId}": unabridged=${unabridgedTotal} dialogs (${novelData.chapters.length} ch), abridged=${abridgedTotal} dialogs (${novelData.abridgedChapters.length} ch), characters=${Object.keys(novelData.characters).length}, bookScore=${greatestBooksScore}/100, authorScore=${authorScoreLabel}`
   );
 }
 

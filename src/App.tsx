@@ -597,6 +597,10 @@ export default function App() {
       }
     },
   );
+  useLayoutEffect(() => {
+    (window as Window & { __dismissColdSplash?: () => void }).__dismissColdSplash?.();
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem("readerViewMode_v2", readerViewMode);
@@ -5821,13 +5825,15 @@ Keep the response concise and formatted with markdown.`;
     silentPlaybackProgressStore.reset();
   };
 
-  const handleQuickJumpTo = (cIdx: number, sIdx: number) => {
+  const handleQuickJumpTo = (cIdx: number, sIdx: number, dIdx = 0) => {
     handleStopAudio();
     unlockAudio();
     soundscapeEngine.resume();
+    setIsScenePaused(false);
+    setIsManualPaused(false);
     setCurrentChapterIndex(cIdx);
     setCurrentSceneIndex(sIdx);
-    setCurrentDialogueIndex(0);
+    setCurrentDialogueIndex(dIdx);
     setHistory([]);
     setIsQuickJumpOpen(false);
     setIsChapterMenuOpen(false);
@@ -11089,7 +11095,9 @@ Keep the response concise and formatted with markdown.`;
                     ? allS3Assets.find(
                         (a) =>
                           a.key ===
-                          `backgrounds/fallbacks/${selectedNovelId}/default.png`,
+                            `backgrounds/fallbacks/${selectedNovelId}/default.jpg` ||
+                          a.key ===
+                            `backgrounds/fallbacks/${selectedNovelId}/default.png`,
                       )?.url || getLoadedNovelThemes()?.[selectedNovelId]?.["default"]
                     : null;
                   const coverFallbackUrl = novel?.metadata
@@ -13359,7 +13367,9 @@ Keep the response concise and formatted with markdown.`;
               chapters={chapters}
               currentChapterIndex={currentChapterIndex}
               currentSceneIndex={currentSceneIndex}
+              currentDialogueIndex={currentDialogueIndex}
               novelTitle={novel?.metadata?.title}
+              characters={characters}
               isDarkMode={isDarkMode}
               initialQuery={quickJumpInitialQuery}
               bookmarkedChapterSceneKeys={bookmarkedChapterSceneKeys}

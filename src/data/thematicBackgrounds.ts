@@ -25,117 +25,117 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/images/covers/1984.jpg"
   },
   'great-gatsby': {
-    nick_bungalow: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fnick_bungalow.png",
-    west_egg_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fwest_egg_exterior.png",
-    east_egg_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Feast_egg_exterior.png",
-    gatsby_mansion_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fgatsby_mansion_interior.png",
-    buchanan_mansion_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fbuchanan_mansion_interior.png",
-    valley_of_ashes: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fvalley_of_ashes.png",
-    wilson_garage_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fwilson_garage_exterior.png",
-    myrtle_apartment: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fmyrtle_apartment.png",
-    plaza_hotel_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fplaza_hotel_interior.png",
-    gatsby_library: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fgatsby_library.png",
-    long_island_sound: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Flong_island_sound.png",
-    gatsby_pool: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fgatsby_pool.png",
-    cemetery: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fcemetery.png",
-    new_york_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fnew_york_street.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fdefault.png"
+    nick_bungalow: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fnick_bungalow.jpg",
+    west_egg_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fwest_egg_exterior.jpg",
+    east_egg_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Feast_egg_exterior.jpg",
+    gatsby_mansion_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fgatsby_mansion_interior.jpg",
+    buchanan_mansion_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fbuchanan_mansion_interior.jpg",
+    valley_of_ashes: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fvalley_of_ashes.jpg",
+    wilson_garage_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fwilson_garage_exterior.jpg",
+    myrtle_apartment: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fmyrtle_apartment.jpg",
+    plaza_hotel_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fplaza_hotel_interior.jpg",
+    gatsby_library: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fgatsby_library.jpg",
+    long_island_sound: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Flong_island_sound.jpg",
+    gatsby_pool: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fgatsby_pool.jpg",
+    cemetery: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fcemetery.jpg",
+    new_york_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fnew_york_street.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-gatsby%2Fdefault.jpg"
   },
   'pride-prejudice': {
-    longbourn_estate: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Flongbourn_estate.png",
-    longbourn_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Flongbourn_interior.png",
-    netherfield_park: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fnetherfield_park.png",
-    pemberley_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fpemberley_exterior.png",
-    meryton_village: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fmeryton_village.png",
-    ballroom_scene: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fballroom_scene.png",
-    hunsford_parsonage: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fhunsford_parsonage.png",
-    rosings_park: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Frosings_park.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fdefault.png"
+    longbourn_estate: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Flongbourn_estate.jpg",
+    longbourn_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Flongbourn_interior.jpg",
+    netherfield_park: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fnetherfield_park.jpg",
+    pemberley_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fpemberley_exterior.jpg",
+    meryton_village: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fmeryton_village.jpg",
+    ballroom_scene: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fballroom_scene.jpg",
+    hunsford_parsonage: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fhunsford_parsonage.jpg",
+    rosings_park: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Frosings_park.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fpride-prejudice%2Fdefault.jpg"
   },
   'the-trial': {
-    arrest_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Farrest_room.png",
-    courtroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fcourtroom.png",
-    bureaucratic_office: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fbureaucratic_office.png",
-    cathedral: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fcathedral.png",
-    alleyway: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Falleyway.png",
-    boarding_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fdefault.png",
-    bank_office: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fdefault.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fdefault.png"
+    arrest_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Farrest_room.jpg",
+    courtroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fcourtroom.jpg",
+    bureaucratic_office: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fbureaucratic_office.jpg",
+    cathedral: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fcathedral.jpg",
+    alleyway: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Falleyway.jpg",
+    boarding_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fdefault.jpg",
+    bank_office: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fdefault.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-trial%2Fdefault.jpg"
   },
   'aesop-fables': {
-    river_bank: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Friver_bank.png",
-    bridge_over_water: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fbridge_over_water.png",
-    forest_clearing: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fforest_clearing.png",
-    vineyard_sunny: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fvineyard_sunny.png",
-    summer_field: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fsummer_field.png",
-    winding_road: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fwinding_road.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fdefault.png"
+    river_bank: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Friver_bank.jpg",
+    bridge_over_water: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fbridge_over_water.jpg",
+    forest_clearing: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fforest_clearing.jpg",
+    vineyard_sunny: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fvineyard_sunny.jpg",
+    summer_field: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fsummer_field.jpg",
+    winding_road: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fwinding_road.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Faesop-fables%2Fdefault.jpg"
   },
   'animal-farm': {
-    barn: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fbarn.png",
-    farm_yard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Ffarm_yard.png",
-    hayfield: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fhayfield.png",
-    battlefield: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fbattlefield.png",
-    dogs_chase: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fdogs_chase.png",
-    farmhouse: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Ffarmhouse.png",
-    manor_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fmanor_house.png",
-    manor_farm: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fmanor_farm.png",
-    orchard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Forchard.png",
-    pasture: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fpasture.png",
-    barn_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fbarn_interior.png",
-    windmill: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fwindmill.png",
-    windmill_ruins: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fwindmill_ruins.png",
-    executions: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fexecutions.png",
-    explosion_windmill: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fexplosion_windmill.png",
-    knacker_van: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fknacker_van.png",
+    barn: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fbarn.jpg",
+    farm_yard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Ffarm_yard.jpg",
+    hayfield: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fhayfield.jpg",
+    battlefield: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fbattlefield.jpg",
+    dogs_chase: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fdogs_chase.jpg",
+    farmhouse: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Ffarmhouse.jpg",
+    manor_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fmanor_house.jpg",
+    manor_farm: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fmanor_farm.jpg",
+    orchard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Forchard.jpg",
+    pasture: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fpasture.jpg",
+    barn_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fbarn_interior.jpg",
+    windmill: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fwindmill.jpg",
+    windmill_ruins: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fwindmill_ruins.jpg",
+    executions: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fexecutions.jpg",
+    explosion_windmill: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fexplosion_windmill.jpg",
+    knacker_van: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fknacker_van.jpg",
     pigs_humans: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fpigs_humans.jpg",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fmanor_farm.png"
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fanimal-farm%2Fmanor_farm.jpg"
   },
   'alice-wonderland': {
-    riverbank: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Friverbank.png",
-    rabbit_hole: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Frabbit_hole.png",
-    hall_of_doors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fhall_of_doors.png",
-    pool_of_tears: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fpool_of_tears.png",
-    tea_party: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Ftea_party.png",
-    garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fgarden.png",
-    courtroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fcourtroom.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fdefault.png"
+    riverbank: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Friverbank.jpg",
+    rabbit_hole: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Frabbit_hole.jpg",
+    hall_of_doors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fhall_of_doors.jpg",
+    pool_of_tears: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fpool_of_tears.jpg",
+    tea_party: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Ftea_party.jpg",
+    garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fgarden.jpg",
+    courtroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fcourtroom.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Falice-wonderland%2Fdefault.jpg"
   },
   'romeo-juliet': {
-    verona_square: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fverona_square.png",
-    verona_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fverona_street.png",
-    verona_street_dusk: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fverona_street_dusk.png",
-    capulet_house_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_house_interior.png",
-    capulet_ball: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_ball.png",
-    capulet_garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_garden.png",
-    friar_cell: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Ffriar_cell.png",
-    juliet_chamber: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fjuliet_chamber.png",
-    mantua_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fmantua_street.png",
-    capulet_tomb: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_tomb.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fdefault.png"
+    verona_square: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fverona_square.jpg",
+    verona_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fverona_street.jpg",
+    verona_street_dusk: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fverona_street_dusk.jpg",
+    capulet_house_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_house_interior.jpg",
+    capulet_ball: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_ball.jpg",
+    capulet_garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_garden.jpg",
+    friar_cell: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Ffriar_cell.jpg",
+    juliet_chamber: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fjuliet_chamber.jpg",
+    mantua_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fmantua_street.jpg",
+    capulet_tomb: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fcapulet_tomb.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fromeo-juliet%2Fdefault.jpg"
   },
   'crime-punishment': {
-    st_petersburg_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fst_petersburg_street.png",
-    raskolnikov_garret: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fraskolnikov_garret.png",
-    pawnbroker_apartment: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fpawnbroker_apartment.png",
-    tavern: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Ftavern.png",
-    neva_river: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fneva_river.png",
-    sonia_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fsonia_room.png",
-    police_station: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fpolice_station.png",
-    siberian_exile: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fsiberian_exile.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fdefault.png"
+    st_petersburg_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fst_petersburg_street.jpg",
+    raskolnikov_garret: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fraskolnikov_garret.jpg",
+    pawnbroker_apartment: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fpawnbroker_apartment.jpg",
+    tavern: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Ftavern.jpg",
+    neva_river: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fneva_river.jpg",
+    sonia_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fsonia_room.jpg",
+    police_station: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fpolice_station.jpg",
+    siberian_exile: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fsiberian_exile.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fcrime-punishment%2Fdefault.jpg"
   },
   'war-and-peace': {
-    petersburg_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_salon.png",
-    petersburg_salon_crowded: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_salon_crowded.png",
-    petersburg_salon_exit: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_salon_exit.png",
-    petersburg_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_study.png",
-    petersburg_night: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_night.png",
-    petersburg_night_window: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_night_window.png",
-    moscow_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fmoscow_house.png",
-    conservatory: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fconservatory.png",
-    austerlitz_field: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fausterlitz_field.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fdefault.png"
+    petersburg_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_salon.jpg",
+    petersburg_salon_crowded: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_salon_crowded.jpg",
+    petersburg_salon_exit: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_salon_exit.jpg",
+    petersburg_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_study.jpg",
+    petersburg_night: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_night.jpg",
+    petersburg_night_window: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fpetersburg_night_window.jpg",
+    moscow_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fmoscow_house.jpg",
+    conservatory: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fconservatory.jpg",
+    austerlitz_field: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fausterlitz_field.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwar-and-peace%2Fdefault.jpg"
   },
   'genesis': {
     default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgenesis%2Feden_garden.jpg",
@@ -151,16 +151,16 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-sun-also-rises%2Fparis_cafe.jpg"
   },
   'the-republic': {
-    athens_courtyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png",
-    athens_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png",
-    piraeus_harbor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fpiraeus_harbor.png",
-    harbor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fpiraeus_harbor.png",
-    ideal_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png",
-    the_cave: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fthe_cave.png",
-    cosmic_landscape: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png",
-    inside_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png",
-    outside: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.png"
+    athens_courtyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg",
+    athens_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg",
+    piraeus_harbor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fpiraeus_harbor.jpg",
+    harbor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fpiraeus_harbor.jpg",
+    ideal_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg",
+    the_cave: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fthe_cave.jpg",
+    cosmic_landscape: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg",
+    inside_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg",
+    outside: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-republic%2Fdefault.jpg"
   },
   'bhagavad-gita': {
     battlefield_dawn: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fbhagavad-gita%2Fbattlefield_dawn.jpg",
@@ -169,25 +169,25 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fbhagavad-gita%2Fbattlefield_dawn.jpg"
   },
   'das-kapital': {
-    victorian_market: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Fvictorian_market.png",
-    industrial_london: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Findustrial_london.png",
-    victorian_factory: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Fvictorian_factory.png",
-    industrial_landscape: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Findustrial_landscape.png",
-    factory_sunset: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Ffactory_sunset.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Fdefault.png"
+    victorian_market: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Fvictorian_market.jpg",
+    industrial_london: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Findustrial_london.jpg",
+    victorian_factory: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Fvictorian_factory.jpg",
+    industrial_landscape: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Findustrial_landscape.jpg",
+    factory_sunset: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Ffactory_sunset.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fdas-kapital%2Fdefault.jpg"
   },
   'huckleberry-finn': {
-    river_cabin: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_cabin.png",
-    jacksons_island: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fjacksons_island.png",
-    mississippi_river: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fmississippi_river.png",
-    mississippi_river_night: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fmississippi_river_night.png",
-    river_night: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_night.png",
-    river_fog: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_fog.png",
-    river_sunset: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_sunset.png",
-    phelps_farm: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fphelps_farm.png",
-    victorian_parlor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fvictorian_parlor.png",
-    river_cave: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_cave.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fdefault.png"
+    river_cabin: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_cabin.jpg",
+    jacksons_island: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fjacksons_island.jpg",
+    mississippi_river: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fmississippi_river.jpg",
+    mississippi_river_night: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fmississippi_river_night.jpg",
+    river_night: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_night.jpg",
+    river_fog: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_fog.jpg",
+    river_sunset: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_sunset.jpg",
+    phelps_farm: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fphelps_farm.jpg",
+    victorian_parlor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fvictorian_parlor.jpg",
+    river_cave: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Friver_cave.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhuckleberry-finn%2Fdefault.jpg"
   },
   'hamlet': {
     castle_ramparts: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhamlet%2Fcastle_ramparts.jpg",
@@ -199,10 +199,10 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhamlet%2Fcastle_ramparts.jpg"
   },
   'gilgamesh': {
-    uruk_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Furuk_city.png",
-    cedar_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Fcedar_forest.png",
-    underworld: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Funderworld.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Fdefault.png"
+    uruk_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Furuk_city.jpg",
+    cedar_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Fcedar_forest.jpg",
+    underworld: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Funderworld.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgilgamesh%2Fdefault.jpg"
   },
   'moby-dick': {
     pequod_deck: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fmoby-dick%2Fpequod_deck.jpg",
@@ -225,39 +225,39 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/images/covers/the-odyssey.jpg"
   },
   'the-brothers-karamazov': {
-    russian_estate: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Frussian_estate.png",
-    monastery_cell: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fmonastery_cell.png",
-    tavern_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Ftavern_interior.png",
-    karamazov_garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fkaramazov_garden.png",
-    courtroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fcourtroom.png",
-    petersburg_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fpetersburg_salon.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fdefault.png"
+    russian_estate: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Frussian_estate.jpg",
+    monastery_cell: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fmonastery_cell.jpg",
+    tavern_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Ftavern_interior.jpg",
+    karamazov_garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fkaramazov_garden.jpg",
+    courtroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fcourtroom.jpg",
+    petersburg_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fpetersburg_salon.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-brothers-karamazov%2Fdefault.jpg"
   },
   'great-expectations': {
-    london_marsh: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Flondon_marsh.png",
-    satis_house_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fsatis_house_exterior.png",
-    miss_havisham_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fmiss_havisham_room.png",
-    pip_london_lodgings: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fpip_london_lodgings.png",
-    smith_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fsmith_house.png",
-    london_river_thames: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Flondon_river_thames.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fdefault.png"
+    london_marsh: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Flondon_marsh.jpg",
+    satis_house_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fsatis_house_exterior.jpg",
+    miss_havisham_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fmiss_havisham_room.jpg",
+    pip_london_lodgings: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fpip_london_lodgings.jpg",
+    smith_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fsmith_house.jpg",
+    london_river_thames: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Flondon_river_thames.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgreat-expectations%2Fdefault.jpg"
   },
   'emma': {
-    hartfield_estate: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_estate.png",
-    hartfield_drawing_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_drawing_room.png",
-    hartfield_bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_bedroom.png",
-    highbury_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhighbury_street.png",
-    hartfield_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_hall.png",
-    victorian_parlor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fvictorian_parlor.png",
-    donwell_abbey_gardens: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fdonwell_abbey_gardens.png",
-    box_hill: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fbox_hill.png",
-    hartfield_gardens: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_gardens.png",
-    victorian_church_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fvictorian_church_interior.png",
-    victorian_ballroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fvictorian_ballroom.png",
-    highbury_common: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhighbury_common.png",
-    carriage_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fcarriage_interior.png",
-    poverty_cottage: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fpoverty_cottage.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fdefault.png"
+    hartfield_estate: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_estate.jpg",
+    hartfield_drawing_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_drawing_room.jpg",
+    hartfield_bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_bedroom.jpg",
+    highbury_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhighbury_street.jpg",
+    hartfield_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_hall.jpg",
+    victorian_parlor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fvictorian_parlor.jpg",
+    donwell_abbey_gardens: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fdonwell_abbey_gardens.jpg",
+    box_hill: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fbox_hill.jpg",
+    hartfield_gardens: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhartfield_gardens.jpg",
+    victorian_church_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fvictorian_church_interior.jpg",
+    victorian_ballroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fvictorian_ballroom.jpg",
+    highbury_common: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fhighbury_common.jpg",
+    carriage_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fcarriage_interior.jpg",
+    poverty_cottage: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fpoverty_cottage.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Femma%2Fdefault.jpg"
   },
   'king-lear': {
     castle_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fking-lear%2Fcastle_hall.jpg",
@@ -268,67 +268,67 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fking-lear%2Fheath_storm.jpg"
   },
   'laches': {
-    palaestra: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flaches%2Fpalaestra.png&v=1778922820844",
-    athens_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flaches%2Fathens_street.png&v=1778922820844",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flaches%2Fdefault.png&v=1778922820844"
+    palaestra: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flaches%2Fpalaestra.jpg&v=1778922820844",
+    athens_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flaches%2Fathens_street.jpg&v=1778922820844",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flaches%2Fdefault.jpg&v=1778922820844"
   },
   'nicomachean-ethics': {
-    lyceum: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fnicomachean-ethics%2Flyceum.png&v=1778922992775",
-    athenian_agora: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fnicomachean-ethics%2Fathenian_agora.png&v=1778922992775",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fnicomachean-ethics%2Fdefault.png&v=1778922992775"
+    lyceum: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fnicomachean-ethics%2Flyceum.jpg&v=1778922992775",
+    athenian_agora: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fnicomachean-ethics%2Fathenian_agora.jpg&v=1778922992775",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fnicomachean-ethics%2Fdefault.jpg&v=1778922992775"
   },
   'origin-of-species': {
-    hms_beagle: "/api/s3/get?key=backgrounds%2Ffallbacks%2Forigin-of-species%2Fhms_beagle.png&v=1778922920376",
-    english_countryside: "/api/s3/get?key=backgrounds%2Ffallbacks%2Forigin-of-species%2Fenglish_countryside.png&v=1778922920376",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Forigin-of-species%2Fdefault.png&v=1778922920376"
+    hms_beagle: "/api/s3/get?key=backgrounds%2Ffallbacks%2Forigin-of-species%2Fhms_beagle.jpg&v=1778922920376",
+    english_countryside: "/api/s3/get?key=backgrounds%2Ffallbacks%2Forigin-of-species%2Fenglish_countryside.jpg&v=1778922920376",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Forigin-of-species%2Fdefault.jpg&v=1778922920376"
   },
   'grimms-fairy-tales': {
-    gingerbread_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fgingerbread_house.png&v=1778922241223",
-    dark_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fdark_forest.png&v=1778922241224",
-    castle_tower: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fcastle_tower.png&v=1778922241224",
-    village_square: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fvillage_square.png&v=1778922241224",
-    witch_hut: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fwitch_hut.png&v=1778922241224",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fdefault.png&v=1778922241224"
+    gingerbread_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fgingerbread_house.jpg&v=1778922241223",
+    dark_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fdark_forest.jpg&v=1778922241224",
+    castle_tower: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fcastle_tower.jpg&v=1778922241224",
+    village_square: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fvillage_square.jpg&v=1778922241224",
+    witch_hut: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fwitch_hut.jpg&v=1778922241224",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgrimms-fairy-tales%2Fdefault.jpg&v=1778922241224"
   },
   'the-dead': {
-    victorian_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fvictorian_study.png",
-    victorian_bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fvictorian_bedroom.png",
-    bedroom_dimly_lit: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fbedroom_dimly_lit.png",
-    gresham_hotel: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fgresham_hotel.png",
-    snowy_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fsnowy_city.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fdefault.png"
+    victorian_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fvictorian_study.jpg",
+    victorian_bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fvictorian_bedroom.jpg",
+    bedroom_dimly_lit: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fbedroom_dimly_lit.jpg",
+    gresham_hotel: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fgresham_hotel.jpg",
+    snowy_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fsnowy_city.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-dead%2Fdefault.jpg"
   },
   'jane-eyre': {
-    victorian_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fvictorian_study.png&v=1778973820716",
-    church: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fchurch.png&v=1778973820716",
-    moors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fmoors.png&v=1778973820716",
-    bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fbedroom.png&v=1778973820716",
-    dark_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fdark_room.png&v=1778973820716",
-    mansion_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fmansion_exterior.png&v=1778973820716",
-    garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fgarden.png&v=1778973820716",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fdefault.png&v=1778973820716"
+    victorian_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fvictorian_study.jpg&v=1778973820716",
+    church: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fchurch.jpg&v=1778973820716",
+    moors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fmoors.jpg&v=1778973820716",
+    bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fbedroom.jpg&v=1778973820716",
+    dark_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fdark_room.jpg&v=1778973820716",
+    mansion_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fmansion_exterior.jpg&v=1778973820716",
+    garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fgarden.jpg&v=1778973820716",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fjane-eyre%2Fdefault.jpg&v=1778973820716"
   },
   'gullivers-travels': {
-    maritime: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fmaritime.png&v=1778974819130",
-    island: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fisland.png&v=1778974819130",
-    palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fpalace.png&v=1778974819130",
-    village: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fvillage.png&v=1778974819130",
-    ship_deck: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fship_deck.png&v=1778974819130",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fdefault.png&v=1778974819130"
+    maritime: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fmaritime.jpg&v=1778974819130",
+    island: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fisland.jpg&v=1778974819130",
+    palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fpalace.jpg&v=1778974819130",
+    village: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fvillage.jpg&v=1778974819130",
+    ship_deck: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fship_deck.jpg&v=1778974819130",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fgullivers-travels%2Fdefault.jpg&v=1778974819130"
   },
   'sense-and-sensibility': {
-    mansion_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fmansion_exterior.png",
-    victorian_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fvictorian_study.png",
-    garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fgarden.png",
-    church: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fchurch.png",
-    moors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fmoors.png",
-    bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fbedroom.png",
-    dark_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fdark_room.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fdefault.png"
+    mansion_exterior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fmansion_exterior.jpg",
+    victorian_study: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fvictorian_study.jpg",
+    garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fgarden.jpg",
+    church: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fchurch.jpg",
+    moors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fmoors.jpg",
+    bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fbedroom.jpg",
+    dark_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fdark_room.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsense-and-sensibility%2Fdefault.jpg"
   },
   'meditations': {
-    library: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fmeditations%2Flibrary.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fmeditations%2Fdefault.png"
+    library: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fmeditations%2Flibrary.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fmeditations%2Fdefault.jpg"
   },
   'wuthering-heights': {
     moors: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwuthering-heights%2Fmoors.jpg",
@@ -341,38 +341,38 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fwuthering-heights%2Fmoors.jpg"
   },
   'hadji-murad': {
-    nature_field: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fnature_field.png&v=1779307574310",
-    caucasian_village: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fcaucasian_village.png&v=1779307574310",
-    russian_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Frussian_salon.png&v=1779307574310",
-    military_tent: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fmilitary_tent.png&v=1779307574310",
-    palace_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fpalace_interior.png&v=1779307574310",
-    nature_storm: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fnature_storm.png&v=1779307574310",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fdefault.png&v=1779307574310"
+    nature_field: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fnature_field.jpg&v=1779307574310",
+    caucasian_village: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fcaucasian_village.jpg&v=1779307574310",
+    russian_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Frussian_salon.jpg&v=1779307574310",
+    military_tent: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fmilitary_tent.jpg&v=1779307574310",
+    palace_interior: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fpalace_interior.jpg&v=1779307574310",
+    nature_storm: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fnature_storm.jpg&v=1779307574310",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fhadji-murad%2Fdefault.jpg&v=1779307574310"
   },
   'lost-time': {
-    combray_bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fcombray_bedroom.png&v=1779307673894",
-    combray_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fcombray_street.png&v=1779307673894",
-    swann_park: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fswann_park.png&v=1779307673894",
-    verdurin_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fverdurin_salon.png&v=1779307673894",
-    grand_hotel_balbec: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fgrand_hotel_balbec.png&v=1779307673894",
-    nature_riverbank: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fnature_riverbank.png&v=1779307673894",
-    champs_elysees: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fchamps_elysees.png&v=1779307673894",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fdefault.png&v=1779307673894"
+    combray_bedroom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fcombray_bedroom.jpg&v=1779307673894",
+    combray_street: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fcombray_street.jpg&v=1779307673894",
+    swann_park: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fswann_park.jpg&v=1779307673894",
+    verdurin_salon: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fverdurin_salon.jpg&v=1779307673894",
+    grand_hotel_balbec: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fgrand_hotel_balbec.jpg&v=1779307673894",
+    nature_riverbank: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fnature_riverbank.jpg&v=1779307673894",
+    champs_elysees: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fchamps_elysees.jpg&v=1779307673894",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Flost-time%2Fdefault.jpg&v=1779307673894"
   },
   'the-idiot': {
-    epanchin_drawing_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fepanchin_drawing_room.png&v=1779307774000",
-    nastasya_parlor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fnastasya_parlor.png&v=1779307774000",
-    rogozhin_gloom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Frogozhin_gloom.png&v=1779307774000",
-    pavlovsk_veranda: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fpavlovsk_veranda.png&v=1779307774000",
-    swiss_mountains: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fswiss_mountains.png&v=1779307774000",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fdefault.png&v=1779307774000"
+    epanchin_drawing_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fepanchin_drawing_room.jpg&v=1779307774000",
+    nastasya_parlor: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fnastasya_parlor.jpg&v=1779307774000",
+    rogozhin_gloom: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Frogozhin_gloom.jpg&v=1779307774000",
+    pavlovsk_veranda: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fpavlovsk_veranda.jpg&v=1779307774000",
+    swiss_mountains: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fswiss_mountains.jpg&v=1779307774000",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-idiot%2Fdefault.jpg&v=1779307774000"
   },
   'the-magic-mountain': {
-    sanatorium_balcony: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fsanatorium_balcony.png&v=1779307874000",
-    snow_landscape: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fsnow_landscape.png&v=1779307874000",
-    dining_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fdining_hall.png&v=1779307874000",
-    lecture_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Flecture_hall.png&v=1779307874000",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fdefault.png&v=1779307874000"
+    sanatorium_balcony: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fsanatorium_balcony.jpg&v=1779307874000",
+    snow_landscape: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fsnow_landscape.jpg&v=1779307874000",
+    dining_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fdining_hall.jpg&v=1779307874000",
+    lecture_hall: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Flecture_hall.jpg&v=1779307874000",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fthe-magic-mountain%2Fdefault.jpg&v=1779307874000"
   },
   'the-screwtape-letters': {
     infernal_office: "/images/covers/the-screwtape-letters.jpg",
@@ -397,13 +397,13 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/images/covers/candide.jpg"
   },
   'parable-of-the-sower': {
-    robledo_cul_de_sac: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Frobledo_cul_de_sac.png",
-    olamina_home: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Folamina_home.png",
-    robledo_in_flames: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Frobledo_in_flames.png",
-    highway_101: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Fhighway_101.png",
-    coastal_camp: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Fcoastal_camp.png",
-    acorn_community: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Facorn_community.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Fdefault.png"
+    robledo_cul_de_sac: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Frobledo_cul_de_sac.jpg",
+    olamina_home: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Folamina_home.jpg",
+    robledo_in_flames: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Frobledo_in_flames.jpg",
+    highway_101: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Fhighway_101.jpg",
+    coastal_camp: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Fcoastal_camp.jpg",
+    acorn_community: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Facorn_community.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fparable-of-the-sower%2Fdefault.jpg"
   },
   'the-castle': {
     snowy_village: "/images/covers/the-castle.jpg",
@@ -416,14 +416,14 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/images/covers/the-castle.jpg"
   },
   'ecclesiastes': {
-    jerusalem_palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fjerusalem_palace.png",
-    royal_gardens: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Froyal_gardens.png",
-    sunlit_wilderness: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fsunlit_wilderness.png",
-    temple_courtyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Ftemple_courtyard.png",
-    marketplace_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fmarketplace_city.png",
-    aging_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Ftemple_courtyard.png",
-    scroll_chamber: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fsunlit_wilderness.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fsunlit_wilderness.png"
+    jerusalem_palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fjerusalem_palace.jpg",
+    royal_gardens: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Froyal_gardens.jpg",
+    sunlit_wilderness: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fsunlit_wilderness.jpg",
+    temple_courtyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Ftemple_courtyard.jpg",
+    marketplace_city: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fmarketplace_city.jpg",
+    aging_house: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Ftemple_courtyard.jpg",
+    scroll_chamber: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fsunlit_wilderness.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fecclesiastes%2Fsunlit_wilderness.jpg"
   },
   'lord-of-the-rings': {
     shire_hobbiton: "/images/covers/lord-of-the-rings.jpg",
@@ -498,7 +498,7 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/images/covers/what-is-art.jpg"
   },
   'siddhartha': {
-    brahmin_courtyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsiddhartha%2Fbrahmin_courtyard.png",
+    brahmin_courtyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsiddhartha%2Fbrahmin_courtyard.jpg",
     samana_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsiddhartha%2Fsamana_forest.jpg",
     jetavana_grove: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fsiddhartha%2Fjetavana_grove.jpg",
     mountain_dawn: "/images/covers/siddhartha.jpg",
@@ -602,24 +602,24 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     default: "/images/covers/synchronicity.jpg"
   },
   'andersen-fairy-tales': {
-    ocean_depths: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Focean_depths.png",
-    coastal_shore: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fcoastal_shore.png",
-    witch_cavern: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fwitch_cavern.png",
-    royal_palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Froyal_palace.png",
-    palace_garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fpalace_garden.png",
-    country_pond: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fcountry_pond.png",
-    farmyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Ffarmyard.png",
-    snowy_town: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fsnowy_town.png",
-    ice_palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fice_palace.png",
-    enchanted_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fenchanted_forest.png",
-    fairy_cottage: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Ffairy_cottage.png",
-    castle_tower: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fcastle_tower.png",
-    village_square: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fvillage_square.png",
-    parlor_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fparlor_room.png",
-    church_sanctuary: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fchurch_sanctuary.png",
-    summer_meadow: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fsummer_meadow.png",
-    starlit_sky: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fstarlit_sky.png",
-    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fdefault.png"
+    ocean_depths: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Focean_depths.jpg",
+    coastal_shore: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fcoastal_shore.jpg",
+    witch_cavern: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fwitch_cavern.jpg",
+    royal_palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Froyal_palace.jpg",
+    palace_garden: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fpalace_garden.jpg",
+    country_pond: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fcountry_pond.jpg",
+    farmyard: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Ffarmyard.jpg",
+    snowy_town: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fsnowy_town.jpg",
+    ice_palace: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fice_palace.jpg",
+    enchanted_forest: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fenchanted_forest.jpg",
+    fairy_cottage: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Ffairy_cottage.jpg",
+    castle_tower: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fcastle_tower.jpg",
+    village_square: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fvillage_square.jpg",
+    parlor_room: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fparlor_room.jpg",
+    church_sanctuary: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fchurch_sanctuary.jpg",
+    summer_meadow: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fsummer_meadow.jpg",
+    starlit_sky: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fstarlit_sky.jpg",
+    default: "/api/s3/get?key=backgrounds%2Ffallbacks%2Fandersen-fairy-tales%2Fdefault.jpg"
   },
   'robinson-crusoe': {
     york_home: "/images/covers/robinson-crusoe.jpg",
@@ -4453,6 +4453,256 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     sensory_laboratory: "/images/covers/the-problems-of-philosophy.jpg",
     truth_courtroom: "/images/covers/the-problems-of-philosophy.jpg",
     default: "/images/covers/the-problems-of-philosophy.jpg"
+  },
+  'the-world-crisis': {
+    admiralty_war_room: "/images/covers/the-world-crisis.jpg",
+    armistice_london: "/images/covers/the-world-crisis.jpg",
+    dardanelles_strait: "/images/covers/the-world-crisis.jpg",
+    flanders_trenches: "/images/covers/the-world-crisis.jpg",
+    jutland_mist: "/images/covers/the-world-crisis.jpg",
+    munitions_foundry: "/images/covers/the-world-crisis.jpg",
+    north_sea_dreadnoughts: "/images/covers/the-world-crisis.jpg",
+    whitehall_twilight: "/images/covers/the-world-crisis.jpg",
+    default: "/images/covers/the-world-crisis.jpg"
+  },
+  'the-adventures-of-sherlock-holmes': {
+    baker_street_study: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    boscombe_pool: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    briony_lodge: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    copper_beeches_estate: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    country_train_carriage: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    foggy_london_lane: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    opium_den_wharf: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    pawnshop_cellar: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    snowy_covent_garden: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    stoke_moran_manor: "/images/covers/the-adventures-of-sherlock-holmes.jpg",
+    default: "/images/covers/the-adventures-of-sherlock-holmes.jpg"
+  },
+  'a-room-with-a-view': {
+    fiesole_violets: "/images/covers/a-room-with-a-view.jpg",
+    florentine_balcony: "/images/covers/a-room-with-a-view.jpg",
+    london_flat: "/images/covers/a-room-with-a-view.jpg",
+    pensione_bertolini: "/images/covers/a-room-with-a-view.jpg",
+    piazza_signoria: "/images/covers/a-room-with-a-view.jpg",
+    sacred_lake_woods: "/images/covers/a-room-with-a-view.jpg",
+    santa_croce_nave: "/images/covers/a-room-with-a-view.jpg",
+    surrey_drawing_room: "/images/covers/a-room-with-a-view.jpg",
+    windy_corner_garden: "/images/covers/a-room-with-a-view.jpg",
+    default: "/images/covers/a-room-with-a-view.jpg"
+  },
+  'the-yellow-wallpaper': {
+    colonial_estate: "/images/covers/the-yellow-wallpaper.jpg",
+    moonlit_bars: "/images/covers/the-yellow-wallpaper.jpg",
+    peeling_walls: "/images/covers/the-yellow-wallpaper.jpg",
+    shattered_nursery: "/images/covers/the-yellow-wallpaper.jpg",
+    yellow_nursery: "/images/covers/the-yellow-wallpaper.jpg",
+    default: "/images/covers/the-yellow-wallpaper.jpg"
+  },
+  'little-women': {
+    attic_writing_desk: "/images/covers/little-women.jpg",
+    european_promenade: "/images/covers/little-women.jpg",
+    laurence_mansion: "/images/covers/little-women.jpg",
+    march_parlor: "/images/covers/little-women.jpg",
+    new_england_meadow: "/images/covers/little-women.jpg",
+    new_york_boardinghouse: "/images/covers/little-women.jpg",
+    plumfield_orchard: "/images/covers/little-women.jpg",
+    quiet_sickroom: "/images/covers/little-women.jpg",
+    rainy_umbrella_lane: "/images/covers/little-women.jpg",
+    default: "/images/covers/little-women.jpg"
+  },
+  'the-legend-of-sleepy-hollow': {
+    autumn_frolic_hall: "/images/covers/the-legend-of-sleepy-hollow.jpg",
+    dutch_tavern_hearth: "/images/covers/the-legend-of-sleepy-hollow.jpg",
+    haunted_hollow_bridge: "/images/covers/the-legend-of-sleepy-hollow.jpg",
+    schoolhouse_brook: "/images/covers/the-legend-of-sleepy-hollow.jpg",
+    tarrytown_valley: "/images/covers/the-legend-of-sleepy-hollow.jpg",
+    van_tassel_farm: "/images/covers/the-legend-of-sleepy-hollow.jpg",
+    default: "/images/covers/the-legend-of-sleepy-hollow.jpg"
+  },
+  'the-blue-castle': {
+    autumn_lake_shore: "/images/covers/the-blue-castle.jpg",
+    deerwood_parlor: "/images/covers/the-blue-castle.jpg",
+    dr_trent_office: "/images/covers/the-blue-castle.jpg",
+    muskoka_blue_castle: "/images/covers/the-blue-castle.jpg",
+    roaring_abel_cabin: "/images/covers/the-blue-castle.jpg",
+    stirling_dining_room: "/images/covers/the-blue-castle.jpg",
+    winter_railway_trestle: "/images/covers/the-blue-castle.jpg",
+    default: "/images/covers/the-blue-castle.jpg"
+  },
+  'a-modest-proposal': {
+    candlelit_pamphlet_desk: "/images/covers/a-modest-proposal.jpg",
+    dublin_fog_streets: "/images/covers/a-modest-proposal.jpg",
+    georgian_counting_house: "/images/covers/a-modest-proposal.jpg",
+    parliament_chambers: "/images/covers/a-modest-proposal.jpg",
+    default: "/images/covers/a-modest-proposal.jpg"
+  },
+  'the-enchiridion': {
+    aegean_harbor_pier: "/images/covers/the-enchiridion.jpg",
+    classical_amphitheater: "/images/covers/the-enchiridion.jpg",
+    lamp_lit_study: "/images/covers/the-enchiridion.jpg",
+    marble_agora_steps: "/images/covers/the-enchiridion.jpg",
+    nicopolis_stoa: "/images/covers/the-enchiridion.jpg",
+    olive_grove_courtyard: "/images/covers/the-enchiridion.jpg",
+    starlit_terrace: "/images/covers/the-enchiridion.jpg",
+    twilight_colonnade: "/images/covers/the-enchiridion.jpg",
+    default: "/images/covers/the-enchiridion.jpg"
+  },
+  'lysistrata': {
+    acropolis_banquet_terrace: "/images/covers/lysistrata.jpg",
+    acropolis_gates_siege: "/images/covers/lysistrata.jpg",
+    acropolis_steps_dawn: "/images/covers/lysistrata.jpg",
+    athenian_agora: "/images/covers/lysistrata.jpg",
+    citadel_courtyard: "/images/covers/lysistrata.jpg",
+    sanctuary_slope: "/images/covers/lysistrata.jpg",
+    default: "/images/covers/lysistrata.jpg"
+  },
+  'the-everlasting': {
+    ancient_keep_hall: "/images/covers/the-everlasting.jpg",
+    ashen_moor_camp: "/images/covers/the-everlasting.jpg",
+    candlelit_watchtower: "/images/covers/the-everlasting.jpg",
+    dominion_archive: "/images/covers/the-everlasting.jpg",
+    misty_chapel_yard: "/images/covers/the-everlasting.jpg",
+    shattered_ridge_storm: "/images/covers/the-everlasting.jpg",
+    sunlit_meadow_road: "/images/covers/the-everlasting.jpg",
+    default: "/images/covers/the-everlasting.jpg"
+  },
+  'the-tainted-cup': {
+    ana_shuttered_study: "/images/covers/the-tainted-cup.jpg",
+    bastion_council_hall: "/images/covers/the-tainted-cup.jpg",
+    daretana_manor_chamber: "/images/covers/the-tainted-cup.jpg",
+    dawn_bastion_rampart: "/images/covers/the-tainted-cup.jpg",
+    rainy_canton_bridge: "/images/covers/the-tainted-cup.jpg",
+    talagray_sea_wall: "/images/covers/the-tainted-cup.jpg",
+    default: "/images/covers/the-tainted-cup.jpg"
+  },
+  'someone-you-can-build-a-nest-in': {
+    autumn_woodland_lane: "/images/covers/someone-you-can-build-a-nest-in.jpg",
+    moonlit_estate_courtyard: "/images/covers/someone-you-can-build-a-nest-in.jpg",
+    quiet_birch_clearing: "/images/covers/someone-you-can-build-a-nest-in.jpg",
+    ruined_manor_cellar: "/images/covers/someone-you-can-build-a-nest-in.jpg",
+    underlook_cottage_hearth: "/images/covers/someone-you-can-build-a-nest-in.jpg",
+    wulfyre_dining_hall: "/images/covers/someone-you-can-build-a-nest-in.jpg",
+    default: "/images/covers/someone-you-can-build-a-nest-in.jpg"
+  },
+  'a-desolation-called-peace': {
+    first_contact_airlock: "/images/covers/a-desolation-called-peace.jpg",
+    flagship_command_bridge: "/images/covers/a-desolation-called-peace.jpg",
+    flagship_linguistics_lab: "/images/covers/a-desolation-called-peace.jpg",
+    imperial_palace_garden: "/images/covers/a-desolation-called-peace.jpg",
+    lsel_station_dock: "/images/covers/a-desolation-called-peace.jpg",
+    orbital_star_balcony: "/images/covers/a-desolation-called-peace.jpg",
+    default: "/images/covers/a-desolation-called-peace.jpg"
+  },
+  'network-effect': {
+    alien_remnant_colony: "/images/covers/network-effect.jpg",
+    art_dark_corridor: "/images/covers/network-effect.jpg",
+    colony_reactor_vault: "/images/covers/network-effect.jpg",
+    perihelion_bridge_view: "/images/covers/network-effect.jpg",
+    survey_shuttle_deck: "/images/covers/network-effect.jpg",
+    default: "/images/covers/network-effect.jpg"
+  },
+  'foundation-and-empire': {
+    imperial_flagship_bridge: "/images/covers/foundation-and-empire.jpg",
+    kalgan_pleasure_promenade: "/images/covers/foundation-and-empire.jpg",
+    siwenna_patrician_villa: "/images/covers/foundation-and-empire.jpg",
+    terminus_time_vault: "/images/covers/foundation-and-empire.jpg",
+    trantor_great_library: "/images/covers/foundation-and-empire.jpg",
+    trantor_twilight_terrace: "/images/covers/foundation-and-empire.jpg",
+    default: "/images/covers/foundation-and-empire.jpg"
+  },
+  'second-foundation': {
+    darell_study_terminus: "/images/covers/second-foundation.jpg",
+    kalgan_spaceport_bay: "/images/covers/second-foundation.jpg",
+    rossem_frozen_outpost: "/images/covers/second-foundation.jpg",
+    terminus_council_hall: "/images/covers/second-foundation.jpg",
+    trantor_farm_terrace: "/images/covers/second-foundation.jpg",
+    trantor_speakers_sanctum: "/images/covers/second-foundation.jpg",
+    default: "/images/covers/second-foundation.jpg"
+  },
+  'foundations-edge': {
+    far_star_cockpit: "/images/covers/foundations-edge.jpg",
+    far_star_twilight_deck: "/images/covers/foundations-edge.jpg",
+    gaia_emerald_meadow: "/images/covers/foundations-edge.jpg",
+    gaia_orbital_standoff: "/images/covers/foundations-edge.jpg",
+    terminus_mayor_tower: "/images/covers/foundations-edge.jpg",
+    trantor_radiant_chamber: "/images/covers/foundations-edge.jpg",
+    default: "/images/covers/foundations-edge.jpg"
+  },
+  'foundation-and-earth': {
+    aurora_overgrown_ruins: "/images/covers/foundation-and-earth.jpg",
+    comporellon_winter_port: "/images/covers/foundation-and-earth.jpg",
+    daneel_lunar_sanctum: "/images/covers/foundation-and-earth.jpg",
+    earth_lunar_crater_vault: "/images/covers/foundation-and-earth.jpg",
+    melpomenia_marble_hall: "/images/covers/foundation-and-earth.jpg",
+    solaria_estate_garden: "/images/covers/foundation-and-earth.jpg",
+    default: "/images/covers/foundation-and-earth.jpg"
+  },
+  'prelude-to-foundation': {
+    dahl_heatsink_sector: "/images/covers/prelude-to-foundation.jpg",
+    imperial_palace_gardens: "/images/covers/prelude-to-foundation.jpg",
+    mycogen_microfood_domes: "/images/covers/prelude-to-foundation.jpg",
+    streeling_university_dome: "/images/covers/prelude-to-foundation.jpg",
+    trantor_twilight_promenade: "/images/covers/prelude-to-foundation.jpg",
+    wye_grand_hall: "/images/covers/prelude-to-foundation.jpg",
+    default: "/images/covers/prelude-to-foundation.jpg"
+  },
+  'forward-the-foundation': {
+    amaryl_radiant_lab: "/images/covers/forward-the-foundation.jpg",
+    imperial_ministry_balcony: "/images/covers/forward-the-foundation.jpg",
+    seldon_vault_studio: "/images/covers/forward-the-foundation.jpg",
+    streeling_library_balcony: "/images/covers/forward-the-foundation.jpg",
+    streeling_observatory_dusk: "/images/covers/forward-the-foundation.jpg",
+    trantor_observatory_twilight: "/images/covers/forward-the-foundation.jpg",
+    default: "/images/covers/forward-the-foundation.jpg"
+  },
+  'the-conquest-of-happiness': {
+    byronic_cliff: "/images/covers/the-conquest-of-happiness.jpg",
+    craftsman_study: "/images/covers/the-conquest-of-happiness.jpg",
+    gothic_cloister: "/images/covers/the-conquest-of-happiness.jpg",
+    hearthside_home: "/images/covers/the-conquest-of-happiness.jpg",
+    hilltop_meadow: "/images/covers/the-conquest-of-happiness.jpg",
+    london_street: "/images/covers/the-conquest-of-happiness.jpg",
+    public_square: "/images/covers/the-conquest-of-happiness.jpg",
+    salon_parlor: "/images/covers/the-conquest-of-happiness.jpg",
+    starry_observatory: "/images/covers/the-conquest-of-happiness.jpg",
+    sunlit_garden: "/images/covers/the-conquest-of-happiness.jpg",
+    default: "/images/covers/the-conquest-of-happiness.jpg"
+  },
+  'exhalation': {
+    arecibo_canopy: "/images/covers/exhalation.jpg",
+    argon_observatory: "/images/covers/exhalation.jpg",
+    baghdad_bazaar: "/images/covers/exhalation.jpg",
+    creation_museum: "/images/covers/exhalation.jpg",
+    data_earth_studio: "/images/covers/exhalation.jpg",
+    predictor_lab: "/images/covers/exhalation.jpg",
+    prism_salon: "/images/covers/exhalation.jpg",
+    tiv_archive_split: "/images/covers/exhalation.jpg",
+    victorian_parlor: "/images/covers/exhalation.jpg",
+    default: "/images/covers/exhalation.jpg"
+  },
+  'three-moments-of-an-explosion': {
+    floating_iceberg_sky: "/images/covers/three-moments-of-an-explosion.jpg",
+    midnight_cinema_booth: "/images/covers/three-moments-of-an-explosion.jpg",
+    misty_forest_lake: "/images/covers/three-moments-of-an-explosion.jpg",
+    quiet_mortuary_hall: "/images/covers/three-moments-of-an-explosion.jpg",
+    suffolk_shingle_coast: "/images/covers/three-moments-of-an-explosion.jpg",
+    thames_detonation: "/images/covers/three-moments-of-an-explosion.jpg",
+    twilight_council_estate: "/images/covers/three-moments-of-an-explosion.jpg",
+    velvet_card_room: "/images/covers/three-moments-of-an-explosion.jpg",
+    victorian_anatomy_theatre: "/images/covers/three-moments-of-an-explosion.jpg",
+    volcanic_dig: "/images/covers/three-moments-of-an-explosion.jpg",
+    default: "/images/covers/three-moments-of-an-explosion.jpg"
+  },
+  'hugo-and-nebula-masters': {
+    ancient_abbey: "/images/covers/hugo-and-nebula-masters.jpg",
+    crystal_observatory: "/images/covers/hugo-and-nebula-masters.jpg",
+    cybernetic_metropolis: "/images/covers/hugo-and-nebula-masters.jpg",
+    desert_citadel: "/images/covers/hugo-and-nebula-masters.jpg",
+    galactic_court: "/images/covers/hugo-and-nebula-masters.jpg",
+    living_forest: "/images/covers/hugo-and-nebula-masters.jpg",
+    quantum_nexus: "/images/covers/hugo-and-nebula-masters.jpg",
+    starship_bridge: "/images/covers/hugo-and-nebula-masters.jpg",
+    default: "/images/covers/hugo-and-nebula-masters.jpg"
   },
   'generic': {
     default: ""

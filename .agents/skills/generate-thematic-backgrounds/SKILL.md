@@ -3,10 +3,11 @@ name: generate-thematic-backgrounds
 description: >
   Antigravity-native workflow for auditing novels missing bespoke thematic
   backgrounds in novel-navigator-v2, generating cohesive 16:9 widescreen plates via
-  Antigravity's Nano Banana 2 generate_image tool, optimizing and syncing them to
-  S3 under backgrounds/fallbacks/<book-id>/, wiring src/data/thematicBackgrounds.ts
-  to /api/s3/get?key=..., removing local staging copies, and validating with
-  npm run lint and build.
+  Antigravity's Gemini generate_image tool (gemini-3.1-flash-lite-image /
+  gemini-nano-banana-3), optimizing and syncing them to S3 under
+  backgrounds/fallbacks/<book-id>/, wiring src/data/thematicBackgrounds.ts
+  to /api/s3/get?key=..., removing local staging copies so production builds
+  stay under 250 MB, and validating with npm run lint and build.
   Don't use for importing a new book from scratch (use import-book) or solely
   committing/pushing changes (use publish-library-update).
 ---
@@ -37,7 +38,7 @@ Follow strict priority order unless the user names a specific book:
 ## 2. Inspect Scene Context & Visual Continuity
 
 For the target book(s):
-1. Extract exact `backgroundDescription`, `precedence`, and scene titles from `data/novels/<book-id>/unabridged.json.gz` and `abridged.json.gz` (guard edition names with `startswith("abridged.")` since `"abridged"` is a substring of `"unabridged"`), plus `stylePrompt` from `src/data/novels/metadata.ts`.
+1. Extract exact `backgroundDescription`, `precedence`, and scene titles from the S3-backed local server (`http://127.0.0.1:3000/data/novels/<book-id>/unabridged.json` and `abridged.json`, or local `data/novels/<book-id>/*.json.gz` if staged; guard edition names with `startswith("abridged.")` since `"abridged"` is a substring of `"unabridged"`), plus `stylePrompt` from `src/data/novels/metadata.ts`.
 2. **Visual Continuity on Partial Books**: If the book already has generated plates in S3 (`backgrounds/fallbacks/<book-id>/`), fetch 1–2 existing plates via `http://127.0.0.1:3000/api/s3/get?key=backgrounds%2Ffallbacks%2F<book-id>%2F<key>.jpg` (or check local staged copies if not yet uploaded) into `/tmp/` and call `view_file` on them first so your prompts match the exact brushwork, lighting warmth, horizon height, and color palette.
 3. Choose **one unified artistic medium & palette** per book so all plates belong to the same museum-grade illustrated edition.
 
@@ -49,7 +50,7 @@ For the target book(s):
 - **ImageName**: short snake_case name matching the key (max 3 words, e.g., `munich_cemetery_chapel`).
 - **Batching & Quota Pacing**:
   - Unlike Google AI Studio's hard 6-image-per-request limit, Antigravity allows generating all missing keys for a book (or finishing a partial book + starting the next) across moderate parallel batches (**4–6 calls per turn**).
-  - Because `generate_image` (Nano Banana 2) uses a separate rolling plan quota, if any call returns `429` / `RESOURCE_EXHAUSTED`, **stop immediately**—do not retry in the same turn; save and wire whichever plates succeeded and report remaining keys cleanly.
+  - Because `generate_image` (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3`) uses a separate rolling plan quota, if any call returns `429` / `RESOURCE_EXHAUSTED`, **stop immediately**—do not retry in the same turn; save and wire whichever plates succeeded and report remaining keys cleanly.
   - Never edit TypeScript files in the same turn as `generate_image`; wait for all returned artifact paths first.
 - **Mandatory prompt clauses on every plate**:
   - `"Full-bleed edge-to-edge widescreen painting with no white border or margin, no frame."`
@@ -71,7 +72,7 @@ Antigravity writes generated images into `<appDataDir>/brain/<conversation-id>/<
 4. **Update `NOVEL_THEMES['<book-id>']`** in `src/data/thematicBackgrounds.ts`:
    - Map each S3-verified key to `"/api/s3/get?key=backgrounds%2Ffallbacks%2F<book-id>%2F<background_key>.jpg"`.
    - Set `default` to the strongest signature generated S3 background as soon as at least one bespoke plate exists.
-   - Leave any not-yet-generated keys mapped to that book's own cover fallback (`"/images/covers/<book-id>.jpg"`) so `audit_missing_backgrounds.py` keeps tracking them accurately. Never point to another book's backgrounds.
+   - Leave any not-yet-generated keys mapped to that book's own cover fallback (`"/images/covers/<book-id>.jpg"`, served from S3 `covers/<book-id>.jpg`) so `audit_missing_backgrounds.py` keeps tracking them accurately. Never point to another book's backgrounds.
 
 --------------------------------------------------------------------------------
 

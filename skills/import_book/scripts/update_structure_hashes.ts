@@ -39,7 +39,24 @@ function computeBookPages(chapters: Chapter[]): number {
   return Math.max(1, Math.round(words / WORDS_PER_PAGE));
 }
 
-export function computeEditionStructureHashes(bookId: string): {
+const LOCAL_APP_URL = (process.env.LOCAL_APP_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+
+async function fetchNovelJsonFromServer(bookId: string, fileName: string): Promise<Chapter[] | null> {
+  try {
+    const res = await fetch(`${LOCAL_APP_URL}/data/novels/${encodeURIComponent(bookId)}/${fileName}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function computeEditionStructureHashesFromChapters(
+  bookId: string,
+  unabridgedRaw: Chapter[] | null,
+  abridgedRaw: Chapter[] | null,
+): {
   abridgedHash?: string;
   unabridgedHash?: string;
   abridgedBookPages?: number;
@@ -47,10 +64,6 @@ export function computeEditionStructureHashes(bookId: string): {
 } {
   const meta = NOVELS_METADATA.find((m) => m.id === bookId);
   const hideChapterNumbering = meta?.hideChapterNumbering;
-  const novelDir = resolveNovelDir(bookId);
-
-  const unabridgedRaw = readNovelJsonIfExists(novelDir, 'unabridged.json');
-  const abridgedRaw = readNovelJsonIfExists(novelDir, 'abridged.json');
 
   const unabridgedChapters = unabridgedRaw && unabridgedRaw.length > 0 ? unabridgedRaw : null;
   const abridgedChapters =
@@ -76,7 +89,35 @@ export function computeEditionStructureHashes(bookId: string): {
   };
 }
 
-function main() {
+export function computeEditionStructureHashes(bookId: string): {
+  abridgedHash?: string;
+  unabridgedHash?: string;
+  abridgedBookPages?: number;
+  unabridgedBookPages?: number;
+} {
+  const novelDir = resolveNovelDir(bookId);
+  const unabridgedRaw = readNovelJsonIfExists(novelDir, 'unabridged.json');
+  const abridgedRaw = readNovelJsonIfExists(novelDir, 'abridged.json');
+  return computeEditionStructureHashesFromChapters(bookId, unabridgedRaw, abridgedRaw);
+}
+
+export async function computeEditionStructureHashesAsync(bookId: string): Promise<{
+  abridgedHash?: string;
+  unabridgedHash?: string;
+  abridgedBookPages?: number;
+  unabridgedBookPages?: number;
+}> {
+  const novelDir = resolveNovelDir(bookId);
+  const unabridgedRaw =
+    readNovelJsonIfExists(novelDir, 'unabridged.json') ??
+    (await fetchNovelJsonFromServer(bookId, 'unabridged.json'));
+  const abridgedRaw =
+    readNovelJsonIfExists(novelDir, 'abridged.json') ??
+    (await fetchNovelJsonFromServer(bookId, 'abridged.json'));
+  return computeEditionStructureHashesFromChapters(bookId, unabridgedRaw, abridgedRaw);
+}
+
+async function main() {
   const targetArgs = process.argv.slice(2).filter(Boolean);
   const updateAll = targetArgs.length === 0 || targetArgs.includes('--all');
   const targetSet = new Set(targetArgs);
@@ -90,7 +131,7 @@ function main() {
       continue;
     }
 
-    const hashes = computeEditionStructureHashes(bookId);
+    const hashes = await computeEditionStructureHashesAsync(bookId);
     const nextInfo: NovelPageCountInfo = {
       ...(info.abridged !== undefined ? { abridged: info.abridged } : {}),
       ...(info.unabridged !== undefined ? { unabridged: info.unabridged } : {}),
@@ -170,5 +211,8 @@ function main() {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main();
+  main().catch((err) => {
+    console.error('Failed to update structure hashes:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
 }

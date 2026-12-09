@@ -9,7 +9,6 @@ import { REMOVED_IMPORT_QUEUE_IDS } from "../../../src/data/curatedImportQueueSe
 import {
   compareImportQueueItems,
   findMatchingLibraryNovel,
-  isHugoOrNebulaQueueItem,
 } from "../../../src/services/importQueueService";
 
 const PERMANENTLY_REMOVED_IDS = new Set<string>(REMOVED_IMPORT_QUEUE_IDS);
@@ -28,7 +27,6 @@ interface QueuedBook {
   createdAt: number;
   updatedAt: number;
   greatestBooksScore: number | null;
-  skipCoverImage: boolean;
 }
 
 function normalizeTitle(raw: string): string {
@@ -152,7 +150,6 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
         title,
         author,
       }).score,
-      skipCoverImage: isHugoOrNebulaQueueItem({ id, title, notes }),
     });
   }
 
@@ -309,9 +306,8 @@ async function main() {
       item.greatestBooksScore !== null
         ? `GB ${item.greatestBooksScore}`
         : "GB —";
-    const skipCoverTag = item.skipCoverImage ? " | SKIP COVER: Hugo/Nebula" : "";
     console.log(
-      `${marker} [${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}${skipCoverTag}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
+      `${marker} [${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
     );
     if (item.sourceUrl) console.log(`         Source: ${item.sourceUrl}`);
     if (item.notes) console.log(`         Notes: ${item.notes}`);

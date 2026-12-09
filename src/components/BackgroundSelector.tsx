@@ -265,8 +265,8 @@ export function BackgroundSelector({
 
     const s3Specific = allS3Assets.find(
       (a) =>
-        a.key === `backgrounds/fallbacks/${novelId}/${bg}.png` ||
-        a.key === `backgrounds/fallbacks/${novelId}/${bg}.jpg`
+        a.key === `backgrounds/fallbacks/${novelId}/${bg}.jpg` ||
+        a.key === `backgrounds/fallbacks/${novelId}/${bg}.png`
     )?.url;
     if (s3Specific) return s3Specific;
     
@@ -278,8 +278,8 @@ export function BackgroundSelector({
     // Fallback to default for this novel (prefer live S3 fallback)
     const s3Default = allS3Assets.find(
       (a) =>
-        a.key === `backgrounds/fallbacks/${novelId}/default.png` ||
-        a.key === `backgrounds/fallbacks/${novelId}/default.jpg`
+        a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
+        a.key === `backgrounds/fallbacks/${novelId}/default.png`
     )?.url;
     if (s3Default) return s3Default;
     if (theme && theme['default']) return theme['default'];
@@ -329,8 +329,8 @@ export function BackgroundSelector({
       const defaultThemedUrl =
         allS3Assets.find(
           (a) =>
-            a.key === `backgrounds/fallbacks/${novelId}/default.png` ||
-            a.key === `backgrounds/fallbacks/${novelId}/default.jpg`
+            a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
+            a.key === `backgrounds/fallbacks/${novelId}/default.png`
         )?.url ||
         theme?.['default'];
       if (defaultThemedUrl && !target.src.includes(defaultThemedUrl)) {

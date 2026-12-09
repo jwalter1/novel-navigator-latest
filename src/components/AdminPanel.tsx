@@ -2260,7 +2260,7 @@ export function AdminPanel({
     }));
     setResults(initialResults);
 
-    const confirmedKeys = new Set<string>();
+    const confirmedPaths = new Map<string, string>();
 
     for (let i = 0; i < keys.length; i++) {
       if (signal.aborted) {
@@ -2268,12 +2268,16 @@ export function AdminPanel({
         break;
       }
       const key = keys[i];
-      const s3Path = `backgrounds/fallbacks/${novelId}/${key}.png`;
+      const jpgPath = `backgrounds/fallbacks/${novelId}/${key}.jpg`;
+      const pngPath = `backgrounds/fallbacks/${novelId}/${key}.png`;
 
       try {
-        const { exists } = await checkS3Exists(s3Path);
-        if (exists) {
-          confirmedKeys.add(key);
+        const [{ exists: jpgExists }, { exists: pngExists }] = await Promise.all([
+          checkS3Exists(jpgPath),
+          checkS3Exists(pngPath),
+        ]);
+        if (jpgExists || pngExists) {
+          confirmedPaths.set(key, jpgExists ? jpgPath : pngPath);
           setResults((prev) =>
             prev.map((r) => (r.key === key ? { ...r, status: "skipped" } : r)),
           );
@@ -2283,6 +2287,7 @@ export function AdminPanel({
         console.warn(`Existence check failed for ${key}`);
       }
 
+      const s3Path = pngPath;
       let retries = 3;
       let delay = 2000;
       let success = false;
@@ -2299,7 +2304,7 @@ export function AdminPanel({
 
           // Save prompt metadata
           try {
-            const metaKey = s3Path.replace(".png", ".json");
+            const metaKey = s3Path.replace(/\.(png|jpg)$/i, ".json");
             await uploadMetadata(metaKey, {
               prompt,
               generatedAt: new Date().toISOString(),
@@ -2309,7 +2314,7 @@ export function AdminPanel({
             console.warn("Failed to save fallback prompt metadata:", e);
           }
 
-          confirmedKeys.add(key);
+          confirmedPaths.set(key, s3Path);
           setResults((prev) =>
             prev.map((r) => (r.key === key ? { ...r, status: "success" } : r)),
           );
@@ -2350,12 +2355,11 @@ export function AdminPanel({
     setIsGenerating(false);
 
     // Update thematicBackgrounds in-memory + source file for every key confirmed in S3
-    if (confirmedKeys.size > 0) {
+    if (confirmedPaths.size > 0) {
       try {
         const version = Date.now();
         const updatedTheme: Record<string, string> = { ...theme };
-        confirmedKeys.forEach((k) => {
-          const s3Path = `backgrounds/fallbacks/${novelId}/${k}.png`;
+        confirmedPaths.forEach((s3Path, k) => {
           updatedTheme[k] =
             `/api/s3/get?key=${encodeURIComponent(s3Path)}&v=${version}`;
         });

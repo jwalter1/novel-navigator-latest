@@ -610,6 +610,38 @@ async function applyCuratedSeedBatchIfNeeded(
   const deletedBooks = getDeletedBookKeys();
   const next = [...existingItems];
   const existingIds = new Set(existingItems.map((i) => i.id));
+  const seedTitleIndex = new Map<string, ImportQueueItem[]>();
+  const seedSurnameIndex = new Map<string, ImportQueueItem[]>();
+  const seedFallbackItems: ImportQueueItem[] = [];
+
+  const indexSeedItem = (item: ImportQueueItem) => {
+    const titleKey = normalizeBookComparisonKey(item.title);
+    if (titleKey) {
+      let bucket = seedTitleIndex.get(titleKey);
+      if (!bucket) {
+        bucket = [];
+        seedTitleIndex.set(titleKey, bucket);
+      }
+      bucket.push(item);
+    }
+    const authorInfo = getParsedAuthorInfo(item.author);
+    if (authorInfo.surnames.length === 0 || authorInfo.isGeneric) {
+      seedFallbackItems.push(item);
+    } else {
+      for (const surname of authorInfo.surnames) {
+        let bucket = seedSurnameIndex.get(surname);
+        if (!bucket) {
+          bucket = [];
+          seedSurnameIndex.set(surname, bucket);
+        }
+        bucket.push(item);
+      }
+    }
+  };
+  for (const existing of next) {
+    indexSeedItem(existing);
+  }
+
   const baseTs = Date.now();
   let addedAny = false;
   let offset = 0;
@@ -626,7 +658,32 @@ async function applyCuratedSeedBatchIfNeeded(
         continue;
       }
       if (findMatchingLibraryNovel(entry.title, entry.author, NOVELS_METADATA)) continue;
-      if (findDuplicateQueueItem(entry.title, entry.author, next)) continue;
+
+      // Indexed candidate lookup instead of O(N^2) full-queue scan
+      const entryTitleKey = normalizeBookComparisonKey(entry.title);
+      const entryAuthorInfo = getParsedAuthorInfo(entry.author);
+      const candidatesSet = new Set<ImportQueueItem>();
+      const titleMatches = entryTitleKey ? seedTitleIndex.get(entryTitleKey) : undefined;
+      if (titleMatches) {
+        for (const item of titleMatches) candidatesSet.add(item);
+      }
+      if (entryAuthorInfo.surnames.length === 0 || entryAuthorInfo.isGeneric) {
+        for (const item of next) candidatesSet.add(item);
+      } else {
+        for (const surname of entryAuthorInfo.surnames) {
+          const surnameMatches = seedSurnameIndex.get(surname);
+          if (surnameMatches) {
+            for (const item of surnameMatches) candidatesSet.add(item);
+          }
+        }
+        for (const item of seedFallbackItems) candidatesSet.add(item);
+      }
+      if (
+        candidatesSet.size > 0 &&
+        findDuplicateQueueItem(entry.title, entry.author, Array.from(candidatesSet))
+      ) {
+        continue;
+      }
 
       const ts = Math.max(1, baseTs - offset);
       offset += 1;
@@ -652,6 +709,7 @@ async function applyCuratedSeedBatchIfNeeded(
       if (clean) {
         next.push(clean);
         existingIds.add(clean.id);
+        indexSeedItem(clean);
         addedAny = true;
       }
     }
@@ -1400,8 +1458,26 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
   }
 }
 
+const BOOK_KEY_CACHE_LIMIT = 8000;
+const normalizedBookKeyCache = new Map<string, string>();
+const primaryBookTitleCache = new Map<string, string>();
+
+interface ParsedAuthorInfo {
+  norm: string;
+  compact: string;
+  tokens: string[];
+  surnames: string[];
+  surnameSet: Set<string>;
+  isGeneric: boolean;
+  hasMultiAuthorPunct: boolean;
+}
+
+const parsedAuthorCache = new Map<string, ParsedAuthorInfo>();
+
 export function normalizeBookComparisonKey(value: string): string {
-  return value
+  const cached = normalizedBookKeyCache.get(value);
+  if (cached !== undefined) return cached;
+  const result = value
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
@@ -1410,6 +1486,11 @@ export function normalizeBookComparisonKey(value: string): string {
     .replace(/['’`]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+  if (normalizedBookKeyCache.size >= BOOK_KEY_CACHE_LIMIT) {
+    normalizedBookKeyCache.clear();
+  }
+  normalizedBookKeyCache.set(value, result);
+  return result;
 }
 
 const AUTHOR_PARTICLES = new Set([
@@ -1434,42 +1515,20 @@ const AUTHOR_PARTICLES = new Set([
 ]);
 
 function extractPrimaryBookTitle(title: string): string {
+  const cached = primaryBookTitleCache.get(title);
+  if (cached !== undefined) return cached;
   const withoutParens = title.replace(/\s*\([^)]*\)/g, ' ');
   const beforeSubtitle = withoutParens.split(/\s*(?::|—|–|\s-\s)\s*/)[0] ?? withoutParens;
   const withoutPartSuffix = beforeSubtitle.replace(
     /,?\s+(?:part|book|volume|vol\.?|tome)\s+(?:one|two|three|four|five|first|second|third|\d+|[ivx]+)\b.*$/i,
     '',
   );
-  return normalizeBookComparisonKey(withoutPartSuffix);
-}
-
-function normalizeAuthorKey(author: string): string {
-  return normalizeBookComparisonKey(author.replace(/\([^)]*\)/g, ' '));
-}
-
-function extractAuthorSurnames(author: string): string[] {
-  const cleaned = author
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\([^)]*\)/g, ' ')
-    .toLowerCase();
-
-  const segments = cleaned.split(/\s*(?:&|,|;|\band\b)\s*/i);
-  const surnames: string[] = [];
-
-  for (const segment of segments) {
-    const tokens = segment
-      .replace(/['’`]/g, '')
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim()
-      .split(/\s+/)
-      .filter((t) => t.length >= 4 && !AUTHOR_PARTICLES.has(t));
-    if (tokens.length > 0) {
-      surnames.push(tokens[tokens.length - 1]);
-    }
+  const result = normalizeBookComparisonKey(withoutPartSuffix);
+  if (primaryBookTitleCache.size >= BOOK_KEY_CACHE_LIMIT) {
+    primaryBookTitleCache.clear();
   }
-
-  return Array.from(new Set(surnames));
+  primaryBookTitleCache.set(title, result);
+  return result;
 }
 
 const GENERIC_AUTHOR_KEYS = new Set([
@@ -1485,14 +1544,63 @@ const GENERIC_AUTHOR_KEYS = new Set([
   'folktale',
 ]);
 
-function isGenericOrMissingAuthor(author: string): boolean {
-  const norm = normalizeAuthorKey(author);
-  return !norm || GENERIC_AUTHOR_KEYS.has(norm);
+function getParsedAuthorInfo(author: string): ParsedAuthorInfo {
+  const cached = parsedAuthorCache.get(author);
+  if (cached) return cached;
+
+  const withoutParens = author.replace(/\([^)]*\)/g, ' ');
+  const norm = normalizeBookComparisonKey(withoutParens);
+  const compact = norm.replace(/\s+/g, '');
+  const tokens = norm ? norm.split(' ').filter(Boolean) : [];
+  const cleaned = withoutParens
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  const segments = cleaned.split(/\s*(?:&|,|;|\band\b)\s*/i);
+  const surnames: string[] = [];
+  for (const segment of segments) {
+    const segTokens = segment
+      .replace(/['’`]/g, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 4 && !AUTHOR_PARTICLES.has(t));
+    if (segTokens.length > 0) {
+      surnames.push(segTokens[segTokens.length - 1]);
+    }
+  }
+
+  const uniqueSurnames = Array.from(new Set(surnames));
+  const info: ParsedAuthorInfo = {
+    norm,
+    compact,
+    tokens,
+    surnames: uniqueSurnames,
+    surnameSet: new Set(uniqueSurnames),
+    isGeneric: !norm || GENERIC_AUTHOR_KEYS.has(norm),
+    hasMultiAuthorPunct: author.includes('&') || author.includes(','),
+  };
+  if (parsedAuthorCache.size >= BOOK_KEY_CACHE_LIMIT) {
+    parsedAuthorCache.clear();
+  }
+  parsedAuthorCache.set(author, info);
+  return info;
 }
 
-function firstNamesConflict(normA: string, normB: string): boolean {
-  const tokensA = normA.split(' ').filter(Boolean);
-  const tokensB = normB.split(' ').filter(Boolean);
+function normalizeAuthorKey(author: string): string {
+  return getParsedAuthorInfo(author).norm;
+}
+
+function extractAuthorSurnames(author: string): string[] {
+  return getParsedAuthorInfo(author).surnames;
+}
+
+function isGenericOrMissingAuthor(author: string): boolean {
+  return getParsedAuthorInfo(author).isGeneric;
+}
+
+function firstNamesConflictFromTokens(tokensA: string[], tokensB: string[]): boolean {
   if (tokensA.length < 2 || tokensB.length < 2) return false;
   const firstA = tokensA[0];
   const firstB = tokensB[0];
@@ -1503,36 +1611,37 @@ function firstNamesConflict(normA: string, normB: string): boolean {
   return true;
 }
 
-function authorsLikelyMatch(authorA: string, authorB: string): boolean {
-  const normA = normalizeAuthorKey(authorA);
-  const normB = normalizeAuthorKey(authorB);
-  if (!normA || !normB) return false;
-  if (normA === normB || normA.includes(normB) || normB.includes(normA)) {
+function authorsLikelyMatchInfo(a: ParsedAuthorInfo, b: ParsedAuthorInfo): boolean {
+  if (!a.norm || !b.norm) return false;
+  if (a.norm === b.norm || a.norm.includes(b.norm) || b.norm.includes(a.norm)) {
     return true;
   }
-  const compactA = normA.replace(/\s+/g, '');
-  const compactB = normB.replace(/\s+/g, '');
-  if (compactA === compactB) return true;
+  if (a.compact === b.compact) return true;
 
-  const surnamesA = extractAuthorSurnames(authorA);
-  const surnamesB = new Set(extractAuthorSurnames(authorB));
-  if (!surnamesA.some((s) => surnamesB.has(s))) {
-    return false;
+  let sharedSurname = false;
+  for (let i = 0; i < a.surnames.length; i++) {
+    if (b.surnameSet.has(a.surnames[i])) {
+      sharedSurname = true;
+      break;
+    }
   }
+  if (!sharedSurname) return false;
 
   // Prevent distinct authors sharing a surname (e.g. "Charlotte Brontë" vs "Emily Brontë",
   // "Henry James" vs "William James") from matching when both specify different first names.
   if (
-    !authorA.includes('&') &&
-    !authorB.includes('&') &&
-    !authorA.includes(',') &&
-    !authorB.includes(',') &&
-    firstNamesConflict(normA, normB)
+    !a.hasMultiAuthorPunct &&
+    !b.hasMultiAuthorPunct &&
+    firstNamesConflictFromTokens(a.tokens, b.tokens)
   ) {
     return false;
   }
 
   return true;
+}
+
+function authorsLikelyMatch(authorA: string, authorB: string): boolean {
+  return authorsLikelyMatchInfo(getParsedAuthorInfo(authorA), getParsedAuthorInfo(authorB));
 }
 
 const SEQUEL_OR_EDITION_MARKER_REGEX =
@@ -1682,6 +1791,79 @@ export function titlesMatchForSameAuthor(
   );
 }
 
+interface IndexedNovelEntry {
+  novel: NovelMetadata;
+  normTitle: string;
+  authorInfo: ParsedAuthorInfo;
+}
+
+interface IndexedNovelsCatalog {
+  length: number;
+  entries: IndexedNovelEntry[];
+  byTitle: Map<string, IndexedNovelEntry[]>;
+  bySurname: Map<string, IndexedNovelEntry[]>;
+  fallbackEntries: IndexedNovelEntry[];
+  hugoNebulaAnthology: NovelMetadata | null;
+}
+
+const indexedNovelsCache = new WeakMap<NovelMetadata[], IndexedNovelsCatalog>();
+
+function getIndexedNovelsCatalog(novels: NovelMetadata[]): IndexedNovelsCatalog {
+  const cached = indexedNovelsCache.get(novels);
+  if (cached && cached.length === novels.length) {
+    return cached;
+  }
+
+  const entries: IndexedNovelEntry[] = [];
+  const byTitle = new Map<string, IndexedNovelEntry[]>();
+  const bySurname = new Map<string, IndexedNovelEntry[]>();
+  const fallbackEntries: IndexedNovelEntry[] = [];
+  let hugoNebulaAnthology: NovelMetadata | null = null;
+
+  for (const novel of novels) {
+    if (novel.id === 'hugo-and-nebula-masters') {
+      hugoNebulaAnthology = novel;
+    }
+    const normTitle = normalizeBookComparisonKey(novel.title);
+    const authorInfo = getParsedAuthorInfo(novel.author);
+    const entry: IndexedNovelEntry = { novel, normTitle, authorInfo };
+    entries.push(entry);
+
+    if (normTitle) {
+      let bucket = byTitle.get(normTitle);
+      if (!bucket) {
+        bucket = [];
+        byTitle.set(normTitle, bucket);
+      }
+      bucket.push(entry);
+    }
+
+    if (authorInfo.surnames.length === 0 || authorInfo.isGeneric) {
+      fallbackEntries.push(entry);
+    } else {
+      for (const surname of authorInfo.surnames) {
+        let bucket = bySurname.get(surname);
+        if (!bucket) {
+          bucket = [];
+          bySurname.set(surname, bucket);
+        }
+        bucket.push(entry);
+      }
+    }
+  }
+
+  const built: IndexedNovelsCatalog = {
+    length: novels.length,
+    entries,
+    byTitle,
+    bySurname,
+    fallbackEntries,
+    hugoNebulaAnthology,
+  };
+  indexedNovelsCache.set(novels, built);
+  return built;
+}
+
 export function findMatchingLibraryNovel(
   title: string,
   author: string,
@@ -1689,14 +1871,34 @@ export function findMatchingLibraryNovel(
 ): NovelMetadata | null {
   const normTitle = normalizeBookComparisonKey(title);
   if (!normTitle || normTitle.length < 2) return null;
-  const authorUnspecified = isGenericOrMissingAuthor(author);
+  const authorInfo = getParsedAuthorInfo(author);
+  const authorUnspecified = authorInfo.isGeneric;
+  const catalog = getIndexedNovelsCatalog(novels);
 
-  for (const novel of novels) {
-    const novelTitle = normalizeBookComparisonKey(novel.title);
-    const novelAuthorUnspecified = isGenericOrMissingAuthor(novel.author);
-    const sameAuthor = authorsLikelyMatch(author, novel.author);
+  const candidates = new Set<IndexedNovelEntry>();
+  const titleMatches = catalog.byTitle.get(normTitle);
+  if (titleMatches) {
+    for (const entry of titleMatches) candidates.add(entry);
+  }
+  if (authorInfo.surnames.length === 0 || authorUnspecified) {
+    // Only need full scan when author has no 4+ char surname (e.g. "Poe", "Lao Tzu")
+    if (authorInfo.norm && !authorUnspecified) {
+      for (const entry of catalog.entries) candidates.add(entry);
+    }
+  } else {
+    for (const surname of authorInfo.surnames) {
+      const surnameMatches = catalog.bySurname.get(surname);
+      if (surnameMatches) {
+        for (const entry of surnameMatches) candidates.add(entry);
+      }
+    }
+    for (const entry of catalog.fallbackEntries) candidates.add(entry);
+  }
+
+  for (const { novel, normTitle: novelTitle, authorInfo: novelAuthorInfo } of candidates) {
+    const sameAuthor = authorsLikelyMatchInfo(authorInfo, novelAuthorInfo);
     const compatibleAuthor =
-      sameAuthor || authorUnspecified || novelAuthorUnspecified;
+      sameAuthor || authorUnspecified || novelAuthorInfo.isGeneric;
 
     if (
       novelTitle === normTitle &&
@@ -1713,6 +1915,19 @@ export function findMatchingLibraryNovel(
       return novel;
     }
   }
+
+  const hugoNebulaAnthology = catalog.hugoNebulaAnthology;
+  if (hugoNebulaAnthology && getHugoNebulaTitleKeys().has(normTitle)) {
+    const matchingSeed = HUGO_NEBULA_AND_REQUESTED_ADDITIONS.find(
+      (entry) =>
+        isHugoOrNebulaQueueItem(entry) &&
+        normalizeBookComparisonKey(entry.title) === normTitle &&
+        (authorUnspecified || authorsLikelyMatchInfo(authorInfo, getParsedAuthorInfo(entry.author))),
+    );
+    if (matchingSeed) {
+      return hugoNebulaAnthology;
+    }
+  }
   return null;
 }
 
@@ -1724,24 +1939,25 @@ export function findDuplicateQueueItem(
 ): ImportQueueItem | null {
   const normTitle = normalizeBookComparisonKey(title);
   if (!normTitle || normTitle.length < 2) return null;
-  const normAuthor = normalizeAuthorKey(author);
+  const authorInfo = getParsedAuthorInfo(author);
+  const normAuthor = authorInfo.norm;
 
   for (const item of items) {
     if (excludeId && item.id === excludeId) continue;
     const itemTitle = normalizeBookComparisonKey(item.title);
-    const itemAuthor = normalizeAuthorKey(item.author);
-    const sameAuthor =
-      !normAuthor ||
-      !itemAuthor ||
-      authorsLikelyMatch(author, item.author);
+    const itemAuthorInfo = getParsedAuthorInfo(item.author);
+    const itemAuthor = itemAuthorInfo.norm;
+    const matchedAuthor =
+      normAuthor && itemAuthor
+        ? authorsLikelyMatchInfo(authorInfo, itemAuthorInfo)
+        : false;
+    const sameAuthor = !normAuthor || !itemAuthor || matchedAuthor;
 
     if (itemTitle === normTitle && sameAuthor) {
       return item;
     }
     if (
-      normAuthor &&
-      itemAuthor &&
-      authorsLikelyMatch(author, item.author) &&
+      matchedAuthor &&
       titlesMatchForSameAuthor(title, item.title, author, item.author)
     ) {
       return item;

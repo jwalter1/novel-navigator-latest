@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useDeferredValue } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Bookmark as BookmarkIcon,
@@ -7,14 +7,16 @@ import {
   ChevronLeft,
   ChevronRight,
   CornerDownLeft,
+  FileText,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { Chapter } from "../types";
 import {
-  QuickJumpResult,
+  QuickJumpAnyResult,
   searchChaptersAndScenes,
+  searchFullTextInChapters,
   splitHighlightSegments,
 } from "../lib/quickJumpSearch";
 import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
@@ -40,11 +42,13 @@ interface QuickJumpModalProps {
   chapters: Chapter[];
   currentChapterIndex: number;
   currentSceneIndex: number;
+  currentDialogueIndex?: number;
   novelTitle?: string;
+  characters?: Record<string, { name: string; color?: string }>;
   isDarkMode: boolean;
   initialQuery?: string;
   bookmarkedChapterSceneKeys?: Set<string>;
-  onJumpTo: (chapterIndex: number, sceneIndex: number) => void;
+  onJumpTo: (chapterIndex: number, sceneIndex: number, dialogueIndex?: number) => void;
   onToggleBookmark?: (
     chapterIndex: number,
     sceneIndex: number,
@@ -82,7 +86,9 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
   chapters,
   currentChapterIndex,
   currentSceneIndex,
+  currentDialogueIndex = 0,
   novelTitle,
+  characters,
   isDarkMode,
   initialQuery = "",
   bookmarkedChapterSceneKeys = EMPTY_BOOKMARK_KEYS,
@@ -91,7 +97,9 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
 }) => {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [query, setQuery] = useState(initialQuery);
-  const [filter, setFilter] = useState<"all" | "chapters" | "scenes">("all");
+  const deferredQuery = useDeferredValue(query);
+  const [filter, setFilter] = useState<"all" | "chapters" | "scenes" | "text">("all");
+  const [textResultLimit, setTextResultLimit] = useState(120);
   const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
   const [expandedChapters, setExpandedChapters] = useState<Set<number>>(
     () => new Set([currentChapterIndex]),
@@ -105,6 +113,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
     if (isOpen) {
       setQuery(initialQuery);
       setFilter("all");
+      setTextResultLimit(120);
       setShowBookmarkedOnly(false);
       setExpandedChapters(new Set([currentChapterIndex]));
       setActiveIndex(0);
@@ -114,6 +123,10 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
       return () => window.clearTimeout(timer);
     }
   }, [isOpen, initialQuery, currentChapterIndex]);
+
+  useEffect(() => {
+    setTextResultLimit(120);
+  }, [deferredQuery, filter]);
 
   const chapterEntries = useMemo<ChapterTreeEntry[]>(() => {
     return chapters.map((chapter, chapterIndex) => {
@@ -269,9 +282,12 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
     return map;
   }, [treeNavItems]);
 
-  const flatResults = useMemo(() => {
-    if (isTreeMode) return [];
-    const raw = searchChaptersAndScenes(chapters, query, {
+  const trimmedDeferredQuery = deferredQuery.trim();
+  const hasFullTextQuery = trimmedDeferredQuery.replace(/"/g, "").trim().length >= 2;
+
+  const titleResults = useMemo(() => {
+    if (isTreeMode || filter === "text") return [];
+    const raw = searchChaptersAndScenes(chapters, deferredQuery, {
       filter,
       boostChapterIndex: currentChapterIndex,
     });
@@ -297,13 +313,46 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
   }, [
     isTreeMode,
     chapters,
-    query,
+    deferredQuery,
     filter,
     currentChapterIndex,
     chapterEntries,
     showBookmarkedOnly,
     bookmarkedChapterSceneKeys,
   ]);
+
+  const textSearchResponse = useMemo(() => {
+    if (isTreeMode || !hasFullTextQuery || (filter !== "all" && filter !== "text")) {
+      return { results: [], totalMatches: 0, truncated: false };
+    }
+    return searchFullTextInChapters(chapters, deferredQuery, {
+      maxResults: filter === "text" ? textResultLimit : 50,
+      boostChapterIndex: currentChapterIndex,
+      characters,
+      bookmarkedChapterSceneKeys,
+      showBookmarkedOnly,
+    });
+  }, [
+    isTreeMode,
+    hasFullTextQuery,
+    filter,
+    chapters,
+    deferredQuery,
+    textResultLimit,
+    currentChapterIndex,
+    characters,
+    bookmarkedChapterSceneKeys,
+    showBookmarkedOnly,
+  ]);
+
+  const flatResults = useMemo<QuickJumpAnyResult[]>(() => {
+    if (isTreeMode) return [];
+    if (filter === "text") return textSearchResponse.results;
+    if (filter === "all" && textSearchResponse.results.length > 0) {
+      return [...titleResults, ...textSearchResponse.results];
+    }
+    return titleResults;
+  }, [isTreeMode, filter, titleResults, textSearchResponse.results]);
 
   const navCount = isTreeMode ? treeNavItems.length : flatResults.length;
   const totalBookmarkedCount = bookmarkedChapterSceneKeys.size;
@@ -423,7 +472,11 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
       } else {
         const chosen = flatResults[activeIndex] || flatResults[0];
         if (chosen) {
-          onJumpTo(chosen.chapterIndex, chosen.sceneIndex);
+          onJumpTo(
+            chosen.chapterIndex,
+            chosen.sceneIndex,
+            chosen.kind === "text" ? chosen.dialogueIndex : 0,
+          );
         }
       }
     }
@@ -450,27 +503,171 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
     );
   };
 
-  const renderFlatRow = (item: QuickJumpResult, idx: number) => {
+  const renderFlatRow = (item: QuickJumpAnyResult, idx: number) => {
     const isActive = idx === activeIndex;
     const entry = chapterEntries[item.chapterIndex];
     const isCurrentLocation =
-      item.kind === "chapter"
-        ? item.chapterIndex === currentChapterIndex && currentSceneIndex === 0
-        : item.chapterIndex === currentChapterIndex &&
-          item.sceneIndex === currentSceneIndex;
+      item.kind === "text"
+        ? item.chapterIndex === currentChapterIndex &&
+          item.sceneIndex === currentSceneIndex &&
+          item.dialogueIndex === currentDialogueIndex
+        : item.kind === "chapter"
+          ? item.chapterIndex === currentChapterIndex && currentSceneIndex === 0
+          : item.chapterIndex === currentChapterIndex &&
+            item.sceneIndex === currentSceneIndex;
     const isItemBookmarked = bookmarkedChapterSceneKeys.has(
       `${item.chapterIndex}:${item.sceneIndex}`,
     );
 
-    const primaryTitle =
-      item.kind === "chapter" ? item.chapterTitle : item.sceneTitle || "";
-
     const sceneDisplayNum =
-      item.kind === "scene"
+      item.kind !== "chapter"
         ? entry?.hasIntro
           ? item.sceneIndex
           : item.sceneIndex + 1
         : 0;
+
+    if (item.kind === "text") {
+      return (
+        <div
+          key={item.id}
+          data-quick-jump-idx={idx}
+          onMouseEnter={() => setActiveIndex(idx)}
+          className={cn(
+            "group w-full min-h-[64px] flex items-center border-b last:border-b-0 transition-colors",
+            isDarkMode
+              ? "border-[#2f2821] text-[#ece6dd] hover:bg-[#26201a] hover:text-white"
+              : "border-[#ebe4d8] text-[#2c241a] hover:bg-[#f5efe4] hover:text-[#14110e]",
+            isActive &&
+              (isDarkMode
+                ? "bg-[#26201a] text-white"
+                : "bg-[#f5efe4] text-[#14110e]"),
+          )}
+        >
+          <button
+            type="button"
+            onClick={() =>
+              onJumpTo(item.chapterIndex, item.sceneIndex, item.dialogueIndex)
+            }
+            className="flex-1 min-w-0 px-4 py-2.5 text-left flex flex-col gap-1 cursor-pointer"
+          >
+            <div
+              className={cn(
+                "flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] font-sans tabular-nums min-w-0",
+                isDarkMode ? "text-[#b6a897]" : "text-[#6e604f]",
+              )}
+            >
+              <span className="shrink-0 font-medium">
+                Chapter {item.chapterNumber}
+              </span>
+              {!(entry?.hasIntro && item.sceneIndex === 0) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0 font-medium">
+                    Scene {sceneDisplayNum}
+                  </span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0 opacity-85">
+                Line {item.dialogueIndex + 1}
+              </span>
+              {item.speakerName && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={cn(
+                      "shrink-0 font-semibold",
+                      isDarkMode ? "text-[#d4c5b0]" : "text-[#4a3b2c]",
+                    )}
+                  >
+                    {item.speakerName}
+                  </span>
+                </>
+              )}
+              {item.matchedInModern && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={cn(
+                      "shrink-0 font-medium",
+                      isDarkMode ? "text-sky-300/90" : "text-sky-700",
+                    )}
+                  >
+                    Modern
+                  </span>
+                </>
+              )}
+              {item.sceneTitle && (
+                <>
+                  <span aria-hidden="true" className="hidden sm:inline">
+                    ·
+                  </span>
+                  <span className="hidden sm:inline truncate opacity-75">
+                    {item.sceneTitle}
+                  </span>
+                </>
+              )}
+              {isCurrentLocation && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={cn(
+                      "font-semibold shrink-0",
+                      isDarkMode ? "text-amber-300" : "text-amber-700",
+                    )}
+                  >
+                    Current
+                  </span>
+                </>
+              )}
+            </div>
+
+            <p
+              className={cn(
+                "font-serif text-[15px] sm:text-base leading-relaxed line-clamp-3",
+                isDarkMode ? "text-[#f2ece3]" : "text-[#1e1812]",
+              )}
+            >
+              {renderHighlighted(item.snippet)}
+            </p>
+          </button>
+
+          {onToggleBookmark && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void onToggleBookmark(item.chapterIndex, item.sceneIndex);
+              }}
+              aria-label={
+                isItemBookmarked
+                  ? `Remove bookmark for Chapter ${item.chapterNumber}, Scene ${sceneDisplayNum}`
+                  : `Bookmark Chapter ${item.chapterNumber}, Scene ${sceneDisplayNum}`
+              }
+              aria-pressed={isItemBookmarked}
+              title={isItemBookmarked ? "Remove bookmark" : "Bookmark scene"}
+              className={cn(
+                "w-11 self-stretch shrink-0 flex items-center justify-center transition-colors cursor-pointer",
+                isItemBookmarked
+                  ? isDarkMode
+                    ? "text-amber-400 hover:text-amber-300"
+                    : "text-amber-600 hover:text-amber-700"
+                  : isDarkMode
+                    ? "text-[#8e8070] opacity-55 group-hover:opacity-100 hover:text-amber-400"
+                    : "text-gray-400 opacity-65 group-hover:opacity-100 hover:text-amber-600",
+              )}
+            >
+              <BookmarkIcon
+                className={cn("w-4 h-4", isItemBookmarked && "fill-current")}
+              />
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    const primaryTitle =
+      item.kind === "chapter" ? item.chapterTitle : item.sceneTitle || "";
 
     const sceneCount = entry?.scenes.length ?? item.sceneCount;
     const pageCount =
@@ -507,7 +704,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
       >
         <button
           type="button"
-          onClick={() => onJumpTo(item.chapterIndex, item.sceneIndex)}
+          onClick={() => onJumpTo(item.chapterIndex, item.sceneIndex, 0)}
           className="flex-1 min-w-0 px-4 py-2.5 text-left flex items-center justify-between gap-3 cursor-pointer"
         >
           <div className="min-w-0 flex-1 flex flex-col gap-0.5">
@@ -760,8 +957,12 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                     type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search chapter or scene title (e.g. Chapter 3, Scene 1)..."
-                    aria-label="Search chapters and scenes"
+                    placeholder={
+                      filter === "text"
+                        ? 'Search book text (e.g. a word, character, or "exact phrase")...'
+                        : 'Search chapters, scenes, or book text ("exact phrase")...'
+                    }
+                    aria-label="Search chapters, scenes, and book text"
                     className={cn(
                       "w-full h-11 pl-10 pr-9 text-sm font-sans border outline-none transition-colors",
                       isDarkMode
@@ -804,9 +1005,14 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                         { id: "all", label: "All" },
                         { id: "chapters", label: "Chapters" },
                         { id: "scenes", label: "Scenes" },
+                        { id: "text", label: "Text" },
                       ] as const
                     ).map((tab) => {
                       const active = filter === tab.id;
+                      const textBadgeCount =
+                        tab.id === "text" && hasFullTextQuery
+                          ? textSearchResponse.totalMatches
+                          : null;
                       return (
                         <button
                           key={tab.id}
@@ -824,6 +1030,11 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                           )}
                         >
                           {tab.label}
+                          {textBadgeCount !== null && textBadgeCount > 0 && (
+                            <span className="ml-1 opacity-75 tabular-nums">
+                              ({textBadgeCount.toLocaleString()})
+                            </span>
+                          )}
                         </button>
                       );
                     })}
@@ -836,9 +1047,17 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                         isDarkMode ? "text-[#a99b89]" : "text-[#6e604f]",
                       )}
                     >
-                      {query.trim()
-                        ? `${flatResults.length} ${flatResults.length === 1 ? "match" : "matches"}`
-                        : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "ch" : "chs"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages.toLocaleString()} ${bookTotals.pages === 1 ? "page" : "pages"}`}
+                      {filter === "text"
+                        ? !hasFullTextQuery
+                          ? "Type 2+ chars to search text"
+                          : textSearchResponse.truncated
+                            ? `Showing ${textSearchResponse.results.length.toLocaleString()} of ${textSearchResponse.totalMatches.toLocaleString()} passages`
+                            : `${textSearchResponse.totalMatches.toLocaleString()} ${textSearchResponse.totalMatches === 1 ? "passage" : "passages"}`
+                        : trimmedDeferredQuery
+                          ? filter === "all" && textSearchResponse.totalMatches > 0
+                            ? `${titleResults.length} ${titleResults.length === 1 ? "title" : "titles"} · ${textSearchResponse.totalMatches.toLocaleString()} ${textSearchResponse.totalMatches === 1 ? "passage" : "passages"}`
+                            : `${flatResults.length} ${flatResults.length === 1 ? "match" : "matches"}`
+                          : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "ch" : "chs"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages.toLocaleString()} ${bookTotals.pages === 1 ? "page" : "pages"}`}
                     </span>
 
                     {isTreeMode && expandableChapterIndices.length > 0 && (
@@ -1268,40 +1487,131 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                   )
                 ) : flatResults.length === 0 ? (
                   <div className="py-14 px-6 text-center flex flex-col items-center gap-2">
-                    <Search
-                      className={cn(
-                        "w-8 h-8 opacity-30",
-                        isDarkMode ? "text-[#b6a897]" : "text-[#6e604f]",
-                      )}
-                    />
-                    <p className="font-serif text-base">
-                      {query.trim()
-                        ? `No ${showBookmarkedOnly ? "bookmarked " : ""}chapters or scenes match "${query}"`
-                        : showBookmarkedOnly
-                          ? "No bookmarked chapters or scenes match this filter."
-                          : "No chapters or scenes found."}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuery("");
-                        setFilter("all");
-                        setShowBookmarkedOnly(false);
-                        inputRef.current?.focus();
-                      }}
-                      className={cn(
-                        "text-xs font-sans underline underline-offset-4 cursor-pointer mt-1",
-                        isDarkMode
-                          ? "text-amber-300 hover:text-amber-200"
-                          : "text-amber-800 hover:text-amber-950",
-                      )}
-                    >
-                      Reset filters
-                    </button>
+                    {filter === "text" && !hasFullTextQuery ? (
+                      <>
+                        <FileText
+                          className={cn(
+                            "w-8 h-8 opacity-30",
+                            isDarkMode ? "text-[#b6a897]" : "text-[#6e604f]",
+                          )}
+                        />
+                        <p className="font-serif text-base">
+                          Search every passage and line of dialogue in this book.
+                        </p>
+                        <p
+                          className={cn(
+                            "text-xs font-sans max-w-sm",
+                            isDarkMode ? "text-[#9c8e7e]" : "text-[#7a6b58]",
+                          )}
+                        >
+                          Type at least 2 characters, or wrap words in quotes for an exact phrase.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <Search
+                          className={cn(
+                            "w-8 h-8 opacity-30",
+                            isDarkMode ? "text-[#b6a897]" : "text-[#6e604f]",
+                          )}
+                        />
+                        <p className="font-serif text-base">
+                          {query.trim()
+                            ? `No ${showBookmarkedOnly ? "bookmarked " : ""}${filter === "text" ? "passages" : "chapters, scenes, or passages"} match "${query}"`
+                            : showBookmarkedOnly
+                              ? "No bookmarked chapters or scenes match this filter."
+                              : "No chapters or scenes found."}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuery("");
+                            setFilter("all");
+                            setShowBookmarkedOnly(false);
+                            inputRef.current?.focus();
+                          }}
+                          className={cn(
+                            "text-xs font-sans underline underline-offset-4 cursor-pointer mt-1",
+                            isDarkMode
+                              ? "text-amber-300 hover:text-amber-200"
+                              : "text-amber-800 hover:text-amber-950",
+                          )}
+                        >
+                          Reset filters
+                        </button>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div>
-                    {flatResults.map((item, idx) => renderFlatRow(item, idx))}
+                    {flatResults.map((item, idx) => {
+                      const showPassagesDivider =
+                        filter === "all" &&
+                        item.kind === "text" &&
+                        idx > 0 &&
+                        flatResults[idx - 1]?.kind !== "text";
+                      return (
+                        <React.Fragment key={item.id}>
+                          {showPassagesDivider && (
+                            <div
+                              className={cn(
+                                "px-4 py-1.5 text-[11px] font-sans font-semibold uppercase tracking-wider border-y flex items-center justify-between",
+                                isDarkMode
+                                  ? "bg-[#141210] border-[#2f2821] text-[#a99b89]"
+                                  : "bg-[#f8f3ea] border-[#e6dec8] text-[#6e604f]",
+                              )}
+                            >
+                              <span>Book Text Matches</span>
+                              <span className="tabular-nums font-normal normal-case tracking-normal">
+                                {textSearchResponse.totalMatches.toLocaleString()}{" "}
+                                {textSearchResponse.totalMatches === 1
+                                  ? "passage"
+                                  : "passages"}
+                              </span>
+                            </div>
+                          )}
+                          {renderFlatRow(item, idx)}
+                        </React.Fragment>
+                      );
+                    })}
+
+                    {textSearchResponse.truncated && (
+                      <div
+                        className={cn(
+                          "px-4 py-3 border-t flex items-center justify-center",
+                          isDarkMode ? "border-[#2f2821]" : "border-[#ebe4d8]",
+                        )}
+                      >
+                        {filter === "all" ? (
+                          <button
+                            type="button"
+                            onClick={() => setFilter("text")}
+                            className={cn(
+                              "text-xs font-sans font-medium px-3 py-1.5 border transition-colors cursor-pointer",
+                              isDarkMode
+                                ? "border-[#3d342b] text-[#d4c5b0] hover:bg-[#26201a] hover:text-white"
+                                : "border-[#d4c5b0] text-[#4a3b2c] hover:bg-[#f5efe4] hover:text-[#14110e]",
+                            )}
+                          >
+                            View all {textSearchResponse.totalMatches.toLocaleString()} text matches
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setTextResultLimit((n) => n + 120)}
+                            className={cn(
+                              "text-xs font-sans font-medium px-3 py-1.5 border transition-colors cursor-pointer",
+                              isDarkMode
+                                ? "border-[#3d342b] text-[#d4c5b0] hover:bg-[#26201a] hover:text-white"
+                                : "border-[#d4c5b0] text-[#4a3b2c] hover:bg-[#f5efe4] hover:text-[#14110e]",
+                            )}
+                          >
+                            Show more matches ({textSearchResponse.results.length.toLocaleString()} of{" "}
+                            {textSearchResponse.totalMatches.toLocaleString()})
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

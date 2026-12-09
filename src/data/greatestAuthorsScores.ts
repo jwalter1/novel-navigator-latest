@@ -435,6 +435,17 @@ export const GREATEST_AUTHORS_SCORES: Record<string, number> = {
   'frederic l paxson': 78,
   'bertrand russell': 88,
   'margaret mitchell': 83,
+  'charlotte perkins gilman': 84,
+  'washington irving': 86,
+  'l m montgomery': 84,
+  'martha wells': 82,
+  'arkady martine': 81,
+  'robert jackson bennett': 80,
+  'alix e harrow': 79,
+  'john wiswell': 78,
+  'ted chiang': 84,
+  'china mieville': 83,
+  'various authors': 86,
 };
 
 export const GREATEST_AUTHORS_RANK_ORDER: Record<string, number> = Object.fromEntries(

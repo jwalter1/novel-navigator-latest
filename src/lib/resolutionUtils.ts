@@ -310,10 +310,10 @@ export function resolveSceneBackground(
     const findS3Fallback = (fallbackKey: string) =>
       state.assets!.find(
         (a) =>
-          a.key === `backgrounds/fallbacks/${normalizedNovelId}/${fallbackKey}.png` ||
           a.key === `backgrounds/fallbacks/${normalizedNovelId}/${fallbackKey}.jpg` ||
-          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.png` ||
-          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.jpg`,
+          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.jpg` ||
+          a.key === `backgrounds/fallbacks/${normalizedNovelId}/${fallbackKey}.png` ||
+          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.png`,
       );
 
     if (category !== 'default') {
@@ -349,10 +349,10 @@ export function resolveSceneBackground(
     if (state.assets && state.assets.length > 0) {
       const s3DefaultFallback = state.assets.find(
         (a) =>
-          a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.png` ||
           a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.jpg` ||
-          a.key === `backgrounds/fallbacks/${novelId}/default.png` ||
-          a.key === `backgrounds/fallbacks/${novelId}/default.jpg`,
+          a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
+          a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.png` ||
+          a.key === `backgrounds/fallbacks/${novelId}/default.png`,
       );
       if (s3DefaultFallback) {
         return { url: addVersion(s3DefaultFallback.url), source: 'THEMATIC_FALLBACK', key: category === 'default' ? 'default' : category };
@@ -370,10 +370,10 @@ export function resolveSceneBackground(
   if (state.assets && state.assets.length > 0) {
     const s3DefaultFallback = state.assets.find(
       (a) =>
-        a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.png` ||
         a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.jpg` ||
-        a.key === `backgrounds/fallbacks/${novelId}/default.png` ||
-        a.key === `backgrounds/fallbacks/${novelId}/default.jpg`,
+        a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
+        a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.png` ||
+        a.key === `backgrounds/fallbacks/${novelId}/default.png`,
     );
     if (s3DefaultFallback) {
       return { url: addVersion(s3DefaultFallback.url), source: 'THEMATIC_FALLBACK', key: 'default' };

@@ -6,20 +6,22 @@ description: >
   or a named title. Requires live ElevenLabs API and real AWS S3 credentials
   (blocks offline imports). Covers preflight credential gating, copyright &
   content-safety guardrails, gzipped JSON authoring, Shakespeare modernText,
-  Nano Banana 2 cover-art-only generation from Antigravity artifacts with
-  Pillow optimization (full cover + thumbnail; deferring thematic backgrounds
-  to generate-thematic-backgrounds), live ElevenLabs Voice Library casting &
-  S3 sync, catalog/dialog-count/structure-checksum registration, Greatest Books
-  & Greatest Authors scoring, and CLI validation. Don't use for generating or
-  backfilling thematic backgrounds (use generate-thematic-backgrounds) or
-  committing/pushing changes alone (use publish-library-update).
+  cover-art-only generation (gemini-3.1-flash-lite-image / gemini-nano-banana-3)
+  with Pillow/ImageMagick optimization, live ElevenLabs Voice Library casting &
+  S3 sync, curated
+  NOVEL_SHORT_OVERVIEWS, dialog counts & structure checksums, Greatest Books &
+  Greatest Authors scoring, CLI validation, and S3 static-asset offloading
+  (sync_static_assets.ts --clean) so production builds stay well under 250 MB.
+  Don't use for generating or backfilling thematic backgrounds (use
+  generate-thematic-backgrounds) or committing/pushing changes alone (use
+  publish-library-update).
 ---
 
 # Antigravity Skill: Import Book (`novel-navigator-v2`)
 
-Use this skill whenever adding a new book to the library (`data/novels/<book-id>/`, `static-media/images/covers/`, `src/data/novels/metadata.ts`, `src/data/thematicBackgrounds.ts`, `src/lib/voiceMatcher.ts`, `src/data/novelPageCounts.ts`, `src/data/greatestBooksScores.ts`, and `src/data/greatestAuthorsScores.ts`).
+Use this skill whenever adding a new book to the library (staging `data/novels/<book-id>/` and `static-media/images/covers/` before syncing & offloading to AWS S3 via `sync_static_assets.ts --clean`, plus registering `src/data/novels/metadata.ts`, `src/data/novelShortOverviews.ts`, `src/data/thematicBackgrounds.ts`, `src/lib/voiceMatcher.ts`, `src/data/novelPageCounts.ts`, `src/data/greatestBooksScores.ts`, and `src/data/greatestAuthorsScores.ts`).
 
-This skill is tailored to **Google Antigravity** (remote Linux VM or local workstation, `generate_image` artifact output, `view_file` visual QA, Python Pillow image optimization, `<artifactDir>/scratch/` for temporary builder scripts, and CLI validation via `npm run lint` / `npm run build`). It reuses the repo's shared scripts under `skills/import_book/scripts/`.
+This skill is tailored to **Google Antigravity** (remote Linux VM or local workstation, `generate_image` artifact output, `view_file` visual QA, Python Pillow / ImageMagick cover optimization, `<artifactDir>/scratch/` for temporary builder scripts, and CLI validation via `npm run lint` / `npm run build`). It reuses the repo's shared scripts under `skills/import_book/scripts/`.
 
 --------------------------------------------------------------------------------
 
@@ -69,9 +71,9 @@ This skill is tailored to **Google Antigravity** (remote Linux VM or local works
 
 --------------------------------------------------------------------------------
 
-## 2. Build Compact Novel JSON (`data/novels/<book-id>/*.json.gz`)
+## 2. Build Compact Novel JSON (`data/novels/<book-id>/*.json.gz` → AWS S3)
 
-Store scratch builder scripts in `<artifactDir>/scratch/` (never leave temporary build scripts in the repo). Never place book data under `public/` or `src/`—`server.ts` serves `data/novels/<book-id>/*.json.gz` directly, and `src/data/bookData.ts` loads any ID registered in `NOVELS_METADATA` automatically.
+Store scratch builder scripts in `<artifactDir>/scratch/` (never leave temporary build scripts in the repo). Stage `.json.gz` files locally under `data/novels/<book-id>/` during import so `assign_voices.ts`, `update_structure_hashes.ts`, and `validate_book.ts` can process them, then offload them to AWS S3 (`novel-data/<book-id>/*.json.gz`) and remove the local copies in Step 8 via `sync_static_assets.ts --clean` so production builds stay well under 250 MB. Never place book data under `public/` or `src/`—`server.ts` serves `/data/novels/:novelId/:fileName` from local disk if staged or transparently from S3 with LRU caching and gzip passthrough, and `src/data/bookData.ts` loads any ID registered in `NOVELS_METADATA` automatically.
 
 ### A. `characters.json.gz` (`Record<string, Character>`)
 - Must be a **keyed JSON object** (`Record<string, Character>`)—never a JSON array.
@@ -102,19 +104,19 @@ Compress all three files with `gzip -9 -f` (`characters.json.gz`, `unabridged.js
 
 ## 3. Generate Cover Art Only (Antigravity `generate_image`)
 
-Antigravity's `generate_image` tool uses **Nano Banana 2** (`gemini-3.1-flash-image`) and saves outputs to the **artifact directory** (`<appDataDir>/brain/<conversation-id>/<ImageName>_<timestamp>.jpg`), **not** `src/assets/images/`.
+Antigravity's `generate_image` tool uses current Gemini image generation (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3`) and saves outputs to the **artifact directory** (`<appDataDir>/brain/<conversation-id>/<ImageName>_<timestamp>.jpg`), **not** `src/assets/images/`.
 
-- **Cover Art Only (No Backgrounds During Import)**: Generate **only the book's 3:4 cover art** (1 `generate_image` call per book). Do **not** generate 16:9 thematic background plates during import—this conserves the rolling ~5-hour `gemini-3.1-flash-image` quota so more books can be imported, while deferring bespoke background generation to `generate-thematic-backgrounds`.
-- If a call returns `429` / `RESOURCE_EXHAUSTED`, **stop immediately without retrying** (a cover image is required by `validate_book.ts`).
+- **Cover Art Only (No Backgrounds During Import)**: Generate **only the book's 3:4 cover art** (1 `generate_image` call per book). Do **not** generate 16:9 thematic background plates during import—this conserves image-generation quota while deferring bespoke background generation to `generate-thematic-backgrounds`.
+- If a call returns `429` / `RESOURCE_EXHAUSTED`, **stop immediately without retrying** (a cover image is required by `validate_book.ts` for every book).
 - If a tool call is interrupted mid-write, inspect the artifact directory and remove any 0-byte leftover files before continuing.
 - **Never edit source files in the same turn as `generate_image`**—wait for the returned artifact path first.
 
 ### Cover Art & Thumbnail (`AspectRatio: "3:4"`)
 - `ImageName`: max 3 words, snake_case (e.g., `the_stranger_cover`).
 - Mandatory prompt clauses:
-  - Classic book cover art (`An evocative, iconic classic book cover illustration for "<Title>" by <Author>...`) using **Nano Banana 2** (`gemini-3.1-flash-image`), **with the exact book title and author name elegantly displayed in classic serif book-cover typography** integrated harmoniously into the upper/lower composition (matching `server.ts` `/api/admin/generate-novel-cover`).
+  - Classic book cover art (`An evocative, iconic classic book cover illustration for "<Title>" by <Author>...`) aligned with the app's **Nano Banana 2 Lite / Nano Banana 3** cover style (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3`), **with the exact book title and author name elegantly displayed in classic serif book-cover typography** integrated harmoniously into the upper/lower composition (matching `server.ts` `/api/admin/generate-novel-cover`).
   - `"Full-bleed digital literary illustration filling 100% of the 3:4 rectangular frame cleanly edge-to-edge with zero outer white margins, zero physical canvas edge, zero borders, zero picture frame, and zero artist signatures/watermarks."`
-- Optimize with **Python Pillow (`PIL.Image`)** (or ImageMagick `convert` if Pillow is unavailable) into **both** the full cover (`static-media/images/covers/<book-id>.jpg`) and the compact list/modal thumbnail (`static-media/images/covers/thumbs/<book-id>.jpg`, consumed by `resolveCoverThumbnail` and strictly verified by `validate_book.ts`):
+- Optimize with **Python Pillow (`PIL.Image`)** (or ImageMagick `convert` if Pillow is unavailable) into **both** the full cover (`static-media/images/covers/<book-id>.jpg`) and the compact list/modal thumbnail (`static-media/images/covers/thumbs/<book-id>.jpg`, consumed by `resolveCoverThumbnail` and strictly verified by `validate_book.ts` before S3 sync):
   ```python
   from PIL import Image
   im = Image.open(src).convert("RGB")
@@ -132,13 +134,15 @@ Antigravity's `generate_image` tool uses **Nano Banana 2** (`gemini-3.1-flash-im
 
 --------------------------------------------------------------------------------
 
-## 4. Register Metadata (`src/data/novels/metadata.ts`)
+## 4. Register Metadata & Short Overview (`src/data/novels/metadata.ts`, `src/data/novelShortOverviews.ts`)
 
-Append a `NovelMetadata` entry to `NOVELS_METADATA`:
-- Required fields: `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, `hideChapterNumbering: true`, `importedAt`.
-- Verify `goodreadsRating`, `goodreadsUrl`, and Wikipedia `homepage` via `google_search` rather than guessing.
-- **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy:
-  `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
+1. Append a `NovelMetadata` entry to `NOVELS_METADATA`:
+   - Required fields: `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, `hideChapterNumbering: true`, `importedAt`.
+   - Verify `goodreadsRating`, `goodreadsUrl`, and Wikipedia `homepage` via `google_search` rather than guessing.
+   - **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy:
+     `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
+2. **Curated Book Premise (`src/data/novelShortOverviews.ts`)**:
+   - Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS` — a crisp, evocative **7–22 word** (ideally ~10–15 word) standalone premise with **no character names, no author names, and no award/edition/adaptation boilerplate** (strictly enforced by `validate_book.ts`).
 
 --------------------------------------------------------------------------------
 
@@ -147,7 +151,7 @@ Append a `NovelMetadata` entry to `NOVELS_METADATA`:
 Add `'<book-id>'` inside `NOVEL_THEMES`:
 - Map **every** semantic `scene.background` key used in `abridged.json.gz` / `unabridged.json.gz` **and** `default` strictly to that book's own cover (`"/images/covers/<book-id>.jpg"`).
 - This ensures `skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py` tracks all named keys cleanly for a dedicated `generate-thematic-backgrounds` pass (which generates and syncs plates to S3 `backgrounds/fallbacks/<book-id>/`).
-- **Never** reuse another book's S3 or local background URLs, and verify `static-media/images/covers/<book-id>.jpg` exists on disk.
+- **Never** reuse another book's S3 or local background URLs.
 
 --------------------------------------------------------------------------------
 
@@ -189,12 +193,13 @@ Add `'<book-id>'` inside `NOVEL_THEMES`:
 
 --------------------------------------------------------------------------------
 
-## 8. Validate, Build & Verify Queue Progression
+## 8. Validate, Sync to AWS S3, Build & Verify Queue Progression
 
 Run all checks via `run_command` and confirm exit code `0`:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
+npx tsx skills/import_book/scripts/sync_static_assets.ts --clean
 npm run lint
 npm run build
 python3 skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py | head -n 30
@@ -202,8 +207,9 @@ npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15
 ```
 
 Confirm:
-- `validate_book.ts <book-id>` prints `OK "<book-id>": ... bookScore=... authorScore=...` (verifying `.json.gz` shapes, zero leftover `.json`, full cover + `thumbs/` JPEG, numeral-free titles, `<= 20` dialogs/scene, valid ElevenLabs voices, `modernText` on Shakespeare/verse plays, 25-genre zero-singleton taxonomy, exact `NOVEL_PAGE_COUNTS` + `abridgedHash`/`unabridgedHash` checksums, and `GREATEST_BOOKS_SCORES`)
-- Zero TypeScript (`tsc --noEmit`) and Vite production build errors
+- `validate_book.ts <book-id>` prints `OK "<book-id>": ... bookScore=... authorScore=...` (verifying `.json.gz` shapes, zero leftover `.json`, full cover + `thumbs/` JPEG, numeral-free titles, `<= 20` dialogs/scene, valid ElevenLabs voices, `modernText` on Shakespeare/verse plays, 25-genre zero-singleton taxonomy, exact `NOVEL_PAGE_COUNTS` + `abridgedHash`/`unabridgedHash` checksums, `NOVEL_SHORT_OVERVIEWS` premise, and `GREATEST_BOOKS_SCORES`)
+- `sync_static_assets.ts --clean` uploads `novel-data/<book-id>/*.json.gz`, `covers/<book-id>.jpg`, and `covers/thumbs/<book-id>.jpg` to S3, deletes the local staged copies so production deployments stay well under 250 MB, and verifies live HTTP `200` S3 serving on `http://127.0.0.1:3000`
+- Zero TypeScript (`tsc --noEmit`) and Vite production build errors (keep `dist/` excluded from `.dockerignore`)
 - Zero orphaned files in `src/assets/images/` (only `stage_texture_*` files remain)
 - `next_queued_book.ts` advances past `<book-id>` to the next pending title
 

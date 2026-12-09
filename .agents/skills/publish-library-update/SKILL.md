@@ -23,11 +23,11 @@ Run a status and hygiene audit before staging anything:
 git status -s
 ```
 
-Verify every new/modified book asset obeys repository storage rules:
-1. **Compressed book data only**: All novel files live under `data/novels/<book-id>/{characters,abridged,unabridged}.json.gz`. Confirm no uncompressed `.json` duplicates or `public/data/novels/` leaks exist.
+Verify every new/modified book asset obeys repository storage and < 250 MB production-build rules:
+1. **Offloaded S3 book data & media (lean local repo)**: All novel datasets (`novel-data/<book-id>/*.json.gz`), covers (`covers/<book-id>.jpg`), thumbnails (`covers/thumbs/<book-id>.jpg`), thematic backgrounds (`backgrounds/fallbacks/<book-id>/<key>.jpg`), and ambient audio (`ambient-audio/*`) live in AWS S3 and are served transparently by `server.ts`. If any staged files remain under `data/novels/`, `static-media/images/covers/`, or `static-media/audio/`, run `npx tsx skills/import_book/scripts/sync_static_assets.ts --clean` to upload, verify HTTP `200` S3 serving, and clean local copies. Confirm zero uncompressed `.json` files or `public/data/novels/` leaks exist.
 2. **Clean `src/assets/images/`**: Confirm only `stage_texture_*` JPEGs exist in `src/assets/images/` (no orphaned generated covers or backgrounds).
-3. **Verified media paths & lean `static-media/`**: Confirm every `/images/covers/...` path in `src/data/novels/metadata.ts` exists as a non-empty optimized JPEG under both `static-media/images/covers/` and `static-media/images/covers/thumbs/`, and that scene backgrounds in `src/data/thematicBackgrounds.ts` either point to the book's own cover (pending `/generate-thematic-backgrounds`) or load from S3 (`/api/s3/get?key=backgrounds%2Ffallbacks%2F...`) with no large background JPEGs left behind in `static-media/images/backgrounds/`.
-4. **No scratch scripts or secret files**: Confirm no temporary Python/Node scripts, `.env` files, or `dist/` artifacts are untracked/staged.
+3. **Verified S3 media paths & lean `static-media/`**: Confirm every `/images/covers/...` path in `src/data/novels/metadata.ts` (and its `/images/covers/thumbs/...` counterpart) resolves with HTTP `200` via S3 fallback (`validate_book.ts` checks this automatically), and that scene backgrounds in `src/data/thematicBackgrounds.ts` either point to the book's own cover (pending `/generate-thematic-backgrounds`) or load from S3 (`/api/s3/get?key=backgrounds%2Ffallbacks%2F...`) with no large background JPEGs left behind in `static-media/images/backgrounds/`.
+4. **Production build invariants & no scratch files**: Confirm `dist/` is **not** excluded in `.dockerignore` (so production servers serve prebuilt Vite assets cleanly without MIME fallback errors), and confirm no temporary Python/Node scripts, `.env` files, or `dist/` artifacts are untracked/staged in git.
 
 --------------------------------------------------------------------------------
 
@@ -58,7 +58,7 @@ Stop and fix any validation, TypeScript, or Vite build failures before committin
    ```bash
    git branch --show-current && git log -n 5 --oneline
    ```
-2. Stage only the intended library files (`data/novels/...`, `static-media/images/...`, `src/data/...`, `src/lib/voiceMatcher.ts`, `.agents/skills/...`, `skills/...`).
+2. Stage only the intended catalog/code/skill files (`src/data/...`, `src/lib/...`, `src/services/...`, `.agents/skills/...`, `skills/...`, `IMPORTING_BOOKS.md`)—never commit offloaded `data/novels/` or `static-media/` blobs back into git.
 3. Write a concise Conventional Commit message matching repository history:
    - Book import: `feat: import <Title>` (or `feat: import <Title> and thematic backgrounds`)
    - Background backfill: `feat: add bespoke thematic backgrounds for <Title(s)>`

@@ -13,13 +13,83 @@ export interface QuickJumpResult {
   score: number;
 }
 
+export interface QuickJumpTextResult {
+  id: string;
+  kind: "text";
+  chapterIndex: number;
+  sceneIndex: number;
+  dialogueIndex: number;
+  chapterNumber: number;
+  chapterTitle: string;
+  sceneTitle: string;
+  sceneCount: number;
+  dialogueCount: number;
+  snippet: string;
+  speakerId?: string;
+  speakerName?: string;
+  matchedInModern?: boolean;
+  score: number;
+}
+
+export type QuickJumpAnyResult = QuickJumpResult | QuickJumpTextResult;
+
 export interface HighlightSegment {
   text: string;
   highlight: boolean;
 }
 
+export interface FullTextSearchResponse {
+  results: QuickJumpTextResult[];
+  totalMatches: number;
+  truncated: boolean;
+}
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeSearchText(str: string): string {
+  return str
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02BC`]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"');
+}
+
+interface ParsedFullTextQuery {
+  phrases: string[];
+  tokens: string[];
+  rawNoQuotes: string;
+  effectiveLength: number;
+}
+
+function parseFullTextQuery(rawQuery: string): ParsedFullTextQuery {
+  const normalized = normalizeSearchText(rawQuery.trim());
+  const phrases: string[] = [];
+  const remainder = normalized.replace(/"([^"]+)"/g, (_match, phrase: string) => {
+    const clean = phrase.trim().replace(/\s+/g, " ");
+    if (clean.length > 0) phrases.push(clean);
+    return " ";
+  });
+
+  const tokens = Array.from(
+    new Set(
+      remainder
+        .replace(/"/g, " ")
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0),
+    ),
+  );
+
+  const rawNoQuotes = normalized.replace(/"/g, "").replace(/\s+/g, " ").trim();
+  const effectiveLength = Math.max(
+    rawNoQuotes.length,
+    ...phrases.map((p) => p.length),
+    ...tokens.map((t) => t.length),
+    0,
+  );
+
+  return { phrases, tokens, rawNoQuotes, effectiveLength };
 }
 
 export function splitHighlightSegments(
@@ -31,29 +101,48 @@ export function splitHighlightSegments(
     return [{ text, highlight: false }];
   }
 
-  const tokens = Array.from(
-    new Set(
-      trimmed
-        .split(/\s+/)
-        .map((t) => t.trim())
-        .filter((t) => t.length > 0),
-    ),
-  ).sort((a, b) => b.length - a.length);
+  const parsed = parseFullTextQuery(trimmed);
+  const terms = Array.from(
+    new Set([
+      ...parsed.phrases,
+      ...parsed.tokens,
+      ...(parsed.phrases.length === 0 && parsed.tokens.length === 0 && parsed.rawNoQuotes
+        ? [parsed.rawNoQuotes]
+        : []),
+    ]),
+  )
+    .filter((t) => t.length > 0)
+    .sort((a, b) => b.length - a.length);
 
-  if (tokens.length === 0) {
+  if (terms.length === 0) {
     return [{ text, highlight: false }];
   }
 
-  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join("|")})`, "gi");
-  const parts = text.split(pattern);
-  const lowerTokens = tokens.map((t) => t.toLowerCase());
+  // Build curly-apostrophe-tolerant regex so typing don't highlights don’t in original text
+  const patternParts = terms.map((term) =>
+    escapeRegExp(term).replace(/'/g, "['\\u2018\\u2019\\u02BC`]"),
+  );
+  const regex = new RegExp(patternParts.join("|"), "gi");
 
-  return parts
-    .filter((part) => part.length > 0)
-    .map((part) => ({
-      text: part,
-      highlight: lowerTokens.includes(part.toLowerCase()),
-    }));
+  const segments: HighlightSegment[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match[0].length === 0) {
+      regex.lastIndex += 1;
+      continue;
+    }
+    if (match.index > lastIdx) {
+      segments.push({ text: text.slice(lastIdx, match.index), highlight: false });
+    }
+    segments.push({ text: match[0], highlight: true });
+    lastIdx = match.index + match[0].length;
+  }
+  if (lastIdx < text.length) {
+    segments.push({ text: text.slice(lastIdx), highlight: false });
+  }
+
+  return segments.length > 0 ? segments : [{ text, highlight: false }];
 }
 
 export function buildAllQuickJumpItems(
@@ -241,4 +330,296 @@ export function searchChaptersAndScenes(
   });
 
   return results;
+}
+
+interface IndexedPassage {
+  chapterIndex: number;
+  sceneIndex: number;
+  dialogueIndex: number;
+  chapterNumber: number;
+  chapterTitle: string;
+  sceneTitle: string;
+  sceneCount: number;
+  dialogueCount: number;
+  characterId?: string;
+  rawText: string;
+  normText: string;
+  rawModern?: string;
+  normModern?: string;
+}
+
+const fullTextIndexCache = new WeakMap<Chapter[], IndexedPassage[]>();
+
+function getIndexedPassages(chapters: Chapter[]): IndexedPassage[] {
+  const cached = fullTextIndexCache.get(chapters);
+  if (cached) return cached;
+
+  const entries: IndexedPassage[] = [];
+  for (let cIdx = 0; cIdx < chapters.length; cIdx++) {
+    const chapter = chapters[cIdx];
+    const chapterNumber = chapter.id || cIdx + 1;
+    const chapterTitle = chapter.title || "";
+    const scenes = chapter.scenes || [];
+    const sceneCount = scenes.length;
+
+    for (let sIdx = 0; sIdx < scenes.length; sIdx++) {
+      const scene = scenes[sIdx];
+      const sceneTitle = scene.title || "";
+      const dialogue = scene.dialogue || [];
+      const dialogueCount = dialogue.length;
+
+      for (let dIdx = 0; dIdx < dialogue.length; dIdx++) {
+        const line = dialogue[dIdx];
+        const rawText = (line?.text || "").trim();
+        const rawModern = line?.modernText?.trim();
+        if (!rawText && !rawModern) continue;
+        entries.push({
+          chapterIndex: cIdx,
+          sceneIndex: sIdx,
+          dialogueIndex: dIdx,
+          chapterNumber,
+          chapterTitle,
+          sceneTitle,
+          sceneCount,
+          dialogueCount,
+          characterId: line?.characterId,
+          rawText,
+          normText: normalizeSearchText(rawText),
+          rawModern: rawModern || undefined,
+          normModern: rawModern ? normalizeSearchText(rawModern) : undefined,
+        });
+      }
+    }
+  }
+
+  fullTextIndexCache.set(chapters, entries);
+  return entries;
+}
+
+function isWordBoundaryChar(ch: string | undefined): boolean {
+  if (!ch) return true;
+  return !/[a-z0-9]/i.test(ch);
+}
+
+function hasWholeWordOccurrence(haystack: string, needle: string): boolean {
+  if (!needle) return false;
+  let from = 0;
+  while (from <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, from);
+    if (idx === -1) return false;
+    if (
+      isWordBoundaryChar(haystack[idx - 1]) &&
+      isWordBoundaryChar(haystack[idx + needle.length])
+    ) {
+      return true;
+    }
+    from = idx + 1;
+  }
+  return false;
+}
+
+function buildMatchSnippet(
+  rawText: string,
+  normText: string,
+  parsed: ParsedFullTextQuery,
+  maxLength = 190,
+): string {
+  const clean = rawText.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLength) return clean;
+
+  const normClean =
+    clean.length === rawText.length ? normText : normalizeSearchText(clean);
+
+  // Anchor snippet around exact phrase first, else earliest matching token
+  let anchorIdx = -1;
+  if (parsed.rawNoQuotes.length >= 2) {
+    anchorIdx = normClean.indexOf(parsed.rawNoQuotes);
+  }
+  if (anchorIdx === -1) {
+    for (const phrase of parsed.phrases) {
+      const idx = normClean.indexOf(phrase);
+      if (idx !== -1 && (anchorIdx === -1 || idx < anchorIdx)) {
+        anchorIdx = idx;
+      }
+    }
+  }
+  if (anchorIdx === -1) {
+    for (const tok of parsed.tokens) {
+      const idx = normClean.indexOf(tok);
+      if (idx !== -1 && (anchorIdx === -1 || idx < anchorIdx)) {
+        anchorIdx = idx;
+      }
+    }
+  }
+  if (anchorIdx === -1) anchorIdx = 0;
+
+  const beforeContext = 58;
+  let start = Math.max(0, anchorIdx - beforeContext);
+  let end = Math.min(clean.length, start + maxLength);
+  if (end - start < maxLength) {
+    start = Math.max(0, end - maxLength);
+  }
+
+  // Snap start forward to a clean word boundary if we cut mid-word
+  if (start > 0) {
+    const nextSpace = clean.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < anchorIdx && nextSpace - start <= 18) {
+      start = nextSpace + 1;
+    }
+  }
+  // Snap end backward to a clean word boundary if we cut mid-word
+  if (end < clean.length) {
+    const prevSpace = clean.lastIndexOf(" ", end);
+    if (prevSpace > anchorIdx + 12 && end - prevSpace <= 18) {
+      end = prevSpace;
+    }
+  }
+
+  const prefix = start > 0 ? "…" : "";
+  const suffix = end < clean.length ? "…" : "";
+  return `${prefix}${clean.slice(start, end).trim()}${suffix}`;
+}
+
+export function searchFullTextInChapters(
+  chapters: Chapter[],
+  rawQuery: string,
+  options?: {
+    maxResults?: number;
+    boostChapterIndex?: number;
+    characters?: Record<string, { name: string }>;
+    bookmarkedChapterSceneKeys?: Set<string>;
+    showBookmarkedOnly?: boolean;
+  },
+): FullTextSearchResponse {
+  const parsed = parseFullTextQuery(rawQuery);
+  if (parsed.effectiveLength < 2 || (parsed.phrases.length === 0 && parsed.tokens.length === 0)) {
+    return { results: [], totalMatches: 0, truncated: false };
+  }
+
+  const maxResults = options?.maxResults ?? 120;
+  const boostChapterIndex = options?.boostChapterIndex;
+  const characters = options?.characters;
+  const bookmarkedOnly = Boolean(options?.showBookmarkedOnly);
+  const bookmarkKeys = options?.bookmarkedChapterSceneKeys;
+  const passages = getIndexedPassages(chapters);
+
+  const scoredMatches: Array<{
+    passage: IndexedPassage;
+    score: number;
+    matchedInModern: boolean;
+  }> = [];
+  let totalMatches = 0;
+
+  const testPool = (normPool: string): number => {
+    for (let i = 0; i < parsed.phrases.length; i++) {
+      if (!normPool.includes(parsed.phrases[i])) return 0;
+    }
+    for (let i = 0; i < parsed.tokens.length; i++) {
+      if (!normPool.includes(parsed.tokens[i])) return 0;
+    }
+
+    let score = 40;
+    if (parsed.rawNoQuotes.length >= 2 && normPool.includes(parsed.rawNoQuotes)) {
+      score += 45;
+      if (hasWholeWordOccurrence(normPool, parsed.rawNoQuotes)) {
+        score += 22;
+      }
+    } else if (parsed.phrases.length > 0) {
+      score += 35;
+    }
+
+    if (parsed.tokens.length > 0) {
+      let wholeWordHits = 0;
+      for (let i = 0; i < parsed.tokens.length; i++) {
+        if (hasWholeWordOccurrence(normPool, parsed.tokens[i])) {
+          wholeWordHits += 1;
+        }
+      }
+      if (wholeWordHits === parsed.tokens.length) {
+        score += 18;
+      } else if (wholeWordHits > 0) {
+        score += 8;
+      }
+    }
+    return score;
+  };
+
+  for (let i = 0; i < passages.length; i++) {
+    const p = passages[i];
+    if (
+      bookmarkedOnly &&
+      bookmarkKeys &&
+      !bookmarkKeys.has(`${p.chapterIndex}:${p.sceneIndex}`) &&
+      !bookmarkKeys.has(`${p.chapterIndex}:0`)
+    ) {
+      continue;
+    }
+
+    let score = testPool(p.normText);
+    let matchedInModern = false;
+
+    if (score === 0 && p.normModern) {
+      const modernScore = testPool(p.normModern);
+      if (modernScore > 0) {
+        score = Math.max(1, modernScore - 6);
+        matchedInModern = true;
+      }
+    }
+
+    if (score === 0) continue;
+
+    totalMatches += 1;
+
+    if (boostChapterIndex === p.chapterIndex) {
+      score += 8;
+    }
+
+    scoredMatches.push({ passage: p, score, matchedInModern });
+  }
+
+  scoredMatches.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.passage.chapterIndex !== b.passage.chapterIndex) {
+      return a.passage.chapterIndex - b.passage.chapterIndex;
+    }
+    if (a.passage.sceneIndex !== b.passage.sceneIndex) {
+      return a.passage.sceneIndex - b.passage.sceneIndex;
+    }
+    return a.passage.dialogueIndex - b.passage.dialogueIndex;
+  });
+
+  const truncated = scoredMatches.length > maxResults;
+  const topSlice = truncated ? scoredMatches.slice(0, maxResults) : scoredMatches;
+  const results: QuickJumpTextResult[] = topSlice.map(({ passage: p, score, matchedInModern }) => {
+    const rawSource = matchedInModern && p.rawModern ? p.rawModern : p.rawText;
+    const normSource = matchedInModern && p.normModern ? p.normModern : p.normText;
+    const speakerName =
+      p.characterId && characters?.[p.characterId]?.name
+        ? characters[p.characterId].name
+        : undefined;
+
+    return {
+      id: `text-${p.chapterIndex}-${p.sceneIndex}-${p.dialogueIndex}`,
+      kind: "text",
+      chapterIndex: p.chapterIndex,
+      sceneIndex: p.sceneIndex,
+      dialogueIndex: p.dialogueIndex,
+      chapterNumber: p.chapterNumber,
+      chapterTitle: p.chapterTitle,
+      sceneTitle: p.sceneTitle,
+      sceneCount: p.sceneCount,
+      dialogueCount: p.dialogueCount,
+      snippet: buildMatchSnippet(rawSource, normSource, parsed),
+      speakerId: p.characterId,
+      speakerName,
+      matchedInModern: matchedInModern || undefined,
+      score,
+    };
+  });
+
+  return {
+    results,
+    totalMatches,
+    truncated,
+  };
 }

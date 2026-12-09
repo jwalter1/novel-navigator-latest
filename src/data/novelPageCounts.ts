@@ -488,7 +488,32 @@ export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {
   'uncle-toms-cabin': { abridged: 63, unabridged: 5157, total: 5157, abridgedHash: '81e6042d44716a42', unabridgedHash: 'a4ccdae6dd69f2a6', abridgedBookPages: 5, unabridgedBookPages: 722 },
   'gone-with-the-wind': { abridged: 30, unabridged: 106, total: 106, abridgedHash: 'bb5bb8f88d9a5147', unabridgedHash: 'b1742f1dacb73f6d', abridgedBookPages: 2, unabridgedBookPages: 11 },
   'henderson-the-rain-king': { abridged: 25, unabridged: 70, total: 70, abridgedHash: '15f52ab4e4b9f1c7', unabridgedHash: 'a717760c0abd88f4', abridgedBookPages: 1, unabridgedBookPages: 7 },
-  'the-problems-of-philosophy': { abridged: 60, unabridged: 799, total: 799, abridgedHash: '66adebd2bef55ca1', unabridgedHash: '5aceb6810b3d28d6', abridgedBookPages: 11, unabridgedBookPages: 170 }
+  'the-problems-of-philosophy': { abridged: 60, unabridged: 799, total: 799, abridgedHash: '66adebd2bef55ca1', unabridgedHash: '5aceb6810b3d28d6', abridgedBookPages: 11, unabridgedBookPages: 170 },
+  'the-world-crisis': { abridged: 19, unabridged: 50, total: 50, abridgedHash: 'eba5780e33a2601e', unabridgedHash: 'effbe4b15f21f0ee', abridgedBookPages: 1, unabridgedBookPages: 5 },
+  'the-adventures-of-sherlock-holmes': { abridged: 51, unabridged: 3137, total: 3137, abridgedHash: '5722e770d93acddf', unabridgedHash: '0750b16c2980772b', abridgedBookPages: 9, unabridgedBookPages: 417 },
+  'a-room-with-a-view': { abridged: 57, unabridged: 2418, total: 2418, abridgedHash: 'c9645f785568f71b', unabridgedHash: '7ffb21387e16a05b', abridgedBookPages: 7, unabridgedBookPages: 265 },
+  'the-yellow-wallpaper': { abridged: 45, unabridged: 273, total: 273, abridgedHash: 'ade18406463a99d2', unabridgedHash: '9956c80c303a7920', abridgedBookPages: 4, unabridgedBookPages: 24 },
+  'little-women': { abridged: 67, unabridged: 4797, total: 4797, abridgedHash: 'a3083b546aad4430', unabridgedHash: '07255aa601954b1e', abridgedBookPages: 10, unabridgedBookPages: 743 },
+  'the-legend-of-sleepy-hollow': { abridged: 36, unabridged: 219, total: 219, abridgedHash: '5d401666a42b6915', unabridgedHash: '778de5b4a4edf39b', abridgedBookPages: 7, unabridgedBookPages: 49 },
+  'the-blue-castle': { abridged: 54, unabridged: 1937, total: 1937, abridgedHash: 'b62abdafa27aa103', unabridgedHash: '6eeeb9f6e25ee086', abridgedBookPages: 7, unabridgedBookPages: 272 },
+  'a-modest-proposal': { abridged: 27, unabridged: 64, total: 64, abridgedHash: '50e74c8c9046abf0', unabridgedHash: '8994c1790f82af3e', abridgedBookPages: 5, unabridgedBookPages: 14 },
+  'the-enchiridion': { abridged: 39, unabridged: 150, total: 150, abridgedHash: '56b6bc662272689d', unabridgedHash: '31f7e714d3a26f5c', abridgedBookPages: 6, unabridgedBookPages: 29 },
+  'lysistrata': { abridged: 62, unabridged: 648, total: 648, abridgedHash: '4ec495f0a32080b8', unabridgedHash: 'f24a8132cfe49276', abridgedBookPages: 4, unabridgedBookPages: 46 },
+  'the-everlasting': { abridged: 20, unabridged: 61, total: 61, abridgedHash: '2f3593f6ceb73d21', unabridgedHash: '8726a61cacf6f648', abridgedBookPages: 1, unabridgedBookPages: 5 },
+  'the-tainted-cup': { abridged: 19, unabridged: 49, total: 49, abridgedHash: 'f8d2e9ab7a6da96c', unabridgedHash: '907b12214d84e00d', abridgedBookPages: 1, unabridgedBookPages: 4 },
+  'someone-you-can-build-a-nest-in': { abridged: 16, unabridged: 48, total: 48, abridgedHash: '955e60205082cc04', unabridgedHash: 'db58b801eb9e8469', abridgedBookPages: 1, unabridgedBookPages: 4 },
+  'a-desolation-called-peace': { abridged: 16, unabridged: 46, total: 46, abridgedHash: 'd66cdaf1d8a2eb26', unabridgedHash: '3f1eef265cf904f2', abridgedBookPages: 1, unabridgedBookPages: 4 },
+  'network-effect': { abridged: 16, unabridged: 40, total: 40, abridgedHash: 'cc9103b17ab0119e', unabridgedHash: 'ec214243df83b42f', abridgedBookPages: 1, unabridgedBookPages: 3 },
+  'foundation-and-empire': { abridged: 16, unabridged: 43, total: 43, abridgedHash: '7d38047c07f705f7', unabridgedHash: '0a5f5acc838be788', abridgedBookPages: 1, unabridgedBookPages: 4 },
+  'second-foundation': { abridged: 15, unabridged: 42, total: 42, abridgedHash: '4b2e871b3d4c9608', unabridgedHash: '0b9fc2397a3819ea', abridgedBookPages: 1, unabridgedBookPages: 4 },
+  'foundations-edge': { abridged: 15, unabridged: 38, total: 38, abridgedHash: '58aee2f5d01db01a', unabridgedHash: '616c9d48bac19157', abridgedBookPages: 1, unabridgedBookPages: 3 },
+  'foundation-and-earth': { abridged: 16, unabridged: 36, total: 36, abridgedHash: '1ddd9c5b6e142120', unabridgedHash: '2253c5fc4eae4f98', abridgedBookPages: 1, unabridgedBookPages: 3 },
+  'prelude-to-foundation': { abridged: 15, unabridged: 40, total: 40, abridgedHash: '1f02e378da86c03c', unabridgedHash: '81649efdd2f18a75', abridgedBookPages: 1, unabridgedBookPages: 3 },
+  'forward-the-foundation': { abridged: 15, unabridged: 38, total: 38, abridgedHash: '334d118bba92a550', unabridgedHash: '4d55dd1d56998b16', abridgedBookPages: 1, unabridgedBookPages: 3 },
+  'the-conquest-of-happiness': { abridged: 87, unabridged: 1032, total: 1032, abridgedHash: '932da89d8b5281d1', unabridgedHash: 'd806298a50e49982', abridgedBookPages: 17, unabridgedBookPages: 230 },
+  'exhalation': { abridged: 19, unabridged: 67, total: 67, abridgedHash: 'ab8cc7b333fdd3ff', unabridgedHash: '813c08028415be06', abridgedBookPages: 1, unabridgedBookPages: 8 },
+  'three-moments-of-an-explosion': { abridged: 16, unabridged: 50, total: 50, abridgedHash: 'c9cac239bc1e189d', unabridgedHash: '30a2402fd12337eb', abridgedBookPages: 1, unabridgedBookPages: 5 },
+  'hugo-and-nebula-masters': { abridged: 49, unabridged: 405, total: 405, abridgedHash: 'b4a92c191647d1b5', unabridgedHash: 'd1950c5caa26b47b', abridgedBookPages: 4, unabridgedBookPages: 40 }
 };
 
 export function getNovelDefaultTotalPages(novelId: string, version: string = 'unabridged'): number {

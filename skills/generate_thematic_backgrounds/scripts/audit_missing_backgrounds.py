@@ -9,6 +9,9 @@ import re
 import sys
 
 
+import urllib.request
+
+
 def load_scene_usage(book_id: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     candidates = [
@@ -41,6 +44,29 @@ def load_scene_usage(book_id: str) -> dict[str, int]:
                         counts[bg] = counts.get(bg, 0) + 1
         except Exception:
             pass
+
+    # Fallback to S3-backed local app server when novel JSON has been offloaded from disk
+    if len(seen_editions) < 2:
+        base_url = os.environ.get("LOCAL_APP_URL", "http://127.0.0.1:3000").rstrip("/")
+        for edition in ("abridged", "unabridged"):
+            if edition in seen_editions:
+                continue
+            try:
+                url = f"{base_url}/data/novels/{book_id}/{edition}.json"
+                with urllib.request.urlopen(url, timeout=4) as resp:
+                    if resp.status != 200:
+                        continue
+                    chapters = json.loads(resp.read().decode("utf-8"))
+                seen_editions.add(edition)
+                if not isinstance(chapters, list):
+                    continue
+                for ch in chapters:
+                    for sc in ch.get("scenes", []):
+                        bg = sc.get("background")
+                        if bg:
+                            counts[bg] = counts.get(bg, 0) + 1
+            except Exception:
+                pass
     return counts
 
 

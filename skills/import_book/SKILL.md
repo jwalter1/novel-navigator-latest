@@ -7,8 +7,8 @@ description: >
   adaptation), character extraction, scene chunking (max 20 pages per scene),
   numeral-free thematic titles, Shakespeare/verse modernText, ElevenLabs Voice
   Library direct assignment (zero slot consumption) & S3 sync, cover-art-only
-  generation (1 image per book, skipped for Hugo/Nebula award winners; thematic
-  backgrounds deferred to generate-thematic-backgrounds), thematic background
+  generation (1 image per book; thematic backgrounds deferred to
+  generate-thematic-backgrounds), thematic background
   cover-fallback wiring, curated book premises (NOVEL_SHORT_OVERVIEWS), genre
   taxonomy compliance, exact page count calculation, Greatest Books of All Time
   scoring, and automated validation.
@@ -24,9 +24,10 @@ Use this skill whenever adding a new book to the library (`data/novels/<book-id>
 
 Every imported book must conform to these core application patterns so reading, audio playback, animations, and admin tooling work seamlessly without special-case code:
 
-1. **On-Demand Static Novel JSON (`data/novels/<book-id>/`, gzipped `.json.gz`)**:
-   - `src/data/bookData.ts` automatically fetches `/data/novels/<book-id>/{characters,abridged,unabridged}.json` at runtime for any ID registered in `NOVELS_METADATA`, served directly by `server.ts` from `data/novels/<book-id>/*.json.gz` (outside `public/` so Vite never duplicates book datasets into `dist/`).
-   - **Never** store book prose/dialogue under `public/` or as large `.ts` files under `src/`—keeping text as compact `.json.gz` under `data/novels/` keeps builds small, fast, and low-memory.
+1. **On-Demand Gzipped Novel JSON + AWS S3 Static Asset Offloading (`novel-data/<book-id>/*.json.gz`)**:
+   - `src/data/bookData.ts` automatically fetches `/data/novels/<book-id>/{characters,abridged,unabridged}.json` at runtime for any ID registered in `NOVELS_METADATA`.
+   - `server.ts` serves `/data/novels/:novelId/:fileName`, `/images/covers/*`, `/images/covers/thumbs/*`, and `/audio/*` from local disk if staged, otherwise transparently from **AWS S3** (`novel-data/<book-id>/*.json.gz`, `covers/<book-id>.jpg`, `covers/thumbs/<book-id>.jpg`, `ambient-audio/*`) with in-memory LRU caching, ETag/304, gzip passthrough, and HTTP Range streaming.
+   - **Keep deployable builds well under the 250 MB publishing limit (~60 MB total)**: stage `.json.gz` files in `data/novels/<book-id>/` and covers/thumbs in `static-media/images/covers/` during import, run `validate_book.ts`, and immediately sync them to AWS S3 and clean local copies with `npx tsx skills/import_book/scripts/sync_static_assets.ts --clean` (`POST /internal/s3/sync-static-assets` over `/tmp/novel-navigator-import-ipc.sock`). **Never** commit large novel datasets or media under `public/`, `data/novels/`, or `static-media/` after S3 sync.
    - You do **not** need to edit `src/data/bookData.ts` when adding a new book.
 2. **Direct ElevenLabs Voice Library Playback (Zero Custom Slot Consumption)**:
    - ElevenLabs public Voice Library voices (`POST /api/tts/elevenlabs/search-library` → `GET /v1/shared-voices`) synthesize directly via `POST /api/tts/elevenlabs` (`POST /v1/text-to-speech/{voice_id}`) **without** calling `/v1/voices/add/...` and **without** consuming the account's `My Voices` custom-voice slots.
@@ -42,14 +43,16 @@ Every imported book must conform to these core application patterns so reading, 
    - `src/data/bookData.ts` automatically prepends **1 intro slide per chapter**. Canonical page counts are always `sum(scene.dialogue.length) + chapters.length`.
    - Both Visual Stage Reader (`src/components/DialoguePageTurn.tsx`) and Stacked Reader (`src/components/StackedReaderView.tsx`) use `motion/react` transitions keyed by `(chapterIndex, sceneIndex, dialogueIndex)`. Keeping scenes balanced (`<= 20` dialogue lines) and dialogue beats concise (`<= ~460` chars) preserves crisp pacing and smooth page-turn/chapter fade-in transitions.
    - Whenever `DialogueLine.modernText` is present, `ShakespeareModernPanel.tsx` and `StackedReaderView.tsx` automatically enable parallel Modern English view.
-4. **Cover-Only Import & S3 Thematic Background Architecture**:
+4. **Cover-Only Import & S3 Media Architecture (Current Gemini Models)**:
    - Every `scene.background` key resolves through `NOVEL_THEMES['<book-id>']` in `src/data/thematicBackgrounds.ts` pointing to S3 (`/api/s3/get?key=backgrounds%2Ffallbacks%2F<book-id>%2F<key>.jpg`, or `.png` for legacy Admin Panel plates) once generated, before any custom S3 scene override is applied.
-   - **Never commit scene backgrounds into `static-media/images/backgrounds/`**: scene backgrounds are large (~1376×768) and live in S3 (`backgrounds/fallbacks/<book-id>/<key>.jpg`) so deployment bundles stay lean. (Cover art stays in `static-media/images/covers/<book-id>.jpg` since optimized 600×900 covers are only ~91 KB.)
-   - During import (Step 3), generate **only the book's cover art (1 `generate_image` call, `AspectRatio: "3:4"`)**—**except for Hugo Award or Nebula Award winners, which skip cover generation entirely (`0` image calls, `coverImage: ''`)**. Do **not** generate thematic background plates during import.
-   - **Never use cross-book fallback URLs**: map every named `scene.background` key and `default` to that book's own `coverImage` (`'/images/covers/<book-id>.jpg'`, or `''` when cover generation is skipped for a Hugo/Nebula award winner) so `skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py` tracks them cleanly for a dedicated `generate-thematic-backgrounds` pass.
-5. **Catalog Hygiene**:
+   - **All covers, thumbnails, and scene backgrounds live in AWS S3** (`covers/<book-id>.jpg`, `covers/thumbs/<book-id>.jpg`, `backgrounds/fallbacks/<book-id>/<key>.jpg`) so deployment bundles stay lean. Stage covers locally in `static-media/images/covers/` during import, validate, then sync and remove local copies via `sync_static_assets.ts --clean`.
+   - During import (Step 3), generate **only the book's cover art (1 `generate_image` call, `AspectRatio: "3:4"`)** for every imported book. Note: the 99 bundled Hugo/Nebula winners in `hugo-and-nebula-masters` are auto-recognized in `findMatchingLibraryNovel` (`src/services/importQueueService.ts`). Do **not** generate thematic background plates during import.
+   - **Never use cross-book fallback URLs**: map every named `scene.background` key and `default` to that book's own `coverImage` (`'/images/covers/<book-id>.jpg'`) so `skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py` tracks them cleanly for a dedicated `generate-thematic-backgrounds` pass.
+   - **Active Gemini Models in App Runtime (`server.ts` / `src/services/`)**: `gemini-4-hydrogen` (basic text/prompting), `gemini-4-neon` (complex reasoning), `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite — general image/cover generation), `gemini-nano-banana-3` (high-quality 1K–4K image generation), `gemini-3.8-flash-lite-tts` (fallback Gemini TTS), and `gemini-omni-1.2-flash` (`v1beta` cover animation). Never reference deprecated `gemini-2.0-*`, `gemini-2.5-flash-image`, or `gemini-3.1-flash-image`.
+5. **Catalog Hygiene & Production Serving Invariants**:
    - Audited 25-genre taxonomy with **zero singleton genres**.
    - Numeral-free, concrete thematic chapter and scene titles (`hideChapterNumbering: true`).
+   - Production builds must keep `dist/` included in the deployable container (never add `dist/` to `.dockerignore`); `server.ts` enforces strict MIME handling (404 on missing `/assets/*` or `.js`/`.css`/`.wasm`, `no-cache` on `index.html`/`sw.js`), matched by Workbox `navigateFallbackDenylist` in `vite.config.ts` and `vite:preloadError` recovery in `src/main.tsx`.
 
 ## 0. Mandatory Preflight Gate (Live ElevenLabs + S3 Required) & Queue Selection
 
@@ -68,7 +71,7 @@ npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15
 npx tsx skills/import_book/scripts/next_queued_book.ts --json --limit 15
 ```
 
-Because each import uses at most **1 cover image** (and **0 cover images** for Hugo/Nebula award winners, flagged by `next_queued_book.ts` with `skipCoverImage: true` / `[SKIP COVER: Hugo/Nebula]`), multiple books can be imported within the same image quota window while leaving bespoke thematic backgrounds to `generate-thematic-backgrounds`.
+Because each import uses **1 cover image**, multiple books can be imported within the same image quota window while leaving bespoke thematic backgrounds to `generate-thematic-backgrounds`.
 
 --------------------------------------------------------------------------------
 
@@ -140,22 +143,15 @@ When importing Shakespeare or other verse plays:
 
 --------------------------------------------------------------------------------
 
-## 3. Generate Cover Art Only (1 Image Per Book — Skip for Hugo / Nebula Winners)
+## 3. Generate Cover Art Only (1 Image Per Book)
 
 During book import, generate **only the book's cover art** (1 `generate_image` call, `AspectRatio: "3:4"`). Do **not** generate thematic background images during import—defer bespoke 16:9 thematic backgrounds to the dedicated `generate-thematic-backgrounds` skill.
 
-### Exception: Skip Cover Generation for Hugo Award & Nebula Award Winners
-- **If the book is a Hugo Award or Nebula Award winner** (indicated by `next_queued_book.ts`'s `skipCoverImage: true` / `[SKIP COVER: Hugo/Nebula]` tag, queue `notes`, `src/data/requestedImportQueueAdditions.ts`, or known Hugo/Nebula Best Novel award history):
-  - **Skip Step 3 completely** — do **not** call `generate_image`, and do **not** create `static-media/images/covers/<book-id>.jpg` or `static-media/images/covers/thumbs/<book-id>.jpg`.
-  - Set `coverImage: ''` in `src/data/novels/metadata.ts` (the landing shelf and title screen automatically render a clean typographic cover fallback).
-  - Mention the Hugo/Nebula Award recognition in `description` in `src/data/novels/metadata.ts` so `validate_book.ts` always recognizes the intentional cover skip.
-  - Map all `NOVEL_THEMES['<book-id>']` keys (including `default`) to `''` in Step 5.
-
-### Cover Art & Thumbnail (Non-Hugo/Nebula Books Only — 1 call, `AspectRatio: "3:4"`)
+### Cover Art & Thumbnail (1 call, `AspectRatio: "3:4"`)
 - Use ImageMagick `convert` (Python PIL/Pillow is not installed in this container) to optimize **both** required cover assets from the generated image:
   - Full cover (`600x900>`, progressive JPEG quality 78): `static-media/images/covers/<book-id>.jpg` (served at `/images/covers/<book-id>.jpg`)
   - Compact list/modal thumbnail (`200x300>`, progressive JPEG quality 72): `static-media/images/covers/thumbs/<book-id>.jpg` (consumed by `resolveCoverThumbnail` and strictly verified by `validate_book.ts`)
-- Prompt requirements: evocative, iconic classic book cover illustration (`An evocative, iconic classic book cover illustration for "<Title>" by <Author>...`) using **Nano Banana 2** (`gemini-3.1-flash-image`), **with the exact book title and author name elegantly integrated in classic serif book-cover typography** in the upper/lower composition (matching [`/api/admin/generate-novel-cover`](../../server.ts)). Always specify full-bleed edge-to-edge artwork filling 100% of the 3:4 portrait frame with zero outer white margins, zero physical canvas edge, zero picture frames, and zero artist signatures/watermarks.
+- Prompt requirements: evocative, iconic classic book cover illustration (`An evocative, iconic classic book cover illustration for "<Title>" by <Author>...`) aligned with the app's **Nano Banana 2 Lite / Nano Banana 3** cover style (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3`), **with the exact book title and author name elegantly integrated in classic serif book-cover typography** in the upper/lower composition (matching [`/api/admin/generate-novel-cover`](../../server.ts)). Always specify full-bleed edge-to-edge artwork filling 100% of the 3:4 portrait frame with zero outer white margins, zero physical canvas edge, zero picture frames, and zero artist signatures/watermarks.
 - Visually inspect `static-media/images/covers/<book-id>.jpg` via `view_file` to confirm **100% exact spelling of the title and author**, well-filled upper/lower composition, and zero outer borders or faux signatures.
 - Remove ONLY the temporary generated cover file from `src/assets/images/` via `rm -f` (do not delete `src/assets/images/` wholesale, as stage surface texture JPEGs reside there).
 - If a quota/rate-limit error (`RESOURCE_EXHAUSTED`) occurs, stop immediately and do not retry in the same turn.
@@ -166,7 +162,7 @@ During book import, generate **only the book's cover art** (1 `generate_image` c
 
 Append a `NovelMetadata` entry to `NOVELS_METADATA`:
 
-- Set `id: '<book-id>'`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'` (or `coverImage: ''` for Hugo/Nebula award winners), `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`.
+- Set `id: '<book-id>'`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`.
 - Always set `allowedVersions: ['unabridged', 'abridged']` (unless single-edition) and **`hideChapterNumbering: true`**.
 - **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy below—never invent a one-book genre:
   - `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`
@@ -178,7 +174,7 @@ Append a `NovelMetadata` entry to `NOVELS_METADATA`:
 
 Add a `'<book-id>'` entry inside `NOVEL_THEMES`:
 
-- Map **every** named `scene.background` key used across `abridged.json` and `unabridged.json`, plus `default`, to **that book's own `coverImage`** (`'/images/covers/<book-id>.jpg'`, or `''` for Hugo/Nebula award winners where cover generation was skipped).
+- Map **every** named `scene.background` key used across `abridged.json` and `unabridged.json`, plus `default`, to **that book's own `coverImage`** (`'/images/covers/<book-id>.jpg'`).
 - This lets `skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py` track all keys cleanly for a follow-up `generate-thematic-backgrounds` pass (which generates and syncs plates to S3 `backgrounds/fallbacks/<book-id>/`).
 - **Never** point a book to another book's `backgrounds/fallbacks/<other-book>/...` URLs, and never invent unverified S3 or local paths.
 
@@ -237,18 +233,21 @@ This records `abridgedHash` and `unabridgedHash` structure checksums used to aut
 
 --------------------------------------------------------------------------------
 
-## 9. Validate & Build
+## 9. Validate, Sync to AWS S3 & Build
 
-Run the project validator script and standard build/lint checks before finishing:
+Run the project validator script, offload the staged `.json.gz` files + cover + thumbnail to AWS S3 (removing local copies after verifying live S3 fallback), and run standard build/lint checks before finishing:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
+npx tsx skills/import_book/scripts/sync_static_assets.ts --clean
 npm run lint
 npm run build
 ```
 
-`validate_book.ts` enforces:
-- File presence (`characters.json.gz`, `unabridged.json.gz`, `abridged.json.gz`, no leftover uncompressed `.json` files, cover image, AND cover thumbnail at `static-media/images/covers/thumbs/<book-id>.jpg` — cover image & thumbnail checks are skipped when `coverImage: ''` on Hugo/Nebula award winners)
+(In AI Studio Build, co-execute `compile_applet` and `lint_applet` together for the final verification pass.)
+
+`validate_book.ts` enforces (supporting both locally staged pre-sync files and live S3-offloaded books):
+- File presence (`characters.json.gz`, `unabridged.json.gz`, `abridged.json.gz`, no leftover uncompressed `.json` files, cover image, AND cover thumbnail at `static-media/images/covers/thumbs/<book-id>.jpg` or live S3 fallback)
 - Strict top-level JSON shapes (`characters.json.gz` as `Record<string, Character>` object; `unabridged.json.gz` / `abridged.json.gz` as `Chapter[]` arrays)
 - Sequential chapter IDs, numeral-free thematic chapter/scene titles, no forbidden generic titles
 - `1 <= scene.dialogue.length <= 20`, unique scene IDs, mapped `NOVEL_THEMES` backgrounds
@@ -259,6 +258,8 @@ npm run build
 - Exact `NOVEL_PAGE_COUNTS` match for both abridged and unabridged editions, plus matching `abridgedHash` / `unabridgedHash` structure checksums (`update_structure_hashes.ts`)
 - Valid `GREATEST_BOOKS_SCORES['<book-id>']` integer score (`1`–`100`) in `src/data/greatestBooksScores.ts` (and logs the author's score from `src/data/greatestAuthorsScores.ts`)
 - Curated ~10–15 word premise in `NOVEL_SHORT_OVERVIEWS['<book-id>']` (`src/data/novelShortOverviews.ts`) free of award/edition boilerplate
+
+`sync_static_assets.ts --clean` calls `POST /internal/s3/sync-static-assets` (`{"scope":"all"}`) on `/tmp/novel-navigator-import-ipc.sock` to upload `novel-data/<book-id>/*.json.gz`, `covers/<book-id>.jpg`, `covers/thumbs/<book-id>.jpg`, and any staged `ambient-audio/*`, deletes the local copies, and verifies HTTP `200` responses from `http://127.0.0.1:3000` S3 fallback so the deployable app stays well under the 250 MB limit.
 
 --------------------------------------------------------------------------------
 

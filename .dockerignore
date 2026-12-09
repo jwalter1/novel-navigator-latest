@@ -1,7 +1,10 @@
-# Dependencies & build caches (installed/built fresh in container)
+# Dependencies & build caches (installed fresh in container)
 node_modules/
 .runtime-data/
+s3_local/
+tmp/
 coverage/
+bun.lock
 
 # Local environment secrets
 .env
