@@ -1,7 +1,20 @@
-import { db, doc, setDoc, deleteDoc, collection, getDocs, query, handleFirestoreError, OperationType, isFirestoreQuotaExceeded } from '../firebase';
+import { db, doc, setDoc, deleteDoc, collection, getDocs, query, limit, handleFirestoreError, OperationType, isFirestoreQuotaExceeded } from '../firebase';
 import { beginCloudSyncOperation } from './cloudSyncStatusService';
 
-const FIRESTORE_SYNC_TIMEOUT_MS = 12_000;
+const FIRESTORE_SYNC_TIMEOUT_MS = 20_000;
+
+function isTransientSyncError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'aborted' ||
+    msg.includes('timed out') ||
+    msg.includes('the client is offline') ||
+    msg.includes('client is offline')
+  );
+}
 
 function withSyncTimeout<T>(promise: Promise<T>, label: string, timeoutMs = FIRESTORE_SYNC_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -375,7 +388,7 @@ export async function syncBookmarksFromCloud(
   const path = `users/${uid}/novels/${novelId}/bookmarks`;
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'bookmarks');
   try {
-    const q = query(collection(db, path));
+    const q = query(collection(db, path), limit(200));
     const querySnapshot = await withSyncTimeout(getDocs(q), 'Bookmark sync');
     const cloudBookmarks: Bookmark[] = [];
     querySnapshot.forEach((docSnap) => {
@@ -408,7 +421,11 @@ export async function syncBookmarksFromCloud(
   } catch (error) {
     op?.fail('Could not sync bookmarks from cloud');
     options?.onSyncOutcome?.(false);
-    handleFirestoreError(error, OperationType.LIST, path);
+    if (isTransientSyncError(error)) {
+      console.warn(`Bookmark sync skipped for ${novelId}:`, error instanceof Error ? error.message : String(error));
+    } else {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
     return getBookmarks(novelId);
   } finally {
     op?.cancel();
@@ -538,7 +555,7 @@ export async function syncHighlightsFromCloud(
   const path = `users/${uid}/novels/${novelId}/highlights`;
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'highlights');
   try {
-    const q = query(collection(db, path));
+    const q = query(collection(db, path), limit(200));
     const querySnapshot = await withSyncTimeout(getDocs(q), 'Highlight sync');
     const cloudHighlights: Highlight[] = [];
     querySnapshot.forEach((docSnap) => {
@@ -571,7 +588,11 @@ export async function syncHighlightsFromCloud(
   } catch (error) {
     op?.fail('Could not sync highlights from cloud');
     options?.onSyncOutcome?.(false);
-    handleFirestoreError(error, OperationType.LIST, path);
+    if (isTransientSyncError(error)) {
+      console.warn(`Highlight sync skipped for ${novelId}:`, error instanceof Error ? error.message : String(error));
+    } else {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
     return getHighlights(novelId);
   } finally {
     op?.cancel();
@@ -607,10 +628,12 @@ export async function syncAllBookmarksAndHighlightsFromCloud(
           bookmarksOp.succeed('pull');
           highlightsOp.succeed('pull');
         } else {
-          const batchSize = 5;
+          const batchSize = 2;
+          let consecutiveFailedBatches = 0;
           for (let i = 0; i < uniqueIds.length; i += batchSize) {
-            if (isFirestoreQuotaExceeded) break;
+            if (isFirestoreQuotaExceeded || consecutiveFailedBatches >= 2) break;
             const batch = uniqueIds.slice(i, i + batchSize);
+            let batchSuccesses = 0;
             await Promise.all(
               batch.map(async (nid) => {
                 bookmarksChecked += 1;
@@ -619,18 +642,29 @@ export async function syncAllBookmarksAndHighlightsFromCloud(
                   syncBookmarksFromCloud(uid, nid, {
                     trackStatus: false,
                     onSyncOutcome: (ok) => {
-                      if (ok) bookmarksSucceeded += 1;
+                      if (ok) {
+                        bookmarksSucceeded += 1;
+                        batchSuccesses += 1;
+                      }
                     },
                   }),
                   syncHighlightsFromCloud(uid, nid, {
                     trackStatus: false,
                     onSyncOutcome: (ok) => {
-                      if (ok) highlightsSucceeded += 1;
+                      if (ok) {
+                        highlightsSucceeded += 1;
+                        batchSuccesses += 1;
+                      }
                     },
                   }),
                 ]);
               }),
             );
+            if (batchSuccesses === 0) {
+              consecutiveFailedBatches += 1;
+            } else {
+              consecutiveFailedBatches = 0;
+            }
           }
 
           if (bookmarksChecked === 0 || bookmarksSucceeded > 0) {
@@ -775,8 +809,8 @@ export async function syncBookChatsFromCloud(uid: string, novelId: string): Prom
   if (isFirestoreQuotaExceeded) return getBookChats(novelId);
   const path = `users/${uid}/novels/${novelId}/chats`;
   try {
-    const q = query(collection(db, path));
-    const querySnapshot = await getDocs(q);
+    const q = query(collection(db, path), limit(100));
+    const querySnapshot = await withSyncTimeout(getDocs(q), 'Book chat sync');
     const cloudChats: BookChatSession[] = [];
     querySnapshot.forEach((docSnap) => {
       cloudChats.push(docSnap.data() as BookChatSession);
@@ -802,7 +836,11 @@ export async function syncBookChatsFromCloud(uid: string, novelId: string): Prom
 
     return Array.from(mergedMap.values()).sort((a, b) => b.updatedAt - a.updatedAt);
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    if (isTransientSyncError(error)) {
+      console.warn(`Book chat sync skipped for ${novelId}:`, error instanceof Error ? error.message : String(error));
+    } else {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
     return getBookChats(novelId);
   }
 }

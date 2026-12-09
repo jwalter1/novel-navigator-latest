@@ -28,6 +28,7 @@ import {
   buildImportSkillPrompt,
   canDeleteImportQueueItem,
   canModifyImportQueueItem,
+  compareImportQueueItems,
   deleteImportQueueItem,
   findDuplicateQueueItem,
   findMatchingLibraryNovel,
@@ -43,10 +44,7 @@ import {
 } from '../services/importQueueService';
 import { getNextGreatestBooksCandidates } from '../services/importQueueSuggestions';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
-import {
-  getGreatestBooksScoreForBook,
-  lookupGreatestBooksEntry,
-} from '../data/greatestBooksScores';
+import { getGreatestBooksScoreForBook } from '../data/greatestBooksScores';
 import { ImportQueueAuthorBrowser } from './ImportQueueAuthorBrowser';
 import { cleanImportQueueNote } from '../data/novelShortOverviews';
 
@@ -253,11 +251,6 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
   const filteredEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const priorityRank: Record<ImportQueuePriority, number> = {
-      high: 0,
-      normal: 1,
-      low: 2,
-    };
     return itemsWithMatch
       .filter(({ item, isImported }) => {
         if (activeTab === 'imported' ? !isImported : isImported) return false;
@@ -270,27 +263,13 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
           (item.notes || '').toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => {
-        const aGb = lookupGreatestBooksEntry({
-          importedNovelId: a.matchedNovel?.id ?? a.item.importedNovelId,
-          title: a.item.title,
-          author: a.item.author,
-        });
-        const bGb = lookupGreatestBooksEntry({
-          importedNovelId: b.matchedNovel?.id ?? b.item.importedNovelId,
-          title: b.item.title,
-          author: b.item.author,
-        });
-        if (aGb.score !== null && bGb.score === null) return -1;
-        if (aGb.score === null && bGb.score !== null) return 1;
-        if (aGb.score !== null && bGb.score !== null) {
-          if (aGb.score !== bGb.score) return bGb.score - aGb.score;
-          if (aGb.rank !== bGb.rank) return aGb.rank - bGb.rank;
-        }
-        const pDiff = priorityRank[a.item.priority] - priorityRank[b.item.priority];
-        if (pDiff !== 0) return pDiff;
-        return b.item.createdAt - a.item.createdAt;
-      });
+      .sort((a, b) =>
+        compareImportQueueItems(a.item, b.item, {
+          aMatchedNovelId: a.matchedNovel?.id,
+          bMatchedNovelId: b.matchedNovel?.id,
+          deferHugoNebulaToBottom: activeTab !== 'imported',
+        }),
+      );
   }, [itemsWithMatch, activeTab, searchQuery]);
 
   const matchedNovelForDraft = useMemo(
@@ -601,7 +580,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   </h2>
                 </div>
                 <p className={cn('text-xs mt-1.5 tabular-nums', mutedText)}>
-                  {counts.queued} queued · {counts.imported} imported · Ordered by Greatest Books score
+                  {counts.queued} queued · {counts.imported} imported · Greatest Books first, Hugo/Nebula last
                 </p>
               </div>
 

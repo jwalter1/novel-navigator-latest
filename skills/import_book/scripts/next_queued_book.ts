@@ -5,6 +5,14 @@ import {
   lookupGreatestBooksEntry,
   registerPersistedGreatestBooksScores,
 } from "../../../src/data/greatestBooksScores";
+import { REMOVED_IMPORT_QUEUE_IDS } from "../../../src/data/curatedImportQueueSeed";
+import {
+  compareImportQueueItems,
+  findMatchingLibraryNovel,
+  isHugoOrNebulaQueueItem,
+} from "../../../src/services/importQueueService";
+
+const PERMANENTLY_REMOVED_IDS = new Set<string>(REMOVED_IMPORT_QUEUE_IDS);
 
 interface QueuedBook {
   id: string;
@@ -16,22 +24,12 @@ interface QueuedBook {
   status: "queued" | "in_progress" | "imported";
   sourceUrl: string;
   notes: string;
+  importedNovelId?: string;
   createdAt: number;
   updatedAt: number;
   greatestBooksScore: number | null;
+  skipCoverImage: boolean;
 }
-
-const PRIORITY_RANK: Record<string, number> = {
-  high: 0,
-  normal: 1,
-  low: 2,
-};
-
-const STATUS_RANK: Record<string, number> = {
-  in_progress: 0,
-  queued: 1,
-  imported: 2,
-};
 
 function normalizeTitle(raw: string): string {
   return raw
@@ -60,31 +58,17 @@ function authorToBibliographySlug(raw: string): string {
     .slice(0, 120);
 }
 
-function isAlreadyInLibrary(title: string, author: string): string | null {
-  const targetTitle = normalizeTitle(title);
-  const targetAuthor = normalizeAuthor(author);
-  const targetLastName = targetAuthor.split(" ").pop() || "";
-
-  for (const novel of NOVELS_METADATA) {
-    const nTitle = normalizeTitle(novel.title);
-    if (!nTitle || !targetTitle) continue;
-    if (nTitle === targetTitle) {
-      return novel.id;
-    }
-    const nAuthor = normalizeAuthor(novel.author);
-    const sameAuthor =
-      targetAuthor &&
-      nAuthor &&
-      (nAuthor === targetAuthor ||
-        (targetLastName.length >= 4 && nAuthor.includes(targetLastName)));
-    if (
-      sameAuthor &&
-      (nTitle.includes(targetTitle) || targetTitle.includes(nTitle))
-    ) {
-      return novel.id;
-    }
+function isAlreadyInLibrary(
+  title: string,
+  author: string,
+  importedNovelId?: string,
+): string | null {
+  if (importedNovelId) {
+    const byId = NOVELS_METADATA.find((n) => n.id === importedNovelId);
+    if (byId) return byId.id;
   }
-  return null;
+  const matched = findMatchingLibraryNovel(title, author, NOVELS_METADATA);
+  return matched ? matched.id : null;
 }
 
 function loadFirebaseConfig(): {
@@ -120,7 +104,7 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
             },
           },
         },
-        limit: 500,
+        limit: 1000,
       },
     }),
   });
@@ -146,19 +130,29 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
     const title = str("title");
     if (!title) continue;
 
+    const author = str("author");
+    const notes = str("notes");
+    const importedNovelId = str("importedNovelId") || undefined;
+    const id = str("id") || String(d.name || "").split("/").pop() || "";
     items.push({
-      id: str("id") || String(d.name || "").split("/").pop() || "",
+      id,
       title,
-      author: str("author"),
+      author,
       year: str("year"),
       genre: str("genre"),
       priority,
       status,
       sourceUrl: str("sourceUrl"),
-      notes: str("notes"),
+      notes,
+      importedNovelId,
       createdAt: num("createdAt"),
       updatedAt: num("updatedAt"),
-      greatestBooksScore: lookupGreatestBooksEntry({ title }).score,
+      greatestBooksScore: lookupGreatestBooksEntry({
+        importedNovelId,
+        title,
+        author,
+      }).score,
+      skipCoverImage: isHugoOrNebulaQueueItem({ id, title, notes }),
     });
   }
 
@@ -229,7 +223,11 @@ async function hydrateAuthorBibliographyScores(items: QueuedBook[]): Promise<voi
   if (discovered.length > 0) {
     registerPersistedGreatestBooksScores(discovered);
     for (const item of items) {
-      item.greatestBooksScore = lookupGreatestBooksEntry({ title: item.title }).score;
+      item.greatestBooksScore = lookupGreatestBooksEntry({
+        importedNovelId: item.importedNovelId,
+        title: item.title,
+        author: item.author,
+      }).score;
     }
   }
 }
@@ -266,24 +264,12 @@ async function main() {
 
   const pending = allItems
     .filter((item) => item.status !== "imported")
-    .filter((item) => !isAlreadyInLibrary(item.title, item.author))
+    .filter((item) => !PERMANENTLY_REMOVED_IDS.has(item.id))
+    .filter((item) => !isAlreadyInLibrary(item.title, item.author, item.importedNovelId))
     .filter((item) => !EXCLUDED_DRAMATIZATION_TITLES.has(normalizeTitle(item.title)))
-    .sort((a, b) => {
-      const sDiff = (STATUS_RANK[a.status] ?? 9) - (STATUS_RANK[b.status] ?? 9);
-      if (sDiff !== 0) return sDiff;
-      const aGb = lookupGreatestBooksEntry({ title: a.title });
-      const bGb = lookupGreatestBooksEntry({ title: b.title });
-      if (aGb.score !== null && bGb.score === null) return -1;
-      if (aGb.score === null && bGb.score !== null) return 1;
-      if (aGb.score !== null && bGb.score !== null) {
-        if (aGb.score !== bGb.score) return bGb.score - aGb.score;
-        if (aGb.rank !== bGb.rank) return aGb.rank - bGb.rank;
-      }
-      const pDiff =
-        (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1);
-      if (pDiff !== 0) return pDiff;
-      return (b.createdAt || 0) - (a.createdAt || 0);
-    });
+    .sort((a, b) =>
+      compareImportQueueItems(a, b, { deferHugoNebulaToBottom: true }),
+    );
 
   const shownPending = Number.isFinite(maxDisplay) ? pending.slice(0, maxDisplay) : pending;
 
@@ -323,8 +309,9 @@ async function main() {
       item.greatestBooksScore !== null
         ? `GB ${item.greatestBooksScore}`
         : "GB —";
+    const skipCoverTag = item.skipCoverImage ? " | SKIP COVER: Hugo/Nebula" : "";
     console.log(
-      `${marker} [${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
+      `${marker} [${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}${skipCoverTag}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
     );
     if (item.sourceUrl) console.log(`         Source: ${item.sourceUrl}`);
     if (item.notes) console.log(`         Notes: ${item.notes}`);

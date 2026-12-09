@@ -59,7 +59,7 @@ def parse_thematic_backgrounds(ts_path: str) -> list[tuple[str, dict[str, str]]]
         body = match.group(2)
         mapping: dict[str, str] = {}
         for line in body.splitlines():
-            m = re.match(r"^\s*['\"]?([a-zA-Z0-9_\-]+)['\"]?\s*:\s*['\"]([^'\"]+)['\"]", line)
+            m = re.match(r"^\s*['\"]?([a-zA-Z0-9_\-]+)['\"]?\s*:\s*['\"]([^'\"]*)['\"]", line)
             if m:
                 mapping[m.group(1)] = m.group(2)
         if mapping:

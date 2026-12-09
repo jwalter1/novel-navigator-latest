@@ -1,0 +1,35 @@
+{
+  "narrator": {
+    "id": "narrator",
+    "name": "Silvanus P. Thompson (Lecturer)",
+    "color": "#0ea5e9",
+    "gender": "male",
+    "description": "A lively, genial Edwardian British physicist and professor of electrical engineering who delights in demystifying calculus with plain English, humor, and practical workshop analogies.",
+    "personality": "Witty, encouraging, mischievous, lucid, impatient with pompous jargon.",
+    "relationships": "Guides everyday learners through the core craft of differential and integral calculus.",
+    "significance": "Voice of the main lessons and worked examples across the treatise.",
+    "isMain": true
+  },
+  "professor_thompson": {
+    "id": "professor_thompson",
+    "name": "Professor Thompson (Aside)",
+    "color": "#f59e0b",
+    "gender": "male",
+    "description": "An older, twinkling British mathematician stepping forward from the lectern to share candid prologues, humorous proverbs, and personal encouragement with the reader.",
+    "personality": "Warm, playful, candid, dryly humorous, British.",
+    "relationships": "Addresses the reader directly as a fellow learner.",
+    "significance": "Delivers the celebrated Prologue (\"What one fool can do, another can\") and closing Apologue.",
+    "isMain": true
+  },
+  "student_inquirer": {
+    "id": "student_inquirer",
+    "name": "Curious Student",
+    "color": "#10b981",
+    "gender": "female",
+    "description": "A bright young British engineering student asking direct, common-sense questions to test each mathematical shortcut.",
+    "personality": "Eager, skeptical of jargon, quick-witted, practical.",
+    "relationships": "Apprentice learner conversing with Professor Thompson in the abridged summary.",
+    "significance": "Voices the beginner’s doubts so every rule is grounded in intuition.",
+    "isMain": false
+  }
+}

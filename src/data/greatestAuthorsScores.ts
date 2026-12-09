@@ -430,6 +430,11 @@ export const GREATEST_AUTHORS_SCORES: Record<string, number> = {
   'paulo coelho': 82,
   'carlos ruiz zafon': 82,
   'stieg larsson': 82,
+  'henry adams': 86,
+  'henri bergson': 85,
+  'frederic l paxson': 78,
+  'bertrand russell': 88,
+  'margaret mitchell': 83,
 };
 
 export const GREATEST_AUTHORS_RANK_ORDER: Record<string, number> = Object.fromEntries(

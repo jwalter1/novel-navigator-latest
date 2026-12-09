@@ -1146,6 +1146,15 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "midnights-children": "indian",
   "pedro-paramo": "spanish",
   "the-portrait-of-a-lady": "american",
+  "the-education-of-henry-adams": "american",
+  "creative-evolution": "french",
+  "the-poisonwood-bible": "american",
+  "history-of-the-american-frontier": "american",
+  "collected-poems-of-robert-frost": "american",
+  "uncle-toms-cabin": "american",
+  "gone-with-the-wind": "american",
+  "henderson-the-rain-king": "american",
+  "the-problems-of-philosophy": "british",
 };
 
 function inferNovelCulture(

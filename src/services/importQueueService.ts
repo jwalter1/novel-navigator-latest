@@ -20,6 +20,11 @@ import {
 import { NovelMetadata } from '../types';
 import { lookupGreatestBooksEntry } from '../data/greatestBooksScores';
 import { NOVELS_METADATA } from '../data/novels/metadata';
+import { REMOVED_IMPORT_QUEUE_IDS } from '../data/curatedImportQueueSeed';
+import { HUGO_NEBULA_AND_REQUESTED_ADDITIONS } from '../data/requestedImportQueueAdditions';
+
+const PERMANENTLY_REMOVED_IDS = new Set<string>(REMOVED_IMPORT_QUEUE_IDS);
+const inFlightCloudDeletes = new Set<string>();
 
 const CURATED_IMPORT_QUEUE_SEED_VERSION = 'top20_2026_12_v1';
 
@@ -398,31 +403,128 @@ const STATUS_RANK: Record<ImportQueueStatus, number> = {
   imported: 2,
 };
 
+const HUGO_NEBULA_AWARD_REGEX = /\b(hugo|nebula)\s+award/i;
+
+let cachedHugoNebulaTitleKeys: Set<string> | null = null;
+
+function getHugoNebulaTitleKeys(): Set<string> {
+  if (!cachedHugoNebulaTitleKeys) {
+    cachedHugoNebulaTitleKeys = new Set<string>(
+      HUGO_NEBULA_AND_REQUESTED_ADDITIONS
+        .filter((entry) => HUGO_NEBULA_AWARD_REGEX.test(entry.notes || ''))
+        .map((entry) => normalizeBookComparisonKey(entry.title))
+        .filter(Boolean),
+    );
+  }
+  return cachedHugoNebulaTitleKeys;
+}
+
+export function isHugoOrNebulaQueueItem(item: {
+  id?: string;
+  title?: string;
+  notes?: string;
+}): boolean {
+  if (item.id && item.id.startsWith('iq_hn_')) return true;
+  if (item.notes && HUGO_NEBULA_AWARD_REGEX.test(item.notes)) return true;
+  const key = item.title ? normalizeBookComparisonKey(item.title) : '';
+  return Boolean(key && getHugoNebulaTitleKeys().has(key));
+}
+
+function parseQueueYear(raw?: string): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const bceMatch = trimmed.match(/(\d{1,4})\s*(?:bce|bc)\b/i);
+  if (bceMatch) return -Number.parseInt(bceMatch[1], 10);
+  const matches = trimmed.match(/\b(\d{4})\b/g);
+  if (matches && matches.length > 0) {
+    return Math.max(...matches.map((m) => Number.parseInt(m, 10)));
+  }
+  const shortMatch = trimmed.match(/\b(\d{1,4})\b/);
+  return shortMatch ? Number.parseInt(shortMatch[1], 10) : null;
+}
+
+function parseAwardYearFromNotes(notes?: string): number | null {
+  if (!notes) return null;
+  const matches = notes.match(/\b(19\d{2}|20\d{2})\b/g);
+  if (!matches || matches.length === 0) return null;
+  return Math.max(...matches.map((m) => Number.parseInt(m, 10)));
+}
+
+export interface QueueSortableBook {
+  id?: string;
+  title: string;
+  author: string;
+  year?: string;
+  notes?: string;
+  priority: ImportQueuePriority;
+  importedNovelId?: string;
+  createdAt: number;
+}
+
+export function compareImportQueueItems(
+  a: QueueSortableBook,
+  b: QueueSortableBook,
+  options?: {
+    aMatchedNovelId?: string;
+    bMatchedNovelId?: string;
+    deferHugoNebulaToBottom?: boolean;
+  },
+): number {
+  const deferHugoNebula = options?.deferHugoNebulaToBottom ?? true;
+
+  if (deferHugoNebula) {
+    const aHugoNebula = isHugoOrNebulaQueueItem(a);
+    const bHugoNebula = isHugoOrNebulaQueueItem(b);
+    if (aHugoNebula !== bHugoNebula) {
+      return aHugoNebula ? 1 : -1;
+    }
+
+    if (aHugoNebula && bHugoNebula) {
+      // Reverse chronological order (newest year first)
+      const aAwardYear = parseAwardYearFromNotes(a.notes);
+      const bAwardYear = parseAwardYearFromNotes(b.notes);
+      const aYear = parseQueueYear(a.year) ?? aAwardYear ?? 0;
+      const bYear = parseQueueYear(b.year) ?? bAwardYear ?? 0;
+      if (aYear !== bYear) return bYear - aYear;
+      if ((aAwardYear ?? 0) !== (bAwardYear ?? 0)) {
+        return (bAwardYear ?? 0) - (aAwardYear ?? 0);
+      }
+      const titleCmp = a.title.localeCompare(b.title);
+      if (titleCmp !== 0) return titleCmp;
+      return (b.createdAt || 0) - (a.createdAt || 0);
+    }
+  }
+
+  const aGb = lookupGreatestBooksEntry({
+    importedNovelId: options?.aMatchedNovelId ?? a.importedNovelId,
+    title: a.title,
+    author: a.author,
+  });
+  const bGb = lookupGreatestBooksEntry({
+    importedNovelId: options?.bMatchedNovelId ?? b.importedNovelId,
+    title: b.title,
+    author: b.author,
+  });
+  if (aGb.score !== null && bGb.score === null) return -1;
+  if (aGb.score === null && bGb.score !== null) return 1;
+  if (aGb.score !== null && bGb.score !== null) {
+    if (aGb.score !== bGb.score) return bGb.score - aGb.score;
+    if (aGb.rank !== bGb.rank) return aGb.rank - bGb.rank;
+  }
+
+  const priorityDiff =
+    (PRIORITY_RANK[a.priority] ?? 1) - (PRIORITY_RANK[b.priority] ?? 1);
+  if (priorityDiff !== 0) return priorityDiff;
+  return (b.createdAt || 0) - (a.createdAt || 0);
+}
+
 export function sortImportQueueItems(items: ImportQueueItem[]): ImportQueueItem[] {
   return [...items].sort((a, b) => {
     const statusDiff = STATUS_RANK[a.status] - STATUS_RANK[b.status];
     if (statusDiff !== 0) return statusDiff;
-
-    const aGb = lookupGreatestBooksEntry({
-      importedNovelId: a.importedNovelId,
-      title: a.title,
-      author: a.author,
+    return compareImportQueueItems(a, b, {
+      deferHugoNebulaToBottom: a.status !== 'imported',
     });
-    const bGb = lookupGreatestBooksEntry({
-      importedNovelId: b.importedNovelId,
-      title: b.title,
-      author: b.author,
-    });
-    if (aGb.score !== null && bGb.score === null) return -1;
-    if (aGb.score === null && bGb.score !== null) return 1;
-    if (aGb.score !== null && bGb.score !== null) {
-      if (aGb.score !== bGb.score) return bGb.score - aGb.score;
-      if (aGb.rank !== bGb.rank) return aGb.rank - bGb.rank;
-    }
-
-    const priorityDiff = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
-    if (priorityDiff !== 0) return priorityDiff;
-    return b.createdAt - a.createdAt;
   });
 }
 
@@ -436,7 +538,7 @@ function readLocalItems(): ImportQueueItem[] {
     const map = new Map<string, ImportQueueItem>();
     for (const entry of parsed) {
       const clean = sanitizeImportQueueItem(entry);
-      if (!clean || deleted.has(clean.id)) continue;
+      if (!clean || deleted.has(clean.id) || PERMANENTLY_REMOVED_IDS.has(clean.id)) continue;
       map.set(clean.id, clean);
     }
     return sortImportQueueItems(Array.from(map.values())).slice(0, MAX_STORED_ITEMS);
@@ -517,6 +619,7 @@ async function applyCuratedSeedBatchIfNeeded(
       const entry = entries[i];
       if (
         deleted.has(entry.id) ||
+        PERMANENTLY_REMOVED_IDS.has(entry.id) ||
         deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)) ||
         existingIds.has(entry.id)
       ) {
@@ -578,6 +681,32 @@ async function applyCuratedSeedBatchIfNeeded(
   };
 }
 
+function reconcileDeletedCloudItems(cloudItems: ImportQueueItem[]): void {
+  const user = getEffectiveUser();
+  if (!user || !user.emailVerified || isFirestoreQuotaExceeded || isNavigatorOffline()) {
+    return;
+  }
+  const deleted = getDeletedIds();
+  const toPurge = cloudItems.filter(
+    (item) =>
+      (deleted.has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) &&
+      !inFlightCloudDeletes.has(item.id) &&
+      canDeleteImportQueueItem(item, user),
+  );
+  for (const item of toPurge) {
+    inFlightCloudDeletes.add(item.id);
+    void deleteDoc(doc(db, 'importQueue', item.id))
+      .catch((err) => {
+        if (!isOfflineFirestoreError(err)) {
+          console.warn(`Background cleanup failed for importQueue/${item.id}:`, err);
+        }
+      })
+      .finally(() => {
+        inFlightCloudDeletes.delete(item.id);
+      });
+  }
+}
+
 function mergeCloudAndLocalItems(
   cloudItems: ImportQueueItem[],
   localItems: ImportQueueItem[],
@@ -586,12 +715,12 @@ function mergeCloudAndLocalItems(
   const merged = new Map<string, ImportQueueItem>();
 
   for (const item of cloudItems) {
-    if (deleted.has(item.id)) continue;
+    if (deleted.has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) continue;
     merged.set(item.id, { ...item, localOnly: false });
   }
 
   for (const item of localItems) {
-    if (deleted.has(item.id)) continue;
+    if (deleted.has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) continue;
     const existing = merged.get(item.id);
     if (!existing) {
       // Keep unsynced local-only entries so guests don't lose work,
@@ -704,7 +833,18 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
 
     const BATCH_SIZE = 40;
     for (let start = 0; start < toPromote.length; start += BATCH_SIZE) {
-      const chunk = toPromote.slice(start, start + BATCH_SIZE);
+      const liveDeleted = getDeletedIds();
+      const liveDeletedBooks = getDeletedBookKeys();
+      const chunk = toPromote
+        .slice(start, start + BATCH_SIZE)
+        .filter(
+          (item) =>
+            !liveDeleted.has(item.id) &&
+            !PERMANENTLY_REMOVED_IDS.has(item.id) &&
+            !liveDeletedBooks.has(makeDeletedBookKey(item.title, item.author)),
+        );
+      if (chunk.length === 0) continue;
+
       const promotedChunk = chunk.map((item) => ({
         ...item,
         createdByUid: user.uid,
@@ -725,6 +865,7 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
         for (let i = 0; i < chunk.length; i++) {
           const item = chunk[i];
           const promoted = promotedChunk[i];
+          if (getDeletedIds().has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) continue;
           try {
             const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
             if (ok) {
@@ -741,7 +882,10 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
     }
 
     if (changed) {
-      writeLocalItems(next);
+      const finalDeleted = getDeletedIds();
+      writeLocalItems(
+        next.filter((item) => !finalDeleted.has(item.id) && !PERMANENTLY_REMOVED_IDS.has(item.id)),
+      );
       notifyQueueChange();
     }
   } finally {
@@ -788,6 +932,7 @@ export function startImportQueueRealtimeListener(): () => void {
           lastCloudItems = cloudItems;
           cloudSyncReady = true;
           cloudSyncError = null;
+          reconcileDeletedCloudItems(cloudItems);
           const merged = mergeCloudAndLocalItems(cloudItems, readLocalItems());
           const { items: finalItems, addedAny } = await applyCuratedSeedBatchIfNeeded(merged, {
             cloudHasItems: cloudItems.length > 0,
@@ -892,6 +1037,7 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       cloudSyncReady = true;
       cloudSyncError = null;
       lastCloudSyncAt = Date.now();
+      reconcileDeletedCloudItems(cloudItems);
       const prevItems = readLocalItems();
       const merged = mergeCloudAndLocalItems(cloudItems, prevItems);
       const { items: finalItems } = await applyCuratedSeedBatchIfNeeded(merged, {
@@ -939,6 +1085,9 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
 export function setActiveImportQueueUser(user: User | null): void {
   activeUser = user;
   if (user && user.emailVerified && cloudSyncReady) {
+    if (lastCloudItems) {
+      reconcileDeletedCloudItems(lastCloudItems);
+    }
     void promoteLocalOnlyItemsToCloud(user);
   }
   notifyQueueChange();
@@ -1188,14 +1337,19 @@ export async function updateImportQueueItem(
 
 export async function deleteImportQueueItem(id: string): Promise<void> {
   const currentList = readLocalItems();
-  const existing = currentList.find((item) => item.id === id);
+  const existing =
+    currentList.find((item) => item.id === id) ??
+    lastCloudItems?.find((item) => item.id === id);
   if (!existing) return;
 
   const user = getEffectiveUser();
-  if (!existing.localOnly && !canDeleteImportQueueItem(existing, user)) {
+  const existsInCloud = Boolean(
+    !existing.localOnly || lastCloudItems?.some((item) => item.id === id),
+  );
+  if (existsInCloud && !canDeleteImportQueueItem(existing, user)) {
     throw new Error('You do not have permission to remove this queued book.');
   }
-  if (!existing.localOnly) {
+  if (existsInCloud) {
     if (isNavigatorOffline()) {
       throw new Error('Cannot remove a synced queue item while offline. Reconnect and try again.');
     }
@@ -1207,20 +1361,31 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
   addDeletedId(id);
   addDeletedBookKey(existing.title, existing.author);
   writeLocalItems(currentList.filter((item) => item.id !== id));
+  if (lastCloudItems) {
+    lastCloudItems = lastCloudItems.filter((item) => item.id !== id);
+  }
   notifyQueueChange();
 
-  if (existing.localOnly || !user || !user.emailVerified) {
+  if (!user || !user.emailVerified) {
     return;
   }
 
+  // Always attempt cloud delete when signed in (even if marked localOnly, in case an
+  // in-flight batch promotion already created the Firestore document).
   const docPath = `importQueue/${id}`;
+  inFlightCloudDeletes.add(id);
   try {
     await deleteDoc(doc(db, 'importQueue', id));
   } catch (error) {
+    if (!existsInCloud) {
+      // Purely local item whose doc never existed in Firestore — keep it deleted locally.
+      return;
+    }
     // Restore local item if cloud delete did not succeed so UI stays faithful to Firestore
     removeDeletedId(id);
     removeDeletedBookKey(existing.title, existing.author);
     if (lastCloudItems) {
+      lastCloudItems = [existing, ...lastCloudItems];
       writeLocalItems(mergeCloudAndLocalItems(lastCloudItems, [existing, ...readLocalItems()]));
     } else {
       writeLocalItems([existing, ...readLocalItems()]);
@@ -1230,6 +1395,8 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
       throw new Error('Unable to remove this book from the cloud queue while offline.');
     }
     handleFirestoreError(error, OperationType.DELETE, docPath);
+  } finally {
+    inFlightCloudDeletes.delete(id);
   }
 }
 

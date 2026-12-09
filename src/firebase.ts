@@ -109,8 +109,11 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
   if (
     errCode === 'unavailable' ||
+    errCode === 'deadline-exceeded' ||
+    errCode === 'aborted' ||
     errMessage.includes('the client is offline') ||
     errMessage.includes('client is offline') ||
+    errMessage.includes('timed out') ||
     errMessage.includes('INTERNAL ASSERTION FAILED')
   ) {
     console.warn(`Firestore transient/unavailable (${operationType} ${path || ''}):`, errMessage);

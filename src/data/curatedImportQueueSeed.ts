@@ -25,6 +25,11 @@ export const CURATED_IMPORT_QUEUE_SEED: CuratedImportQueueSeedEntry[] =
  */
 export const REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION = 'requested_2026_12_hugo_nebula_and_classics_v1';
 
+/** Queue document IDs explicitly removed by the user that must never be re-seeded and should be purged from Firestore. */
+export const REMOVED_IMPORT_QUEUE_IDS: readonly string[] = [
+  'iq_pg_33283_calculus_made_easy',
+];
+
 export const REQUESTED_IMPORT_QUEUE_ADDITIONS: CuratedImportQueueSeedEntry[] = [
   {
     id: 'iq_gb_the_education_of_henry_adams',
@@ -356,16 +361,6 @@ export const REQUESTED_IMPORT_QUEUE_ADDITIONS: CuratedImportQueueSeedEntry[] = [
     priority: 'normal',
     sourceUrl: 'https://www.gutenberg.org/ebooks/10007',
     notes: 'Project Gutenberg Top 100 (Last 30 Days #97).',
-  },
-  {
-    id: 'iq_pg_33283_calculus_made_easy',
-    title: 'Calculus Made Easy',
-    author: 'Silvanus P. Thompson',
-    year: '1910',
-    genre: 'Nonfiction',
-    priority: 'normal',
-    sourceUrl: 'https://www.gutenberg.org/ebooks/33283',
-    notes: 'Project Gutenberg Top 100 (Last 30 Days #98).',
   },
   ...HUGO_NEBULA_AND_REQUESTED_ADDITIONS,
 ];

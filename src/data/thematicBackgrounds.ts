@@ -4352,6 +4352,108 @@ export const NOVEL_THEMES: Record<string, Record<string, string>> = {
     woolton_manor_rose_garden: "/images/covers/the-importance-of-being-earnest.jpg",
     default: "/images/covers/the-importance-of-being-earnest.jpg"
   },
+  'the-education-of-henry-adams': {
+    american_west: "/images/covers/the-education-of-henry-adams.jpg",
+    chartres_cathedral: "/images/covers/the-education-of-henry-adams.jpg",
+    european_study: "/images/covers/the-education-of-henry-adams.jpg",
+    harvard_yard: "/images/covers/the-education-of-henry-adams.jpg",
+    london_legation: "/images/covers/the-education-of-henry-adams.jpg",
+    paris_dynamo_hall: "/images/covers/the-education-of-henry-adams.jpg",
+    quincy_boston: "/images/covers/the-education-of-henry-adams.jpg",
+    washington_capitol: "/images/covers/the-education-of-henry-adams.jpg",
+    default: "/images/covers/the-education-of-henry-adams.jpg"
+  },
+  'creative-evolution': {
+    botanical_conservatory: "/images/covers/creative-evolution.jpg",
+    cinema_projection_room: "/images/covers/creative-evolution.jpg",
+    classical_academy: "/images/covers/creative-evolution.jpg",
+    geometrical_observatory: "/images/covers/creative-evolution.jpg",
+    living_forest_canopy: "/images/covers/creative-evolution.jpg",
+    microscope_laboratory: "/images/covers/creative-evolution.jpg",
+    paris_lecture_hall: "/images/covers/creative-evolution.jpg",
+    default: "/images/covers/creative-evolution.jpg"
+  },
+  'the-poisonwood-bible': {
+    georgia_island_shore: "/images/covers/the-poisonwood-bible.jpg",
+    independence_plaza: "/images/covers/the-poisonwood-bible.jpg",
+    kilanga_red_clay_village: "/images/covers/the-poisonwood-bible.jpg",
+    kwilu_riverbank: "/images/covers/the-poisonwood-bible.jpg",
+    leopoldville_market: "/images/covers/the-poisonwood-bible.jpg",
+    mission_house_porch: "/images/covers/the-poisonwood-bible.jpg",
+    poisonwood_garden: "/images/covers/the-poisonwood-bible.jpg",
+    rainforest_canopy: "/images/covers/the-poisonwood-bible.jpg",
+    default: "/images/covers/the-poisonwood-bible.jpg"
+  },
+  'history-of-the-american-frontier': {
+    appalachian_wilderness: "/images/covers/history-of-the-american-frontier.jpg",
+    california_mining_camp: "/images/covers/history-of-the-american-frontier.jpg",
+    erie_canal_waterway: "/images/covers/history-of-the-american-frontier.jpg",
+    frontier_town_dusk: "/images/covers/history-of-the-american-frontier.jpg",
+    great_plains_ranch: "/images/covers/history-of-the-american-frontier.jpg",
+    louisiana_prairie: "/images/covers/history-of-the-american-frontier.jpg",
+    ohio_river_valley: "/images/covers/history-of-the-american-frontier.jpg",
+    oregon_trail_wagons: "/images/covers/history-of-the-american-frontier.jpg",
+    transcontinental_railroad: "/images/covers/history-of-the-american-frontier.jpg",
+    western_frontier_cabin: "/images/covers/history-of-the-american-frontier.jpg",
+    default: "/images/covers/history-of-the-american-frontier.jpg"
+  },
+  'collected-poems-of-robert-frost': {
+    apple_orchard_dusk: "/images/covers/collected-poems-of-robert-frost.jpg",
+    autumn_birch_woods: "/images/covers/collected-poems-of-robert-frost.jpg",
+    farmhouse_hearth: "/images/covers/collected-poems-of-robert-frost.jpg",
+    mountain_brook: "/images/covers/collected-poems-of-robert-frost.jpg",
+    new_england_pasture: "/images/covers/collected-poems-of-robert-frost.jpg",
+    snowy_woods_evening: "/images/covers/collected-poems-of-robert-frost.jpg",
+    stone_wall_meadow: "/images/covers/collected-poems-of-robert-frost.jpg",
+    winter_night_lane: "/images/covers/collected-poems-of-robert-frost.jpg",
+    default: "/images/covers/collected-poems-of-robert-frost.jpg"
+  },
+  'uncle-toms-cabin': {
+    canadian_harbor: "/images/covers/uncle-toms-cabin.jpg",
+    frozen_ohio_river: "/images/covers/uncle-toms-cabin.jpg",
+    kentucky_cabin: "/images/covers/uncle-toms-cabin.jpg",
+    legree_quarters: "/images/covers/uncle-toms-cabin.jpg",
+    mississippi_steamboat: "/images/covers/uncle-toms-cabin.jpg",
+    new_orleans_courtyard: "/images/covers/uncle-toms-cabin.jpg",
+    quaker_settlement: "/images/covers/uncle-toms-cabin.jpg",
+    red_river_plantation: "/images/covers/uncle-toms-cabin.jpg",
+    shelby_parlor: "/images/covers/uncle-toms-cabin.jpg",
+    st_clare_veranda: "/images/covers/uncle-toms-cabin.jpg",
+    default: "/images/covers/uncle-toms-cabin.jpg"
+  },
+  'gone-with-the-wind': {
+    atlanta_hospital: "/images/covers/gone-with-the-wind.jpg",
+    atlanta_jail: "/images/covers/gone-with-the-wind.jpg",
+    burning_atlanta: "/images/covers/gone-with-the-wind.jpg",
+    misty_georgia_dawn: "/images/covers/gone-with-the-wind.jpg",
+    peachtree_mansion: "/images/covers/gone-with-the-wind.jpg",
+    ruined_tara: "/images/covers/gone-with-the-wind.jpg",
+    tara_porch: "/images/covers/gone-with-the-wind.jpg",
+    twelve_oaks_lawn: "/images/covers/gone-with-the-wind.jpg",
+    default: "/images/covers/gone-with-the-wind.jpg"
+  },
+  'henderson-the-rain-king': {
+    arctic_tarmac: "/images/covers/henderson-the-rain-king.jpg",
+    arnewi_village: "/images/covers/henderson-the-rain-king.jpg",
+    connecticut_farm: "/images/covers/henderson-the-rain-king.jpg",
+    dry_cistern: "/images/covers/henderson-the-rain-king.jpg",
+    lion_den: "/images/covers/henderson-the-rain-king.jpg",
+    monsoon_storm: "/images/covers/henderson-the-rain-king.jpg",
+    savanna_trail: "/images/covers/henderson-the-rain-king.jpg",
+    wariri_arena: "/images/covers/henderson-the-rain-king.jpg",
+    default: "/images/covers/henderson-the-rain-king.jpg"
+  },
+  'the-problems-of-philosophy': {
+    cambridge_study: "/images/covers/the-problems-of-philosophy.jpg",
+    cosmic_contemplation: "/images/covers/the-problems-of-philosophy.jpg",
+    dining_table_light: "/images/covers/the-problems-of-philosophy.jpg",
+    idealism_conservatory: "/images/covers/the-problems-of-philosophy.jpg",
+    induction_countryside: "/images/covers/the-problems-of-philosophy.jpg",
+    platonic_observatory: "/images/covers/the-problems-of-philosophy.jpg",
+    sensory_laboratory: "/images/covers/the-problems-of-philosophy.jpg",
+    truth_courtroom: "/images/covers/the-problems-of-philosophy.jpg",
+    default: "/images/covers/the-problems-of-philosophy.jpg"
+  },
   'generic': {
     default: ""
   }

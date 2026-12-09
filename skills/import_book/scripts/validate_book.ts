@@ -4,10 +4,37 @@ import zlib from 'zlib';
 import { NOVELS_METADATA } from '../../../src/data/novels/metadata';
 import { NOVEL_THEMES } from '../../../src/data/thematicBackgrounds';
 import { NOVEL_PAGE_COUNTS } from '../../../src/data/novelPageCounts';
+import { NOVEL_SHORT_OVERVIEWS } from '../../../src/data/novelShortOverviews';
 import { getGreatestBooksScore } from '../../../src/data/greatestBooksScores';
 import { getGreatestAuthorScore } from '../../../src/data/greatestAuthorsScores';
+import { HUGO_NEBULA_AND_REQUESTED_ADDITIONS } from '../../../src/data/requestedImportQueueAdditions';
 import { computeEditionStructureHashes } from './update_structure_hashes';
-import { Chapter, StaticNovelData } from '../../../src/types';
+import { Chapter, NovelMetadata, StaticNovelData } from '../../../src/types';
+
+function normalizeAwardTitle(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/^the\s+/, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+const HUGO_NEBULA_AWARD_REGEX = /\b(hugo|nebula)\s+award/i;
+
+const HUGO_NEBULA_TITLES = new Set(
+  HUGO_NEBULA_AND_REQUESTED_ADDITIONS
+    .filter((entry) => HUGO_NEBULA_AWARD_REGEX.test(entry.notes || ''))
+    .map((entry) => normalizeAwardTitle(entry.title))
+    .filter(Boolean)
+);
+
+function isHugoOrNebulaWinner(meta: NovelMetadata): boolean {
+  if (HUGO_NEBULA_AWARD_REGEX.test(meta.description || '')) return true;
+  const normalizedTitle = normalizeAwardTitle(meta.title);
+  if (normalizedTitle && HUGO_NEBULA_TITLES.has(normalizedTitle)) return true;
+  return false;
+}
 
 function readNovelJson(novelDir: string, fileName: string): any {
   const rawPath = path.join(novelDir, fileName);
@@ -76,7 +103,8 @@ function validateEdition(
   label: string,
   chapters: Chapter[],
   characters: StaticNovelData['characters'],
-  backgrounds: Record<string, string>
+  backgrounds: Record<string, string>,
+  allowEmptyBackgroundPlaceholder = false
 ): number {
   let rawDialogue = 0;
   const seenSceneIds = new Set<string>();
@@ -108,7 +136,10 @@ function validateEdition(
           `${label}: Scene "${scene.id}" has ${scene.dialogue.length} pages (exceeds max 20)`
         );
       }
-      if (!backgrounds[scene.background]) {
+      const hasBackgroundKey = allowEmptyBackgroundPlaceholder
+        ? Object.prototype.hasOwnProperty.call(backgrounds, scene.background)
+        : Boolean(backgrounds[scene.background]);
+      if (!hasBackgroundKey) {
         throw new Error(
           `${label}: Scene "${scene.id}" uses unmapped background "${scene.background}"`
         );
@@ -167,19 +198,29 @@ async function validateBook(bookId: string) {
     throw new Error(`Metadata for "${bookId}" must set hideChapterNumbering: true`);
   }
 
-  if (!meta.coverImage.startsWith('/api/s3/get') && !meta.coverImage.startsWith('http')) {
-    const staticCoverPath = path.resolve(process.cwd(), `static-media${meta.coverImage}`);
-    const publicCoverPath = path.resolve(process.cwd(), `public${meta.coverImage}`);
-    if (!fs.existsSync(staticCoverPath) && !fs.existsSync(publicCoverPath)) {
-      throw new Error(`Missing cover image at ${staticCoverPath} (or ${publicCoverPath})`);
+  const skipCoverAllowed = isHugoOrNebulaWinner(meta);
+  const coverSkipped = skipCoverAllowed && !meta.coverImage?.trim();
+
+  if (!coverSkipped) {
+    if (!meta.coverImage || !meta.coverImage.trim()) {
+      throw new Error(
+        `Missing coverImage in metadata for "${bookId}" (cover generation may only be skipped for Hugo or Nebula award winners)`
+      );
     }
-    if (meta.coverImage.startsWith('/images/covers/')) {
-      const thumbFilename = path.basename(meta.coverImage);
-      const staticThumbPath = path.resolve(process.cwd(), `static-media/images/covers/thumbs/${thumbFilename}`);
-      if (!fs.existsSync(staticThumbPath)) {
-        throw new Error(
-          `Missing cover thumbnail at ${staticThumbPath} (generate 200x300> JPEG q72 progressive)`
-        );
+    if (!meta.coverImage.startsWith('/api/s3/get') && !meta.coverImage.startsWith('http')) {
+      const staticCoverPath = path.resolve(process.cwd(), `static-media${meta.coverImage}`);
+      const publicCoverPath = path.resolve(process.cwd(), `public${meta.coverImage}`);
+      if (!fs.existsSync(staticCoverPath) && !fs.existsSync(publicCoverPath)) {
+        throw new Error(`Missing cover image at ${staticCoverPath} (or ${publicCoverPath})`);
+      }
+      if (meta.coverImage.startsWith('/images/covers/')) {
+        const thumbFilename = path.basename(meta.coverImage);
+        const staticThumbPath = path.resolve(process.cwd(), `static-media/images/covers/thumbs/${thumbFilename}`);
+        if (!fs.existsSync(staticThumbPath)) {
+          throw new Error(
+            `Missing cover thumbnail at ${staticThumbPath} (generate 200x300> JPEG q72 progressive)`
+          );
+        }
       }
     }
   }
@@ -230,7 +271,10 @@ async function validateBook(bookId: string) {
   }
 
   const backgrounds = NOVEL_THEMES[bookId];
-  if (!backgrounds || !backgrounds.default) {
+  const hasDefaultBackground = coverSkipped
+    ? Boolean(backgrounds && Object.prototype.hasOwnProperty.call(backgrounds, 'default'))
+    : Boolean(backgrounds && backgrounds.default);
+  if (!hasDefaultBackground) {
     throw new Error(`Missing NOVEL_THEMES['${bookId}'] entry or default background`);
   }
 
@@ -260,13 +304,15 @@ async function validateBook(bookId: string) {
     'unabridged',
     novelData.chapters,
     novelData.characters,
-    backgrounds
+    backgrounds,
+    coverSkipped
   );
   const abridgedTotal = validateEdition(
     'abridged',
     novelData.abridgedChapters,
     novelData.characters,
-    backgrounds
+    backgrounds,
+    coverSkipped
   );
 
   const recorded = NOVEL_PAGE_COUNTS[bookId];
@@ -302,11 +348,30 @@ async function validateBook(bookId: string) {
     );
   }
 
+  const shortOverview = NOVEL_SHORT_OVERVIEWS[bookId]?.trim();
+  if (!shortOverview) {
+    throw new Error(
+      `Missing NOVEL_SHORT_OVERVIEWS['${bookId}'] in src/data/novelShortOverviews.ts (required: concise ~10–15 word premise without character/author names or edition boilerplate)`
+    );
+  }
+  const overviewWords = shortOverview.split(/\s+/).length;
+  if (overviewWords < 7 || overviewWords > 22) {
+    throw new Error(
+      `NOVEL_SHORT_OVERVIEWS['${bookId}'] has ${overviewWords} words (expected 7–22 words): "${shortOverview}"`
+    );
+  }
+  if (/\b(pulitzer|nobel|hugo|nebula|adaptation|gutenberg|verbatim|unabridged)\b/i.test(shortOverview)) {
+    throw new Error(
+      `NOVEL_SHORT_OVERVIEWS['${bookId}'] contains award/edition boilerplate — write a pure high-concept premise: "${shortOverview}"`
+    );
+  }
+
   const authorScore = getGreatestAuthorScore(meta.author);
   const authorScoreLabel = authorScore !== null ? `${authorScore}/100` : 'unranked';
 
+  const coverNote = coverSkipped ? ', cover=skipped (Hugo/Nebula)' : '';
   console.log(
-    `OK "${bookId}": unabridged=${unabridgedTotal} dialogs (${novelData.chapters.length} ch), abridged=${abridgedTotal} dialogs (${novelData.abridgedChapters.length} ch), characters=${Object.keys(novelData.characters).length}, bookScore=${greatestBooksScore}/100, authorScore=${authorScoreLabel}`
+    `OK "${bookId}": unabridged=${unabridgedTotal} dialogs (${novelData.chapters.length} ch), abridged=${abridgedTotal} dialogs (${novelData.abridgedChapters.length} ch), characters=${Object.keys(novelData.characters).length}, bookScore=${greatestBooksScore}/100, authorScore=${authorScoreLabel}${coverNote}`
   );
 }
 

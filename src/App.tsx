@@ -1342,6 +1342,7 @@ export default function App() {
           new Set([
             ...localB.map((b) => b.novelId),
             ...localH.map((h) => h.novelId),
+            ...currentlyReadingNovelIds,
             ...allMetadata
               .filter((m) => {
                 const abridged = getProgress(m.id, "abridged");
@@ -1355,9 +1356,13 @@ export default function App() {
             ...pinnedNovelIds,
           ]),
         );
-        const targetIds = candidateIds.length > 0 ? candidateIds : allMetadata.map((m) => m.id);
+        if (candidateIds.length === 0) {
+          setBookmarks(localB);
+          setHighlights(localH);
+          return;
+        }
         const { bookmarks: allB, highlights: allH } =
-          await syncAllBookmarksAndHighlightsFromCloud(user.uid, targetIds);
+          await syncAllBookmarksAndHighlightsFromCloud(user.uid, candidateIds);
         setBookmarks(allB);
         setHighlights(allH);
         return;
@@ -1396,7 +1401,7 @@ export default function App() {
     } catch (e) {
       console.error("Failed to refresh progress:", e);
     }
-  }, [user, selectedNovelId, novel, bookVersions, allMetadata, pinnedNovelIds]);
+  }, [user, selectedNovelId, novel, bookVersions, allMetadata, currentlyReadingNovelIds, pinnedNovelIds]);
 
   const handleSyncAllCloudData = useCallback(async () => {
     if (!user) return;

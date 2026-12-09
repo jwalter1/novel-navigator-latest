@@ -479,7 +479,16 @@ export const NOVEL_PAGE_COUNTS: Record<string, NovelPageCountInfo> = {
   'the-cherry-orchard': { abridged: 51, unabridged: 767, total: 767, abridgedHash: 'cd88093c31366208', unabridgedHash: '18484ff6633eb9ca', abridgedBookPages: 6, unabridgedBookPages: 65 },
   'uncle-vanya': { abridged: 52, unabridged: 686, total: 686, abridgedHash: '6c37a8b075ad3753', unabridgedHash: 'c932f6fe00f3c259', abridgedBookPages: 6, unabridgedBookPages: 63 },
   'the-seagull': { abridged: 52, unabridged: 762, total: 762, abridgedHash: '4867b5af560bda20', unabridgedHash: '7df7e8af2b6ef2a8', abridgedBookPages: 6, unabridgedBookPages: 73 },
-  'the-importance-of-being-earnest': { abridged: 46, unabridged: 972, total: 972, abridgedHash: 'd4b4824fab4527f0', unabridgedHash: 'bde0de54f45fd1dc', abridgedBookPages: 4, unabridgedBookPages: 78 }
+  'the-importance-of-being-earnest': { abridged: 46, unabridged: 972, total: 972, abridgedHash: 'd4b4824fab4527f0', unabridgedHash: 'bde0de54f45fd1dc', abridgedBookPages: 4, unabridgedBookPages: 78 },
+  'the-education-of-henry-adams': { abridged: 54, unabridged: 3213, total: 3213, abridgedHash: 'b2eae75f3626b2fc', unabridgedHash: '0a7cb22e6b79d7f1', abridgedBookPages: 5, unabridgedBookPages: 700 },
+  'creative-evolution': { abridged: 37, unabridged: 2173, total: 2173, abridgedHash: '74cd1c2004497ec4', unabridgedHash: '55e81b7642eb3e7a', abridgedBookPages: 3, unabridgedBookPages: 476 },
+  'the-poisonwood-bible': { abridged: 31, unabridged: 102, total: 102, abridgedHash: 'b9b1ac0b807e7aa7', unabridgedHash: '9a139a895f54a92a', abridgedBookPages: 2, unabridgedBookPages: 10 },
+  'history-of-the-american-frontier': { abridged: 40, unabridged: 4394, total: 4394, abridgedHash: 'd01a2f3d25e1a0d5', unabridgedHash: '65245b10229e6a57', abridgedBookPages: 4, unabridgedBookPages: 924 },
+  'collected-poems-of-robert-frost': { abridged: 117, unabridged: 1699, total: 1699, abridgedHash: '939950b93dba8a3e', unabridgedHash: '1c4da8113ce7969e', abridgedBookPages: 17, unabridgedBookPages: 229 },
+  'uncle-toms-cabin': { abridged: 63, unabridged: 5157, total: 5157, abridgedHash: '81e6042d44716a42', unabridgedHash: 'a4ccdae6dd69f2a6', abridgedBookPages: 5, unabridgedBookPages: 722 },
+  'gone-with-the-wind': { abridged: 30, unabridged: 106, total: 106, abridgedHash: 'bb5bb8f88d9a5147', unabridgedHash: 'b1742f1dacb73f6d', abridgedBookPages: 2, unabridgedBookPages: 11 },
+  'henderson-the-rain-king': { abridged: 25, unabridged: 70, total: 70, abridgedHash: '15f52ab4e4b9f1c7', unabridgedHash: 'a717760c0abd88f4', abridgedBookPages: 1, unabridgedBookPages: 7 },
+  'the-problems-of-philosophy': { abridged: 60, unabridged: 799, total: 799, abridgedHash: '66adebd2bef55ca1', unabridgedHash: '5aceb6810b3d28d6', abridgedBookPages: 11, unabridgedBookPages: 170 }
 };
 
 export function getNovelDefaultTotalPages(novelId: string, version: string = 'unabridged'): number {

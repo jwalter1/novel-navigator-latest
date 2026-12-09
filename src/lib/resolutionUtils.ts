@@ -390,6 +390,11 @@ export function resolveSceneBackground(
     return { url: addVersion(scene.background), source: 'THEMATIC_FALLBACK', key: category };
   }
 
+  // Catalog book with intentionally skipped cover and no generated S3 background yet
+  if (novelThemes && (Object.prototype.hasOwnProperty.call(novelThemes, category) || Object.prototype.hasOwnProperty.call(novelThemes, 'default'))) {
+    return { url: null, source: 'THEMATIC_FALLBACK', key: category };
+  }
+
   // Final fallback for non-catalog entries without a cover
   const fallbackUrl = `/images/backgrounds/${category}.png`;
   return { url: addVersion(fallbackUrl), source: 'LOCAL_FALLBACK', key: category };
