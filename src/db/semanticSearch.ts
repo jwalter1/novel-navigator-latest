@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { isSqlConfigured, pool, queryWithRetry } from './index.ts';
+import { connectWithRetry, isSqlConfigured, pool, queryWithRetry } from './index.ts';
 import {
   dropPassageEmbeddingHnswIndex,
   hasPassageEmbeddingHnswIndex,
@@ -978,3 +978,381 @@ export async function runPassageEmbeddingBackfill(options?: {
     activeEmbeddingJob = null;
   }
 }
+
+export interface SemanticQuoteMatch {
+  chapterIndex: number;
+  sceneIndex: number;
+  dialogueIndex: number;
+  chapterTitle: string;
+  sceneTitle: string;
+  matchedText: string;
+  similarity: number;
+  version: string;
+}
+
+function parseHintChapterNumber(hint?: string): number | null {
+  if (!hint) return null;
+  const arabic = hint.match(
+    /\b(?:chapter|ch\.?|book|part|letter|act|canto|section)\s*(\d{1,3})\b/i,
+  );
+  if (arabic) {
+    const n = Number.parseInt(arabic[1], 10);
+    if (Number.isFinite(n) && n >= 1) return n;
+  }
+  const romanMatch = hint.match(
+    /\b(?:chapter|ch\.?|book|part|letter|act|canto)\s+([IVXLCDM]{1,8})\b/i,
+  );
+  if (romanMatch) {
+    const upper = romanMatch[1].toUpperCase();
+    const map: Record<string, number> = {
+      I: 1,
+      V: 5,
+      X: 10,
+      L: 50,
+      C: 100,
+      D: 500,
+      M: 1000,
+    };
+    let total = 0;
+    for (let i = 0; i < upper.length; i++) {
+      const curr = map[upper[i]] || 0;
+      const next = map[upper[i + 1]] || 0;
+      total += curr < next ? -curr : curr;
+    }
+    if (total > 0 && total < 500) return total;
+  }
+  return null;
+}
+
+/**
+ * Semantically matches discovered book quotes against pre-indexed Cloud SQL
+ * passage embeddings (`book_passages.embedding`) for a single novel.
+ * Returns an empty map cleanly when SQL/embeddings are unavailable for the book.
+ */
+export async function matchQuotesByEmbeddings(params: {
+  novelId: string;
+  version?: 'abridged' | 'unabridged';
+  quotes: Array<{ id: string; quote: string; chapterHint?: string }>;
+  minSimilarity?: number;
+}): Promise<Record<string, SemanticQuoteMatch>> {
+  const { novelId, version, quotes } = params;
+  const minSimilarity = Math.min(0.95, Math.max(0.5, params.minSimilarity ?? 0.68));
+
+  if (
+    !isSqlConfigured() ||
+    !isGeminiSemanticConfigured() ||
+    !novelId ||
+    quotes.length === 0
+  ) {
+    return {};
+  }
+
+  const safeQuotes = quotes
+    .filter((q) => q && typeof q.id === 'string' && typeof q.quote === 'string' && q.quote.trim().length >= 6)
+    .slice(0, 20);
+  if (safeQuotes.length === 0) return {};
+
+  // Fast pre-check: verify this novel actually has indexed embeddings before calling Gemini
+  let effectiveVersion: string | null = version || null;
+  try {
+    if (effectiveVersion) {
+      const checkRes = await queryWithRetry<{ cnt: number }>(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM book_passages
+        WHERE novel_id = $1 AND version = $2 AND embedding IS NOT NULL
+        `,
+        [novelId, effectiveVersion],
+      );
+      if ((checkRes.rows[0]?.cnt ?? 0) === 0) {
+        effectiveVersion = null;
+      }
+    }
+
+    if (!effectiveVersion) {
+      const anyRes = await queryWithRetry<{ cnt: number }>(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM book_passages
+        WHERE novel_id = $1 AND embedding IS NOT NULL
+        `,
+        [novelId],
+      );
+      if ((anyRes.rows[0]?.cnt ?? 0) === 0) {
+        return {};
+      }
+    }
+  } catch (err) {
+    console.warn(`[Embeddings] Skipping highlight embedding pre-check for ${novelId}:`, err);
+    return {};
+  }
+
+  // Embed all candidate quotes in one batched Gemini call
+  let vectors: number[][];
+  try {
+    vectors = await embedTextsBatch(
+      safeQuotes.map((q) => q.quote.trim().slice(0, 1800)),
+      'RETRIEVAL_QUERY',
+    );
+  } catch (err) {
+    console.warn(`[Embeddings] Failed to embed highlight quotes for ${novelId}:`, err);
+    return {};
+  }
+
+  const matches: Record<string, SemanticQuoteMatch> = {};
+  const client = await connectWithRetry();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL hnsw.ef_search = 64');
+
+    for (let i = 0; i < safeQuotes.length; i++) {
+      const item = safeQuotes[i];
+      const vec = vectors[i];
+      if (!vec) continue;
+
+      const vectorLiteral = formatHalfvecLiteral(vec);
+      const queryParams: Array<string> = effectiveVersion
+        ? [vectorLiteral, novelId, effectiveVersion]
+        : [vectorLiteral, novelId];
+      const versionFilter = effectiveVersion ? 'AND bp.version = $3' : '';
+
+      const res = await client.query<{
+        version: string;
+        chapter_index: number;
+        chapter_number: number | null;
+        chapter_title: string | null;
+        scene_index: number;
+        scene_title: string | null;
+        dialogue_index: number;
+        text: string;
+        similarity: number;
+      }>(
+        `
+        SELECT
+          bp.version,
+          bp.chapter_index,
+          bp.chapter_number,
+          bp.chapter_title,
+          bp.scene_index,
+          bp.scene_title,
+          bp.dialogue_index,
+          bp.text,
+          (1.0 - (bp.embedding <=> $1::halfvec(768))) AS similarity
+        FROM book_passages bp
+        WHERE bp.novel_id = $2
+          ${versionFilter}
+          AND bp.embedding IS NOT NULL
+        ORDER BY bp.embedding <=> $1::halfvec(768) ASC
+        LIMIT 3
+        `,
+        queryParams,
+      );
+
+      if (res.rows.length === 0) continue;
+
+      const hintedChapterNum = parseHintChapterNumber(item.chapterHint);
+      let bestRow = res.rows[0];
+      let bestAdjustedScore = Number(bestRow.similarity || 0);
+
+      for (const row of res.rows) {
+        const rawSim = Number(row.similarity || 0);
+        if (!Number.isFinite(rawSim) || rawSim < minSimilarity) continue;
+        const rowChNum =
+          typeof row.chapter_number === 'number'
+            ? row.chapter_number
+            : Number(row.chapter_index) + 1;
+        const chapterBonus =
+          hintedChapterNum !== null && rowChNum === hintedChapterNum ? 0.025 : 0;
+        const adjusted = rawSim + chapterBonus;
+        if (adjusted > bestAdjustedScore || Number(bestRow.similarity || 0) < minSimilarity) {
+          bestAdjustedScore = adjusted;
+          bestRow = row;
+        }
+      }
+
+      const finalSim = Number(bestRow.similarity || 0);
+      if (!Number.isFinite(finalSim) || finalSim < minSimilarity) continue;
+
+      matches[item.id] = {
+        chapterIndex: Math.max(0, Number(bestRow.chapter_index) || 0),
+        sceneIndex: Math.max(0, Number(bestRow.scene_index) || 0),
+        dialogueIndex: Math.max(0, Number(bestRow.dialogue_index) || 0),
+        chapterTitle: String(bestRow.chapter_title || `Chapter ${(Number(bestRow.chapter_index) || 0) + 1}`).slice(0, 190),
+        sceneTitle: String(bestRow.scene_title || `Scene ${(Number(bestRow.scene_index) || 0) + 1}`).slice(0, 190),
+        matchedText: String(bestRow.text || '').trim().slice(0, 1800),
+        similarity: Math.round(finalSim * 1000) / 1000,
+        version: String(bestRow.version || effectiveVersion || 'unabridged'),
+      };
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn(`[Embeddings] Semantic quote matching failed for ${novelId}:`, err);
+    return {};
+  } finally {
+    client.release();
+  }
+
+  return matches;
+}
+
+/**
+ * Retrieves top-K stored book passages per quote from Cloud SQL embeddings
+ * (`book_passages.embedding`) so a validation/snapping pass can verify quotes
+ * directly against the book's actual stored text.
+ */
+export async function retrieveCandidatePassagesByEmbeddings(params: {
+  novelId: string;
+  version?: 'abridged' | 'unabridged';
+  quotes: Array<{ id: string; quote: string; chapterHint?: string }>;
+  topK?: number;
+  minSimilarity?: number;
+}): Promise<Record<string, SemanticQuoteMatch[]>> {
+  const { novelId, version, quotes } = params;
+  const topK = Math.min(8, Math.max(1, Math.round(params.topK ?? 4)));
+  const minSimilarity = Math.min(0.95, Math.max(0.45, params.minSimilarity ?? 0.56));
+
+  if (
+    !isSqlConfigured() ||
+    !isGeminiSemanticConfigured() ||
+    !novelId ||
+    quotes.length === 0
+  ) {
+    return {};
+  }
+
+  const safeQuotes = quotes
+    .filter((q) => q && typeof q.id === 'string' && typeof q.quote === 'string' && q.quote.trim().length >= 6)
+    .slice(0, 24);
+  if (safeQuotes.length === 0) return {};
+
+  let effectiveVersion: string | null = version || null;
+  try {
+    if (effectiveVersion) {
+      const checkRes = await queryWithRetry<{ cnt: number }>(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM book_passages
+        WHERE novel_id = $1 AND version = $2 AND embedding IS NOT NULL
+        `,
+        [novelId, effectiveVersion],
+      );
+      if ((checkRes.rows[0]?.cnt ?? 0) === 0) {
+        effectiveVersion = null;
+      }
+    }
+
+    if (!effectiveVersion) {
+      const anyRes = await queryWithRetry<{ cnt: number }>(
+        `
+        SELECT COUNT(*)::int AS cnt
+        FROM book_passages
+        WHERE novel_id = $1 AND embedding IS NOT NULL
+        `,
+        [novelId],
+      );
+      if ((anyRes.rows[0]?.cnt ?? 0) === 0) {
+        return {};
+      }
+    }
+  } catch (err) {
+    console.warn(`[Embeddings] Skipping candidate passage pre-check for ${novelId}:`, err);
+    return {};
+  }
+
+  let vectors: number[][];
+  try {
+    vectors = await embedTextsBatch(
+      safeQuotes.map((q) => q.quote.trim().slice(0, 1800)),
+      'RETRIEVAL_QUERY',
+    );
+  } catch (err) {
+    console.warn(`[Embeddings] Failed to embed quotes for candidate retrieval (${novelId}):`, err);
+    return {};
+  }
+
+  const results: Record<string, SemanticQuoteMatch[]> = {};
+  const client = await connectWithRetry();
+  try {
+    await client.query('BEGIN');
+    await client.query('SET LOCAL hnsw.ef_search = 64');
+
+    for (let i = 0; i < safeQuotes.length; i++) {
+      const item = safeQuotes[i];
+      const vec = vectors[i];
+      if (!vec) continue;
+
+      const vectorLiteral = formatHalfvecLiteral(vec);
+      const queryParams: Array<string | number> = effectiveVersion
+        ? [vectorLiteral, novelId, effectiveVersion, topK]
+        : [vectorLiteral, novelId, topK];
+      const versionFilter = effectiveVersion ? 'AND bp.version = $3' : '';
+      const limitParam = effectiveVersion ? '$4' : '$3';
+
+      const res = await client.query<{
+        version: string;
+        chapter_index: number;
+        chapter_number: number | null;
+        chapter_title: string | null;
+        scene_index: number;
+        scene_title: string | null;
+        dialogue_index: number;
+        text: string;
+        similarity: number;
+      }>(
+        `
+        SELECT
+          bp.version,
+          bp.chapter_index,
+          bp.chapter_number,
+          bp.chapter_title,
+          bp.scene_index,
+          bp.scene_title,
+          bp.dialogue_index,
+          bp.text,
+          (1.0 - (bp.embedding <=> $1::halfvec(768))) AS similarity
+        FROM book_passages bp
+        WHERE bp.novel_id = $2
+          ${versionFilter}
+          AND bp.embedding IS NOT NULL
+        ORDER BY bp.embedding <=> $1::halfvec(768) ASC
+        LIMIT ${limitParam}
+        `,
+        queryParams,
+      );
+
+      const candidates: SemanticQuoteMatch[] = [];
+      for (const row of res.rows) {
+        const sim = Number(row.similarity || 0);
+        if (!Number.isFinite(sim) || sim < minSimilarity) continue;
+        candidates.push({
+          chapterIndex: Math.max(0, Number(row.chapter_index) || 0),
+          sceneIndex: Math.max(0, Number(row.scene_index) || 0),
+          dialogueIndex: Math.max(0, Number(row.dialogue_index) || 0),
+          chapterTitle: String(row.chapter_title || `Chapter ${(Number(row.chapter_index) || 0) + 1}`).slice(0, 190),
+          sceneTitle: String(row.scene_title || `Scene ${(Number(row.scene_index) || 0) + 1}`).slice(0, 190),
+          matchedText: String(row.text || '').trim().slice(0, 1800),
+          similarity: Math.round(sim * 1000) / 1000,
+          version: String(row.version || effectiveVersion || 'unabridged'),
+        });
+      }
+
+      if (candidates.length > 0) {
+        results[item.id] = candidates;
+      }
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.warn(`[Embeddings] Candidate passage retrieval failed for ${novelId}:`, err);
+    return {};
+  } finally {
+    client.release();
+  }
+
+  return results;
+}
+
+

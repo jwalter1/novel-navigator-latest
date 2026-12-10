@@ -58,24 +58,62 @@ export function isTooManyConnectionsError(error: unknown): boolean {
   return false;
 }
 
+const TRANSIENT_SQL_ERROR_CODES = new Set([
+  '53300', // too_many_connections
+  '57P01', // admin_shutdown
+  '57P02', // crash_shutdown
+  '57P03', // cannot_connect_now (Neon waking from scale-to-zero)
+  '08000', // connection_exception
+  '08001', // sqlclient_unable_to_establish_sqlconnection
+  '08003', // connection_does_not_exist
+  '08006', // connection_failure
+  'ETIMEDOUT',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'EAI_AGAIN',
+]);
+
+const TRANSIENT_SQL_MESSAGE_RE =
+  /too many connections|connection terminated unexpectedly|timeout exceeded when trying to connect|endpoint is temporarily unavailable|compute is (?:starting|waking)|cannot connect now|the database system is starting up|connection reset|socket hang up|client has encountered a connection error|server closed the connection unexpectedly/i;
+
 /**
- * Runs a SQL operation with brief exponential backoff when PostgreSQL transiently
- * reports 53300 (too many connections) during revision rollovers or dev restarts.
+ * Returns true for transient connection/cold-start errors (such as Neon waking
+ * from scale-to-zero suspend or brief pool saturation) that are safe to retry.
+ */
+export function isTransientSqlConnectionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  if (isTooManyConnectionsError(error)) return true;
+  const err = error as { code?: string; message?: string; cause?: unknown };
+  if (err.code && TRANSIENT_SQL_ERROR_CODES.has(String(err.code))) return true;
+  if (typeof err.message === 'string' && TRANSIENT_SQL_MESSAGE_RE.test(err.message)) {
+    return true;
+  }
+  if (err.cause && err.cause !== error) {
+    return isTransientSqlConnectionError(err.cause);
+  }
+  return false;
+}
+
+/**
+ * Runs a SQL operation with exponential backoff when PostgreSQL / Neon transiently
+ * wakes from scale-to-zero suspend or reports 53300 (too many connections).
  */
 export async function withSqlConnectionRetry<T>(
   operation: () => Promise<T>,
-  maxRetries = 3,
+  maxRetries = 4,
 ): Promise<T> {
   let attempt = 0;
   while (true) {
     try {
       return await operation();
     } catch (error) {
-      if (!isTooManyConnectionsError(error) || attempt >= maxRetries) {
+      if (!isTransientSqlConnectionError(error) || attempt >= maxRetries) {
         throw error;
       }
       attempt += 1;
-      const delayMs = 350 * attempt + Math.floor(Math.random() * 200);
+      const baseDelayMs = Math.min(5000, 500 * Math.pow(2, attempt - 1));
+      const delayMs = baseDelayMs + Math.floor(Math.random() * 300);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -102,7 +140,7 @@ export const createPool = () => {
         max: resolvePoolMax(true),
         min: 0,
         idleTimeoutMillis: 10000,
-        connectionTimeoutMillis: 15000,
+        connectionTimeoutMillis: 25000,
         statement_timeout: 25000,
         query_timeout: 25000,
         allowExitOnIdle: true,

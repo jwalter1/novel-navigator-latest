@@ -546,6 +546,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     sceneIndex: number;
     dialogueIndex: number;
   } | null>(null);
+  const [isUserScrollDetached, setIsUserScrollDetached] = useState(false);
+  const isUserScrollDetachedRef = useRef(false);
 
   // Smooth crossfading background state (never blanks out between scene transitions)
   const [displayedBg, setDisplayedBg] = useState<{
@@ -574,6 +576,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   const onViewReadyRef = useRef(onViewReady);
   onViewReadyRef.current = onViewReady;
   const viewSessionKey = selectedNovelId ? `${selectedNovelId}:${activeVersion}` : "";
+  const lastWindowSessionKeyRef = useRef(viewSessionKey);
   const [bgSettledSessionKey, setBgSettledSessionKey] = useState<string>("");
   const notifiedViewReadyKeyRef = useRef<string>("");
 
@@ -603,6 +606,15 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
 
   // Re-center infinite scroll window when edition or chapter/scene jumps outside rendered range
   useEffect(() => {
+    const sessionChanged = lastWindowSessionKeyRef.current !== viewSessionKey;
+    if (sessionChanged) {
+      lastWindowSessionKeyRef.current = viewSessionKey;
+      isUserScrollDetachedRef.current = false;
+      setIsUserScrollDetached(false);
+    }
+
+    const detached = !sessionChanged && isUserScrollDetachedRef.current;
+
     setWindowRange((prev) => {
       if (flatScenes.length === 0) return { start: 0, end: 0 };
       const maxIdx = flatScenes.length - 1;
@@ -613,17 +625,45 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
         if (desiredEnd === prev.end && prev.end <= maxIdx) return prev;
         return { start: Math.min(prev.start, clampedActive), end: desiredEnd };
       }
+      if (detached) {
+        // User manually repositioned scroll; keep their current scene window intact until they jump back
+        return {
+          start: Math.max(0, Math.min(maxIdx, prev.start)),
+          end: Math.max(0, Math.min(maxIdx, prev.end)),
+        };
+      }
       return {
         start: clampedActive,
         end: Math.min(maxIdx, clampedActive + 2),
       };
     });
-    setIsScrollFocusing(false);
-    setScrollFocalLocation(null);
-  }, [activeFlatIndex, flatScenes.length, selectedNovelId, activeVersion]);
+    if (!detached) {
+      setIsScrollFocusing(false);
+      setScrollFocalLocation(null);
+    }
+  }, [activeFlatIndex, flatScenes.length, selectedNovelId, activeVersion, viewSessionKey]);
 
   // Keep focal location synced to playback whenever active passage steps forward/backward
+  // (unless the user manually repositioned the scroll)
   useEffect(() => {
+    if (isUserScrollDetachedRef.current) {
+      const raf = requestAnimationFrame(() => {
+        const c = scrollContainerRef.current;
+        if (!c) return;
+        const cRect = c.getBoundingClientRect();
+        const activeKey = `${currentChapterIndex}-${currentSceneIndex}-${currentDialogueIndex}`;
+        const activeEl = rowRefs.current[activeKey];
+        if (activeEl && activeEl.isConnected) {
+          const rRect = activeEl.getBoundingClientRect();
+          const outOfView =
+            rRect.bottom < cRect.top + 48 || rRect.top > cRect.bottom - 64;
+          setIsActiveOffscreen(outOfView);
+        } else {
+          setIsActiveOffscreen(true);
+        }
+      });
+      return () => cancelAnimationFrame(raf);
+    }
     setIsScrollFocusing(false);
     setScrollFocalLocation(null);
   }, [currentChapterIndex, currentSceneIndex, currentDialogueIndex]);
@@ -635,11 +675,15 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     if (!pending || !container) return;
     const heightDelta = container.scrollHeight - pending.prevScrollHeight;
     if (heightDelta > 0) {
+      if (programmaticScrollTimerRef.current !== null) {
+        window.clearTimeout(programmaticScrollTimerRef.current);
+      }
       isProgrammaticScrollRef.current = true;
       container.scrollTop = pending.prevScrollTop + heightDelta;
       lastScrollTopRef.current = container.scrollTop;
-      window.setTimeout(() => {
+      programmaticScrollTimerRef.current = window.setTimeout(() => {
         isProgrammaticScrollRef.current = false;
+        programmaticScrollTimerRef.current = null;
       }, 120);
     }
     pendingPrependRef.current = null;
@@ -1348,8 +1392,17 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
       setIsScrollFocusing(false);
 
       if (Math.abs(delta) < 3 || behavior === "auto") {
-        container.scrollTop = targetScrollTop;
-        lastScrollTopRef.current = targetScrollTop;
+        if (Math.abs(delta) >= 0.5) {
+          isProgrammaticScrollRef.current = true;
+          container.scrollTop = targetScrollTop;
+          lastScrollTopRef.current = targetScrollTop;
+          programmaticScrollTimerRef.current = window.setTimeout(() => {
+            isProgrammaticScrollRef.current = false;
+            programmaticScrollTimerRef.current = null;
+          }, 80);
+        } else {
+          lastScrollTopRef.current = container.scrollTop;
+        }
         return;
       }
 
@@ -1382,17 +1435,55 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     [currentChapterIndex, currentSceneIndex, currentDialogueIndex, cancelSmoothScroll],
   );
 
+  const reattachAndScrollToActive = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    isUserScrollDetachedRef.current = false;
+    setIsUserScrollDetached(false);
+    setAutoFollow(true);
+    setIsScrollFocusing(false);
+    setScrollFocalLocation(null);
+    setWindowRange((prev) => {
+      if (flatScenes.length === 0) return prev;
+      if (activeFlatIndex >= prev.start && activeFlatIndex <= prev.end) {
+        return prev;
+      }
+      return {
+        start: activeFlatIndex,
+        end: Math.min(Math.max(0, flatScenes.length - 1), activeFlatIndex + 2),
+      };
+    });
+    const activeKey = `${currentChapterIndex}-${currentSceneIndex}-${currentDialogueIndex}`;
+    if (rowRefs.current[activeKey]) {
+      scrollToActiveRow("smooth");
+    } else {
+      window.setTimeout(() => scrollToActiveRow("smooth"), 60);
+    }
+  }, [
+    activeFlatIndex,
+    flatScenes.length,
+    currentChapterIndex,
+    currentSceneIndex,
+    currentDialogueIndex,
+    scrollToActiveRow,
+  ]);
+
   // Smoothly scroll active dialogue into view as playback progresses across scenes
+  // (skipped if the user manually repositioned the scroll, until they click Jump to Active / resume Auto-Scroll)
   useEffect(() => {
-    if (!autoFollow) return;
+    if (!autoFollow || isUserScrollDetachedRef.current) return;
     const activeKey = `${currentChapterIndex}-${currentSceneIndex}-${currentDialogueIndex}`;
     if (rowRefs.current[activeKey]) {
       const raf = requestAnimationFrame(() => {
+        if (isUserScrollDetachedRef.current) return;
         scrollToActiveRow("smooth");
       });
       return () => cancelAnimationFrame(raf);
     }
     const timer = window.setTimeout(() => {
+      if (isUserScrollDetachedRef.current) return;
       scrollToActiveRow("smooth");
     }, 35);
     return () => window.clearTimeout(timer);
@@ -1454,9 +1545,16 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     if (!container) return;
 
     const currentScrollTop = container.scrollTop;
+    const scrollDelta = Math.abs(currentScrollTop - lastScrollTopRef.current);
     const isScrollingUp = currentScrollTop < lastScrollTopRef.current;
     const isScrollingDown = currentScrollTop > lastScrollTopRef.current;
     lastScrollTopRef.current = currentScrollTop;
+
+    // User manually repositioned scroll: detach auto-follow so reader advances won't yank them back
+    if (scrollDelta >= 2 && !isUserScrollDetachedRef.current) {
+      isUserScrollDetachedRef.current = true;
+      setIsUserScrollDetached(true);
+    }
 
     // Infinite scroll edges
     const distanceFromBottom =
@@ -1693,7 +1791,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
 
   const handlePrimaryPlayPause = useCallback(() => {
     if (isAudioEnabled) {
-      if ((isAudioPlaying || isAutoAdvancePending) && !isAudioPaused) {
+      if ((isAudioPlaying || isAudioLoading || isAutoAdvancePending) && !isAudioPaused) {
         onTogglePlayPause();
       } else if (isAudioPaused) {
         onSetAutoAdvance(true);
@@ -1712,6 +1810,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   }, [
     isAudioEnabled,
     isAudioPlaying,
+    isAudioLoading,
     isAutoAdvancePending,
     isAudioPaused,
     onTogglePlayPause,
@@ -1817,34 +1916,27 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             chapterIndex: cIdx,
             sceneIndex: sIdx,
           });
-        } else if (isAudioPaused || isManualPaused) {
-          if (isAudioEnabled) {
-            handlePrimaryPlayPause();
-          } else {
-            onSetManualPaused(false);
-            setIsSilentPacedPlaying(true);
-          }
+        } else {
+          handlePrimaryPlayPause();
         }
       };
 
-      if (!isActive || isAudioPaused || isManualPaused) {
-        const clickedSelectableText = Boolean(
-          (e.target as HTMLElement).closest("[data-reader-selectable='true']"),
-        );
-        if (clickedSelectableText) {
-          if (clickSelectTimerRef.current !== null) {
-            window.clearTimeout(clickSelectTimerRef.current);
-          }
-          clickSelectTimerRef.current = window.setTimeout(() => {
-            clickSelectTimerRef.current = null;
-            if (window.getSelection()?.toString()?.trim()) {
-              return;
-            }
-            triggerPassageSelection();
-          }, 250);
-        } else {
-          triggerPassageSelection();
+      const clickedSelectableText = Boolean(
+        (e.target as HTMLElement).closest("[data-reader-selectable='true']"),
+      );
+      if (clickedSelectableText) {
+        if (clickSelectTimerRef.current !== null) {
+          window.clearTimeout(clickSelectTimerRef.current);
         }
+        clickSelectTimerRef.current = window.setTimeout(() => {
+          clickSelectTimerRef.current = null;
+          if (window.getSelection()?.toString()?.trim()) {
+            return;
+          }
+          triggerPassageSelection();
+        }, 250);
+      } else {
+        triggerPassageSelection();
       }
     },
     onOpenDramatisPersonae,
@@ -2286,6 +2378,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                           if (openNavMenu === "passage" && visualPassageMatches.length > 0) {
                             e.preventDefault();
                             const firstMatch = visualPassageMatches[0];
+                            isUserScrollDetachedRef.current = false;
+                            setIsUserScrollDetached(false);
                             onSelectDialogue(firstMatch.dIdx, {
                               chapterIndex: visualLocation.chapterIndex,
                               sceneIndex: visualLocation.sceneIndex,
@@ -2295,6 +2389,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                             setNavSearchQuery("");
                           } else if (openNavMenu !== "passage" && navSearchMatches.length > 0) {
                             e.preventDefault();
+                            isUserScrollDetachedRef.current = false;
+                            setIsUserScrollDetached(false);
                             onJumpToChapterScene(
                               navSearchMatches[0].chapterIndex,
                               navSearchMatches[0].sceneIndex,
@@ -2320,26 +2416,14 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     {openNavMenu === "passage" ? (
                       <>
                         {(isScrollFocusing ||
+                          isUserScrollDetached ||
                           visualLocation.chapterIndex !== currentChapterIndex ||
                           visualLocation.sceneIndex !== currentSceneIndex ||
                           visualLocation.dialogueIndex !== currentDialogueIndex) && (
                           <button
                             type="button"
                             onClick={() => {
-                              setAutoFollow(true);
-                              setWindowRange((prev) => {
-                                if (activeFlatIndex >= prev.start && activeFlatIndex <= prev.end) {
-                                  return prev;
-                                }
-                                return {
-                                  start: activeFlatIndex,
-                                  end: Math.min(
-                                    Math.max(0, flatScenes.length - 1),
-                                    activeFlatIndex + 1,
-                                  ),
-                                };
-                              });
-                              window.setTimeout(() => scrollToActiveRow("smooth"), 60);
+                              reattachAndScrollToActive();
                               setOpenNavMenu(null);
                               setNavSearchQuery("");
                             }}
@@ -2370,6 +2454,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                 key={dIdx}
                                 type="button"
                                 onClick={() => {
+                                  isUserScrollDetachedRef.current = false;
+                                  setIsUserScrollDetached(false);
                                   onSelectDialogue(dIdx, {
                                     chapterIndex: visualLocation.chapterIndex,
                                     sceneIndex: visualLocation.sceneIndex,
@@ -2423,6 +2509,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                               key={m.id}
                               type="button"
                               onClick={() => {
+                                isUserScrollDetachedRef.current = false;
+                                setIsUserScrollDetached(false);
                                 onJumpToChapterScene(m.chapterIndex, m.sceneIndex);
                                 setOpenNavMenu(null);
                                 setNavSearchQuery("");
@@ -2468,6 +2556,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                             key={chap.id}
                             type="button"
                             onClick={() => {
+                              isUserScrollDetachedRef.current = false;
+                              setIsUserScrollDetached(false);
                               onSelectChapter(idx);
                               setOpenNavMenu(null);
                             }}
@@ -2500,6 +2590,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                             key={sc.id}
                             type="button"
                             onClick={() => {
+                              isUserScrollDetachedRef.current = false;
+                              setIsUserScrollDetached(false);
                               if (visualLocation.chapterIndex !== currentChapterIndex) {
                                 onJumpToChapterScene(visualLocation.chapterIndex, idx);
                               } else {
@@ -3113,6 +3205,12 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           onScroll={handleContainerScroll}
           onWheel={cancelSmoothScroll}
           onTouchStart={cancelSmoothScroll}
+          onPointerDown={(e) => {
+            onVocabWordHover?.(null);
+            if (e.target === scrollContainerRef.current) {
+              cancelSmoothScroll();
+            }
+          }}
           onPointerMove={(e) => {
             if (e.pointerType !== "mouse" || !onVocabWordHover) return;
             const vocabEl = (e.target as HTMLElement | null)?.closest?.(
@@ -3121,9 +3219,6 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             onVocabWordHover(vocabEl);
           }}
           onPointerLeave={() => {
-            onVocabWordHover?.(null);
-          }}
-          onPointerDown={() => {
             onVocabWordHover?.(null);
           }}
           className={cn(
@@ -3589,7 +3684,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
 
         {/* Floating "Jump to Active" Button when user scrolls away */}
         <AnimatePresence>
-          {isActiveOffscreen && (
+          {(isActiveOffscreen || (autoFollow && isUserScrollDetached)) && (
             <motion.div
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
@@ -3599,19 +3694,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               <Button
                 type="button"
                 size="sm"
-                onClick={() => {
-                  setAutoFollow(true);
-                  setWindowRange((prev) => {
-                    if (activeFlatIndex >= prev.start && activeFlatIndex <= prev.end) {
-                      return prev;
-                    }
-                    return {
-                      start: activeFlatIndex,
-                      end: Math.min(Math.max(0, flatScenes.length - 1), activeFlatIndex + 1),
-                    };
-                  });
-                  window.setTimeout(() => scrollToActiveRow("smooth"), 60);
-                }}
+                onClick={reattachAndScrollToActive}
                 className={cn(
                   "h-9 px-3.5 rounded-none border shadow-lg text-xs font-sans font-semibold whitespace-nowrap shrink-0 cursor-pointer",
                   isDarkMode
@@ -3650,9 +3733,11 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             hideChapterNumbering={Boolean(novel?.metadata?.hideChapterNumbering)}
             isDarkMode={isDarkMode}
             variant="compact"
-            onJumpToChapter={(chapterIdx) =>
-              onJumpToChapterScene(chapterIdx, 0)
-            }
+            onJumpToChapter={(chapterIdx) => {
+              isUserScrollDetachedRef.current = false;
+              setIsUserScrollDetached(false);
+              onJumpToChapterScene(chapterIdx, 0);
+            }}
             onOpenProgress={onOpenProgressModal}
           />
         </div>
@@ -3676,14 +3761,27 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             <button
               type="button"
               onClick={() => {
+                if (autoFollow && isUserScrollDetached) {
+                  reattachAndScrollToActive();
+                  return;
+                }
                 const next = !autoFollow;
                 setAutoFollow(next);
-                if (next) scrollToActiveRow("smooth");
+                if (next) {
+                  reattachAndScrollToActive();
+                } else {
+                  isUserScrollDetachedRef.current = false;
+                  setIsUserScrollDetached(false);
+                }
               }}
-              title="Automatically scroll to follow active dialogue"
+              title={
+                autoFollow && isUserScrollDetached
+                  ? "Auto-Scroll paused after manual scroll — click to jump back and resume"
+                  : "Automatically scroll to follow active dialogue"
+              }
               className={cn(
                 "h-7 px-2.5 border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors hidden sm:inline-flex items-center gap-1",
-                autoFollow
+                autoFollow && !isUserScrollDetached
                   ? isDarkMode
                     ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
                     : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14]"
@@ -3692,7 +3790,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     : "border-[#dfd5c5] bg-white text-[#6e6050] hover:text-black",
               )}
             >
-              <span>Auto-Scroll: {autoFollow ? "On" : "Off"}</span>
+              <span>
+                Auto-Scroll:{" "}
+                {autoFollow ? (isUserScrollDetached ? "Paused" : "On") : "Off"}
+              </span>
             </button>
           </div>
 

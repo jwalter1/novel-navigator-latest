@@ -54,6 +54,7 @@ interface ReaderSideNotesPanelProps {
   onOpenChat: (chatId: string) => void;
   onDeleteChat: (chat: BookChatSession) => void;
   embedded?: boolean;
+  collapsedPositionClass?: string;
 }
 
 export function ReaderSideNotesPanel({
@@ -76,6 +77,7 @@ export function ReaderSideNotesPanel({
   onOpenChat,
   onDeleteChat,
   embedded = false,
+  collapsedPositionClass = "fixed right-0 top-[calc(env(safe-area-inset-top)+6.5rem)] sm:top-[calc(env(safe-area-inset-top)+6.75rem)] md:top-[calc(env(safe-area-inset-top)+8rem)] z-[85] border-y border-l",
 }: ReaderSideNotesPanelProps) {
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [addingVocabId, setAddingVocabId] = useState<string | null>(null);
@@ -553,7 +555,10 @@ export function ReaderSideNotesPanel({
         }}
         title="Open Companion & Notes side panel"
         aria-label="Open Companion & Notes side panel"
-        className="fixed right-0 top-1/2 -translate-y-1/2 z-[85] flex items-center gap-2 px-2.5 sm:px-3 py-2.5 bg-[#16120e]/90 hover:bg-[#241e18] text-[#ece6dd] hover:text-white border-y border-l border-[#d4c5b0]/30 backdrop-blur-md shadow-xl cursor-pointer transition-colors font-sans whitespace-nowrap"
+        className={cn(
+          "flex items-center gap-2 px-2.5 sm:px-3 py-2.5 bg-[#16120e]/90 hover:bg-[#241e18] text-[#ece6dd] hover:text-white border-[#d4c5b0]/30 backdrop-blur-md shadow-xl cursor-pointer transition-colors font-sans whitespace-nowrap",
+          collapsedPositionClass,
+        )}
       >
         <ChevronLeft className="w-4 h-4 text-[#d4c5b0] shrink-0" />
         <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />

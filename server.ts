@@ -60,7 +60,9 @@ import {
   getEmbeddingCoverage,
   getEmbeddingJobSnapshot,
   isGeminiSemanticConfigured,
+  matchQuotesByEmbeddings,
   requestStopEmbeddingJob,
+  retrieveCandidatePassagesByEmbeddings,
   runPassageEmbeddingBackfill,
 } from "./src/db/semanticSearch.ts";
 import {
@@ -76,9 +78,22 @@ import { getOrCreateUser } from "./src/db/users.ts";
 import {
   fetchSafePublicBookBuffer,
   getArchivedBookIdsSet,
+  loadImportedCatalogNovelsFromS3,
   markReimportCompletedInS3,
+  patchImportedCatalogManifestTranslators,
+  patchImportedCatalogManifestWorkAuthorityIds,
   registerBookImportRoutes,
 } from "./server/bookImportPipeline.ts";
+import { detectTranslatorsForCatalog } from "./server/translatorDetector.ts";
+import { resolveWorkAuthorityIdsForCatalog } from "./server/workAuthorityResolver.ts";
+import {
+  normalizeOpenLibraryWorkId,
+  normalizeWikidataId,
+  type WorkAuthorityIds,
+} from "./src/lib/workAuthorityId.ts";
+import { getOrGenerateRelatedBooks } from "./server/geminiRelatedBooks.ts";
+import { getOrDiscoverValidatedHighlights } from "./server/geminiHighlightsDiscovery.ts";
+import type { NovelMetadata } from "./src/types.ts";
 import {
   ensureServerCatalogHydrated,
   getServerCatalogNovelById,
@@ -1630,6 +1645,8 @@ async function startServer() {
     enforceApiQuota("ai", (req) => (req.body?.mode === "curate" ? 3 : 1)),
   );
   app.post("/api/related-books/discover", enforceApiQuota("ai", 1));
+  app.post("/api/related-novels/:novelId/regenerate", enforceApiQuota("ai", 1));
+  app.post("/api/highlights/discover-popular", enforceApiQuota("ai", 1));
   app.post("/api/import-queue/author-works", enforceApiQuota("ai", 1));
   app.post("/api/tts/elevenlabs", enforceApiQuota("tts", 2));
 
@@ -3857,6 +3874,264 @@ Return the single most likely correctly spelled book title (just the title, no e
   registerStaticCatalogRoutes(app, staticCatalogDeps);
   void ensureServerCatalogHydrated(staticCatalogDeps);
 
+  const runCatalogTranslatorBackfill = async (options?: {
+    dryRun?: boolean;
+    overwriteExisting?: boolean;
+  }) => {
+    const client = getS3Client();
+    const bucket = process.env.AWS_S3_BUCKET_NAME;
+    if (!client || !bucket) {
+      throw new Error("Real AWS S3 credentials are required to backfill book translators.");
+    }
+    const gAI = getGenAI();
+    if (!gAI) {
+      throw new Error("GEMINI_API_KEY is required to backfill book translators.");
+    }
+
+    const dryRun = Boolean(options?.dryRun);
+    const overwriteExisting = Boolean(options?.overwriteExisting);
+
+    const coreEntry = await loadCatalogBundleFromS3("core", staticCatalogDeps, true);
+    const manifestDeps = {
+      getS3Client,
+      getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    };
+    const importedNovels = await loadImportedCatalogNovelsFromS3(manifestDeps, true).catch(
+      () => [] as NovelMetadata[],
+    );
+
+    const combinedById = new Map<string, NovelMetadata>();
+    for (const n of coreEntry.payload.novelsMetadata) {
+      combinedById.set(n.id, n);
+    }
+    for (const n of importedNovels) {
+      const existing = combinedById.get(n.id);
+      combinedById.set(n.id, existing ? { ...existing, ...n, homepage: n.homepage || existing.homepage } : n);
+    }
+
+    const allNovels = Array.from(combinedById.values());
+    const detection = await detectTranslatorsForCatalog({
+      novels: allNovels,
+      s3Client: client,
+      bucket,
+      gAI,
+      overwriteExisting,
+    });
+
+    const translatorsById = new Map<string, string>();
+    const bySource: Record<string, number> = {};
+    for (const [novelId, info] of detection.updates.entries()) {
+      translatorsById.set(novelId, info.translatedBy);
+      bySource[info.source] = (bySource[info.source] || 0) + 1;
+    }
+
+    let updatedCoreCount = 0;
+    let updatedImportedCount = 0;
+
+    if (!dryRun && translatorsById.size > 0) {
+      const nextCoreNovels = coreEntry.payload.novelsMetadata.map((item) => {
+        const translator = translatorsById.get(item.id);
+        if (!translator || (!overwriteExisting && item.translatedBy === translator)) {
+          return item;
+        }
+        updatedCoreCount += 1;
+        return { ...item, translatedBy: translator };
+      });
+
+      if (updatedCoreCount > 0) {
+        const nextCore: CoreCatalogBundlePayload = {
+          ...coreEntry.payload,
+          version: new Date().toISOString(),
+          novelsMetadata: nextCoreNovels,
+        };
+        await writeCatalogBundleToS3("core", nextCore, staticCatalogDeps);
+      }
+
+      updatedImportedCount = await patchImportedCatalogManifestTranslators(
+        manifestDeps,
+        translatorsById,
+      );
+    }
+
+    return {
+      success: true,
+      dryRun,
+      totalBooks: allNovels.length,
+      translatedBookCount: detection.translatedBookCount,
+      englishOriginalCount: detection.englishOriginalCount,
+      detectedCount: detection.updates.size,
+      updatedCoreCount,
+      updatedImportedCount,
+      bySource,
+      sampleUpdates: Array.from(detection.updates.values()).slice(0, 40),
+      unresolvedTranslated: detection.unresolvedTranslated,
+    };
+  };
+
+  app.post(
+    "/api/admin/catalog/backfill-translators",
+    requireAdminMiddleware,
+    async (req, res) => {
+      try {
+        const result = await runCatalogTranslatorBackfill({
+          dryRun: Boolean(req.body?.dryRun),
+          overwriteExisting: Boolean(req.body?.overwriteExisting),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Catalog] Translator backfill failed:", err);
+        res.status(500).json({
+          error: "TRANSLATOR_BACKFILL_FAILED",
+          message: err?.message || "Failed to backfill translators.",
+        });
+      }
+    },
+  );
+
+  const runCatalogWorkAuthorityBackfill = async (options?: {
+    dryRun?: boolean;
+    overwriteExisting?: boolean;
+  }) => {
+    const client = getS3Client();
+    const bucket = process.env.AWS_S3_BUCKET_NAME;
+    if (!client || !bucket) {
+      throw new Error("Real AWS S3 credentials are required to backfill book work authority IDs.");
+    }
+
+    const dryRun = Boolean(options?.dryRun);
+    const overwriteExisting = Boolean(options?.overwriteExisting);
+
+    const coreEntry = await loadCatalogBundleFromS3("core", staticCatalogDeps, true);
+    const manifestDeps = {
+      getS3Client,
+      getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    };
+    const importedNovels = await loadImportedCatalogNovelsFromS3(manifestDeps, true).catch(
+      () => [] as NovelMetadata[],
+    );
+
+    const combinedById = new Map<string, NovelMetadata>();
+    for (const n of coreEntry.payload.novelsMetadata) {
+      combinedById.set(n.id, n);
+    }
+    for (const n of importedNovels) {
+      const existing = combinedById.get(n.id);
+      combinedById.set(
+        n.id,
+        existing
+          ? {
+              ...existing,
+              ...n,
+              homepage: n.homepage || existing.homepage,
+              wikipediaUrl: n.wikipediaUrl || existing.wikipediaUrl,
+              wikidataId: n.wikidataId || existing.wikidataId,
+              openLibraryWorkId: n.openLibraryWorkId || existing.openLibraryWorkId,
+            }
+          : n,
+      );
+    }
+
+    const allNovels = Array.from(combinedById.values());
+    const resolution = await resolveWorkAuthorityIdsForCatalog(allNovels, {
+      overwriteExisting,
+    });
+
+    const authorityIdsByNovelId = new Map<string, WorkAuthorityIds>();
+    const bySource: Record<string, number> = {};
+    for (const [novelId, info] of resolution.updates.entries()) {
+      authorityIdsByNovelId.set(novelId, {
+        ...(info.wikidataId ? { wikidataId: info.wikidataId } : {}),
+        ...(info.openLibraryWorkId ? { openLibraryWorkId: info.openLibraryWorkId } : {}),
+      });
+      for (const src of info.sources) {
+        bySource[src] = (bySource[src] || 0) + 1;
+      }
+    }
+
+    let updatedCoreCount = 0;
+    let updatedImportedCount = 0;
+
+    if (!dryRun && authorityIdsByNovelId.size > 0) {
+      const nextCoreNovels = coreEntry.payload.novelsMetadata.map((item) => {
+        const incoming = authorityIdsByNovelId.get(item.id);
+        if (!incoming) return item;
+        const nextWikidataId =
+          normalizeWikidataId(incoming.wikidataId) ??
+          normalizeWikidataId(item.wikidataId);
+        const nextOpenLibraryWorkId =
+          normalizeOpenLibraryWorkId(incoming.openLibraryWorkId) ??
+          normalizeOpenLibraryWorkId(item.openLibraryWorkId);
+        const wikiChanged = Boolean(
+          nextWikidataId && nextWikidataId !== item.wikidataId,
+        );
+        const olChanged = Boolean(
+          nextOpenLibraryWorkId &&
+            nextOpenLibraryWorkId !== item.openLibraryWorkId,
+        );
+        if (!wikiChanged && !olChanged) return item;
+        updatedCoreCount += 1;
+        return {
+          ...item,
+          ...(nextWikidataId ? { wikidataId: nextWikidataId } : {}),
+          ...(nextOpenLibraryWorkId
+            ? { openLibraryWorkId: nextOpenLibraryWorkId }
+            : {}),
+        };
+      });
+
+      if (updatedCoreCount > 0) {
+        const nextCore: CoreCatalogBundlePayload = {
+          ...coreEntry.payload,
+          version: new Date().toISOString(),
+          novelsMetadata: nextCoreNovels,
+        };
+        await writeCatalogBundleToS3("core", nextCore, staticCatalogDeps);
+      }
+
+      updatedImportedCount = await patchImportedCatalogManifestWorkAuthorityIds(
+        manifestDeps,
+        authorityIdsByNovelId,
+      );
+    }
+
+    return {
+      success: true,
+      dryRun,
+      totalBooks: allNovels.length,
+      resolvedCount: resolution.resolvedCount,
+      withWikidataCount: resolution.withWikidataCount,
+      withOpenLibraryCount: resolution.withOpenLibraryCount,
+      withBothCount: resolution.withBothCount,
+      detectedUpdateCount: resolution.updates.size,
+      updatedCoreCount,
+      updatedImportedCount,
+      bySource,
+      sampleUpdates: Array.from(resolution.updates.values()).slice(0, 40),
+      unresolvedCount: resolution.unresolved.length,
+      unresolvedSample: resolution.unresolved.slice(0, 40),
+    };
+  };
+
+  app.post(
+    "/api/admin/catalog/backfill-work-ids",
+    requireAdminMiddleware,
+    async (req, res) => {
+      try {
+        const result = await runCatalogWorkAuthorityBackfill({
+          dryRun: Boolean(req.body?.dryRun),
+          overwriteExisting: Boolean(req.body?.overwriteExisting),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Catalog] Work authority ID backfill failed:", err);
+        res.status(500).json({
+          error: "WORK_AUTHORITY_BACKFILL_FAILED",
+          message: err?.message || "Failed to backfill work authority IDs.",
+        });
+      }
+    },
+  );
+
   // Register dynamic S3 catalog manifest + full in-app book import & reimport harnesses
   registerBookImportRoutes(app, {
     getGenAI,
@@ -4740,6 +5015,232 @@ Rules:
       const formatted = formatGeminiRouteError(
         error,
         "Failed to discover additional related books",
+      );
+      res.status(formatted.statusCode).json({
+        error: formatted.error,
+        message: formatted.message,
+      });
+    }
+  });
+
+  // Discover popular or theme-focused highlights from a book via two-stage Gemini pipeline
+  // (Call 1: discovery, Call 2: canonical-book quotation validation), cached in S3 unless regenerated
+  app.post("/api/highlights/discover-popular", async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const rawNovelId =
+        typeof body.novelId === "string" ? body.novelId.trim() : "";
+      const novelId = /^[a-z0-9][a-z0-9_-]{0,120}$/i.test(rawNovelId)
+        ? rawNovelId
+        : "";
+
+      // Resolve canonical metadata from S3 catalog (core + imported) when novelId is provided
+      let canonicalMeta: NovelMetadata | undefined;
+      if (novelId) {
+        canonicalMeta = await getServerCatalogNovelById(novelId, staticCatalogDeps);
+        if (!canonicalMeta) {
+          const importedList = await loadImportedCatalogNovelsFromS3(
+            {
+              getS3Client,
+              getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+            },
+            false,
+          ).catch(() => [] as NovelMetadata[]);
+          canonicalMeta = importedList.find((n) => n.id === novelId);
+        }
+      }
+
+      const bookTitle =
+        canonicalMeta?.title?.trim().slice(0, 200) ||
+        (typeof body.bookTitle === "string"
+          ? body.bookTitle.trim().slice(0, 200)
+          : "");
+      if (!bookTitle) {
+        return res.status(400).json({
+          error: "Invalid request",
+          message: "Book title is required.",
+        });
+      }
+
+      const author =
+        canonicalMeta?.author?.trim().slice(0, 160) ||
+        (typeof body.author === "string" ? body.author.trim().slice(0, 160) : "");
+      const translatedBy =
+        canonicalMeta?.translatedBy?.trim().slice(0, 160) ||
+        (typeof body.translatedBy === "string"
+          ? body.translatedBy.trim().slice(0, 160)
+          : "");
+      const year =
+        canonicalMeta?.year?.trim().slice(0, 32) ||
+        (typeof body.year === "string" ? body.year.trim().slice(0, 32) : "");
+      const wikidataId =
+        normalizeWikidataId(canonicalMeta?.wikidataId) ||
+        normalizeWikidataId(body.wikidataId);
+      const openLibraryWorkId =
+        normalizeOpenLibraryWorkId(canonicalMeta?.openLibraryWorkId) ||
+        normalizeOpenLibraryWorkId(body.openLibraryWorkId);
+      const description = canonicalMeta?.description?.trim().slice(0, 360) || "";
+
+      const version: "abridged" | "unabridged" | undefined =
+        body.version === "abridged" || body.version === "unabridged"
+          ? body.version
+          : undefined;
+      const rawCustomPrompt =
+        typeof body.prompt === "string" ? body.prompt.trim().slice(0, 600) : "";
+      const requestedCount = Number(body.count);
+      const count = Number.isFinite(requestedCount)
+        ? Math.min(15, Math.max(3, Math.round(requestedCount)))
+        : 8;
+      const regenerate = Boolean(body.regenerate);
+
+      const existingQuotes: string[] = Array.isArray(body.existingQuotes)
+        ? Array.from(
+            new Set<string>(
+              body.existingQuotes
+                .filter(
+                  (q: unknown): q is string =>
+                    typeof q === "string" && q.trim().length > 0,
+                )
+                .map((q: string) => q.trim().slice(0, 140)),
+            ),
+          ).slice(0, 40)
+        : [];
+
+      const gAI = getGenAI();
+      if (!gAI) {
+        return res.status(500).json({
+          error: "Gemini client not initialized",
+          message:
+            "GEMINI_API_KEY is missing. Please add your Gemini API key in Settings > Secrets.",
+        });
+      }
+
+      const loadNovelEditionData = async (
+        targetNovelId: string,
+        requestedVersion?: "abridged" | "unabridged",
+      ) => {
+        if (!/^[a-z0-9][a-z0-9_-]{0,120}$/i.test(targetNovelId)) return null;
+        const novelsRoot = path.resolve(process.cwd(), "data", "novels");
+        const novelBaseDir = path.resolve(novelsRoot, targetNovelId);
+        if (!novelBaseDir.startsWith(novelsRoot + path.sep)) return null;
+
+        const readNovelFile = async (fileName: string): Promise<any | null> => {
+          const rawPath = path.resolve(novelBaseDir, fileName);
+          const gzPath = `${rawPath}.gz`;
+          if (!rawPath.startsWith(novelBaseDir + path.sep)) return null;
+          if (fs.existsSync(rawPath)) {
+            try {
+              return JSON.parse(await fs.promises.readFile(rawPath, "utf8"));
+            } catch {
+              return null;
+            }
+          }
+          if (fs.existsSync(gzPath)) {
+            try {
+              const gz = await fs.promises.readFile(gzPath);
+              return JSON.parse(zlib.gunzipSync(gz).toString("utf8"));
+            } catch {
+              return null;
+            }
+          }
+          const s3 = getS3Client();
+          const bucket = process.env.AWS_S3_BUCKET_NAME;
+          if (!s3 || !bucket) return null;
+          const s3Key = `novel-data/${targetNovelId}/${fileName}.gz`;
+          const cachedPart = getCachedS3NovelData(s3Key);
+          if (cachedPart) {
+            try {
+              return JSON.parse(zlib.gunzipSync(cachedPart.gzBuffer).toString("utf8"));
+            } catch {
+              // Fall through to S3 read
+            }
+          }
+          try {
+            const response = await withS3GetSlot(() =>
+              sendS3WithRetry(() =>
+                s3.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key })),
+              ),
+            );
+            if (!response.Body) return null;
+            const chunks: Buffer[] = [];
+            for await (const chunk of response.Body as any) {
+              chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+            }
+            const gzBuf = Buffer.concat(chunks);
+            setCachedS3NovelData(s3Key, gzBuf);
+            return JSON.parse(zlib.gunzipSync(gzBuf).toString("utf8"));
+          } catch {
+            return null;
+          }
+        };
+
+        const primaryVersion: "abridged" | "unabridged" =
+          requestedVersion === "abridged" ? "abridged" : "unabridged";
+        const [charactersRaw, primaryChaptersRaw] = await Promise.all([
+          readNovelFile("characters.json"),
+          readNovelFile(`${primaryVersion}.json`),
+        ]);
+        let chaptersRaw = primaryChaptersRaw;
+        let resolvedVersion: "abridged" | "unabridged" = primaryVersion;
+        if (!chaptersRaw && primaryVersion === "abridged") {
+          chaptersRaw = await readNovelFile("unabridged.json");
+          resolvedVersion = "unabridged";
+        }
+        if (!Array.isArray(chaptersRaw)) return null;
+        return {
+          version: resolvedVersion,
+          chapters: chaptersRaw,
+          characters:
+            charactersRaw && typeof charactersRaw === "object" ? charactersRaw : {},
+        };
+      };
+
+      const { result, cached } = await getOrDiscoverValidatedHighlights(
+        {
+          book: {
+            ...(novelId ? { novelId } : {}),
+            bookTitle,
+            ...(author ? { author } : {}),
+            ...(translatedBy ? { translatedBy } : {}),
+            ...(year ? { year } : {}),
+            ...(wikidataId ? { wikidataId } : {}),
+            ...(openLibraryWorkId ? { openLibraryWorkId } : {}),
+            ...(description ? { description } : {}),
+          },
+          editionVersion: version,
+          customPrompt: rawCustomPrompt || undefined,
+          count,
+          existingQuotes,
+          regenerate,
+        },
+        {
+          getGenAI,
+          getS3Client,
+          getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+          withRetry: withGeminiRetry,
+          loadNovelEditionData,
+          retrieveCandidatePassagesByEmbeddings,
+          matchQuotesByEmbeddings,
+        },
+      );
+
+      res.setHeader("Cache-Control", "no-store");
+      res.json({
+        success: true,
+        bookTitle: result.bookTitle,
+        promptUsed: result.promptUsed,
+        cached,
+        regenerated: regenerate,
+        generatedAt: result.generatedAt,
+        groundingSources: result.groundingSources || [],
+        validation: result.validation,
+        highlights: result.highlights,
+      });
+    } catch (error: any) {
+      console.error("[Server Highlights Discover] Failed:", error);
+      const formatted = formatGeminiRouteError(
+        error,
+        "Failed to discover popular highlights",
       );
       res.status(formatted.statusCode).json({
         error: formatted.error,
@@ -6084,23 +6585,96 @@ Rules:
     }
   });
 
-  // Public: Semantic related-book recommendations powered by two-part book embeddings
+  const loadMergedCatalogNovelsForRelated = async (): Promise<NovelMetadata[]> => {
+    const manifestDeps = {
+      getS3Client,
+      getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    };
+    const [coreEntry, importedNovels, archivedIds] = await Promise.all([
+      loadCatalogBundleFromS3("core", staticCatalogDeps).catch(() => null),
+      loadImportedCatalogNovelsFromS3(manifestDeps).catch(() => [] as NovelMetadata[]),
+      getArchivedBookIdsSet(manifestDeps).catch(() => new Set<string>()),
+    ]);
+
+    const combinedById = new Map<string, NovelMetadata>();
+    const coreList = coreEntry?.payload?.novelsMetadata || [];
+    for (const n of coreList) {
+      if (n && !archivedIds.has(n.id)) {
+        combinedById.set(n.id, n);
+      }
+    }
+    for (const n of importedNovels) {
+      if (!n || archivedIds.has(n.id)) continue;
+      const existing = combinedById.get(n.id);
+      combinedById.set(
+        n.id,
+        existing ? { ...existing, ...n, homepage: n.homepage || existing.homepage } : n,
+      );
+    }
+    return Array.from(combinedById.values());
+  };
+
+  const relatedBooksDeps = {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    getGenAI,
+    getAllCatalogNovels: loadMergedCatalogNovelsForRelated,
+  };
+
+  // Public: Gemini-curated related imported + unimported books, cached in S3 until regenerated
   app.get("/api/related-novels/:novelId", async (req, res) => {
     const novelId = String(req.params.novelId || "").trim();
-    if (!/^[a-z0-9-]+$/i.test(novelId)) {
+    if (!novelId || novelId.length > 100 || !/^[a-z0-9-]+$/i.test(novelId)) {
       return res.status(400).json({ error: "Invalid novel ID." });
     }
-    const rawLimit = Number.parseInt(String(req.query.limit || "24"), 10);
-    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 40) : 24;
-    if (!isSqlConfigured()) {
-      return res.json({ novelId, matches: [] });
+    try {
+      const { result, cached } = await getOrGenerateRelatedBooks(
+        novelId,
+        relatedBooksDeps,
+        { forceRegenerate: false },
+      );
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({
+        novelId: result.novelId,
+        generatedAt: result.generatedAt,
+        cached,
+        imported: result.imported,
+        unimported: result.unimported,
+      });
+    } catch (err: any) {
+      const message = err?.message || "Failed to load related books.";
+      const status = /not found/i.test(message) ? 404 : 502;
+      console.error(`[RelatedBooks] GET failed for ${novelId}:`, message);
+      return res.status(status).json({ error: message });
+    }
+  });
+
+  // Regenerate Gemini-curated related imported + unimported books and overwrite the S3 cache
+  app.post("/api/related-novels/:novelId/regenerate", async (req, res) => {
+    const novelId = String(req.params.novelId || "").trim();
+    if (!novelId || novelId.length > 100 || !/^[a-z0-9-]+$/i.test(novelId)) {
+      return res.status(400).json({ error: "Invalid novel ID." });
     }
     try {
-      const matches = await getSemanticRelatedBooks(novelId, limit);
-      res.setHeader("Cache-Control", "public, max-age=300");
-      return res.json({ novelId, matches });
-    } catch {
-      return res.json({ novelId, matches: [] });
+      const { result } = await getOrGenerateRelatedBooks(
+        novelId,
+        relatedBooksDeps,
+        { forceRegenerate: true },
+      );
+      res.setHeader("Cache-Control", "no-store");
+      return res.json({
+        novelId: result.novelId,
+        generatedAt: result.generatedAt,
+        cached: false,
+        regenerated: true,
+        imported: result.imported,
+        unimported: result.unimported,
+      });
+    } catch (err: any) {
+      const message = err?.message || "Failed to regenerate related books.";
+      const status = /not found/i.test(message) ? 404 : 502;
+      console.error(`[RelatedBooks] Regenerate failed for ${novelId}:`, message);
+      return res.status(status).json({ error: message });
     }
   });
 
@@ -6508,8 +7082,15 @@ self.addEventListener("activate", (event) => {
             )
           : undefined;
         const force = Boolean(body.force);
+        const onlyThematic = Boolean(body.onlyThematic);
+        const skipThematic = Boolean(body.skipThematic);
         await ensureServerCatalogHydrated(staticCatalogDeps).catch(() => {});
-        const result = await generateTwoPartBookEmbeddings({ novelIds, force });
+        const result = await generateTwoPartBookEmbeddings({
+          novelIds,
+          force,
+          onlyThematic,
+          skipThematic,
+        });
         return res.json({ ok: true, ...result });
       } catch (err: any) {
         res.status(500).json({ ok: false, error: err?.message || String(err) });
@@ -6891,6 +7472,38 @@ self.addEventListener("activate", (event) => {
       } catch (err: any) {
         console.error(`[Import IPC] Reimport catalog update failed for ${novelId}:`, err);
         res.status(500).json({ error: "REIMPORT_CATALOG_UPDATE_FAILED", message: err?.message || "Failed to update S3 catalog." });
+      }
+    });
+
+    internalImportApp.post("/internal/catalog/backfill-translators", async (req, res) => {
+      try {
+        const result = await runCatalogTranslatorBackfill({
+          dryRun: Boolean(req.body?.dryRun),
+          overwriteExisting: Boolean(req.body?.overwriteExisting),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Import IPC] Translator backfill failed:", err);
+        res.status(500).json({
+          error: "TRANSLATOR_BACKFILL_FAILED",
+          message: err?.message || "Failed to backfill translators.",
+        });
+      }
+    });
+
+    internalImportApp.post("/internal/catalog/backfill-work-ids", async (req, res) => {
+      try {
+        const result = await runCatalogWorkAuthorityBackfill({
+          dryRun: Boolean(req.body?.dryRun),
+          overwriteExisting: Boolean(req.body?.overwriteExisting),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Import IPC] Work authority ID backfill failed:", err);
+        res.status(500).json({
+          error: "WORK_AUTHORITY_BACKFILL_FAILED",
+          message: err?.message || "Failed to backfill work authority IDs.",
+        });
       }
     });
 

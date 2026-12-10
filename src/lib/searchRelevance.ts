@@ -575,6 +575,14 @@ export function computeUnifiedRanking(params: {
     return DEFAULT_CATEGORY_ORDER.indexOf(a) - DEFAULT_CATEGORY_ORDER.indexOf(b);
   });
 
+  // Always present Matching Books before Matching Characters
+  const booksIdx = categoryOrder.indexOf('books');
+  const charactersIdx = categoryOrder.indexOf('characters');
+  if (booksIdx > charactersIdx && charactersIdx !== -1) {
+    categoryOrder.splice(booksIdx, 1);
+    categoryOrder.splice(charactersIdx, 0, 'books');
+  }
+
   return {
     topMatch,
     categoryOrder,

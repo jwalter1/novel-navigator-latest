@@ -701,7 +701,18 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
             return "paused";
           }
 
-          const { job, hasMoreSteps } = await stepBookImportJob(currentJob.jobId);
+          const { job, hasMoreSteps } = await stepBookImportJob(currentJob.jobId, {
+            shouldAbort: () => isPaused() || isSkipped(),
+            onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
+              const sec = Math.max(1, Math.round(delayMs / 1000));
+              const retryMsg = `Temporary glitch (${reason}) — retrying in ${sec}s (${attempt}/${maxRetries})…`;
+              updateItemState(item.id, (prev) => ({
+                ...prev,
+                statusMessage: retryMsg,
+              }));
+              appendItemLog(item.id, retryMsg);
+            },
+          });
           currentJob = job;
 
           updateItemState(item.id, (prev) => ({
@@ -735,6 +746,48 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           }
 
           if (job.status === "awaiting_review") {
+            // If user enabled Straight-Through Processing (even mid-run or on a resumed draft),
+            // automatically approve & publish without pausing for manual review.
+            if (settingsRef.current.autoPublish) {
+              appendItemLog(
+                item.id,
+                "Straight-through processing active — auto-approving & publishing book…",
+              );
+              updateItemState(item.id, (prev) => ({
+                ...prev,
+                status: "running",
+                job,
+                progressPercent: Math.max(94, job.progressPercent),
+                statusMessage: "Auto-approving & publishing to S3 + Firebase…",
+                actualCostUsd: job.actualCostUsd || 0,
+              }));
+              const published = await publishBookImportJob(job.jobId, {
+                shouldAbort: () => isPaused() || isSkipped(),
+                onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
+                  const sec = Math.max(1, Math.round(delayMs / 1000));
+                  const retryMsg = `Auto-publish glitch (${reason}) — retrying in ${sec}s (${attempt}/${maxRetries})…`;
+                  updateItemState(item.id, (prev) => ({
+                    ...prev,
+                    statusMessage: retryMsg,
+                  }));
+                  appendItemLog(item.id, retryMsg);
+                },
+              });
+              await persistPublishedJob(item, published);
+              updateItemState(item.id, (prev) => ({
+                ...prev,
+                status: "completed",
+                job: published,
+                progressPercent: 100,
+                publishedNovelId: published.novelId,
+                statusMessage: isReimport
+                  ? "Auto-approved · Reimported & published to S3 + Firebase"
+                  : "Auto-approved · Imported & published to S3 + Firebase",
+                actualCostUsd: published.actualCostUsd || 0,
+              }));
+              return "completed";
+            }
+
             updateItemState(item.id, (prev) => ({
               ...prev,
               status: "awaiting_review",
@@ -889,7 +942,17 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
       error: null,
     }));
     try {
-      const published = await publishBookImportJob(entry.jobId);
+      const published = await publishBookImportJob(entry.jobId, {
+        onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
+          const sec = Math.max(1, Math.round(delayMs / 1000));
+          const retryMsg = `Publish glitch (${reason}) — retrying in ${sec}s (${attempt}/${maxRetries})…`;
+          updateItemState(entry.item.id, (prev) => ({
+            ...prev,
+            statusMessage: retryMsg,
+          }));
+          appendItemLog(entry.item.id, retryMsg);
+        },
+      });
       await persistPublishedJob(entry.item, published);
       updateItemState(entry.item.id, (prev) => ({
         ...prev,
@@ -1077,7 +1140,9 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               <span>
                 Mode:{" "}
                 <strong className={isDarkMode ? "text-[#ece6dd]" : "text-[#1a1a1a]"}>
-                  {settings.autoPublish ? "Auto-Publish" : "Stage for Review Gate"}
+                  {settings.autoPublish
+                    ? "Straight-Through (Auto-Approve)"
+                    : "Review Gate (Manual Approval)"}
                 </strong>
               </span>
               <span>·</span>
@@ -1197,6 +1262,84 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           </div>
         </div>
 
+        {/* Always-Visible Straight-Through vs Manual Review Mode Switcher */}
+        <div
+          className={cn(
+            "rounded-lg border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
+            isDarkMode
+              ? "bg-[#191612] border-[#2e2822]"
+              : "bg-[#faf7f2] border-[#e5ded2]",
+          )}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-semibold flex items-center gap-1.5">
+              {settings.autoPublish ? (
+                <Rocket className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              ) : (
+                <Eye className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              )}
+              <span>Approval Workflow</span>
+            </div>
+            <p className={cn("text-[11px] mt-0.5", mutedText)}>
+              {settings.autoPublish
+                ? "Straight-through processing: each book is automatically approved and published to S3, search & Firebase with zero manual stops."
+                : "Manual review gate: each book pauses after voice casting so you can inspect covers, sprites & validation before publishing."}
+            </p>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Batch approval mode"
+            className={cn(
+              "inline-flex items-center p-0.5 rounded-lg border shrink-0 self-start sm:self-center",
+              isDarkMode
+                ? "bg-[#12100d] border-[#2e2822]"
+                : "bg-[#efe9df] border-[#d9d0c1]",
+            )}
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={settings.autoPublish}
+              onClick={() => {
+                settingsRef.current = { ...settingsRef.current, autoPublish: true };
+                setSettings((prev) => ({ ...prev, autoPublish: true }));
+              }}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5",
+                settings.autoPublish
+                  ? "bg-emerald-600 text-white shadow-xs"
+                  : isDarkMode
+                    ? "text-[#a89e92] hover:text-[#ece6dd]"
+                    : "text-[#63594d] hover:text-[#1f1b16]",
+              )}
+            >
+              <Rocket className="w-3 h-3" />
+              <span>Straight-Through (Auto)</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!settings.autoPublish}
+              onClick={() => {
+                settingsRef.current = { ...settingsRef.current, autoPublish: false };
+                setSettings((prev) => ({ ...prev, autoPublish: false }));
+              }}
+              className={cn(
+                "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5",
+                !settings.autoPublish
+                  ? "bg-amber-600 text-white shadow-xs"
+                  : isDarkMode
+                    ? "text-[#a89e92] hover:text-[#ece6dd]"
+                    : "text-[#63594d] hover:text-[#1f1b16]",
+              )}
+            >
+              <Eye className="w-3 h-3" />
+              <span>Manual Review Gate</span>
+            </button>
+          </div>
+        </div>
+
         {/* Overall Progress Bar */}
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] tabular-nums">
@@ -1267,16 +1410,19 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   <input
                     type="checkbox"
                     checked={settings.autoPublish}
-                    disabled={isRunning}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, autoPublish: e.target.checked }))
-                    }
-                    className="mt-0.5 accent-amber-600"
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      settingsRef.current = { ...settingsRef.current, autoPublish: nextVal };
+                      setSettings((prev) => ({ ...prev, autoPublish: nextVal }));
+                    }}
+                    className="mt-0.5 accent-emerald-600"
                   />
                   <span>
-                    <strong className="block font-medium">Auto-Publish each book</strong>
+                    <strong className="block font-medium">
+                      Straight-Through (Auto-Approve)
+                    </strong>
                     <span className={cn("text-[11px]", mutedText)}>
-                      Uncheck to stop each book at Review Gate
+                      Automatically approves &amp; publishes each book without Review Gate stops
                     </span>
                   </span>
                 </label>
@@ -1336,7 +1482,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   <span>
                     <strong className="block font-medium">Generate Character Sprites</strong>
                     <span className={cn("text-[11px]", mutedText)}>
-                      Creates missing cast portraits (JPEG)
+                      Creates missing cast portraits (JPEG, max 15)
                     </span>
                   </span>
                 </label>
@@ -1826,18 +1972,27 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                       </>
                     )}
 
-                    {entry.logs.length > 0 && (
+                    {(entry.logs.length > 0 || (entry.job?.errors?.length || 0) > 0) && (
                       <button
                         type="button"
                         onClick={() => toggleLogExpanded(item.id)}
                         className={cn(
                           "h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer",
-                          isDarkMode
-                            ? "text-[#a99f91] hover:text-[#ece6dd] hover:bg-white/5"
-                            : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
+                          (entry.job?.errorCount || 0) > 0
+                            ? isDarkMode
+                              ? "text-rose-300 hover:bg-rose-950/40"
+                              : "text-rose-700 hover:bg-rose-50"
+                            : isDarkMode
+                              ? "text-[#a99f91] hover:text-[#ece6dd] hover:bg-white/5"
+                              : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
                         )}
                       >
-                        <span>Logs ({entry.logs.length})</span>
+                        <span>
+                          Logs ({entry.logs.length})
+                          {(entry.job?.errorCount || 0) > 0
+                            ? ` · ${entry.job!.errorCount} err`
+                            : ""}
+                        </span>
                         {isLogExpanded ? (
                           <ChevronUp className="w-3 h-3" />
                         ) : (
@@ -1897,21 +2052,94 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   </div>
                 </div>
 
-                {/* Expandable Live Logs */}
-                {isLogExpanded && entry.logs.length > 0 && (
-                  <div
-                    className={cn(
-                      "mt-3 rounded-lg border p-2.5 max-h-40 overflow-y-auto font-mono text-[11px] leading-relaxed space-y-0.5 custom-scrollbar",
-                      isDarkMode
-                        ? "bg-[#100e0b] border-[#2a241e] text-[#bfb5a8]"
-                        : "bg-[#f8f5ee] border-[#e2dacd] text-[#453e36]",
-                    )}
-                  >
-                    {entry.logs.slice(-25).map((line, lineIdx) => (
-                      <div key={lineIdx} className="break-words">
-                        {line}
+                {/* Expandable Live Logs + Structured Validation/Stage Errors */}
+                {isLogExpanded && (entry.logs.length > 0 || (entry.job?.errors?.length || 0) > 0) && (
+                  <div className="mt-3 space-y-2">
+                    {entry.job?.errors && entry.job.errors.length > 0 && (
+                      <div
+                        className={cn(
+                          "rounded-lg border p-2.5 max-h-44 overflow-y-auto text-[11px] space-y-1.5 custom-scrollbar",
+                          isDarkMode
+                            ? "bg-rose-950/20 border-rose-900/50 text-rose-200"
+                            : "bg-rose-50/80 border-rose-200 text-rose-950",
+                        )}
+                      >
+                        <div className="font-semibold flex items-center justify-between gap-2">
+                          <span>
+                            Queued Validation &amp; Stage Errors ({entry.job.errors.length})
+                          </span>
+                          {entry.job.statusRecordS3Key && (
+                            <span className="font-mono text-[10px] opacity-75">
+                              S3: {entry.job.statusRecordS3Key}
+                            </span>
+                          )}
+                        </div>
+                        {entry.job.errors.slice(0, 15).map((errItem) => {
+                          const paramPairs = Object.entries(errItem.params || {}).filter(
+                            ([, v]) => v !== undefined && v !== null && v !== "",
+                          );
+                          return (
+                            <div
+                              key={errItem.id}
+                              className={cn(
+                                "rounded p-1.5 border space-y-0.5",
+                                isDarkMode
+                                  ? "bg-[#15110e] border-rose-900/40"
+                                  : "bg-white/90 border-rose-200/70",
+                              )}
+                            >
+                              <div className="font-mono text-[10px]">
+                                [{errItem.severity.toUpperCase()}][{errItem.stage}][{errItem.code}]{" "}
+                                {errItem.message}
+                              </div>
+                              {paramPairs.length > 0 && (
+                                <div className="font-mono text-[9.5px] opacity-80 break-words">
+                                  params:{" "}
+                                  {paramPairs
+                                    .map(([k, v]) => `${k}=${Array.isArray(v) ? `[${v.join(",")}]` : String(v)}`)
+                                    .join(", ")}
+                                </div>
+                              )}
+                              {errItem.stepInput && Object.keys(errItem.stepInput).length > 0 && (
+                                <div className="font-mono text-[9.5px] opacity-75 break-words">
+                                  input: {JSON.stringify(errItem.stepInput).slice(0, 260)}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
-                    ))}
+                    )}
+                    {entry.logs.length > 0 && (
+                      <div
+                        className={cn(
+                          "rounded-lg border p-2.5 max-h-44 overflow-y-auto font-mono text-[11px] leading-relaxed space-y-0.5 custom-scrollbar",
+                          isDarkMode
+                            ? "bg-[#100e0b] border-[#2a241e] text-[#bfb5a8]"
+                            : "bg-[#f8f5ee] border-[#e2dacd] text-[#453e36]",
+                        )}
+                      >
+                        {entry.logs.slice(-40).map((line, lineIdx) => (
+                          <div
+                            key={lineIdx}
+                            className={cn(
+                              "break-words",
+                              /\[(VALIDATION ERROR|ERROR)\]/.test(line)
+                                ? isDarkMode
+                                  ? "text-rose-400"
+                                  : "text-rose-700 font-semibold"
+                                : /\[(VALIDATION WARN|WARNING)\]/.test(line)
+                                  ? isDarkMode
+                                    ? "text-amber-300"
+                                    : "text-amber-700"
+                                  : "",
+                            )}
+                          >
+                            {line}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

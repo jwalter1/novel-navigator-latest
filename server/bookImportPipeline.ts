@@ -30,6 +30,13 @@ import {
   canonicalizeBookTitle,
   deduplicateBookCandidates,
 } from "../src/lib/bookSearchDedupe.ts";
+import { extractTranslatorFromImportSource } from "./translatorDetector.ts";
+import { resolveWorkAuthorityIdsForBook } from "./workAuthorityResolver.ts";
+import {
+  normalizeOpenLibraryWorkId,
+  normalizeWikidataId,
+  type WorkAuthorityIds,
+} from "../src/lib/workAuthorityId.ts";
 import {
   type ActualUsageTracker,
   ADAPTATION_BOUNDS,
@@ -41,28 +48,42 @@ import {
   type ImportPipelineOptions,
 } from "../src/lib/importCostEstimator.ts";
 import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
+import { resolveSourceReferenceUrl } from "../src/lib/sourceReferenceUrl.ts";
 import { isSqlConfigured } from "../src/db/index.ts";
 import { refreshSearchVocabularyForNovel } from "../src/db/bootstrapSearchSchema.ts";
 import {
   deleteBookFromSearchDb,
   indexBookCharactersIntoSearchDb,
   indexBookIntoSearchDb,
+  warmLibrarySearchPool,
   type SearchIndexChapterInput,
 } from "../src/db/librarySearch.ts";
 import { runPassageEmbeddingBackfill } from "../src/db/semanticSearch.ts";
 import { generateTwoPartBookEmbeddings } from "../src/db/bookRecommendations.ts";
 import { requireAdminMiddleware } from "./authAndQuota.ts";
 import {
+  buildRuntimeErrorQueueEntry,
+  buildValidationErrorQueueEntries,
   checkLiveImportPrereqs,
   computeCharacterSpeakingCounts,
   type CoverCriticResult,
   critiqueCoverWithVision,
   detectRecommendedBookMode,
+  formatErrorParamsCompact,
+  formatStepInputCompact,
   generateCharacterSpriteWithGemini,
   type HarnessPipelineStage,
+  type ImportErrorKind,
+  type ImportErrorParams,
+  type ImportErrorQueueEntry,
+  type ImportErrorQueueState,
+  type ImportErrorQueueStatus,
+  type ImportJobStatusRecord,
+  type ImportStageRecord,
   type ImportValidationReport,
   lookupSuggestedCatalogScores,
   matchAndAuditElevenLabsVoices,
+  MAX_SPRITES_PER_BOOK,
   optimizeCoverWithImageMagick,
   resolveNextHarnessStage,
   resolvePreservedBookPremise,
@@ -71,6 +92,8 @@ import {
   SPRITE_BATCH_SIZE,
   syncVoiceAssignmentsToS3Registry,
   validateBookDraft,
+  VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
+  VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
   VOICE_REGISTRY_S3_KEY,
 } from "./importHarness.ts";
 import {
@@ -155,6 +178,10 @@ const REIMPORT_QUEUE_S3_KEY = "metadata/reimport_queue.json";
 const REIMPORT_QUEUE_TTL_MS = 60_000;
 const ARCHIVED_BOOKS_S3_KEY = "metadata/archived_books.json";
 const ARCHIVED_BOOKS_TTL_MS = 60_000;
+const IMPORT_ERROR_QUEUE_S3_KEY = "metadata/import_error_queue.json";
+const IMPORT_ERROR_QUEUE_TTL_MS = 15_000;
+const IMPORT_ERROR_QUEUE_MAX_ENTRIES = 600;
+const IMPORT_STATUS_ARCHIVE_PREFIX = "metadata/import-status";
 const SCRATCH_PREFIX = "import-scratch";
 const UNABRIDGED_BATCH_SIZE = 2;
 const ABRIDGED_BATCH_SIZE = 3;
@@ -164,6 +191,7 @@ const MAX_REPAIR_ROUNDS = 2;
 const SAFE_JOB_ID_RE = /^imp_[a-z0-9_]{6,48}$/;
 const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{1,80}$/;
 const SAFE_CHAR_ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
+const SAFE_ERROR_ID_RE = /^err_[a-z0-9_]{6,64}$/;
 
 export interface BookImportPipelineDeps {
   getGenAI: () => GoogleGenAI | null;
@@ -262,8 +290,10 @@ export interface ImportJobSnapshot {
   author: string;
   status: ImportJobStatus;
   stage: string;
+  lastResumableStage?: string;
   stageLabel: string;
   progressPercent: number;
+  resumeCount?: number;
   completedChapters: number;
   abridgedCompletedChapters: number;
   totalChapters: number;
@@ -271,12 +301,18 @@ export interface ImportJobSnapshot {
   updatedAt: number;
   finishedAt: number | null;
   hasScratchCheckpoint: boolean;
+  statusRecordS3Key?: string;
   options: ImportPipelineOptions;
   estimate: ImportCostEstimate;
   actualUsage: ActualUsageTracker;
   actualCostUsd: number;
   logs: string[];
   error: string | null;
+  errors?: ImportErrorQueueEntry[];
+  errorCount?: number;
+  validationErrorCount?: number;
+  stageHistory?: Record<string, ImportStageRecord>;
+  validationReport?: ImportValidationReport | null;
   reviewDraft: ImportReviewDraft | null;
   result: {
     record: ImportedCatalogRecord;
@@ -328,6 +364,7 @@ interface ScratchPlanState {
   // Draft metadata (editable in Pre-Publish Review Gate)
   title: string;
   author: string;
+  translatedBy?: string;
   year: string;
   description: string;
   shortOverview: string;
@@ -370,6 +407,13 @@ interface ScratchPlanState {
   preservedCoverImage?: string;
   preservedSpriteIds?: string[];
   sourceParsingNotes?: string;
+
+  // Durable S3 Status Record & Error Reporting fields (for reliable resume & audit)
+  lastResumableStage?: string;
+  resumeCount?: number;
+  stageHistory?: Record<string, ImportStageRecord>;
+  errors?: ImportErrorQueueEntry[];
+  sourceParseReport?: CachedAnalysisEntry["sourceParseReport"] | null;
 }
 
 interface ScratchSourcePayload {
@@ -421,6 +465,7 @@ const activeStepLocks = new Set<string>();
 let catalogManifestCache: CatalogManifestCache | null = null;
 let reimportQueueCache: { state: ReimportQueueState; expiresAt: number } | null = null;
 let archivedBooksCache: { state: ArchivedBooksState; expiresAt: number } | null = null;
+let importErrorQueueCache: { state: ImportErrorQueueState; expiresAt: number } | null = null;
 
 // ============================================================================
 // SSRF-Hardened External Book Fetcher
@@ -1129,6 +1174,445 @@ async function s3ReadGzipJson<T>(
   return JSON.parse(plain) as T;
 }
 
+function statusArchiveKey(jobId: string): string {
+  return `${IMPORT_STATUS_ARCHIVE_PREFIX}/${jobId}.json`;
+}
+
+function isResumableStageName(stage: string): boolean {
+  return (
+    stage !== "completed" &&
+    stage !== "failed" &&
+    stage !== "cancelled"
+  );
+}
+
+function recordStageTransition(
+  plan: ScratchPlanState,
+  stage: string,
+  status: ImportStageRecord["status"],
+  lastError?: string | null,
+): void {
+  if (!plan.stageHistory || typeof plan.stageHistory !== "object") {
+    plan.stageHistory = {};
+  }
+  const nowIso = new Date().toISOString();
+  const existing = plan.stageHistory[stage];
+  const next: ImportStageRecord = existing
+    ? { ...existing, updatedAt: nowIso }
+    : {
+        stage,
+        status,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: null,
+        attempts: 0,
+        errorCount: 0,
+        lastError: null,
+      };
+
+  if (status === "running") {
+    next.status = "running";
+    if (!next.startedAt) next.startedAt = nowIso;
+    next.attempts += 1;
+  } else if (status === "completed") {
+    next.status = "completed";
+    next.completedAt = nowIso;
+  } else if (status === "failed") {
+    next.status = "failed";
+    next.errorCount += 1;
+    if (lastError) next.lastError = String(lastError).slice(0, 600);
+  } else {
+    next.status = status;
+  }
+
+  plan.stageHistory[stage] = next;
+  if (isResumableStageName(stage)) {
+    plan.lastResumableStage = stage;
+  }
+}
+
+function buildJobStatusRecord(
+  plan: ScratchPlanState,
+  hasScratchCheckpoint: boolean,
+): ImportJobStatusRecord {
+  const resumableStage = isResumableStageName(plan.stage)
+    ? plan.stage
+    : plan.lastResumableStage || "metadata";
+  return {
+    version: 1,
+    jobId: plan.jobId,
+    novelId: plan.novelId,
+    ...(plan.isReimport ? { isReimport: true } : {}),
+    title: plan.title,
+    author: plan.author,
+    ...(plan.sourceUrl ? { sourceUrl: plan.sourceUrl } : {}),
+    status: plan.status,
+    stage: plan.stage,
+    lastResumableStage: resumableStage,
+    stageLabel: plan.stageLabel,
+    progressPercent: plan.progressPercent,
+    resumeCount: plan.resumeCount || 0,
+    startedAt: plan.startedAt,
+    updatedAt: plan.updatedAt,
+    finishedAt: plan.finishedAt,
+    lastCheckpointAt: new Date(plan.updatedAt || Date.now()).toISOString(),
+    hasScratchCheckpoint,
+    totalChapters: plan.totalChapters,
+    completedChapterIndices: [...(plan.completedChapterIndices || [])],
+    abridgedCompletedIndices: [...(plan.abridgedCompletedIndices || [])],
+    options: plan.options,
+    actualCostUsd: plan.actualCostUsd,
+    stageHistory: plan.stageHistory ? { ...plan.stageHistory } : {},
+    validationReport: plan.validationReport || null,
+    sourceParseReport: plan.sourceParseReport || null,
+    error: plan.error,
+    errors: Array.isArray(plan.errors) ? [...plan.errors] : [],
+    logs: Array.isArray(plan.logs) ? [...plan.logs] : [],
+  };
+}
+
+async function saveArchivedStatusRecord(
+  client: S3Client,
+  bucket: string,
+  record: ImportJobStatusRecord,
+): Promise<void> {
+  if (!SAFE_JOB_ID_RE.test(record.jobId)) return;
+  await s3WriteJson(client, bucket, statusArchiveKey(record.jobId), record);
+}
+
+async function loadJobStatusRecordFromS3(
+  client: S3Client,
+  bucket: string,
+  jobId: string,
+): Promise<ImportJobStatusRecord | null> {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  const fromScratch = await s3ReadJson<ImportJobStatusRecord>(
+    client,
+    bucket,
+    scratchKey(jobId, "status.json"),
+  );
+  if (fromScratch) return fromScratch;
+  return s3ReadJson<ImportJobStatusRecord>(client, bucket, statusArchiveKey(jobId));
+}
+
+function defaultImportErrorQueueState(): ImportErrorQueueState {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    entries: [],
+  };
+}
+
+async function loadImportErrorQueueFromS3(
+  client: S3Client | null,
+  bucket: string | undefined,
+  forceRefresh = false,
+): Promise<ImportErrorQueueState> {
+  if (!forceRefresh && importErrorQueueCache && importErrorQueueCache.expiresAt > Date.now()) {
+    return importErrorQueueCache.state;
+  }
+  let state = defaultImportErrorQueueState();
+  if (client && bucket) {
+    const parsed = await s3ReadJson<Partial<ImportErrorQueueState>>(
+      client,
+      bucket,
+      IMPORT_ERROR_QUEUE_S3_KEY,
+    );
+    if (parsed && Array.isArray(parsed.entries)) {
+      state = {
+        version: 1,
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
+        entries: parsed.entries.filter(
+          (e): e is ImportErrorQueueEntry =>
+            Boolean(e && typeof e.id === "string" && typeof e.code === "string" && typeof e.message === "string"),
+        ),
+      };
+    }
+  }
+  importErrorQueueCache = { state, expiresAt: Date.now() + IMPORT_ERROR_QUEUE_TTL_MS };
+  return state;
+}
+
+async function saveImportErrorQueueToS3(
+  client: S3Client | null,
+  bucket: string | undefined,
+  entries: ImportErrorQueueEntry[],
+): Promise<ImportErrorQueueState> {
+  // Prioritize retaining open entries first, then newest resolved/dismissed up to cap
+  const openEntries = entries.filter((e) => e.status === "open");
+  const closedEntries = entries.filter((e) => e.status !== "open");
+  const trimmed = [...openEntries, ...closedEntries].slice(0, IMPORT_ERROR_QUEUE_MAX_ENTRIES);
+  const next: ImportErrorQueueState = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    entries: trimmed,
+  };
+  if (client && bucket) {
+    await s3WriteJson(client, bucket, IMPORT_ERROR_QUEUE_S3_KEY, next);
+  }
+  importErrorQueueCache = { state: next, expiresAt: Date.now() + IMPORT_ERROR_QUEUE_TTL_MS };
+  return next;
+}
+
+async function enqueueImportErrorsToS3(
+  client: S3Client | null,
+  bucket: string | undefined,
+  newEntries: ImportErrorQueueEntry[],
+  options?: { resolvePriorMatchingKindForJob?: { jobId: string; kind: ImportErrorKind } },
+): Promise<void> {
+  if (!client || !bucket) return;
+  if (newEntries.length === 0 && !options?.resolvePriorMatchingKindForJob) return;
+  try {
+    const state = await loadImportErrorQueueFromS3(client, bucket, true);
+    const nowIso = new Date().toISOString();
+    let entries = state.entries.map((entry) => {
+      if (
+        options?.resolvePriorMatchingKindForJob &&
+        entry.jobId === options.resolvePriorMatchingKindForJob.jobId &&
+        entry.kind === options.resolvePriorMatchingKindForJob.kind &&
+        entry.status === "open"
+      ) {
+        return {
+          ...entry,
+          status: "resolved" as const,
+          updatedAt: nowIso,
+          resolvedAt: nowIso,
+        };
+      }
+      return entry;
+    });
+    if (newEntries.length > 0) {
+      entries = [...newEntries, ...entries];
+    }
+    await saveImportErrorQueueToS3(client, bucket, entries);
+  } catch (qErr: any) {
+    console.warn("[ImportErrorQueue] Failed to update S3 error queue:", qErr?.message || qErr);
+  }
+}
+
+async function resolveJobErrorsInS3(
+  client: S3Client | null,
+  bucket: string | undefined,
+  jobId: string,
+  kinds?: ImportErrorKind[],
+): Promise<void> {
+  if (!client || !bucket) return;
+  try {
+    const state = await loadImportErrorQueueFromS3(client, bucket, true);
+    const nowIso = new Date().toISOString();
+    let changed = false;
+    const entries = state.entries.map((entry) => {
+      if (
+        entry.jobId === jobId &&
+        entry.status === "open" &&
+        (!kinds || kinds.includes(entry.kind))
+      ) {
+        changed = true;
+        return {
+          ...entry,
+          status: "resolved" as const,
+          updatedAt: nowIso,
+          resolvedAt: nowIso,
+        };
+      }
+      return entry;
+    });
+    if (changed) {
+      await saveImportErrorQueueToS3(client, bucket, entries);
+    }
+  } catch (qErr: any) {
+    console.warn("[ImportErrorQueue] Failed to resolve job errors:", qErr?.message || qErr);
+  }
+}
+
+async function recordPlanErrorAndEnqueue(
+  client: S3Client | null,
+  bucket: string | undefined,
+  plan: ScratchPlanState,
+  input: {
+    kind: Exclude<ImportErrorKind, "validation">;
+    stage: string;
+    severity: "error" | "warning";
+    code: string;
+    message: string;
+    params?: ImportErrorParams;
+    stepInput?: Record<string, unknown>;
+  },
+): Promise<ImportErrorQueueEntry> {
+  const entry = buildRuntimeErrorQueueEntry({
+    jobId: plan.jobId,
+    novelId: plan.novelId,
+    title: plan.title,
+    author: plan.author,
+    isReimport: plan.isReimport,
+    kind: input.kind,
+    stage: input.stage,
+    severity: input.severity,
+    code: input.code,
+    message: input.message,
+    params: input.params,
+    stepInput: input.stepInput,
+  });
+
+  if (!Array.isArray(plan.errors)) plan.errors = [];
+  plan.errors.unshift(entry);
+  if (plan.errors.length > 200) {
+    plan.errors.length = 200;
+  }
+
+  const paramText = formatErrorParamsCompact(entry.params);
+  const inputText = formatStepInputCompact(entry.stepInput, 360);
+  const tag = entry.severity === "error" ? "ERROR" : "WARNING";
+  const logLine = `[${tag}][${entry.stage}][${entry.code}] ${entry.message}${paramText ? ` | params: ${paramText}` : ""}${inputText ? ` | input: ${inputText}` : ""}`;
+  appendPlanLog(plan, logLine);
+  if (entry.severity === "error") {
+    console.error(`[ImportHarness][${plan.jobId}][${plan.novelId}] ${logLine}`);
+  } else {
+    console.warn(`[ImportHarness][${plan.jobId}][${plan.novelId}] ${logLine}`);
+  }
+
+  await enqueueImportErrorsToS3(client, bucket, [entry]);
+  return entry;
+}
+
+async function recordValidationReportErrors(
+  client: S3Client | null,
+  bucket: string | undefined,
+  plan: ScratchPlanState,
+  report: ImportValidationReport,
+  context?: {
+    stepInput?: Record<string, unknown>;
+    chapters?: Chapter[];
+    abridgedChapters?: Chapter[];
+    rawChapters?: RawSplitChapter[];
+    characters?: Record<string, Character>;
+  },
+): Promise<ImportErrorQueueEntry[]> {
+  if (!Array.isArray(plan.errors)) plan.errors = [];
+  const nowIso = new Date().toISOString();
+
+  // Mark prior open validation entries on this job as resolved before recording the latest validation pass
+  plan.errors = plan.errors.map((e) =>
+    e.kind === "validation" && e.status === "open"
+      ? { ...e, status: "resolved", updatedAt: nowIso, resolvedAt: nowIso }
+      : e,
+  );
+
+  const chapterMap = new Map<number, Chapter>();
+  for (const ch of context?.chapters || []) {
+    chapterMap.set(ch.id, ch);
+  }
+  const abridgedChapterMap = new Map<number, Chapter>();
+  for (const ch of context?.abridgedChapters || []) {
+    abridgedChapterMap.set(ch.id, ch);
+  }
+  const rawChapterMap = new Map<number, RawSplitChapter>();
+  for (const rc of context?.rawChapters || []) {
+    rawChapterMap.set(rc.index, rc);
+  }
+
+  const entries = buildValidationErrorQueueEntries({
+    jobId: plan.jobId,
+    novelId: plan.novelId,
+    title: plan.title,
+    author: plan.author,
+    isReimport: plan.isReimport,
+    bookMode: plan.options.bookMode,
+    stage: "validate",
+    repairRound: plan.repairRoundsUsed,
+    issues: report.issues,
+    includeWarnings: true,
+    stepInput: context?.stepInput,
+    issueStepInputBuilder: (iss) => {
+      const details: Record<string, unknown> = {};
+      const isAbridgedIssue = iss.code.startsWith("ABRIDGED_") || iss.params?.edition === "abridged";
+      if (typeof iss.chapterId === "number") {
+        const ch = isAbridgedIssue
+          ? abridgedChapterMap.get(iss.chapterId)
+          : chapterMap.get(iss.chapterId);
+        const rawCh = rawChapterMap.get(iss.chapterId);
+        if (ch) {
+          details.chapterInput = {
+            id: ch.id,
+            title: ch.title,
+            sceneCount: (ch.scenes || []).length,
+            ...(iss.sceneId
+              ? (() => {
+                  const sc = (ch.scenes || []).find((s) => s.id === iss.sceneId);
+                  return sc
+                    ? {
+                        scene: {
+                          id: sc.id,
+                          title: sc.title,
+                          dialogueCount: (sc.dialogue || []).length,
+                          sampleLine: sc.dialogue?.[0]?.text?.slice(0, 140) || "",
+                        },
+                      }
+                    : {};
+                })()
+              : {}),
+          };
+        }
+        if (rawCh) {
+          details.rawChapterInput = {
+            index: rawCh.index,
+            title: rawCh.title,
+            wordCount: rawCh.wordCount,
+            charCount: rawCh.charCount,
+            textPreview: rawCh.text.slice(0, 220),
+          };
+        }
+      }
+      const charId = typeof iss.params?.characterId === "string" ? iss.params.characterId : null;
+      if (charId && context?.characters?.[charId]) {
+        const c = context.characters[charId];
+        details.characterInput = {
+          id: c.id,
+          name: c.name,
+          gender: c.gender,
+          voiceId: c.voiceId || null,
+          voiceName: c.voiceName || null,
+          description: (c.description || "").slice(0, 160),
+        };
+      }
+      return Object.keys(details).length > 0 ? details : undefined;
+    },
+  });
+
+  if (entries.length > 0) {
+    plan.errors = [...entries, ...plan.errors].slice(0, 200);
+  }
+
+  // Log EVERY validation error individually (and up to 15 warnings) with exact parameters + step input
+  const errorIssues = entries.filter((e) => e.severity === "error");
+  const warningIssues = entries.filter((e) => e.severity === "warning");
+  for (const errEntry of errorIssues) {
+    const paramText = formatErrorParamsCompact(errEntry.params);
+    const inputText = formatStepInputCompact(errEntry.stepInput, 300);
+    const line = `[VALIDATION ERROR][${errEntry.code}] ${errEntry.message}${paramText ? ` | params: ${paramText}` : ""}${inputText ? ` | input: ${inputText}` : ""}`;
+    appendPlanLog(plan, line);
+    console.error(`[ImportHarness][${plan.jobId}][${plan.novelId}] ${line}`);
+  }
+  for (const warnEntry of warningIssues.slice(0, 15)) {
+    const paramText = formatErrorParamsCompact(warnEntry.params);
+    const line = `[VALIDATION WARN][${warnEntry.code}] ${warnEntry.message}${paramText ? ` | params: ${paramText}` : ""}`;
+    appendPlanLog(plan, line);
+    console.warn(`[ImportHarness][${plan.jobId}][${plan.novelId}] ${line}`);
+  }
+  if (warningIssues.length > 15) {
+    appendPlanLog(
+      plan,
+      `[VALIDATION WARN] ...plus ${warningIssues.length - 15} more validation warning(s) stored in the S3 Error Queue.`,
+    );
+  }
+
+  await enqueueImportErrorsToS3(client, bucket, entries, {
+    resolvePriorMatchingKindForJob: { jobId: plan.jobId, kind: "validation" },
+  });
+
+  return entries;
+}
+
 async function saveScratchPlan(
   client: S3Client,
   bucket: string,
@@ -1136,7 +1620,15 @@ async function saveScratchPlan(
 ): Promise<void> {
   plan.updatedAt = Date.now();
   plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
-  await s3WriteJson(client, bucket, scratchKey(plan.jobId, "plan.json"), plan);
+  if (isResumableStageName(plan.stage)) {
+    plan.lastResumableStage = plan.stage;
+  }
+  const statusRecord = buildJobStatusRecord(plan, true);
+  await Promise.all([
+    s3WriteJson(client, bucket, scratchKey(plan.jobId, "plan.json"), plan),
+    s3WriteJson(client, bucket, scratchKey(plan.jobId, "status.json"), statusRecord),
+    saveArchivedStatusRecord(client, bucket, statusRecord).catch(() => {}),
+  ]);
 }
 
 async function loadScratchPlan(
@@ -1289,6 +1781,10 @@ async function buildSnapshotFromPlan(
         }
       : null;
 
+  const planErrors = Array.isArray(plan.errors) ? plan.errors : [];
+  const openErrors = planErrors.filter((e) => e.status === "open" && e.severity === "error");
+  const openValidationErrors = openErrors.filter((e) => e.kind === "validation");
+
   return {
     jobId: plan.jobId,
     novelId: plan.novelId,
@@ -1297,8 +1793,10 @@ async function buildSnapshotFromPlan(
     author: plan.author,
     status: plan.status,
     stage: plan.stage,
+    lastResumableStage: plan.lastResumableStage || plan.stage,
     stageLabel: plan.stageLabel,
     progressPercent: plan.progressPercent,
+    resumeCount: plan.resumeCount || 0,
     completedChapters: plan.completedChapterIndices.length,
     abridgedCompletedChapters: plan.abridgedCompletedIndices.length,
     totalChapters: plan.totalChapters,
@@ -1306,12 +1804,18 @@ async function buildSnapshotFromPlan(
     updatedAt: plan.updatedAt,
     finishedAt: plan.finishedAt,
     hasScratchCheckpoint: true,
+    statusRecordS3Key: scratchKey(plan.jobId, "status.json"),
     options: plan.options,
     estimate: plan.estimate,
     actualUsage: plan.actualUsage,
     actualCostUsd: plan.actualCostUsd,
     logs: plan.logs,
     error: plan.error,
+    errors: planErrors.slice(0, 80),
+    errorCount: openErrors.length,
+    validationErrorCount: openValidationErrors.length,
+    stageHistory: plan.stageHistory || {},
+    validationReport: plan.validationReport || null,
     reviewDraft,
     result: null,
   };
@@ -1439,6 +1943,151 @@ async function removeCatalogManifestRecord(
     expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
   };
   return true;
+}
+
+export async function loadImportedCatalogNovelsFromS3(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  forceRefresh = true,
+): Promise<NovelMetadata[]> {
+  const manifest = await loadCatalogManifestFromS3(
+    deps as BookImportPipelineDeps,
+    forceRefresh,
+  );
+  return manifest.payload.records
+    .map((r) => r?.metadata)
+    .filter((m): m is NovelMetadata => Boolean(m && m.id));
+}
+
+export async function patchImportedCatalogManifestTranslators(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  translatorsByNovelId: Map<string, string>,
+): Promise<number> {
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!client || !bucket || translatorsByNovelId.size === 0) return 0;
+
+  const current = await loadCatalogManifestFromS3(
+    deps as BookImportPipelineDeps,
+    true,
+  );
+  let updatedCount = 0;
+  const nextRecords = current.payload.records.map((record) => {
+    const nextTranslator = translatorsByNovelId.get(record.id);
+    if (!nextTranslator || record.metadata?.translatedBy === nextTranslator) {
+      return record;
+    }
+    updatedCount += 1;
+    return {
+      ...record,
+      metadata: {
+        ...record.metadata,
+        translatedBy: nextTranslator,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+  if (updatedCount === 0) return 0;
+
+  const nextPayload: CatalogManifestPayload = {
+    version: current.payload.version + 1,
+    updatedAt: new Date().toISOString(),
+    records: nextRecords,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: CATALOG_MANIFEST_S3_KEY,
+      Body: jsonBuffer,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  catalogManifestCache = {
+    payload: nextPayload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+  return updatedCount;
+}
+
+export async function patchImportedCatalogManifestWorkAuthorityIds(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  authorityIdsByNovelId: Map<string, WorkAuthorityIds>,
+): Promise<number> {
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!client || !bucket || authorityIdsByNovelId.size === 0) return 0;
+
+  const current = await loadCatalogManifestFromS3(
+    deps as BookImportPipelineDeps,
+    true,
+  );
+  let updatedCount = 0;
+  const nextRecords = current.payload.records.map((record) => {
+    const incoming = authorityIdsByNovelId.get(record.id);
+    if (!incoming) return record;
+
+    const nextWikidataId =
+      normalizeWikidataId(incoming.wikidataId) ??
+      normalizeWikidataId(record.metadata?.wikidataId);
+    const nextOpenLibraryWorkId =
+      normalizeOpenLibraryWorkId(incoming.openLibraryWorkId) ??
+      normalizeOpenLibraryWorkId(record.metadata?.openLibraryWorkId);
+
+    const wikiChanged = Boolean(
+      nextWikidataId && nextWikidataId !== record.metadata?.wikidataId,
+    );
+    const olChanged = Boolean(
+      nextOpenLibraryWorkId &&
+        nextOpenLibraryWorkId !== record.metadata?.openLibraryWorkId,
+    );
+    if (!wikiChanged && !olChanged) {
+      return record;
+    }
+
+    updatedCount += 1;
+    return {
+      ...record,
+      metadata: {
+        ...record.metadata,
+        ...(nextWikidataId ? { wikidataId: nextWikidataId } : {}),
+        ...(nextOpenLibraryWorkId
+          ? { openLibraryWorkId: nextOpenLibraryWorkId }
+          : {}),
+      },
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+  if (updatedCount === 0) return 0;
+
+  const nextPayload: CatalogManifestPayload = {
+    version: current.payload.version + 1,
+    updatedAt: new Date().toISOString(),
+    records: nextRecords,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: CATALOG_MANIFEST_S3_KEY,
+      Body: jsonBuffer,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  catalogManifestCache = {
+    payload: nextPayload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+  return updatedCount;
 }
 
 // ============================================================================
@@ -1854,8 +2503,8 @@ async function callGeminiWithRetry<T>(
 function appendPlanLog(plan: ScratchPlanState, message: string): void {
   const ts = new Date().toLocaleTimeString("en-US", { hour12: false });
   plan.logs.push(`[${ts}] ${message}`);
-  if (plan.logs.length > 140) {
-    plan.logs.splice(0, plan.logs.length - 140);
+  if (plan.logs.length > 300) {
+    plan.logs.splice(0, plan.logs.length - 300);
   }
   plan.updatedAt = Date.now();
 }
@@ -1885,7 +2534,11 @@ function splitChapterIntoChunks(text: string, maxChars = MAX_CHAPTER_CHUNK_CHARS
   return chunks;
 }
 
-function enforceSceneSizeCap(scenes: Scene[], chapterId: number): Scene[] {
+function enforceSceneSizeCap(
+  scenes: Scene[],
+  chapterId: number,
+  maxDialogsPerScene: number = VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+): Scene[] {
   const result: Scene[] = [];
   for (const scene of scenes) {
     const dialogue = Array.isArray(scene.dialogue)
@@ -1893,7 +2546,7 @@ function enforceSceneSizeCap(scenes: Scene[], chapterId: number): Scene[] {
       : [];
     if (dialogue.length === 0) continue;
 
-    if (dialogue.length <= 20) {
+    if (dialogue.length <= maxDialogsPerScene) {
       result.push({
         ...scene,
         id: `ch${chapterId}-s${result.length}`,
@@ -1901,8 +2554,10 @@ function enforceSceneSizeCap(scenes: Scene[], chapterId: number): Scene[] {
         dialogue,
       });
     } else {
-      for (let i = 0; i < dialogue.length; i += 16) {
-        const slice = dialogue.slice(i, i + 16);
+      const numParts = Math.ceil(dialogue.length / maxDialogsPerScene);
+      const chunkSize = Math.ceil(dialogue.length / numParts);
+      for (let i = 0; i < dialogue.length; i += chunkSize) {
+        const slice = dialogue.slice(i, i + chunkSize);
         result.push({
           ...scene,
           id: `ch${chapterId}-s${result.length}`,
@@ -2165,7 +2820,7 @@ COPYRIGHT, SAFETY & LITERARY CRAFT RULES:
 1. NEVER quote or reproduce verbatim sentences or dialogue from any copyrighted edition. Write 100% fresh, richly atmospheric narration and psychologically textured dialogue that honors the work's themes, historical world, and character arcs.
 2. CONTENT SAFETY: Handle painful or adult themes with dignified, non-graphic literary restraint; NEVER depict sexual exploitation or abuse of minors.
 3. ${isOpeningPair ? 'CRITICAL: The VERY FIRST dialogue line of Scene 1 MUST be spoken by "narrator" and MUST begin with "Editorial Note: This is an original visual-novel adaptation..." explaining that it is a newly written editorial dramatization rather than the copyrighted source text.' : "Begin seamlessly from the preceding scene's dramatic momentum without repeating exposition."}
-4. For EACH scene in the blueprint below, write ${ADAPTATION_BOUNDS.minDialogsPerScene} to ${ADAPTATION_BOUNDS.maxDialogsPerScene} vivid dialogue and narration entries (strictly <= 20 entries per scene). Make each entry substantive (35–85 words) with concrete sensory detail, distinct character voice, subtext, and emotional progression.
+4. For EACH scene in the blueprint below, target ${ADAPTATION_BOUNDS.minDialogsPerScene} to ${ADAPTATION_BOUNDS.maxDialogsPerScene} vivid dialogue and narration entries (hard max <= ${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} entries per scene). Make each entry substantive (35–85 words) with concrete sensory detail, distinct character voice, subtext, and emotional progression.
 5. Balance rich "narrator" atmosphere/interiority with sharp multi-character spoken exchanges. Use ONLY characterIds from [${charListText}].
 6. Keep scene titles numeral-free, concrete, and evocative (ZERO digits, NO Roman numerals, NO standalone "I"), and preserve each scene's semantic snake_case "background" key.
 
@@ -2294,7 +2949,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
 STRICT RULES:
 1. Preserve 100% of the verbatim prose/verse without summarizing, rewriting, or omitting sentences.
 2. Provide a vivid, numeral-free thematic chapterTitle (ZERO digits, NO "Chapter One", NO Roman numerals) and specific evocative scene titles (never generic placeholders like "Opening Passage" or "Continuation").
-3. Break into scenes by location or dramatic shift; each scene MUST have 6 to 18 dialogue/narration entries (strictly <= 20).
+3. Break into scenes by location or dramatic shift; target 6 to 18 dialogue/narration entries per scene (hard max <= ${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE}).
 4. Assign spoken dialogue to the matching characterId strictly from [${charListText}]. Assign all narration, action, stage directions, and unnamed speakers to "narrator".
 5. Keep each entry concise (~60–100 words max); split long paragraphs across consecutive "narrator" entries without dropping any words.
 ${verseRule}
@@ -2390,7 +3045,11 @@ ${chunk}`,
     }
   }
 
-  const cappedScenes = enforceSceneSizeCap(collectedScenes, chapterId);
+  const cappedScenes = enforceSceneSizeCap(
+    collectedScenes,
+    chapterId,
+    VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+  );
   const fallbackScene: Scene = {
     id: `ch${chapterId}-s0`,
     title: refinedChapterTitle,
@@ -2616,14 +3275,41 @@ async function executeOneImportStep(
     return { job: snap, hasMoreSteps: false };
   }
 
-  // Resume from failed or paused/cancelled state cleanly using S3 scratch checkpoints
+  // Resume from failed or paused/cancelled state cleanly using complete S3 status record & checkpoints
   if (plan.status === "failed" || plan.status === "cancelled") {
+    const targetStage = isResumableStageName(plan.stage)
+      ? plan.stage
+      : ((plan.lastResumableStage || "metadata") as ScratchPlanState["stage"]);
+    plan.stage = targetStage;
     plan.status = "running";
     plan.error = null;
-    appendPlanLog(plan, `Resuming import from stage "${plan.stage}" using S3 scratch checkpoints.`);
+    plan.resumeCount = (plan.resumeCount || 0) + 1;
+    appendPlanLog(
+      plan,
+      `Resuming import (resume #${plan.resumeCount}) from S3 status record at stage "${plan.stage}" (${plan.completedChapterIndices.length}/${plan.totalChapters} ch done).`,
+    );
   } else {
     plan.status = "running";
   }
+
+  const activeStageAtStepStart = plan.stage;
+  recordStageTransition(plan, activeStageAtStepStart, "running");
+
+  // Captures the exact input data fed into the active step so any error log & S3 error queue
+  // entry preserves the step's inputs for rapid root-cause inspection and replay.
+  let currentStepInput: Record<string, unknown> = {
+    jobId: plan.jobId,
+    novelId: plan.novelId,
+    title: plan.title,
+    author: plan.author,
+    stage: plan.stage,
+    bookMode: plan.options.bookMode,
+    isReimport: Boolean(plan.isReimport),
+    totalChapters: plan.totalChapters,
+    completedChapters: plan.completedChapterIndices.length,
+    abridgedCompletedChapters: plan.abridgedCompletedIndices.length,
+    resumeCount: plan.resumeCount || 0,
+  };
 
   try {
     // ------------------------------------------------------------------
@@ -2641,6 +3327,15 @@ async function executeOneImportStep(
       const metaSample = (source?.rawText || source?.adaptationSynopsis || "").slice(0, 7500);
 
       const existingPremise = plan.shortOverview.trim();
+      currentStepInput = {
+        ...currentStepInput,
+        yearHint: plan.year || "",
+        cultureHint: plan.culture || "",
+        sourceUrl: plan.sourceUrl || null,
+        existingPremise: existingPremise || null,
+        metaSampleChars: metaSample.length,
+        metaSamplePreview: metaSample.slice(0, 360),
+      };
 
       const metaResp = await callGeminiWithRetry(() =>
         gAI.models.generateContent({
@@ -2720,6 +3415,7 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
         .filter((m: unknown): m is string => typeof m === "string")
         .slice(0, 4);
 
+      recordStageTransition(plan, "metadata", "completed");
       plan.stage = resolveNextStageAfter("metadata", plan.options);
       plan.stageLabel = "Extracting Dramatis Personae";
       plan.progressPercent = 12;
@@ -2773,6 +3469,16 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
             plan.reimportOptions?.preserveVoices !== false) &&
           Object.keys(reimportSnapshot.characters || {}).length > 0,
       );
+      currentStepInput = {
+        ...currentStepInput,
+        rawTextChars: rawText.length,
+        charExcerptChars: charExcerpt.length,
+        charExcerptPreview: charExcerpt.slice(0, 320),
+        preserveCharIds,
+        preservedCharacterIds: preserveCharIds && reimportSnapshot
+          ? Object.keys(reimportSnapshot.characters || {}).slice(0, 12)
+          : [],
+      };
       const preservedRosterPrompt = preserveCharIds && reimportSnapshot
         ? `\nPRESERVED EXISTING CAST ROSTER (CRITICAL — reuse these EXACT canonical "id" values for every matching character so existing S3 character sprites & ElevenLabs voices stay linked; enrich any sparse descriptions/personalities/relationships/significance and add newly discovered speaking characters as needed):\n${Object.values(reimportSnapshot.characters)
             .filter((c) => c.id !== "narrator")
@@ -2925,6 +3631,7 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
         plan,
       );
 
+      recordStageTransition(plan, "characters", "completed");
       plan.stage = resolveNextStageAfter("characters", plan.options);
       plan.stageLabel = `Structuring chapters (0/${plan.totalChapters})`;
       plan.progressPercent = 18;
@@ -2961,6 +3668,21 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
       const effectiveBatchSize =
         plan.options.bookMode === "editorial_adaptation" ? 1 : UNABRIDGED_BATCH_SIZE;
       const batch = pendingIndices.slice(0, effectiveBatchSize);
+      currentStepInput = {
+        ...currentStepInput,
+        batchChapterNumbers: batch.map((idx) => idx + 1),
+        characterCount: Object.keys(characters).length,
+        chapters: batch.map((idx) => {
+          const rc = source.chapters[idx];
+          return {
+            chapterNumber: idx + 1,
+            title: rc?.title || "",
+            wordCount: rc?.wordCount || 0,
+            charCount: rc?.charCount || 0,
+            textPreview: (rc?.text || "").slice(0, 260),
+          };
+        }),
+      };
       if (batch.length > 0) {
         await Promise.all(
           batch.map(async (idx) => {
@@ -3001,6 +3723,7 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
       plan.progressPercent = Math.min(64, pct);
 
       if (plan.completedChapterIndices.length >= plan.totalChapters) {
+        recordStageTransition(plan, "unabridged", "completed");
         plan.stage = resolveNextStageAfter("unabridged", plan.options);
         plan.stageLabel =
           plan.stage === "abridged"
@@ -3041,6 +3764,12 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
         if (!doneSet.has(i)) pendingIndices.push(i);
       }
       const batch = pendingIndices.slice(0, ABRIDGED_BATCH_SIZE);
+      currentStepInput = {
+        ...currentStepInput,
+        batchChapterNumbers: batch.map((idx) => idx + 1),
+        characterCount: Object.keys(characters).length,
+        isVerse,
+      };
 
       await Promise.all(
         batch.map(async (idx) => {
@@ -3147,6 +3876,7 @@ ${summaryInput}`,
                   },
                 ],
                 ch.id,
+                VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
               ),
             },
           ])[0];
@@ -3167,6 +3897,7 @@ ${summaryInput}`,
         64 + Math.round((plan.abridgedCompletedIndices.length / Math.max(1, plan.totalChapters)) * 10);
 
       if (plan.abridgedCompletedIndices.length >= plan.totalChapters) {
+        recordStageTransition(plan, "abridged", "completed");
         appendPlanLog(plan, `Staged ${plan.abridgedCompletedIndices.length} abridged highlight chapters.`);
         plan.stage = resolveNextStageAfter("abridged", plan.options);
         plan.stageLabel =
@@ -3216,7 +3947,7 @@ ${summaryInput}`,
         }
       }
 
-      // Deterministically sanitize abridged chapters (Editorial Note on Ch 1 + <=20 dialogue cap)
+      // Deterministically sanitize abridged chapters (Editorial Note on Ch 1 + <= VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE dialogue cap)
       if (abridgedChapters.length > 0) {
         let abridgedSanitized = false;
         for (let abIdx = 0; abIdx < abridgedChapters.length; abIdx++) {
@@ -3236,8 +3967,12 @@ ${summaryInput}`,
               changed = true;
             }
           }
-          if (abCh.scenes.some((sc) => (sc.dialogue?.length || 0) > 20)) {
-            abCh.scenes = enforceSceneSizeCap(abCh.scenes, abCh.id);
+          if (abCh.scenes.some((sc) => (sc.dialogue?.length || 0) > VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE)) {
+            abCh.scenes = enforceSceneSizeCap(
+              abCh.scenes,
+              abCh.id,
+              VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
+            );
             changed = true;
           }
           if (changed) {
@@ -3257,6 +3992,18 @@ ${summaryInput}`,
         }
       }
 
+      const validateStepInputBase: Record<string, unknown> = {
+        ...currentStepInput,
+        repairRound: plan.repairRoundsUsed,
+        chapterCount: chapters.length,
+        abridgedChapterCount: abridgedChapters.length,
+        characterCount: Object.keys(characters).length,
+        shortOverview: plan.shortOverview,
+        genre: plan.genre,
+        pendingRepairQueue: [...plan.pendingRepairQueue],
+      };
+      currentStepInput = validateStepInputBase;
+
       // If we have queued repairs in the current round, repair up to REPAIR_BATCH_SIZE chapters now
       if (plan.pendingRepairQueue.length > 0) {
         const batchChapterIds = plan.pendingRepairQueue.splice(0, REPAIR_BATCH_SIZE);
@@ -3272,6 +4019,18 @@ ${summaryInput}`,
           previousRepairedChapterIds: plan.repairedChapterIds,
           repairRoundsUsed: plan.repairRoundsUsed,
         });
+
+        currentStepInput = {
+          ...validateStepInputBase,
+          action: "auto_repair",
+          batchChapterIds,
+          repairIssuesByChapter: batchChapterIds.map((cid) => ({
+            chapterId: cid,
+            issues: currentReport.issues
+              .filter((iss) => iss.chapterId === cid && iss.severity === "error")
+              .map((iss) => ({ code: iss.code, message: iss.message, params: iss.params })),
+          })),
+        };
 
         await Promise.all(
           batchChapterIds.map(async (chapterId) => {
@@ -3293,8 +4052,8 @@ ${summaryInput}`,
               repairFeedback:
                 chIssues ||
                 (plan.options.bookMode === "editorial_adaptation"
-                  ? `Produce ${ADAPTATION_BOUNDS.minScenesPerChapter}–${ADAPTATION_BOUNDS.maxScenesPerChapter} vivid original scenes (${ADAPTATION_BOUNDS.minDialogsPerScene}–${ADAPTATION_BOUNDS.maxDialogsPerScene} lines each, <=20 max), numeral-free titles, valid characterIds, zero verbatim copyrighted prose, and Editorial Note on Chapter 1 Line 1.`
-                  : "Ensure 100% verbatim prose retention, numeral-free titles, <=20 dialogs/scene, and valid characterIds."),
+                  ? `Produce ${ADAPTATION_BOUNDS.minScenesPerChapter}–${ADAPTATION_BOUNDS.maxScenesPerChapter} vivid original scenes (target ${ADAPTATION_BOUNDS.minDialogsPerScene}–${ADAPTATION_BOUNDS.maxDialogsPerScene} lines each, <=${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} max), numeral-free titles, valid characterIds, zero verbatim copyrighted prose, and Editorial Note on Chapter 1 Line 1.`
+                  : `Ensure 100% verbatim prose retention, numeral-free titles, <=${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} dialogs/scene, and valid characterIds.`),
             });
             await s3WriteJson(
               s3Client,
@@ -3324,12 +4083,13 @@ ${summaryInput}`,
       }
 
       // Run full validation across all staged chapters
+      const rawChaptersSlice = source.chapters.slice(0, plan.totalChapters);
       const report = validateBookDraft({
         bookMode: plan.options.bookMode,
         characters,
         chapters,
         abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
-        rawChapters: source.chapters.slice(0, plan.totalChapters),
+        rawChapters: rawChaptersSlice,
         shortOverview: plan.shortOverview,
         genre: plan.genre,
         greatestBooksScore: plan.greatestBooksScore,
@@ -3337,6 +4097,14 @@ ${summaryInput}`,
         repairRoundsUsed: plan.repairRoundsUsed,
       });
       plan.validationReport = report;
+
+      await recordValidationReportErrors(s3Client, bucket, plan, report, {
+        stepInput: validateStepInputBase,
+        chapters,
+        abridgedChapters,
+        rawChapters: rawChaptersSlice,
+        characters,
+      });
 
       if (!report.passed && plan.repairRoundsUsed < MAX_REPAIR_ROUNDS && report.failingChapterIds.length > 0) {
         plan.repairRoundsUsed += 1;
@@ -3357,8 +4125,9 @@ ${summaryInput}`,
         plan,
         report.passed
           ? `Validation harness PASSED (${report.totalWarnings} warnings${report.repairedChapterIds.length > 0 ? `, auto-repaired ${report.repairedChapterIds.length} ch` : ""}).`
-          : `Validation finished with ${report.totalErrors} remaining issue(s) after ${plan.repairRoundsUsed} repair round(s); surfaced in Review Gate.`,
+          : `Validation finished with ${report.totalErrors} remaining issue(s) after ${plan.repairRoundsUsed} repair round(s); logged to S3 Error Queue & surfaced in Review Gate.`,
       );
+      recordStageTransition(plan, "validate", "completed");
       plan.stage = resolveNextStageAfter("validate", plan.options);
       plan.progressPercent = 80;
       plan.stageLabel =
@@ -3385,6 +4154,19 @@ ${summaryInput}`,
         : "Generating & optimizing 3:4 cover art";
       plan.progressPercent = 82;
 
+      const coverStepInput: Record<string, unknown> = {
+        ...currentStepInput,
+        year: plan.year,
+        stylePrompt: plan.stylePrompt,
+        accentColor: plan.accentColor,
+        culture: plan.culture,
+        genre: plan.genre,
+        mood: plan.mood,
+        runCoverCritic: plan.options.runCoverCritic,
+        coverRevision: plan.coverRevision,
+      };
+      currentStepInput = coverStepInput;
+
       try {
         await generateAndCritiqueDraftCover({
           gAI,
@@ -3393,12 +4175,21 @@ ${summaryInput}`,
           plan,
         });
       } catch (coverErr: any) {
-        appendPlanLog(
-          plan,
-          `Cover generation warning: ${coverErr?.message || "model error"} (you can retry in Review Gate).`,
-        );
+        await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+          kind: "stage_error",
+          stage: "cover",
+          severity: "warning",
+          code: "COVER_GENERATION_ERROR",
+          message: `Cover generation failed: ${coverErr?.message || "model error"} (retryable in Review Gate).`,
+          params: {
+            runCoverCritic: plan.options.runCoverCritic,
+            coverRevision: plan.coverRevision,
+          },
+          stepInput: coverStepInput,
+        });
       }
 
+      recordStageTransition(plan, "cover", "completed");
       plan.stage = resolveNextStageAfter("cover", plan.options);
       plan.progressPercent = 84;
       plan.stageLabel =
@@ -3456,6 +4247,7 @@ ${summaryInput}`,
           existingSpriteIds: plan.preservedSpriteIds || [],
           preserveExistingSprites,
           speakingCounts,
+          maxSprites: MAX_SPRITES_PER_BOOK,
         });
         plan.spriteTargetIds = selection.targetIds;
         plan.skippedExistingSpriteIds = selection.skippedExistingIds;
@@ -3466,8 +4258,8 @@ ${summaryInput}`,
         appendPlanLog(
           plan,
           selection.targetIds.length > 0
-            ? `Sprite stage queued ${selection.targetIds.length} portrait(s) to generate${selection.skippedExistingIds.length > 0 ? ` (${selection.skippedExistingIds.length} existing S3 sprite(s) preserved at $0)` : ""} out of ${selection.eligibleCount} cast member(s).`
-            : `Sprite stage: all ${selection.skippedExistingIds.length} selected cast sprite(s) already exist in S3 — preserved at $0.`,
+            ? `Sprite stage queued ${selection.targetIds.length} portrait(s) to generate${selection.skippedExistingIds.length > 0 ? ` (${selection.skippedExistingIds.length} existing S3 sprite(s) preserved at $0)` : ""} out of ${selection.eligibleCount} cast member(s) (max ${selection.maxSprites} sprites/book).`
+            : `Sprite stage: ${selection.skippedExistingIds.length} existing S3 sprite(s) already cover the ${selection.maxSprites}-sprite cap — preserved at $0.`,
         );
       }
 
@@ -3545,10 +4337,29 @@ ${summaryInput}`,
             );
           } catch (spriteErr: any) {
             failedSet.add(charId);
-            appendPlanLog(
-              plan,
-              `Sprite warning for "${char.name}" (${charId}): ${spriteErr?.message || "generation failed"} (retryable in Review Gate).`,
-            );
+            await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+              kind: "stage_error",
+              stage: "sprites",
+              severity: "warning",
+              code: "SPRITE_GENERATION_ERROR",
+              message: `Sprite generation failed for "${char.name}" (${charId}): ${spriteErr?.message || "generation failed"} (retryable in Review Gate).`,
+              params: {
+                characterId: charId,
+                characterName: char.name,
+                gender: char.gender || "male",
+              },
+              stepInput: {
+                ...currentStepInput,
+                stylePrompt: plan.stylePrompt,
+                character: {
+                  id: char.id,
+                  name: char.name,
+                  gender: char.gender,
+                  description: char.description,
+                  visualDescription: char.visualDescription,
+                },
+              },
+            });
           }
         }
 
@@ -3577,6 +4388,7 @@ ${summaryInput}`,
         `Character sprites stage finished: ${generatedSet.size} staged${(plan.skippedExistingSpriteIds || []).length > 0 ? `, ${(plan.skippedExistingSpriteIds || []).length} preserved` : ""}${failedSet.size > 0 ? `, ${failedSet.size} skipped/retryable` : ""}.`,
       );
 
+      recordStageTransition(plan, "sprites", "completed");
       plan.stage = resolveNextStageAfter("sprites", plan.options);
       plan.progressPercent = 87;
       plan.stageLabel =
@@ -3603,6 +4415,14 @@ ${summaryInput}`,
         scratchKey(jobId, "characters.json"),
       );
       if (characters) {
+        const voiceStepInput: Record<string, unknown> = {
+          ...currentStepInput,
+          culture: plan.culture || "british",
+          characterCount: Object.keys(characters).length,
+          characterIds: Object.keys(characters).slice(0, 20),
+        };
+        currentStepInput = voiceStepInput;
+
         const voiceRes = await matchAndAuditElevenLabsVoices(gAI, characters, {
           novelId: plan.novelId,
           title: plan.title,
@@ -3625,8 +4445,27 @@ ${summaryInput}`,
           plan,
           `Voice casting complete (${voiceRes.assignedCount} voices): ${voiceRes.auditSummary}`,
         );
+        const unassignedCharIds = Object.values(characters)
+          .filter((c) => !c.voiceId)
+          .map((c) => c.id);
+        if (unassignedCharIds.length > 0) {
+          await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+            kind: "stage_error",
+            stage: "voices",
+            severity: "warning",
+            code: "UNASSIGNED_CHARACTER_VOICES",
+            message: `${unassignedCharIds.length} character(s) still lack an ElevenLabs voiceId after voice casting: ${unassignedCharIds.slice(0, 8).join(", ")}.`,
+            params: {
+              unassignedCount: unassignedCharIds.length,
+              unassignedCharacterIds: unassignedCharIds.slice(0, 12),
+              assignedCount: voiceRes.assignedCount,
+            },
+            stepInput: voiceStepInput,
+          });
+        }
       }
 
+      recordStageTransition(plan, "voices", "completed");
       plan.stage = resolveNextStageAfter("voices", plan.options);
       if (plan.stage === "awaiting_review") {
         plan.status = "awaiting_review";
@@ -3672,10 +4511,33 @@ ${summaryInput}`,
     const fallbackSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
     return { job: fallbackSnap, hasMoreSteps: false };
   } catch (err: any) {
+    const failedStage = isResumableStageName(plan.stage)
+      ? plan.stage
+      : plan.lastResumableStage || activeStageAtStepStart;
+    const errMsg = err?.message || "Step execution failed";
     plan.status = "failed";
-    plan.error = err?.message || "Step execution failed";
-    plan.stageLabel = `Paused after error in "${plan.stage}" — click Resume to retry`;
-    appendPlanLog(plan, `Error in stage "${plan.stage}": ${plan.error} (S3 scratch checkpoints preserved).`);
+    plan.lastResumableStage = failedStage;
+    plan.error = errMsg;
+    plan.stageLabel = `Paused after error in "${failedStage}" — click Resume to retry`;
+    recordStageTransition(plan, failedStage, "failed", errMsg);
+    await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+      kind: "stage_error",
+      stage: failedStage,
+      severity: "error",
+      code: "STAGE_EXECUTION_ERROR",
+      message: `Error in stage "${failedStage}": ${errMsg} (complete S3 status record & checkpoints preserved for resume).`,
+      params: {
+        stage: failedStage,
+        bookMode: plan.options.bookMode,
+        completedChapters: plan.completedChapterIndices.length,
+        abridgedCompletedChapters: plan.abridgedCompletedIndices.length,
+        totalChapters: plan.totalChapters,
+        resumeCount: plan.resumeCount || 0,
+        repairRoundsUsed: plan.repairRoundsUsed,
+        errorName: String(err?.name || "Error"),
+      },
+      stepInput: currentStepInput,
+    });
     await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
     const failedSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
     return { job: failedSnap, hasMoreSteps: false };
@@ -3805,7 +4667,15 @@ async function publishScratchJobAtomically(
         `Merged ${voicesAssigned} voice assignments into S3 global registry (metadata/all_voice_assignments.json).`,
       );
     } catch (vErr: any) {
-      appendPlanLog(plan, `Voice registry sync warning: ${vErr?.message || "S3 error"}`);
+      await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+        kind: "publish_warning",
+        stage: "publishing",
+        severity: "warning",
+        code: "VOICE_REGISTRY_SYNC_WARNING",
+        message: `Voice registry sync warning: ${vErr?.message || "S3 error"}`,
+        params: { novelId: plan.novelId, voicesAssigned },
+        stepInput: { novelId: plan.novelId, voicesAssigned, targetKey: VOICE_REGISTRY_S3_KEY },
+      });
     }
   }
 
@@ -3884,16 +4754,41 @@ async function publishScratchJobAtomically(
   const nowIso = new Date().toISOString();
   const dataVersion = Date.now().toString(36);
   const hasModernEnglish = plan.options.bookMode === "early_modern_verse";
+  const resolvedHomepage = plan.sourceUrl
+    ? resolveSourceReferenceUrl(plan.sourceUrl) || plan.sourceUrl
+    : undefined;
+
+  let resolvedWorkAuthorityIds: WorkAuthorityIds = {};
+  try {
+    resolvedWorkAuthorityIds = await resolveWorkAuthorityIdsForBook({
+      id: plan.novelId,
+      title: plan.title,
+      author: plan.author,
+      year: plan.year || "Classic",
+      homepage: resolvedHomepage,
+    });
+  } catch {
+    // Non-fatal: new book imports proceed even if external authority lookup is unavailable
+  }
 
   const metadata: NovelMetadata = {
     id: plan.novelId,
     title: plan.title,
     author: plan.author,
+    ...(plan.translatedBy && plan.translatedBy.trim()
+      ? { translatedBy: plan.translatedBy.trim().slice(0, 160) }
+      : {}),
     year: plan.year || "Classic",
     description: (plan.description || plan.shortOverview || "").trim().slice(0, 1800),
     coverImage,
     accentColor: plan.accentColor || "#5c4d3c",
-    ...(plan.sourceUrl ? { homepage: plan.sourceUrl } : {}),
+    ...(resolvedHomepage ? { homepage: resolvedHomepage } : {}),
+    ...(resolvedWorkAuthorityIds.wikidataId
+      ? { wikidataId: resolvedWorkAuthorityIds.wikidataId }
+      : {}),
+    ...(resolvedWorkAuthorityIds.openLibraryWorkId
+      ? { openLibraryWorkId: resolvedWorkAuthorityIds.openLibraryWorkId }
+      : {}),
     stylePrompt: (plan.stylePrompt || "").trim().slice(0, 800),
     abridgedEstimate: formatReadingEstimate(Math.round(effectiveWordCount * 0.18)),
     unabridgedEstimate: formatReadingEstimate(effectiveWordCount),
@@ -4018,10 +4913,15 @@ async function publishScratchJobAtomically(
         `Updated S3 core & thematic catalog bundles (preserved existing bespoke plates; added ${Object.keys(themePatch).length} new fallback key(s)).`,
       );
     } catch (catErr: any) {
-      appendPlanLog(
-        plan,
-        `S3 catalog bundle sync warning: ${catErr?.message || "non-fatal"}`,
-      );
+      await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+        kind: "publish_warning",
+        stage: "publishing",
+        severity: "warning",
+        code: "CATALOG_BUNDLE_SYNC_WARNING",
+        message: `S3 catalog bundle sync warning: ${catErr?.message || "non-fatal"}`,
+        params: { novelId: plan.novelId, isReimport: true },
+        stepInput: { novelId: plan.novelId, title: plan.title, themeBackgroundKeys },
+      });
     }
 
     try {
@@ -4039,10 +4939,15 @@ async function publishScratchJobAtomically(
         `Selective reimport cleanup: removed ${cleanRes.deletedAudioCount} stale audio & ${cleanRes.deletedSceneBackgroundCount} stale scene bg file(s); preserved cover, bespoke thematic plates, sprites & ${cleanRes.preservedVoiceAssignmentCount} voice assignment(s).`,
       );
     } catch (cleanErr: any) {
-      appendPlanLog(
-        plan,
-        `Selective reimport cleanup warning: ${cleanErr?.message || "non-fatal"}`,
-      );
+      await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+        kind: "publish_warning",
+        stage: "publishing",
+        severity: "warning",
+        code: "REIMPORT_CLEANUP_WARNING",
+        message: `Selective reimport cleanup warning: ${cleanErr?.message || "non-fatal"}`,
+        params: { novelId: plan.novelId },
+        stepInput: { novelId: plan.novelId, reimportOptions: plan.reimportOptions || null },
+      });
     }
   }
 
@@ -4097,10 +5002,15 @@ async function publishScratchJobAtomically(
         promotedSpriteUrls[charId] = `/api/s3/get?key=${encodeURIComponent(destJpgKey)}`;
         spritesGenerated += 1;
       } catch (spritePromErr: any) {
-        appendPlanLog(
-          plan,
-          `Sprite promote warning for "${charId}": ${spritePromErr?.message || "S3 error"}`,
-        );
+        await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+          kind: "publish_warning",
+          stage: "publishing",
+          severity: "warning",
+          code: "SPRITE_PROMOTE_WARNING",
+          message: `Sprite promote warning for "${charId}": ${spritePromErr?.message || "S3 error"}`,
+          params: { novelId: plan.novelId, characterId: charId },
+          stepInput: { novelId: plan.novelId, charId, scratchKey: scratchKey(jobId, `sprites/${charId}.jpg`) },
+        });
       }
     }
 
@@ -4154,10 +5064,15 @@ async function publishScratchJobAtomically(
           `Promoted ${spritesGenerated} character portrait sprite(s) to S3 & merged bindings into ${assignmentKey}${spritesPreserved > 0 ? ` (${spritesPreserved} existing sprite(s) preserved)` : ""}.`,
         );
       } catch (assignErr: any) {
-        appendPlanLog(
-          plan,
-          `Sprite assignments.json update warning: ${assignErr?.message || "S3 error"}`,
-        );
+        await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+          kind: "publish_warning",
+          stage: "publishing",
+          severity: "warning",
+          code: "SPRITE_ASSIGNMENTS_WARNING",
+          message: `Sprite assignments.json update warning: ${assignErr?.message || "S3 error"}`,
+          params: { novelId: plan.novelId, spritesGenerated },
+          stepInput: { novelId: plan.novelId, assignmentKey, promotedSpriteIds: Object.keys(promotedSpriteUrls) },
+        });
       }
     }
   }
@@ -4167,6 +5082,8 @@ async function publishScratchJobAtomically(
   let embeddingsGenerated = 0;
   if (plan.options.indexForSearch && isSqlConfigured()) {
     try {
+      await warmLibrarySearchPool();
+      appendPlanLog(plan, `Warmed up search database connection before indexing "${plan.novelId}".`);
       const searchChapters: SearchIndexChapterInput[] = unabridgedChapters.map((ch) => ({
         id: ch.id,
         title: ch.title,
@@ -4203,10 +5120,15 @@ async function publishScratchJobAtomically(
           `Merged ${vocabRes.wordsMerged} spelling vocabulary terms for "${plan.novelId}".`,
         );
       } catch (vocabErr: any) {
-        appendPlanLog(
-          plan,
-          `Vocabulary refresh skipped: ${vocabErr?.message || "non-fatal"}`,
-        );
+        await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+          kind: "publish_warning",
+          stage: "publishing",
+          severity: "warning",
+          code: "VOCAB_REFRESH_WARNING",
+          message: `Vocabulary refresh skipped: ${vocabErr?.message || "non-fatal"}`,
+          params: { novelId: plan.novelId },
+          stepInput: { novelId: plan.novelId },
+        });
       }
       searchIndexed = true;
       appendPlanLog(
@@ -4246,24 +5168,56 @@ async function publishScratchJobAtomically(
             `Generated two-part book embeddings (passage centroid + profile vector) for related-book recommendations.`,
           );
         } catch (bookEmbErr: any) {
-          appendPlanLog(
-            plan,
-            `Book-level recommendation embedding warning: ${bookEmbErr?.message || "non-fatal"}`,
-          );
+          await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+            kind: "publish_warning",
+            stage: "publishing",
+            severity: "warning",
+            code: "BOOK_EMBEDDING_WARNING",
+            message: `Book-level recommendation embedding warning: ${bookEmbErr?.message || "non-fatal"}`,
+            params: { novelId: plan.novelId },
+            stepInput: { novelId: plan.novelId, title: plan.title, author: plan.author },
+          });
         }
       }
     } catch (idxErr: any) {
-      appendPlanLog(
-        plan,
-        `Search indexing warning: ${idxErr?.message || "Failed"} (book still published live on S3).`,
-      );
+      await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+        kind: "publish_warning",
+        stage: "publishing",
+        severity: "warning",
+        code: "SEARCH_INDEXING_WARNING",
+        message: `Search indexing warning: ${idxErr?.message || "Failed"} (book still published live on S3).`,
+        params: { novelId: plan.novelId, generateEmbeddings: plan.options.generateEmbeddings },
+        stepInput: {
+          novelId: plan.novelId,
+          title: plan.title,
+          chapterCount: unabridgedChapters.length,
+          characterCount: Object.keys(characters).length,
+        },
+      });
     }
   }
 
-  // 6. Clean up S3 Scratch Directory (Zero Orphan Scratch Artifacts) & mark Reimport done
+  // 6. Clean up S3 Scratch Directory (Zero Orphan Scratch Artifacts), mark Reimport done,
+  // and archive complete S3 Status Record at metadata/import-status/<jobId>.json
   const cleanedFiles = await deleteScratchFolder(s3Client, bucket, jobId);
   await markReimportCompletedInS3(deps, plan.novelId);
+  await resolveJobErrorsInS3(s3Client, bucket, jobId, ["stage_error"]);
   appendPlanLog(plan, `Cleaned up ${cleanedFiles} temporary S3 scratch files. Publish complete!`);
+
+  plan.status = "completed";
+  plan.stage = "completed";
+  plan.progressPercent = 100;
+  plan.updatedAt = Date.now();
+  plan.finishedAt = plan.updatedAt;
+  plan.error = null;
+  recordStageTransition(plan, "publishing", "completed");
+
+  const finalStatusRecord = buildJobStatusRecord(plan, false);
+  await saveArchivedStatusRecord(s3Client, bucket, finalStatusRecord).catch(() => {});
+
+  const planErrors = Array.isArray(plan.errors) ? plan.errors : [];
+  const openErrors = planErrors.filter((e) => e.status === "open" && e.severity === "error");
+  const openValidationErrors = openErrors.filter((e) => e.kind === "validation");
 
   const finalSnapshot: ImportJobSnapshot = {
     jobId: plan.jobId,
@@ -4273,23 +5227,31 @@ async function publishScratchJobAtomically(
     author: plan.author,
     status: "completed",
     stage: "completed",
+    lastResumableStage: plan.lastResumableStage || "publishing",
     stageLabel: plan.isReimport
       ? "Cleaned old data & published fresh reimport live on S3"
       : "Published live on S3 & pre-warmed in LRU cache",
     progressPercent: 100,
+    resumeCount: plan.resumeCount || 0,
     completedChapters: unabridgedChapters.length,
     abridgedCompletedChapters: abridgedChapters.length,
     totalChapters: unabridgedChapters.length,
     startedAt: plan.startedAt,
-    updatedAt: Date.now(),
-    finishedAt: Date.now(),
+    updatedAt: plan.updatedAt,
+    finishedAt: plan.finishedAt,
     hasScratchCheckpoint: false,
+    statusRecordS3Key: statusArchiveKey(plan.jobId),
     options: plan.options,
     estimate: plan.estimate,
     actualUsage: plan.actualUsage,
     actualCostUsd: plan.actualCostUsd,
     logs: plan.logs,
     error: null,
+    errors: planErrors.slice(0, 80),
+    errorCount: openErrors.length,
+    validationErrorCount: openValidationErrors.length,
+    stageHistory: plan.stageHistory || {},
+    validationReport: plan.validationReport || null,
     reviewDraft: null,
     result: {
       record: catalogRecord,
@@ -5564,6 +6526,17 @@ export function registerBookImportRoutes(
         error: null,
         title: finalTitle,
         author: finalAuthor,
+        ...(() => {
+          const detectedTranslator =
+            existingMeta?.translatedBy ||
+            extractTranslatorFromImportSource(
+              entry.metrics.sourceUrl || existingMeta?.homepage,
+              entry.rawText,
+            );
+          return detectedTranslator
+            ? { translatedBy: detectedTranslator.trim().slice(0, 160) }
+            : {};
+        })(),
         year:
           (typeof year === "string" && year.trim()) ||
           existingMeta?.year ||
@@ -5593,6 +6566,11 @@ export function registerBookImportRoutes(
         coverCritic: null,
         voicesAssigned: 0,
         voiceAuditSummary: null,
+        lastResumableStage: canSkipMetadataStage ? "characters" : "metadata",
+        resumeCount: 0,
+        stageHistory: {},
+        errors: [],
+        sourceParseReport: entry.sourceParseReport || null,
       };
 
       if (reimportMode && reimportSnapshot) {
@@ -5614,6 +6592,48 @@ export function registerBookImportRoutes(
           plan,
           `Source parser [${entry.sourceParseReport.method}]: ${targetChapters.length} chapters, validation=${entry.sourceParseReport.passed ? "PASSED" : "WARNINGS"} (score ${entry.sourceParseReport.score}/100, retries ${entry.sourceParseReport.roundsUsed}/${entry.sourceParseReport.maxRounds}).`,
         );
+        const parseStepInput: Record<string, unknown> = {
+          title: finalTitle,
+          author: finalAuthor,
+          sourceUrl: plan.sourceUrl || null,
+          method: entry.sourceParseReport.method,
+          chapterCount: targetChapters.length,
+          score: entry.sourceParseReport.score,
+          roundsUsed: entry.sourceParseReport.roundsUsed,
+          maxRounds: entry.sourceParseReport.maxRounds,
+          rawTextChars: entry.rawText.length,
+        };
+        for (const parseErrMsg of entry.sourceParseReport.errors || []) {
+          await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+            kind: "source_parse",
+            stage: "source_parse",
+            severity: "error",
+            code: "SOURCE_PARSE_ERROR",
+            message: parseErrMsg,
+            params: {
+              method: entry.sourceParseReport.method,
+              score: entry.sourceParseReport.score,
+              chapterCount: targetChapters.length,
+              roundsUsed: entry.sourceParseReport.roundsUsed,
+            },
+            stepInput: parseStepInput,
+          });
+        }
+        for (const parseWarnMsg of entry.sourceParseReport.warnings || []) {
+          await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
+            kind: "source_parse",
+            stage: "source_parse",
+            severity: "warning",
+            code: "SOURCE_PARSE_WARNING",
+            message: parseWarnMsg,
+            params: {
+              method: entry.sourceParseReport.method,
+              score: entry.sourceParseReport.score,
+              chapterCount: targetChapters.length,
+            },
+            stepInput: parseStepInput,
+          });
+        }
       }
 
       if (preservedPremise.premise) {
@@ -5625,7 +6645,7 @@ export function registerBookImportRoutes(
 
       appendPlanLog(
         plan,
-        `Created durable S3 scratch workspace (${SCRATCH_PREFIX}/${jobId}/) for "${finalTitle}" [${normalizedOptions.bookMode}, ${targetChapters.length} chapters].`,
+        `Created durable S3 scratch workspace (${SCRATCH_PREFIX}/${jobId}/) & status record for "${finalTitle}" [${normalizedOptions.bookMode}, ${targetChapters.length} chapters].`,
       );
 
       await s3WriteGzipJson(
@@ -5737,6 +6757,73 @@ export function registerBookImportRoutes(
       if (completed) {
         return res.json({ success: true, job: completed });
       }
+      if (s3Client && bucket) {
+        const archived = await loadJobStatusRecordFromS3(s3Client, bucket, jobId);
+        if (archived) {
+          const openErrors = (archived.errors || []).filter(
+            (e) => e.status === "open" && e.severity === "error",
+          );
+          const archivedSnap: ImportJobSnapshot = {
+            jobId: archived.jobId,
+            novelId: archived.novelId,
+            ...(archived.isReimport ? { isReimport: true } : {}),
+            title: archived.title,
+            author: archived.author,
+            status: archived.status,
+            stage: archived.stage,
+            lastResumableStage: archived.lastResumableStage,
+            stageLabel: archived.stageLabel,
+            progressPercent: archived.progressPercent,
+            resumeCount: archived.resumeCount,
+            completedChapters: archived.completedChapterIndices.length,
+            abridgedCompletedChapters: archived.abridgedCompletedIndices.length,
+            totalChapters: archived.totalChapters,
+            startedAt: archived.startedAt,
+            updatedAt: archived.updatedAt,
+            finishedAt: archived.finishedAt,
+            hasScratchCheckpoint: archived.hasScratchCheckpoint,
+            statusRecordS3Key: archived.hasScratchCheckpoint
+              ? scratchKey(archived.jobId, "status.json")
+              : statusArchiveKey(archived.jobId),
+            options: archived.options,
+            estimate: {
+              currency: "USD",
+              lowUsd: archived.actualCostUsd,
+              expectedUsd: archived.actualCostUsd,
+              highUsd: archived.actualCostUsd,
+              totalInputTokens: 0,
+              totalOutputTokens: 0,
+              estimatedDurationSeconds: 0,
+              estimatedS3StorageKb: 0,
+              effectiveChapterCount: archived.totalChapters,
+              effectiveWordCount: 0,
+              lineItems: [],
+              pricingDisclaimer: "Restored from archived S3 status record.",
+            },
+            actualUsage: {
+              textInputTokens: 0,
+              textOutputTokens: 0,
+              textThinkingTokens: 0,
+              imageCount: 0,
+              embeddingTokens: 0,
+              s3PutCount: 0,
+              s3BytesUploaded: 0,
+              firestoreWrites: 0,
+            },
+            actualCostUsd: archived.actualCostUsd,
+            logs: archived.logs || [],
+            error: archived.error,
+            errors: (archived.errors || []).slice(0, 80),
+            errorCount: openErrors.length,
+            validationErrorCount: openErrors.filter((e) => e.kind === "validation").length,
+            stageHistory: archived.stageHistory || {},
+            validationReport: archived.validationReport || null,
+            reviewDraft: null,
+            result: null,
+          };
+          return res.json({ success: true, job: archivedSnap });
+        }
+      }
       return res.status(404).json({ success: false, error: "Import job not found" });
     } catch (err: any) {
       return res.status(500).json({
@@ -5745,6 +6832,41 @@ export function registerBookImportRoutes(
       });
     }
   });
+
+  // Admin: Fetch complete durable S3 status record for any active, failed, or completed import job
+  app.get(
+    "/api/import/jobs/:jobId/status-record",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const record = await loadJobStatusRecordFromS3(s3Client, bucket, jobId);
+        if (!record) {
+          return res.status(404).json({ success: false, error: "S3 status record not found" });
+        }
+        return res.json({
+          success: true,
+          s3Key: record.hasScratchCheckpoint
+            ? scratchKey(jobId, "status.json")
+            : statusArchiveKey(jobId),
+          record,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to fetch S3 status record",
+        });
+      }
+    },
+  );
 
   // Admin: Preview staged cover image from S3 scratch
   app.get(
@@ -6103,9 +7225,49 @@ export function registerBookImportRoutes(
         const published = await publishScratchJobAtomically(deps, jobId);
         return res.json({ success: true, job: published });
       } catch (err: any) {
+        const errMsg = err?.message || "Failed to publish book";
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        if (s3Client && bucket) {
+          const failedPlan = await loadScratchPlan(s3Client, bucket, jobId).catch(() => null);
+          if (failedPlan) {
+            failedPlan.status = "failed";
+            failedPlan.lastResumableStage = "publishing";
+            failedPlan.error = errMsg;
+            failedPlan.stageLabel = `Publish failed — S3 draft preserved for retry`;
+            recordStageTransition(failedPlan, "publishing", "failed", errMsg);
+            await recordPlanErrorAndEnqueue(s3Client, bucket, failedPlan, {
+              kind: "stage_error",
+              stage: "publishing",
+              severity: "error",
+              code: "PUBLISH_FAILED",
+              message: `Atomic publish failed: ${errMsg}`,
+              params: {
+                novelId: failedPlan.novelId,
+                isReimport: Boolean(failedPlan.isReimport),
+                totalChapters: failedPlan.totalChapters,
+                errorName: String(err?.name || "Error"),
+              },
+              stepInput: {
+                jobId: failedPlan.jobId,
+                novelId: failedPlan.novelId,
+                title: failedPlan.title,
+                author: failedPlan.author,
+                isReimport: Boolean(failedPlan.isReimport),
+                totalChapters: failedPlan.totalChapters,
+                completedChapters: failedPlan.completedChapterIndices.length,
+                abridgedCompletedChapters: failedPlan.abridgedCompletedIndices.length,
+                hasCoverDraft: failedPlan.hasCoverDraft,
+                generatedSpriteCount: (failedPlan.generatedSpriteIds || []).length,
+                options: failedPlan.options,
+              },
+            });
+            await saveScratchPlan(s3Client, bucket, failedPlan).catch(() => {});
+          }
+        }
         return res.status(500).json({
           success: false,
-          error: err?.message || "Failed to publish book",
+          error: errMsg,
         });
       } finally {
         activeStepLocks.delete(jobId);
@@ -6203,6 +7365,167 @@ export function registerBookImportRoutes(
         return res.status(500).json({
           success: false,
           error: err?.message || "Failed to clean up assets for book",
+        });
+      }
+    },
+  );
+
+  // Admin: List durable S3 Import Error Queue entries (validation errors + stage/runtime errors + parameters + step input)
+  app.get(
+    "/api/import/error-queue",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const forceRefresh = req.query.refresh === "1";
+        const statusFilter = String(req.query.status || "open").trim().toLowerCase();
+        const kindFilter = String(req.query.kind || "all").trim().toLowerCase();
+        const jobIdFilter = String(req.query.jobId || "").trim();
+        const novelIdFilter = String(req.query.novelId || "").trim();
+        const limitRaw = Number(req.query.limit || 200);
+        const limit = Number.isFinite(limitRaw)
+          ? Math.max(1, Math.min(500, Math.floor(limitRaw)))
+          : 200;
+
+        if (jobIdFilter && !SAFE_JOB_ID_RE.test(jobIdFilter)) {
+          return res.status(400).json({ success: false, error: "Invalid jobId filter" });
+        }
+        if (novelIdFilter && !SAFE_NOVEL_ID_RE.test(novelIdFilter)) {
+          return res.status(400).json({ success: false, error: "Invalid novelId filter" });
+        }
+
+        const state = await loadImportErrorQueueFromS3(s3Client, bucket, forceRefresh);
+        const allEntries = state.entries || [];
+        const counts = {
+          total: allEntries.length,
+          open: allEntries.filter((e) => e.status === "open").length,
+          openErrors: allEntries.filter((e) => e.status === "open" && e.severity === "error").length,
+          validationOpen: allEntries.filter((e) => e.status === "open" && e.kind === "validation").length,
+          stageOpen: allEntries.filter((e) => e.status === "open" && e.kind !== "validation").length,
+          resolved: allEntries.filter((e) => e.status === "resolved").length,
+          dismissed: allEntries.filter((e) => e.status === "dismissed").length,
+        };
+
+        const filtered = allEntries
+          .filter((entry) => {
+            if (statusFilter !== "all" && entry.status !== statusFilter) return false;
+            if (kindFilter !== "all" && entry.kind !== kindFilter) return false;
+            if (jobIdFilter && entry.jobId !== jobIdFilter) return false;
+            if (novelIdFilter && entry.novelId !== novelIdFilter) return false;
+            return true;
+          })
+          .slice(0, limit);
+
+        return res.json({
+          success: true,
+          s3Key: IMPORT_ERROR_QUEUE_S3_KEY,
+          updatedAt: state.updatedAt,
+          counts,
+          entries: filtered,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to load import error queue",
+        });
+      }
+    },
+  );
+
+  // Admin: Update status of an Import Error Queue entry ("open" | "resolved" | "dismissed")
+  app.post(
+    "/api/import/error-queue/:errorId/status",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const errorId = String(req.params.errorId || "").trim();
+      if (!SAFE_ERROR_ID_RE.test(errorId)) {
+        return res.status(400).json({ success: false, error: "Invalid error entry ID" });
+      }
+      const nextStatus = String(req.body?.status || "").trim().toLowerCase();
+      if (nextStatus !== "open" && nextStatus !== "resolved" && nextStatus !== "dismissed") {
+        return res.status(400).json({
+          success: false,
+          error: 'Status must be "open", "resolved", or "dismissed".',
+        });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const state = await loadImportErrorQueueFromS3(s3Client, bucket, true);
+        const nowIso = new Date().toISOString();
+        let found: ImportErrorQueueEntry | null = null;
+        const nextEntries = state.entries.map((entry) => {
+          if (entry.id !== errorId) return entry;
+          found = {
+            ...entry,
+            status: nextStatus as ImportErrorQueueStatus,
+            updatedAt: nowIso,
+            resolvedAt: nextStatus === "open" ? null : nowIso,
+          };
+          return found;
+        });
+        if (!found) {
+          return res.status(404).json({ success: false, error: "Error queue entry not found" });
+        }
+        await saveImportErrorQueueToS3(s3Client, bucket, nextEntries);
+        return res.json({ success: true, entry: found });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to update error queue entry",
+        });
+      }
+    },
+  );
+
+  // Admin: Clear resolved/dismissed/job/all entries from the S3 Import Error Queue
+  app.post(
+    "/api/import/error-queue/clear",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const scope = String(req.body?.scope || "resolved").trim().toLowerCase();
+      const jobId = typeof req.body?.jobId === "string" ? req.body.jobId.trim() : "";
+      if (scope !== "resolved" && scope !== "dismissed" && scope !== "all" && scope !== "job") {
+        return res.status(400).json({
+          success: false,
+          error: 'Scope must be "resolved", "dismissed", "job", or "all".',
+        });
+      }
+      if (scope === "job" && !SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Valid jobId required for job scope" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const state = await loadImportErrorQueueFromS3(s3Client, bucket, true);
+        const beforeCount = state.entries.length;
+        const remaining = state.entries.filter((entry) => {
+          if (scope === "all") return false;
+          if (scope === "resolved") return entry.status !== "resolved" && entry.status !== "dismissed";
+          if (scope === "dismissed") return entry.status !== "dismissed";
+          if (scope === "job") return entry.jobId !== jobId;
+          return true;
+        });
+        await saveImportErrorQueueToS3(s3Client, bucket, remaining);
+        return res.json({
+          success: true,
+          removedCount: beforeCount - remaining.length,
+          remainingCount: remaining.length,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to clear import error queue",
         });
       }
     },

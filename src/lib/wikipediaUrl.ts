@@ -162,18 +162,24 @@ const WIKIPEDIA_URL_OVERRIDES: Record<string, string> = {
   'uncles-dream': 'https://en.wikipedia.org/wiki/Uncle%27s_Dream',
 };
 
-export function getBookWikipediaUrl(
-  metadata: Pick<NovelMetadata, 'id' | 'title' | 'author' | 'homepage' | 'wikipediaUrl'>,
-): string {
+export function getDirectWikipediaUrl(
+  metadata: Pick<NovelMetadata, 'id' | 'homepage' | 'wikipediaUrl'>,
+): string | undefined {
   if (metadata.wikipediaUrl && WIKIPEDIA_HOST_RE.test(metadata.wikipediaUrl)) {
     return metadata.wikipediaUrl;
   }
   if (metadata.homepage && WIKIPEDIA_HOST_RE.test(metadata.homepage)) {
     return metadata.homepage;
   }
-  const override = WIKIPEDIA_URL_OVERRIDES[metadata.id];
-  if (override) {
-    return override;
+  return WIKIPEDIA_URL_OVERRIDES[metadata.id];
+}
+
+export function getBookWikipediaUrl(
+  metadata: Pick<NovelMetadata, 'id' | 'title' | 'author' | 'homepage' | 'wikipediaUrl'>,
+): string {
+  const direct = getDirectWikipediaUrl(metadata);
+  if (direct) {
+    return direct;
   }
   const query = metadata.author
     ? `${metadata.title} ${metadata.author}`

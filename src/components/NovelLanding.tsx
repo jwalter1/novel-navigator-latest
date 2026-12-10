@@ -4259,10 +4259,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       </header>
 
       {/* Novel Grid */}
-      <main className="max-w-7xl mx-auto px-4 pt-4 pb-8 md:pt-5 md:pb-10">
+      <main className="max-w-7xl mx-auto px-4 pt-6 pb-10 md:pt-8 md:pb-12">
         {/* Today's Reading Timeline */}
         {isActive && (
-          <section aria-label="Today's Reading Timeline" className="pb-4">
+          <section aria-label="Today's Reading Timeline" className="mb-7 md:mb-8">
             <React.Suspense fallback={null}>
               <TodayReadingTimeline
                 uid={user?.uid}
@@ -4282,11 +4282,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         {/* Currently Reading Shelf */}
         <section
           aria-label="Currently Reading"
-          className={cn(isCurrentlyReadingCollapsed ? "mb-3" : "mb-4")}
+          className={cn(isCurrentlyReadingCollapsed ? "mb-7 md:mb-8" : "mb-9 md:mb-11")}
         >
           <div className={cn(
             "flex items-center justify-between gap-2",
-            isCurrentlyReadingCollapsed ? "mb-0" : "mb-2.5"
+            isCurrentlyReadingCollapsed ? "mb-0" : "mb-3.5"
           )}>
             <button
               type="button"
@@ -4966,7 +4966,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         <div
           ref={availableNovelsHeaderRef}
           className={cn(
-            "flex flex-col lg:flex-row lg:items-center justify-between mb-6 gap-4 border-b pb-4 scroll-mt-4",
+            "flex flex-col lg:flex-row lg:items-center justify-between mb-6 md:mb-7 gap-4 border-b pb-4 scroll-mt-6",
             isDarkMode ? "border-[#2e2822]" : "border-[#ddd4c5]"
           )}
         >

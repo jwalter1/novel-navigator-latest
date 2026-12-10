@@ -39,6 +39,9 @@ function normalizeImportedRecord(raw: any): ImportedCatalogRecord | null {
       id,
       title: String(meta.title || id),
       author: String(meta.author || 'Unknown Author'),
+      ...(typeof meta.translatedBy === 'string' && meta.translatedBy.trim()
+        ? { translatedBy: meta.translatedBy.trim().slice(0, 160) }
+        : {}),
       year: String(meta.year || ''),
       description: String(meta.description || ''),
       coverImage: String(meta.coverImage || ''),
@@ -95,6 +98,9 @@ export async function saveImportedCatalogRecord(
       id: novelId,
       title: String(record.metadata.title || novelId).slice(0, 240),
       author: String(record.metadata.author || 'Unknown Author').slice(0, 180),
+      ...(typeof record.metadata.translatedBy === 'string' && record.metadata.translatedBy.trim()
+        ? { translatedBy: record.metadata.translatedBy.trim().slice(0, 160) }
+        : {}),
       year: String(record.metadata.year || '').slice(0, 40),
       description: String(record.metadata.description || '').slice(0, 2000),
       coverImage: String(record.metadata.coverImage || '').slice(0, 600),

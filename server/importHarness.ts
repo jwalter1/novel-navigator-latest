@@ -13,6 +13,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type { Chapter, Character } from "../src/types.ts";
 import {
   ADAPTATION_BOUNDS,
+  MAX_SPRITES_PER_BOOK,
   type ImportBookMode,
   type ImportPipelineOptions,
 } from "../src/lib/importCostEstimator.ts";
@@ -35,6 +36,10 @@ const execFileAsync = promisify(execFile);
 
 export const VOICE_REGISTRY_S3_KEY = "metadata/all_voice_assignments.json";
 export const SPRITE_BATCH_SIZE = 2;
+export const VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE = 100;
+export const VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE = 30;
+export const VALIDATOR_MAX_DIALOGS_PER_SCENE = VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE;
+export { MAX_SPRITES_PER_BOOK };
 
 export type HarnessPipelineStage =
   | "metadata"
@@ -132,12 +137,23 @@ export const FORBIDDEN_GENERIC_SCENE_TITLES = new Set([
   "Continuation",
 ]);
 
+export type ImportErrorParamValue =
+  | string
+  | number
+  | boolean
+  | null
+  | string[]
+  | number[];
+
+export type ImportErrorParams = Record<string, ImportErrorParamValue>;
+
 export interface ValidationIssue {
   severity: "error" | "warning";
   chapterId?: number;
   sceneId?: string;
   code: string;
   message: string;
+  params?: ImportErrorParams;
 }
 
 export interface ImportValidationReport {
@@ -149,6 +165,287 @@ export interface ImportValidationReport {
   repairedChapterIds: number[];
   repairRoundsUsed: number;
   issues: ValidationIssue[];
+}
+
+export type ImportErrorKind =
+  | "validation"
+  | "stage_error"
+  | "source_parse"
+  | "publish_warning";
+
+export type ImportErrorQueueStatus = "open" | "resolved" | "dismissed";
+
+export interface ImportErrorQueueEntry {
+  id: string;
+  jobId: string;
+  novelId: string;
+  title: string;
+  author: string;
+  isReimport?: boolean;
+  kind: ImportErrorKind;
+  stage: string;
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+  params: ImportErrorParams;
+  stepInput?: Record<string, unknown>;
+  status: ImportErrorQueueStatus;
+  repairRound?: number;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface ImportErrorQueueState {
+  version: 1;
+  updatedAt: string;
+  entries: ImportErrorQueueEntry[];
+}
+
+export interface ImportStageRecord {
+  stage: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  startedAt: string | null;
+  updatedAt: string;
+  completedAt: string | null;
+  attempts: number;
+  errorCount: number;
+  lastError: string | null;
+}
+
+export interface ImportJobStatusRecord {
+  version: 1;
+  jobId: string;
+  novelId: string;
+  isReimport?: boolean;
+  title: string;
+  author: string;
+  sourceUrl?: string;
+  status: "queued" | "running" | "awaiting_review" | "completed" | "failed" | "cancelled";
+  stage: string;
+  lastResumableStage: string;
+  stageLabel: string;
+  progressPercent: number;
+  resumeCount: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  lastCheckpointAt: string;
+  hasScratchCheckpoint: boolean;
+  totalChapters: number;
+  completedChapterIndices: number[];
+  abridgedCompletedIndices: number[];
+  options: ImportPipelineOptions;
+  actualCostUsd: number;
+  stageHistory: Record<string, ImportStageRecord>;
+  validationReport: ImportValidationReport | null;
+  sourceParseReport?: {
+    method: "epub_semantic" | "heuristic" | "adaptive_llm";
+    roundsUsed: number;
+    maxRounds: number;
+    passed: boolean;
+    score: number;
+    errors: string[];
+    warnings: string[];
+  } | null;
+  error: string | null;
+  errors: ImportErrorQueueEntry[];
+  logs: string[];
+}
+
+const SENSITIVE_INPUT_KEY_RE = /(api[_-]?key|token|secret|password|authorization|credential|cookie)/i;
+
+function sanitizeStepInputValue(value: unknown, depth = 0): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") {
+    if (value.length <= 500) return value;
+    return `${value.slice(0, 480)}... [truncated ${value.length} chars]`;
+  }
+  if (depth >= 3) {
+    if (Array.isArray(value)) return `[Array(${value.length})]`;
+    return "[Object]";
+  }
+  if (Array.isArray(value)) {
+    const sliced = value.slice(0, 12).map((item) => sanitizeStepInputValue(item, depth + 1));
+    if (value.length > 12) {
+      sliced.push(`... (+${value.length - 12} more)`);
+    }
+    return sliced;
+  }
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    const entries = Object.entries(value as Record<string, unknown>).slice(0, 24);
+    for (const [k, v] of entries) {
+      if (SENSITIVE_INPUT_KEY_RE.test(k)) continue;
+      if (v === undefined) continue;
+      out[k] = sanitizeStepInputValue(v, depth + 1);
+    }
+    return out;
+  }
+  return String(value).slice(0, 200);
+}
+
+export function sanitizeStepInputForLog(
+  input?: Record<string, unknown> | null,
+): Record<string, unknown> | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const cleaned = sanitizeStepInputValue(input, 0) as Record<string, unknown>;
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+export function formatStepInputCompact(
+  input?: Record<string, unknown> | null,
+  maxChars = 420,
+): string {
+  if (!input || typeof input !== "object") return "";
+  try {
+    const serialized = JSON.stringify(input);
+    if (!serialized || serialized === "{}") return "";
+    return serialized.length > maxChars ? `${serialized.slice(0, maxChars - 3)}...` : serialized;
+  } catch {
+    return "";
+  }
+}
+
+export function formatErrorParamsCompact(params?: ImportErrorParams | null): string {
+  if (!params || typeof params !== "object") return "";
+  const parts: string[] = [];
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined || val === null || val === "") continue;
+    if (Array.isArray(val)) {
+      if (val.length === 0) continue;
+      parts.push(`${key}=[${val.slice(0, 6).join(",")}${val.length > 6 ? ",..." : ""}]`);
+    } else if (typeof val === "string") {
+      const clipped = val.length > 60 ? `${val.slice(0, 57)}...` : val;
+      parts.push(`${key}=${JSON.stringify(clipped)}`);
+    } else {
+      parts.push(`${key}=${String(val)}`);
+    }
+  }
+  return parts.join(", ");
+}
+
+function makeErrorQueueId(prefix: string, seedParts: Array<string | number | undefined>): string {
+  const raw = seedParts.filter((p) => p !== undefined && p !== null && p !== "").join("|");
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, "0");
+  const cleanPrefix = prefix.replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 8) || "err";
+  return `err_${cleanPrefix}_${hex}_${Date.now().toString(36).slice(-5)}`;
+}
+
+export function buildValidationErrorQueueEntries(input: {
+  jobId: string;
+  novelId: string;
+  title: string;
+  author: string;
+  isReimport?: boolean;
+  bookMode: ImportBookMode;
+  stage?: string;
+  repairRound?: number;
+  issues: ValidationIssue[];
+  includeWarnings?: boolean;
+  stepInput?: Record<string, unknown>;
+  issueStepInputBuilder?: (issue: ValidationIssue) => Record<string, unknown> | undefined;
+}): ImportErrorQueueEntry[] {
+  const nowIso = new Date().toISOString();
+  const stage = input.stage || "validate";
+  const baseStepInput = sanitizeStepInputForLog(input.stepInput);
+  const entries: ImportErrorQueueEntry[] = [];
+  for (let idx = 0; idx < input.issues.length; idx++) {
+    const iss = input.issues[idx];
+    if (!input.includeWarnings && iss.severity !== "error") continue;
+    const params: ImportErrorParams = {
+      bookMode: input.bookMode,
+      ...(typeof input.repairRound === "number" ? { repairRound: input.repairRound } : {}),
+      ...(typeof iss.chapterId === "number" ? { chapterId: iss.chapterId } : {}),
+      ...(iss.sceneId ? { sceneId: iss.sceneId } : {}),
+      ...(iss.params || {}),
+    };
+    const issueSpecificInput = input.issueStepInputBuilder
+      ? sanitizeStepInputForLog(input.issueStepInputBuilder(iss))
+      : undefined;
+    const mergedStepInput =
+      baseStepInput || issueSpecificInput
+        ? { ...(baseStepInput || {}), ...(issueSpecificInput || {}) }
+        : undefined;
+    entries.push({
+      id: makeErrorQueueId("val", [
+        input.jobId,
+        iss.code,
+        iss.chapterId,
+        iss.sceneId,
+        input.repairRound,
+        idx,
+      ]),
+      jobId: input.jobId,
+      novelId: input.novelId,
+      title: input.title,
+      author: input.author,
+      ...(input.isReimport ? { isReimport: true } : {}),
+      kind: "validation",
+      stage,
+      severity: iss.severity,
+      code: iss.code,
+      message: iss.message,
+      params,
+      ...(mergedStepInput ? { stepInput: mergedStepInput } : {}),
+      status: "open",
+      ...(typeof input.repairRound === "number" ? { repairRound: input.repairRound } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      resolvedAt: null,
+    });
+  }
+  return entries;
+}
+
+export function buildRuntimeErrorQueueEntry(input: {
+  jobId: string;
+  novelId: string;
+  title: string;
+  author: string;
+  isReimport?: boolean;
+  kind: Exclude<ImportErrorKind, "validation">;
+  stage: string;
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+  params?: ImportErrorParams;
+  stepInput?: Record<string, unknown>;
+}): ImportErrorQueueEntry {
+  const nowIso = new Date().toISOString();
+  const cleanMessage = String(input.message || "Unexpected import pipeline error").slice(0, 800);
+  const cleanStepInput = sanitizeStepInputForLog(input.stepInput);
+  return {
+    id: makeErrorQueueId(input.kind.slice(0, 4), [
+      input.jobId,
+      input.stage,
+      input.code,
+      cleanMessage.slice(0, 80),
+      Math.random().toString(36).slice(2, 7),
+    ]),
+    jobId: input.jobId,
+    novelId: input.novelId,
+    title: input.title,
+    author: input.author,
+    ...(input.isReimport ? { isReimport: true } : {}),
+    kind: input.kind,
+    stage: input.stage,
+    severity: input.severity,
+    code: input.code,
+    message: cleanMessage,
+    params: input.params ? { ...input.params } : {},
+    ...(cleanStepInput ? { stepInput: cleanStepInput } : {}),
+    status: "open",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    resolvedAt: null,
+  };
 }
 
 export interface CoverCriticResult {
@@ -504,6 +801,10 @@ export function validateBookDraft(input: {
       severity: "error",
       code: "NO_CHAPTERS",
       message: "Book has zero chapters.",
+      params: {
+        chapterCount: Array.isArray(input.chapters) ? input.chapters.length : 0,
+        bookMode: input.bookMode,
+      },
     });
   }
 
@@ -514,6 +815,12 @@ export function validateBookDraft(input: {
         severity: "error",
         code: "INVALID_CHARACTER_GENDER",
         message: `Character "${key}" has invalid gender "${String(ch.gender)}" (must be "male" or "female").`,
+        params: {
+          characterId: key,
+          characterName: ch.name || key,
+          actualGender: String(ch.gender),
+          allowedGenders: ["male", "female"],
+        },
       });
     }
     const leadDesc = ((ch.description || "").split(/(?<=[.!?])\s+/)[0] || "");
@@ -522,6 +829,11 @@ export function validateBookDraft(input: {
         severity: "warning",
         code: "HYPHENATED_AGE_DESCRIPTOR",
         message: `Character "${key}" uses a hyphenated age phrase in description ("${leadDesc.slice(0, 80)}"); prefer "young", "teenage", or "elderly" for exact voice matching.`,
+        params: {
+          characterId: key,
+          characterName: ch.name || key,
+          leadDescription: leadDesc.slice(0, 120),
+        },
       });
     }
     if (input.requireAssignedVoices) {
@@ -530,6 +842,11 @@ export function validateBookDraft(input: {
           severity: "error",
           code: "MISSING_VOICE_ID",
           message: `Character "${key}" is missing a valid ElevenLabs voiceId.`,
+          params: {
+            characterId: key,
+            characterName: ch.name || key,
+            actualVoiceId: ch.voiceId || null,
+          },
         });
       }
       if (!ch.voiceName || !ch.voiceName.trim()) {
@@ -537,6 +854,11 @@ export function validateBookDraft(input: {
           severity: "error",
           code: "MISSING_VOICE_NAME",
           message: `Character "${key}" is missing human-readable voiceName.`,
+          params: {
+            characterId: key,
+            characterName: ch.name || key,
+            voiceId: ch.voiceId || null,
+          },
         });
       }
     }
@@ -551,6 +873,12 @@ export function validateBookDraft(input: {
         severity: "warning",
         code: "OVERVIEW_WORD_COUNT",
         message: `Short overview has ${overviewWords} words (recommended 7–22 words): "${trimmedOverview}".`,
+        params: {
+          wordCount: overviewWords,
+          minWords: 7,
+          maxWords: 22,
+          shortOverview: trimmedOverview.slice(0, 140),
+        },
       });
     }
     if (OVERVIEW_BOILERPLATE_RE.test(trimmedOverview)) {
@@ -558,6 +886,9 @@ export function validateBookDraft(input: {
         severity: "warning",
         code: "OVERVIEW_BOILERPLATE",
         message: `Short overview contains award/edition boilerplate — write a pure high-concept premise.`,
+        params: {
+          shortOverview: trimmedOverview.slice(0, 140),
+        },
       });
     }
   }
@@ -568,6 +899,10 @@ export function validateBookDraft(input: {
           severity: "error",
           code: "UNAUDITED_GENRE",
           message: `Genre "${g}" is not in the audited 25-genre taxonomy.`,
+          params: {
+            genre: g,
+            providedGenres: input.genre,
+          },
         });
       }
     }
@@ -581,6 +916,12 @@ export function validateBookDraft(input: {
         chapterId: chapter.id,
         code: "NON_SEQUENTIAL_CHAPTER_ID",
         message: `Chapter ${idx + 1} has id=${chapter.id} (expected ${expectedId}).`,
+        params: {
+          chapterIndex: idx + 1,
+          actualChapterId: chapter.id,
+          expectedChapterId: expectedId,
+          chapterTitle: chapter.title || "",
+        },
       });
       failingChapters.add(expectedId);
     }
@@ -591,6 +932,10 @@ export function validateBookDraft(input: {
         chapterId: expectedId,
         code: "EMPTY_CHAPTER_TITLE",
         message: `Chapter ${expectedId} has an empty title.`,
+        params: {
+          chapterId: expectedId,
+          actualTitle: chapter.title || "",
+        },
       });
       failingChapters.add(expectedId);
     } else if (NUMERAL_PATTERN.test(chapter.title)) {
@@ -599,6 +944,10 @@ export function validateBookDraft(input: {
         chapterId: expectedId,
         code: "NUMERAL_CHAPTER_TITLE",
         message: `Chapter ${expectedId} title "${chapter.title}" contains numerals or "Chapter" prefix.`,
+        params: {
+          chapterId: expectedId,
+          chapterTitle: chapter.title,
+        },
       });
       failingChapters.add(expectedId);
     }
@@ -610,6 +959,11 @@ export function validateBookDraft(input: {
         chapterId: expectedId,
         code: "EMPTY_CHAPTER_SCENES",
         message: `Chapter ${expectedId} ("${chapter.title}") has no scenes.`,
+        params: {
+          chapterId: expectedId,
+          chapterTitle: chapter.title || "",
+          sceneCount: 0,
+        },
       });
       failingChapters.add(expectedId);
     }
@@ -626,6 +980,11 @@ export function validateBookDraft(input: {
           sceneId: scene.id,
           code: "DUPLICATE_SCENE_ID",
           message: `Duplicate scene id "${scene.id}".`,
+          params: {
+            chapterId: expectedId,
+            sceneId: scene.id,
+            sceneTitle: String(scene.title || ""),
+          },
         });
         failingChapters.add(expectedId);
       }
@@ -639,6 +998,10 @@ export function validateBookDraft(input: {
           sceneId: scene.id,
           code: "EMPTY_SCENE_TITLE",
           message: `Scene ${scene.id} is missing a title.`,
+          params: {
+            chapterId: expectedId,
+            sceneId: scene.id,
+          },
         });
         failingChapters.add(expectedId);
       } else {
@@ -649,6 +1012,11 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "NUMERAL_SCENE_TITLE",
             message: `Scene ${scene.id} title "${sceneTitle}" contains numerals.`,
+            params: {
+              chapterId: expectedId,
+              sceneId: scene.id,
+              sceneTitle,
+            },
           });
           failingChapters.add(expectedId);
         }
@@ -659,6 +1027,11 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "GENERIC_SCENE_TITLE",
             message: `Scene ${scene.id} uses forbidden generic title "${sceneTitle}".`,
+            params: {
+              chapterId: expectedId,
+              sceneId: scene.id,
+              sceneTitle,
+            },
           });
           failingChapters.add(expectedId);
         }
@@ -672,20 +1045,32 @@ export function validateBookDraft(input: {
           sceneId: scene.id,
           code: "EMPTY_SCENE_DIALOGUE",
           message: `Scene ${scene.id} has 0 dialogue entries.`,
+          params: {
+            chapterId: expectedId,
+            sceneId: scene.id,
+            dialogueCount: 0,
+          },
         });
         failingChapters.add(expectedId);
-      } else if (dialogue.length > 20) {
+      } else if (dialogue.length > VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE) {
         issues.push({
           severity: "error",
           chapterId: expectedId,
           sceneId: scene.id,
-          code: "SCENE_EXCEEDS_20_DIALOGS",
-          message: `Scene ${scene.id} has ${dialogue.length} dialogs (max 20).`,
+          code: "SCENE_EXCEEDS_MAX_DIALOGS",
+          message: `Scene ${scene.id} has ${dialogue.length} dialogs (max ${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE}).`,
+          params: {
+            chapterId: expectedId,
+            sceneId: scene.id,
+            dialogueCount: dialogue.length,
+            maxDialogs: VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+          },
         });
         failingChapters.add(expectedId);
       }
 
-      for (const line of dialogue) {
+      for (let lineIdx = 0; lineIdx < dialogue.length; lineIdx++) {
+        const line = dialogue[lineIdx];
         totalDialogueLines += 1;
         const text = String(line.text || "").trim();
         chapterWordCount += countWordsSimple(text);
@@ -696,6 +1081,12 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "EMPTY_DIALOGUE_TEXT",
             message: `Scene ${scene.id} contains an empty dialogue line.`,
+            params: {
+              chapterId: expectedId,
+              sceneId: scene.id,
+              lineIndex: lineIdx,
+              characterId: line.characterId || "narrator",
+            },
           });
           failingChapters.add(expectedId);
         }
@@ -708,6 +1099,13 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "UNKNOWN_CHARACTER_ID",
             message: `Scene ${scene.id} references unknown characterId "${cid}".`,
+            params: {
+              chapterId: expectedId,
+              sceneId: scene.id,
+              lineIndex: lineIdx,
+              characterId: cid,
+              validCharacterCount: validCharIds.size,
+            },
           });
           failingChapters.add(expectedId);
         }
@@ -725,6 +1123,11 @@ export function validateBookDraft(input: {
         chapterId: expectedId,
         code: "MISSING_MODERN_TEXT",
         message: `Chapter ${expectedId} is missing modernText on ${missingModernCount}/${totalDialogueLines} lines.`,
+        params: {
+          chapterId: expectedId,
+          missingModernCount,
+          totalDialogueLines,
+        },
       });
       failingChapters.add(expectedId);
     }
@@ -734,12 +1137,20 @@ export function validateBookDraft(input: {
       const rawCh = input.rawChapters[idx];
       if (rawCh && rawCh.wordCount >= 120) {
         const ratio = chapterWordCount / rawCh.wordCount;
+        const retentionPercent = Math.round(ratio * 100);
         if (ratio < 0.72) {
           issues.push({
             severity: "error",
             chapterId: expectedId,
             code: "LOW_PROSE_RETENTION",
-            message: `Chapter ${expectedId} retained only ${Math.round(ratio * 100)}% of source words (${chapterWordCount}/${rawCh.wordCount}).`,
+            message: `Chapter ${expectedId} retained only ${retentionPercent}% of source words (${chapterWordCount}/${rawCh.wordCount}).`,
+            params: {
+              chapterId: expectedId,
+              chapterWordCount,
+              rawWordCount: rawCh.wordCount,
+              retentionPercent,
+              minRetentionPercent: 72,
+            },
           });
           failingChapters.add(expectedId);
         } else if (ratio < 0.85) {
@@ -747,7 +1158,14 @@ export function validateBookDraft(input: {
             severity: "warning",
             chapterId: expectedId,
             code: "MODERATE_PROSE_RETENTION",
-            message: `Chapter ${expectedId} retained ${Math.round(ratio * 100)}% of source words (${chapterWordCount}/${rawCh.wordCount}).`,
+            message: `Chapter ${expectedId} retained ${retentionPercent}% of source words (${chapterWordCount}/${rawCh.wordCount}).`,
+            params: {
+              chapterId: expectedId,
+              chapterWordCount,
+              rawWordCount: rawCh.wordCount,
+              retentionPercent,
+              recommendedRetentionPercent: 85,
+            },
           });
         }
       }
@@ -763,6 +1181,14 @@ export function validateBookDraft(input: {
           chapterId: expectedId,
           code: "ADAPTATION_UNDER_EXPANDED",
           message: `Chapter ${expectedId} has only ${scenes.length} scenes / ${totalDialogueLines} lines (expanded adaptation target: ${ADAPTATION_BOUNDS.minScenesPerChapter}–${ADAPTATION_BOUNDS.maxScenesPerChapter} scenes, >=${minLines} lines).`,
+          params: {
+            chapterId: expectedId,
+            sceneCount: scenes.length,
+            minScenes,
+            totalDialogueLines,
+            minLines,
+            chapterWordCount,
+          },
         });
         failingChapters.add(expectedId);
       } else if (chapterWordCount < 1400) {
@@ -771,6 +1197,11 @@ export function validateBookDraft(input: {
           chapterId: expectedId,
           code: "ADAPTATION_THIN_PROSE",
           message: `Chapter ${expectedId} has ${chapterWordCount} words (recommended ~2,400–3,800 words for maximally expanded adaptation).`,
+          params: {
+            chapterId: expectedId,
+            chapterWordCount,
+            minRecommendedWords: 1400,
+          },
         });
       }
     }
@@ -785,6 +1216,10 @@ export function validateBookDraft(input: {
       severity: "warning",
       code: "SILENT_CAST_MEMBERS",
       message: `${silentCast.length} cast character(s) have 0 attributed dialogue lines: ${silentCast.slice(0, 6).join(", ")}.`,
+      params: {
+        silentCount: silentCast.length,
+        silentCharacterIds: silentCast.slice(0, 12),
+      },
     });
   }
 
@@ -799,6 +1234,12 @@ export function validateBookDraft(input: {
           chapterId: expectedId,
           code: "ABRIDGED_NON_SEQUENTIAL_CHAPTER_ID",
           message: `Abridged Chapter ${idx + 1} has id=${chapter.id} (expected ${expectedId}).`,
+          params: {
+            edition: "abridged",
+            chapterIndex: idx + 1,
+            actualChapterId: chapter.id,
+            expectedChapterId: expectedId,
+          },
         });
       }
       if (NUMERAL_PATTERN.test(String(chapter.title || ""))) {
@@ -807,6 +1248,11 @@ export function validateBookDraft(input: {
           chapterId: expectedId,
           code: "ABRIDGED_NUMERAL_CHAPTER_TITLE",
           message: `Abridged Chapter ${expectedId} title "${chapter.title}" contains numerals.`,
+          params: {
+            edition: "abridged",
+            chapterId: expectedId,
+            chapterTitle: String(chapter.title || ""),
+          },
         });
       }
       for (const scene of chapter.scenes || []) {
@@ -817,6 +1263,11 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "ABRIDGED_DUPLICATE_SCENE_ID",
             message: `Abridged duplicate scene id "${scene.id}".`,
+            params: {
+              edition: "abridged",
+              chapterId: expectedId,
+              sceneId: scene.id,
+            },
           });
         }
         seenAbridgedSceneIds.add(scene.id);
@@ -828,6 +1279,12 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "ABRIDGED_NUMERAL_SCENE_TITLE",
             message: `Abridged scene ${scene.id} title "${st}" contains numerals.`,
+            params: {
+              edition: "abridged",
+              chapterId: expectedId,
+              sceneId: scene.id,
+              sceneTitle: st,
+            },
           });
         }
         if (FORBIDDEN_GENERIC_SCENE_TITLES.has(st) || GENERIC_SCENE_PREFIX_RE.test(st)) {
@@ -837,19 +1294,34 @@ export function validateBookDraft(input: {
             sceneId: scene.id,
             code: "ABRIDGED_GENERIC_SCENE_TITLE",
             message: `Abridged scene ${scene.id} uses generic title "${st}".`,
+            params: {
+              edition: "abridged",
+              chapterId: expectedId,
+              sceneId: scene.id,
+              sceneTitle: st,
+            },
           });
         }
         const dlg = Array.isArray(scene.dialogue) ? scene.dialogue : [];
-        if (dlg.length === 0 || dlg.length > 20) {
+        if (dlg.length === 0 || dlg.length > VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE) {
           issues.push({
             severity: "error",
             chapterId: expectedId,
             sceneId: scene.id,
             code: "ABRIDGED_SCENE_DIALOG_BOUNDS",
-            message: `Abridged scene ${scene.id} has ${dlg.length} dialogs (must be 1..20).`,
+            message: `Abridged scene ${scene.id} has ${dlg.length} dialogs (must be 1..${VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE}).`,
+            params: {
+              edition: "abridged",
+              chapterId: expectedId,
+              sceneId: scene.id,
+              dialogueCount: dlg.length,
+              minDialogs: 1,
+              maxDialogs: VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
+            },
           });
         }
-        for (const line of dlg) {
+        for (let lineIdx = 0; lineIdx < dlg.length; lineIdx++) {
+          const line = dlg[lineIdx];
           const cid = line.characterId || "narrator";
           if (!validCharIds.has(cid)) {
             issues.push({
@@ -858,6 +1330,13 @@ export function validateBookDraft(input: {
               sceneId: scene.id,
               code: "ABRIDGED_UNKNOWN_CHARACTER_ID",
               message: `Abridged scene ${scene.id} references unknown characterId "${cid}".`,
+              params: {
+                edition: "abridged",
+                chapterId: expectedId,
+                sceneId: scene.id,
+                lineIndex: lineIdx,
+                characterId: cid,
+              },
             });
           }
           if (input.bookMode === "early_modern_verse" && (!line.modernText || !line.modernText.trim())) {
@@ -867,6 +1346,13 @@ export function validateBookDraft(input: {
               sceneId: scene.id,
               code: "ABRIDGED_MISSING_MODERN_TEXT",
               message: `Abridged scene ${scene.id} is missing modernText on a verse line.`,
+              params: {
+                edition: "abridged",
+                chapterId: expectedId,
+                sceneId: scene.id,
+                lineIndex: lineIdx,
+                characterId: cid,
+              },
             });
           }
         }
@@ -883,6 +1369,11 @@ export function validateBookDraft(input: {
         chapterId: 1,
         code: "MISSING_EDITORIAL_NOTE",
         message: 'Chapter 1, Scene 1, Line 1 must begin with an explicit "Editorial Note:" disclosure.',
+        params: {
+          edition: "unabridged",
+          chapterId: 1,
+          firstLinePreview: firstLine.slice(0, 80),
+        },
       });
       failingChapters.add(1);
     }
@@ -897,6 +1388,11 @@ export function validateBookDraft(input: {
           code: "MISSING_ABRIDGED_EDITORIAL_NOTE",
           message:
             'Abridged Chapter 1, Scene 1, Line 1 must begin with an explicit "Editorial Note:" disclosure.',
+          params: {
+            edition: "abridged",
+            chapterId: 1,
+            firstLinePreview: abridgedFirstLine.slice(0, 80),
+          },
         });
       }
       const unabLineCount = input.chapters.reduce(
@@ -913,6 +1409,12 @@ export function validateBookDraft(input: {
           chapterId: 1,
           code: "ABRIDGED_NOT_CONDENSED",
           message: `Abridged edition (${abrLineCount} lines) is not condensed relative to Unabridged (${unabLineCount} lines).`,
+          params: {
+            edition: "abridged",
+            abridgedLines: abrLineCount,
+            unabridgedLines: unabLineCount,
+            ratioPercent: Math.round((abrLineCount / unabLineCount) * 100),
+          },
         });
       } else if (unabLineCount > 0 && abrLineCount >= Math.round(unabLineCount * 0.85)) {
         issues.push({
@@ -920,6 +1422,12 @@ export function validateBookDraft(input: {
           chapterId: 1,
           code: "ABRIDGED_NOT_CONDENSED",
           message: `Abridged edition (${abrLineCount} lines) is too close in length to Unabridged (${unabLineCount} lines).`,
+          params: {
+            edition: "abridged",
+            abridgedLines: abrLineCount,
+            unabridgedLines: unabLineCount,
+            ratioPercent: Math.round((abrLineCount / unabLineCount) * 100),
+          },
         });
       }
     }
@@ -938,7 +1446,7 @@ export function validateBookDraft(input: {
       (a, b) => a - b,
     ),
     repairRoundsUsed: input.repairRoundsUsed || 0,
-    issues: issues.slice(0, 60),
+    issues: issues.slice(0, 250),
   };
 }
 
@@ -1148,17 +1656,23 @@ export function selectSpriteTargetCharacterIds(
     existingSpriteIds?: string[];
     preserveExistingSprites?: boolean;
     speakingCounts?: Record<string, number>;
+    maxSprites?: number;
   },
 ): {
   targetIds: string[];
   skippedExistingIds: string[];
   eligibleCount: number;
+  maxSprites: number;
 } {
   const existingSet = new Set(
     (options?.existingSpriteIds || []).map((id) => String(id || "").trim()).filter(Boolean),
   );
   const preserveExisting = options?.preserveExistingSprites === true;
   const speakingCounts = options?.speakingCounts || {};
+  const maxSprites =
+    typeof options?.maxSprites === "number" && Number.isFinite(options.maxSprites) && options.maxSprites > 0
+      ? Math.floor(options.maxSprites)
+      : MAX_SPRITES_PER_BOOK;
 
   const eligible = Object.values(characters).filter((ch) => {
     if (!ch || !ch.id) return false;
@@ -1167,8 +1681,7 @@ export function selectSpriteTargetCharacterIds(
     return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(id);
   });
 
-  // Prioritize main characters and highest speaking frequency first in resumable batches,
-  // with no artificial cap so the entire non-narrator cast receives portraits.
+  // Prioritize main characters and highest speaking frequency first, capped at maxSprites (default 15).
   eligible.sort((a, b) => {
     const mainDiff = Number(Boolean(b.isMain)) - Number(Boolean(a.isMain));
     if (mainDiff !== 0) return mainDiff;
@@ -1177,13 +1690,18 @@ export function selectSpriteTargetCharacterIds(
     return a.id.localeCompare(b.id);
   });
 
+  const preservedExistingCount = preserveExisting
+    ? eligible.filter((char) => existingSet.has(char.id)).length
+    : 0;
+  const remainingNewBudget = Math.max(0, maxSprites - preservedExistingCount);
+
   const targetIds: string[] = [];
   const skippedExistingIds: string[] = [];
 
   for (const char of eligible) {
     if (preserveExisting && existingSet.has(char.id)) {
       skippedExistingIds.push(char.id);
-    } else {
+    } else if (targetIds.length < remainingNewBudget) {
       targetIds.push(char.id);
     }
   }
@@ -1192,6 +1710,7 @@ export function selectSpriteTargetCharacterIds(
     targetIds,
     skippedExistingIds,
     eligibleCount: eligible.length,
+    maxSprites,
   };
 }
 

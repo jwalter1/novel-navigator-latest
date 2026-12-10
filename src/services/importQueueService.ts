@@ -28,6 +28,15 @@ import {
   cleanImportQueueNote,
   isMeaningfulImportQueueNote,
 } from '../data/novelShortOverviews';
+import {
+  WorkAuthorityIds,
+  extractWorkAuthorityIds,
+  hasWorkAuthorityId,
+  normalizeOpenLibraryWorkId,
+  normalizeWikidataId,
+  workAuthorityIdsConflict,
+  workAuthorityIdsMatch,
+} from '../lib/workAuthorityId';
 
 export { normalizeBookComparisonKey };
 
@@ -60,6 +69,8 @@ export interface ImportQueueItem {
   notes?: string;
   createdByUid: string;
   importedNovelId?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
   pinned?: boolean;
   pinnedAt?: number;
   createdAt: number;
@@ -78,6 +89,8 @@ export interface ImportQueueInput {
   sourceUrl?: string;
   notes?: string;
   importedNovelId?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
   pinned?: boolean;
   pinnedAt?: number;
 }
@@ -92,6 +105,8 @@ export interface ImportQueueUpdatePatch {
   sourceUrl?: string;
   notes?: string;
   importedNovelId?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
   pinned?: boolean;
   pinnedAt?: number;
 }
@@ -360,6 +375,8 @@ function sanitizeImportQueueItem(
     rawImportedNovelId && ID_REGEX.test(rawImportedNovelId)
       ? rawImportedNovelId
       : '';
+  const wikidataId = normalizeWikidataId(raw.wikidataId);
+  const openLibraryWorkId = normalizeOpenLibraryWorkId(raw.openLibraryWorkId);
 
   const item: ImportQueueItem = {
     id,
@@ -377,6 +394,8 @@ function sanitizeImportQueueItem(
   if (sourceUrl) item.sourceUrl = sourceUrl;
   if (notes) item.notes = notes;
   if (importedNovelId) item.importedNovelId = importedNovelId;
+  if (wikidataId) item.wikidataId = wikidataId;
+  if (openLibraryWorkId) item.openLibraryWorkId = openLibraryWorkId;
   if (raw.pinned === true) {
     item.pinned = true;
     const rawPinnedAt = Number(raw.pinnedAt);
@@ -427,6 +446,14 @@ function toFirestorePayload(
   }
   if (item.importedNovelId && ID_REGEX.test(item.importedNovelId)) {
     payload.importedNovelId = item.importedNovelId.slice(0, 128);
+  }
+  const safeWikidataId = normalizeWikidataId(item.wikidataId);
+  if (safeWikidataId) {
+    payload.wikidataId = safeWikidataId;
+  }
+  const safeOpenLibraryWorkId = normalizeOpenLibraryWorkId(item.openLibraryWorkId);
+  if (safeOpenLibraryWorkId) {
+    payload.openLibraryWorkId = safeOpenLibraryWorkId;
   }
   if (item.pinned === true) {
     payload.pinned = true;
@@ -856,7 +883,16 @@ function mergeCloudAndLocalItems(
     if (!existing) {
       // Keep unsynced local-only entries so guests don't lose work,
       // unless the same book already exists in cloudItems under another ID.
-      if (item.localOnly && !findDuplicateQueueItem(item.title, item.author, cloudItems)) {
+      if (
+        item.localOnly &&
+        !findDuplicateQueueItem(
+          item.title,
+          item.author,
+          cloudItems,
+          undefined,
+          extractWorkAuthorityIds(item),
+        )
+      ) {
         merged.set(item.id, item);
       }
     } else if (item.updatedAt > existing.updatedAt && item.localOnly) {
@@ -878,7 +914,15 @@ export function getQueuedBooksCount(novels?: NovelMetadata[]): number {
       const matched =
         (item.importedNovelId
           ? novels.some((n) => n.id === item.importedNovelId)
-          : false) || Boolean(findMatchingLibraryNovel(item.title, item.author, novels));
+          : false) ||
+        Boolean(
+          findMatchingLibraryNovel(
+            item.title,
+            item.author,
+            novels,
+            extractWorkAuthorityIds(item),
+          ),
+        );
       if (matched) return false;
     }
     return true;
@@ -953,7 +997,13 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
       // Skip redundant write if this book already exists in cloud snapshot
       if (
         cloudSnapshot.some((c) => c.id === item.id) ||
-        findDuplicateQueueItem(item.title, item.author, cloudSnapshot)
+        findDuplicateQueueItem(
+          item.title,
+          item.author,
+          cloudSnapshot,
+          undefined,
+          extractWorkAuthorityIds(item),
+        )
       ) {
         changed = true;
         continue;
@@ -1244,6 +1294,8 @@ export async function addImportQueueItem(
       sourceUrl: input.sourceUrl,
       notes: input.notes,
       importedNovelId: input.importedNovelId,
+      wikidataId: input.wikidataId,
+      openLibraryWorkId: input.openLibraryWorkId,
       pinned: input.pinned === true ? true : undefined,
       pinnedAt: input.pinned === true ? (input.pinnedAt ?? now) : undefined,
       createdByUid: canWriteCloud && user ? user.uid : 'local',
@@ -1322,7 +1374,17 @@ export async function addImportQueueItemsBatch(
     const title = input.title?.trim();
     const author = input.author?.trim();
     if (!title || !author) continue;
-    if (findDuplicateQueueItem(title, author, combinedForDedup)) continue;
+    if (
+      findDuplicateQueueItem(
+        title,
+        author,
+        combinedForDedup,
+        undefined,
+        extractWorkAuthorityIds(input),
+      )
+    ) {
+      continue;
+    }
 
     const ts = Math.max(1, now - i);
     const id = generateImportQueueId(ts);
@@ -1341,6 +1403,8 @@ export async function addImportQueueItemsBatch(
         sourceUrl: input.sourceUrl,
         notes: input.notes,
         importedNovelId: input.importedNovelId,
+        wikidataId: input.wikidataId,
+        openLibraryWorkId: input.openLibraryWorkId,
         createdByUid: canWriteCloud && user ? user.uid : 'local',
         createdAt: ts,
         updatedAt: ts,
@@ -1449,6 +1513,14 @@ export async function updateImportQueueItem(
       patch.importedNovelId !== undefined
         ? patch.importedNovelId
         : existing.importedNovelId,
+    wikidataId:
+      patch.wikidataId !== undefined
+        ? patch.wikidataId
+        : existing.wikidataId,
+    openLibraryWorkId:
+      patch.openLibraryWorkId !== undefined
+        ? patch.openLibraryWorkId
+        : existing.openLibraryWorkId,
     pinned: nextPinned || undefined,
     pinnedAt: nextPinnedAt,
     updatedAt: now,
@@ -1940,6 +2012,8 @@ interface IndexedNovelEntry {
 interface IndexedNovelsCatalog {
   length: number;
   entries: IndexedNovelEntry[];
+  byWikidataId: Map<string, NovelMetadata>;
+  byOpenLibraryWorkId: Map<string, NovelMetadata>;
   byTitle: Map<string, IndexedNovelEntry[]>;
   bySurname: Map<string, IndexedNovelEntry[]>;
   fallbackEntries: IndexedNovelEntry[];
@@ -1955,6 +2029,8 @@ function getIndexedNovelsCatalog(novels: NovelMetadata[]): IndexedNovelsCatalog 
   }
 
   const entries: IndexedNovelEntry[] = [];
+  const byWikidataId = new Map<string, NovelMetadata>();
+  const byOpenLibraryWorkId = new Map<string, NovelMetadata>();
   const byTitle = new Map<string, IndexedNovelEntry[]>();
   const bySurname = new Map<string, IndexedNovelEntry[]>();
   const fallbackEntries: IndexedNovelEntry[] = [];
@@ -1964,6 +2040,15 @@ function getIndexedNovelsCatalog(novels: NovelMetadata[]): IndexedNovelsCatalog 
     if (novel.id === 'hugo-and-nebula-masters') {
       hugoNebulaAnthology = novel;
     }
+    const qid = normalizeWikidataId(novel.wikidataId);
+    if (qid && !byWikidataId.has(qid)) {
+      byWikidataId.set(qid, novel);
+    }
+    const olWorkId = normalizeOpenLibraryWorkId(novel.openLibraryWorkId);
+    if (olWorkId && !byOpenLibraryWorkId.has(olWorkId)) {
+      byOpenLibraryWorkId.set(olWorkId, novel);
+    }
+
     const normTitle = normalizeBookComparisonKey(novel.title);
     const authorInfo = getParsedAuthorInfo(novel.author);
     const entry: IndexedNovelEntry = { novel, normTitle, authorInfo };
@@ -1995,6 +2080,8 @@ function getIndexedNovelsCatalog(novels: NovelMetadata[]): IndexedNovelsCatalog 
   const built: IndexedNovelsCatalog = {
     length: novels.length,
     entries,
+    byWikidataId,
+    byOpenLibraryWorkId,
     byTitle,
     bySurname,
     fallbackEntries,
@@ -2008,12 +2095,31 @@ export function findMatchingLibraryNovel(
   title: string,
   author: string,
   novels: NovelMetadata[],
+  authorityIds?: WorkAuthorityIds | null,
 ): NovelMetadata | null {
+  const catalog = getIndexedNovelsCatalog(novels);
+
+  // 1. O(1) canonical work-level authority ID match (Wikidata QID -> Open Library Work ID)
+  if (authorityIds) {
+    const qid = normalizeWikidataId(authorityIds.wikidataId);
+    if (qid) {
+      const exactByWikidata = catalog.byWikidataId.get(qid);
+      if (exactByWikidata) return exactByWikidata;
+    }
+    const olWorkId = normalizeOpenLibraryWorkId(authorityIds.openLibraryWorkId);
+    if (olWorkId) {
+      const exactByOpenLibrary = catalog.byOpenLibraryWorkId.get(olWorkId);
+      if (exactByOpenLibrary && !workAuthorityIdsConflict(authorityIds, exactByOpenLibrary)) {
+        return exactByOpenLibrary;
+      }
+    }
+  }
+
+  // 2. Fallback to normalized title + author matching
   const normTitle = normalizeBookComparisonKey(title);
   if (!normTitle || normTitle.length < 2) return null;
   const authorInfo = getParsedAuthorInfo(author);
   const authorUnspecified = authorInfo.isGeneric;
-  const catalog = getIndexedNovelsCatalog(novels);
 
   const candidates = new Set<IndexedNovelEntry>();
   const titleMatches = catalog.byTitle.get(normTitle);
@@ -2036,6 +2142,9 @@ export function findMatchingLibraryNovel(
   }
 
   for (const { novel, normTitle: novelTitle, authorInfo: novelAuthorInfo } of candidates) {
+    if (authorityIds && workAuthorityIdsConflict(authorityIds, novel)) {
+      continue;
+    }
     const sameAuthor = authorsLikelyMatchInfo(authorInfo, novelAuthorInfo);
     const compatibleAuthor =
       sameAuthor || authorUnspecified || novelAuthorInfo.isGeneric;
@@ -2076,7 +2185,19 @@ export function findDuplicateQueueItem(
   author: string,
   items: ImportQueueItem[],
   excludeId?: string,
+  authorityIds?: WorkAuthorityIds | null,
 ): ImportQueueItem | null {
+  // 1. Canonical work-level authority ID match
+  if (hasWorkAuthorityId(authorityIds)) {
+    for (const item of items) {
+      if (excludeId && item.id === excludeId) continue;
+      if (workAuthorityIdsMatch(authorityIds, item)) {
+        return item;
+      }
+    }
+  }
+
+  // 2. Fallback to normalized title + author matching
   const normTitle = normalizeBookComparisonKey(title);
   if (!normTitle || normTitle.length < 2) return null;
   const authorInfo = getParsedAuthorInfo(author);
@@ -2084,6 +2205,9 @@ export function findDuplicateQueueItem(
 
   for (const item of items) {
     if (excludeId && item.id === excludeId) continue;
+    if (authorityIds && workAuthorityIdsConflict(authorityIds, item)) {
+      continue;
+    }
     const itemTitle = normalizeBookComparisonKey(item.title);
     const itemAuthorInfo = getParsedAuthorInfo(item.author);
     const itemAuthor = itemAuthorInfo.norm;
@@ -2178,7 +2302,12 @@ export function buildImportQueueNotesByNovelId(
     if (!isMeaningfulImportQueueNote(cleaned)) continue;
     const matched =
       (item.importedNovelId ? novelById.get(item.importedNovelId) ?? null : null) ??
-      findMatchingLibraryNovel(item.title, item.author, novels);
+      findMatchingLibraryNovel(
+        item.title,
+        item.author,
+        novels,
+        extractWorkAuthorityIds(item),
+      );
     if (matched && matched.id !== 'hugo-and-nebula-masters') {
       result[matched.id] = cleaned;
     }

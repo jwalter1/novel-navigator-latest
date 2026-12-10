@@ -190,6 +190,8 @@
         "notes": { "type": "string", "maxLength": 1500 },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "importedNovelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "wikidataId": { "type": "string", "maxLength": 32, "pattern": "^Q[1-9][0-9]{0,14}$" },
+        "openLibraryWorkId": { "type": "string", "maxLength": 32, "pattern": "^OL[1-9][0-9]{0,14}W$" },
         "pinned": { "type": "boolean" },
         "pinnedAt": { "type": "number" },
         "createdAt": { "type": "number" },

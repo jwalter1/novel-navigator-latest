@@ -25,6 +25,8 @@ export const ADAPTATION_BOUNDS = {
   maxSynopsisChars: 16_000,
 } as const;
 
+export const MAX_SPRITES_PER_BOOK = 15;
+
 export interface ImportPipelineOptions {
   bookMode: ImportBookMode;
   includeAbridged: boolean;
@@ -333,18 +335,19 @@ export function estimateImportCost(
       : 'Uses clean typographic cover fallback until you generate one.',
   });
 
-  // 7. Optional Character Portrait Sprites (Uncapped full cast; reimport-aware preserves existing S3 sprites at $0)
+  // 7. Optional Character Portrait Sprites (Capped at MAX_SPRITES_PER_BOOK = 15; reimport-aware preserves existing S3 sprites at $0)
   const spritesEnabled = options.generateSprites === true;
   const estimatedCastSize =
     typeof context?.estimatedCastSize === 'number' && context.estimatedCastSize > 0
       ? Math.round(context.estimatedCastSize)
       : Math.max(6, Math.round(effectiveChapterCount * 0.75));
+  const cappedCastSize = Math.min(MAX_SPRITES_PER_BOOK, estimatedCastSize);
   const existingSpriteCount =
     context?.preserveExistingSprites && typeof context.existingSpriteCount === 'number'
       ? Math.max(0, Math.round(context.existingSpriteCount))
       : 0;
   const estimatedSpritesToGenerate = spritesEnabled
-    ? Math.max(0, estimatedCastSize - existingSpriteCount)
+    ? Math.max(0, cappedCastSize - existingSpriteCount)
     : 0;
   const spritesUsd =
     estimatedSpritesToGenerate * IMPORT_PRICING_RATES.spriteImagePerImageUsd;
@@ -358,16 +361,16 @@ export function estimateImportCost(
     unitsLabel: !spritesEnabled
       ? 'Skipped'
       : existingSpriteCount > 0 && estimatedSpritesToGenerate === 0
-        ? `0 new (${existingSpriteCount} preserved)`
+        ? `0 new (${existingSpriteCount} preserved, max ${MAX_SPRITES_PER_BOOK})`
         : existingSpriteCount > 0
-          ? `~${estimatedSpritesToGenerate} new (${existingSpriteCount} preserved)`
-          : `~${estimatedSpritesToGenerate} portraits (full cast)`,
+          ? `~${estimatedSpritesToGenerate} new (${existingSpriteCount} preserved, max ${MAX_SPRITES_PER_BOOK})`
+          : `~${estimatedSpritesToGenerate} portraits (max ${MAX_SPRITES_PER_BOOK})`,
     estimatedUsd: spritesUsd,
     notes: !spritesEnabled
       ? 'Skip sprite generation during import (can generate anytime from Character Sprites tab).'
       : existingSpriteCount > 0
-        ? 'Preserves existing S3 sprites ($0) and generates 3:4 portraits for all missing or newly discovered non-narrator characters.'
-        : 'Generates 3:4 literary portraits for all non-narrator characters, optimizes to 600×800 JPEG, and binds them in S3 assignments.',
+        ? `Preserves existing S3 sprites ($0) and generates 3:4 portraits for missing/new top cast characters (up to ${MAX_SPRITES_PER_BOOK} sprites max per book).`
+        : `Generates 3:4 literary portraits for up to ${MAX_SPRITES_PER_BOOK} top non-narrator characters, optimizes to 600×800 JPEG, and binds them in S3 assignments.`,
   });
 
   // 8. ElevenLabs Voice Library matching + LLM Quality Audit + Global Registry Sync

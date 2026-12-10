@@ -181,6 +181,7 @@ import {
   VocabEntry,
 } from "./lib/vocabularyExtractor";
 import { findCharactersBySelectedWord } from "./lib/characterNameMatcher";
+import { resolveSourceReferenceUrl } from "./lib/sourceReferenceUrl";
 import { preloadTop10kCommonWords } from "./lib/top10000CommonWords";
 import { ReaderNovelTimer } from "./components/ReaderNovelTimer";
 import {
@@ -316,6 +317,12 @@ import {
   isWindowUnloading,
   NOVELS_METADATA,
 } from "./data/bookData";
+import {
+  normalizeHighlightKey,
+  resolveDiscoveredHighlightLocation,
+  type DiscoveredHighlightCandidate,
+  type MatchedHighlightLocation,
+} from "./lib/highlightMatcher";
 import {
   ensureAuxiliaryCatalogLoaded,
   ensureCoreCatalogLoaded,
@@ -1375,6 +1382,7 @@ export default function App() {
             ...prev,
             ...item.metadata,
             coverImage: item.metadata.coverImage || prev.coverImage,
+            translatedBy: item.metadata.translatedBy || prev.translatedBy,
             goodreadsRating: item.metadata.goodreadsRating ?? prev.goodreadsRating,
             goodreadsUrl: item.metadata.goodreadsUrl || prev.goodreadsUrl,
           };
@@ -6405,6 +6413,172 @@ Keep the response concise and formatted with markdown.`;
     setHighlights((prev) => prev.filter((h) => h.id !== highlight.id));
   };
 
+  const handleResolveDiscoveredHighlightLocations = async (
+    novelId: string,
+    candidates: DiscoveredHighlightCandidate[],
+  ): Promise<Record<string, MatchedHighlightLocation>> => {
+    const targetVersion: BookVersion = bookVersions[novelId] || "unabridged";
+    let targetChapters =
+      novel &&
+      novel.metadata.id === novelId &&
+      (novel.version || "unabridged") === targetVersion
+        ? novel.chapters || []
+        : [];
+
+    if (targetChapters.length === 0) {
+      try {
+        const loaded = await getNovelData(novelId, targetVersion);
+        targetChapters = loaded?.chapters || [];
+      } catch {
+        targetChapters = [];
+      }
+    }
+
+    const resolved: Record<string, MatchedHighlightLocation> = {};
+    for (const candidate of candidates) {
+      resolved[candidate.id] = resolveDiscoveredHighlightLocation(
+        candidate,
+        targetChapters,
+      );
+    }
+    return resolved;
+  };
+
+  const handleImportHighlights = async (
+    novelId: string,
+    items: Array<{
+      candidate: DiscoveredHighlightCandidate;
+      location?: MatchedHighlightLocation;
+    }>,
+  ): Promise<{
+    importedCount: number;
+    skippedDuplicates: number;
+    matchedCount: number;
+  }> => {
+    if (!novelId || items.length === 0) {
+      return { importedCount: 0, skippedDuplicates: 0, matchedCount: 0 };
+    }
+
+    const targetVersion: BookVersion = bookVersions[novelId] || "unabridged";
+    const needsLookup = items.some((item) => !item.location);
+    let targetChapters =
+      novel &&
+      novel.metadata.id === novelId &&
+      (novel.version || "unabridged") === targetVersion
+        ? novel.chapters || []
+        : [];
+
+    if (needsLookup && targetChapters.length === 0) {
+      try {
+        const loaded = await getNovelData(novelId, targetVersion);
+        targetChapters = loaded?.chapters || [];
+      } catch {
+        targetChapters = [];
+      }
+    }
+
+    const existingKeys = new Set(
+      highlights
+        .filter((h) => h.novelId === novelId)
+        .map((h) => normalizeHighlightKey(h.text)),
+    );
+
+    const savedHighlights: Highlight[] = [];
+    let skippedDuplicates = 0;
+    let matchedCount = 0;
+    const baseTime = Date.now();
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const { candidate } = items[idx];
+      const loc =
+        items[idx].location ||
+        resolveDiscoveredHighlightLocation(candidate, targetChapters);
+
+      const useVerbatim =
+        loc.matchConfidence === "exact" &&
+        loc.matchedText &&
+        loc.matchedText.length >= Math.floor(candidate.quote.length * 0.72);
+      const passageText = (useVerbatim ? loc.matchedText! : candidate.quote)
+        .trim()
+        .slice(0, 4800);
+      const key = normalizeHighlightKey(passageText);
+      const altKey = normalizeHighlightKey(candidate.quote);
+
+      if (!key || existingKeys.has(key) || (altKey && existingKeys.has(altKey))) {
+        skippedDuplicates += 1;
+        continue;
+      }
+
+      existingKeys.add(key);
+      if (altKey) existingKeys.add(altKey);
+      if (loc.matched) matchedCount += 1;
+
+      const insightLines: string[] = [];
+      if (candidate.speaker && candidate.speaker.toLowerCase() !== "narrator") {
+        insightLines.push(`**Speaker:** ${candidate.speaker}`);
+      }
+      if (candidate.insight) {
+        insightLines.push(candidate.insight);
+      }
+      if (!loc.matched && candidate.chapterHint) {
+        insightLines.push(`*Suggested location:* ${candidate.chapterHint}`);
+      }
+
+      const normalizedTags = Array.from(
+        new Set(
+          [...(candidate.tags || []), "popular"]
+            .map((t) => t.trim().replace(/^#+/, "").slice(0, 40))
+            .filter(Boolean),
+        ),
+      ).slice(0, 6);
+
+      const newHighlight: Highlight = {
+        id: `hl-ai-${baseTime}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        novelId,
+        version: targetVersion,
+        chapterIndex: Math.max(0, loc.chapterIndex),
+        sceneIndex: Math.max(0, loc.sceneIndex),
+        dialogueIndex: Math.max(0, loc.dialogueIndex),
+        timestamp: baseTime - idx,
+        chapterTitle: (
+          loc.chapterTitle ||
+          candidate.chapterHint ||
+          "Popular Highlights"
+        ).slice(0, 190),
+        sceneTitle: (
+          loc.sceneTitle ||
+          candidate.speaker ||
+          "Curated Passage"
+        ).slice(0, 190),
+        text: passageText,
+        aiInsight: insightLines.join("\n\n").slice(0, 9000) || undefined,
+        source: "companion",
+        color: "#fde68a",
+        tags: normalizedTags,
+        uid: user?.uid,
+      };
+
+      const saved = await saveHighlight(newHighlight, user?.uid);
+      savedHighlights.push(saved);
+    }
+
+    if (savedHighlights.length > 0) {
+      setHighlights((prev) => [...savedHighlights, ...prev]);
+      setErrorMessage(
+        `Imported ${savedHighlights.length} ${
+          savedHighlights.length === 1 ? "highlight" : "highlights"
+        }!`,
+      );
+      setTimeout(() => setErrorMessage(null), 2800);
+    }
+
+    return {
+      importedCount: savedHighlights.length,
+      skippedDuplicates,
+      matchedCount,
+    };
+  };
+
   const handleCopyHighlight = async (highlight: Highlight) => {
     try {
       const parts = [`"${highlight.text}" — ${highlight.chapterTitle}`];
@@ -8031,14 +8205,16 @@ Keep the response concise and formatted with markdown.`;
       );
       clearLoadingTimer();
 
-      // Check if this request was superseded, view is no longer ready, or user already moved to another dialogue
+      // Check if this request was superseded, paused, view is no longer ready, or user already moved to another dialogue
       if (
+        isManualPausedRef.current ||
         !isReaderViewReadyRef.current ||
         audioRequestIdRef.current !== requestId ||
         currentDialogueRef.current.chapter !== startIndices.chapter ||
         currentDialogueRef.current.scene !== startIndices.scene ||
         currentDialogueRef.current.dialogue !== startIndices.dialogue
       ) {
+        setIsAudioLoading(false);
         return;
       }
 
@@ -8303,13 +8479,24 @@ Keep the response concise and formatted with markdown.`;
           void handlePlayAudioRef.current();
         }
       }
-    } else if (isAudioPlaying || isAutoAdvancePending) {
+    } else if (isAudioPlaying || isAutoAdvancePending || isAudioLoading) {
       clearPendingAutoAdvance();
-      if (isAudioPlaying) {
-        pauseAudio();
+      if (isAudioLoading && !isAudioPlaying && !isAutoAdvancePending) {
+        audioRequestIdRef.current += 1;
+        setIsAudioLoading(false);
+        setIsAudioPaused(false);
+        setIsManualPaused(true);
+      } else {
+        if (isAudioLoading) {
+          audioRequestIdRef.current += 1;
+          setIsAudioLoading(false);
+        }
+        if (isAudioPlaying) {
+          pauseAudio();
+        }
+        setIsAudioPaused(true);
+        setIsManualPaused(true);
       }
-      setIsAudioPaused(true);
-      setIsManualPaused(true);
     } else if (currentDialogue && !isAudioLoading) {
       unlockAudio();
       setIsManualPaused(false);
@@ -10337,6 +10524,16 @@ Keep the response concise and formatted with markdown.`;
                     )}
                   >
                     By {activeTitleMetadata.author}
+                    {activeTitleMetadata.translatedBy && (
+                      <span
+                        className={cn(
+                          "not-italic text-xs sm:text-sm font-sans ml-2",
+                          isDarkMode ? "text-[#a89b8b]" : "text-[#6e6254]",
+                        )}
+                      >
+                        · Translated by {activeTitleMetadata.translatedBy}
+                      </span>
+                    )}
                   </p>
 
                   {activeTitleMetadata.description && (
@@ -10354,23 +10551,29 @@ Keep the response concise and formatted with markdown.`;
                     activeTitleMetadata.goodreadsRating !== undefined ||
                     Boolean(activeTitleMetadata.title)) && (
                     <div className="mb-4 flex flex-wrap items-center justify-center md:justify-start gap-x-4 gap-y-1.5">
-                      {activeTitleMetadata.homepage && (
-                        <a
-                          href={activeTitleMetadata.homepage}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={cn(
-                            "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
-                            isDarkMode
-                              ? "text-amber-300/90 hover:text-amber-200"
-                              : "text-amber-700 hover:text-amber-900",
-                          )}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <span>Read Original Source Reference</span>
-                          <ExternalLink className="w-3.5 h-3.5 opacity-80" />
-                        </a>
-                      )}
+                      {(() => {
+                        const sourceReferenceHref = resolveSourceReferenceUrl(
+                          activeTitleMetadata.homepage,
+                        );
+                        if (!sourceReferenceHref) return null;
+                        return (
+                          <a
+                            href={sourceReferenceHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={cn(
+                              "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
+                              isDarkMode
+                                ? "text-amber-300/90 hover:text-amber-200"
+                                : "text-amber-700 hover:text-amber-900",
+                            )}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span>Read Original Source Reference</span>
+                            <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                          </a>
+                        );
+                      })()}
                       {activeTitleMetadata.goodreadsRating !== undefined && (
                         <a
                           href={
@@ -11364,6 +11567,7 @@ Keep the response concise and formatted with markdown.`;
                 copiedHighlightId={copiedHighlightId}
                 isCollapsed={isSideNotesCollapsed}
                 onCollapsedChange={setIsSideNotesCollapsed}
+                collapsedPositionClass="absolute right-0 top-0 z-30 border-b border-l"
                 onRetryPendingCompanion={
                   activePendingCompanion
                     ? () => handleAskCompanion(activePendingCompanion.text)
@@ -12405,6 +12609,9 @@ Keep the response concise and formatted with markdown.`;
                                     {novel?.metadata.author
                                       ? `${novel.metadata.author} Archives`
                                       : "Literary Archives"}
+                                    {novel?.metadata.translatedBy
+                                      ? ` · Tr. ${novel.metadata.translatedBy}`
+                                      : ""}
                                     {novel?.metadata.year
                                       ? ` · ${novel.metadata.year}`
                                       : ""}
@@ -13144,11 +13351,7 @@ Keep the response concise and formatted with markdown.`;
                 onToggleImmersiveReader={() =>
                   setIsImmersiveReaderEnabled((prev) => !prev)
                 }
-                collapsedOffsetTopClass={
-                  hasSideLoadedNotes && isSideNotesCollapsed
-                    ? "top-[38%] -translate-y-1/2"
-                    : "top-1/2 -translate-y-1/2"
-                }
+                collapsedOffsetTopClass="top-1/2 -translate-y-1/2"
                 onSelectDialogueIndex={(idx) => {
                   handleStopAudio();
                   isReadingPausedRef.current = false;
@@ -13971,6 +14174,7 @@ Keep the response concise and formatted with markdown.`;
                 highlights={highlights}
                 novels={allMetadata}
                 currentNovelId={selectedNovelId}
+                bookVersions={bookVersions}
                 initialBookFilter={bookmarksInitialNovelId}
                 isDarkMode={isDarkMode}
                 initialEditingItem={initialEditingBookmarkItem}
@@ -13980,6 +14184,8 @@ Keep the response concise and formatted with markdown.`;
                 onLoadHighlight={handleLoadHighlight}
                 onDeleteHighlight={handleDeleteHighlight}
                 onUpdateHighlight={handleUpdateHighlight}
+                onImportHighlights={handleImportHighlights}
+                onResolveHighlightLocations={handleResolveDiscoveredHighlightLocations}
                 onCopyHighlight={handleCopyHighlight}
                 onAddHighlightToVocab={handleAddHighlightToVocab}
                 copiedHighlightId={copiedHighlightId}
@@ -16530,6 +16736,12 @@ Keep the response concise and formatted with markdown.`;
                             ? `${novel.metadata.author} Archives`
                             : "Literary Archives"}
                         </span>
+                        {novel?.metadata.translatedBy && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>Translated by {novel.metadata.translatedBy}</span>
+                          </>
+                        )}
                         {novel?.metadata.year && (
                           <>
                             <span aria-hidden="true"> · </span>

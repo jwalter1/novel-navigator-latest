@@ -49,6 +49,7 @@ export interface NovelMetadata {
   id: string;
   title: string;
   author: string;
+  translatedBy?: string;
   year: string;
   description: string;
   coverImage: string;
@@ -56,6 +57,8 @@ export interface NovelMetadata {
   accentColor: string;
   homepage?: string;
   wikipediaUrl?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
   goodreadsRating?: number;
   goodreadsUrl?: string;
   stylePrompt?: string;

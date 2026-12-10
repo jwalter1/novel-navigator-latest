@@ -41,6 +41,11 @@ import { NovelMetadata } from '../types';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import type { QuoteSharePayload } from '../lib/quoteImageGenerator';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
+import { ImportPopularHighlightsPanel } from './ImportPopularHighlightsPanel';
+import type {
+  DiscoveredHighlightCandidate,
+  MatchedHighlightLocation,
+} from '../lib/highlightMatcher';
 
 interface BookmarksHighlightsModalProps {
   isOpen: boolean;
@@ -51,6 +56,7 @@ interface BookmarksHighlightsModalProps {
   highlights: Highlight[];
   novels: NovelMetadata[];
   currentNovelId: string | null;
+  bookVersions?: Record<string, 'abridged' | 'unabridged'>;
   initialBookFilter?: string | null;
   isDarkMode?: boolean;
   initialEditingItem?: { type: 'bookmark' | 'highlight'; id: string } | null;
@@ -60,6 +66,21 @@ interface BookmarksHighlightsModalProps {
   onLoadHighlight: (highlight: Highlight) => void;
   onDeleteHighlight: (highlight: Highlight) => void;
   onUpdateHighlight: (highlight: Highlight, note?: string, tags?: string[]) => Promise<void>;
+  onImportHighlights?: (
+    novelId: string,
+    items: Array<{
+      candidate: DiscoveredHighlightCandidate;
+      location?: MatchedHighlightLocation;
+    }>,
+  ) => Promise<{
+    importedCount: number;
+    skippedDuplicates: number;
+    matchedCount: number;
+  }>;
+  onResolveHighlightLocations?: (
+    novelId: string,
+    candidates: DiscoveredHighlightCandidate[],
+  ) => Promise<Record<string, MatchedHighlightLocation>>;
   onCopyHighlight: (highlight: Highlight) => void;
   onAddHighlightToVocab?: (
     highlight: Highlight,
@@ -81,6 +102,7 @@ export function BookmarksHighlightsModal({
   highlights,
   novels,
   currentNovelId,
+  bookVersions,
   initialBookFilter = null,
   isDarkMode = true,
   initialEditingItem = null,
@@ -90,6 +112,8 @@ export function BookmarksHighlightsModal({
   onLoadHighlight,
   onDeleteHighlight,
   onUpdateHighlight,
+  onImportHighlights,
+  onResolveHighlightLocations,
   onCopyHighlight,
   onAddHighlightToVocab,
   copiedHighlightId,
@@ -120,6 +144,7 @@ export function BookmarksHighlightsModal({
   const [addedVocabIds, setAddedVocabIds] = useState<Set<string>>(() => new Set());
   const [bookmarkGrouping, setBookmarkGrouping] = useState<'none' | 'book' | 'chapter' | 'date'>('none');
   const [highlightGrouping, setHighlightGrouping] = useState<'none' | 'book' | 'chapter' | 'date'>('none');
+  const [isImportPanelOpen, setIsImportPanelOpen] = useState(false);
 
   const toggleInsightExpanded = (highlightId: string) => {
     setExpandedInsightIds((prev) => {
@@ -145,6 +170,7 @@ export function BookmarksHighlightsModal({
       setShareFeedback(null);
       setShareError(null);
       setExpandedInsightIds(new Set());
+      setIsImportPanelOpen(false);
       if (initialEditingItem) {
         const key = `${initialEditingItem.type}:${initialEditingItem.id}`;
         const item =
@@ -1171,6 +1197,34 @@ export function BookmarksHighlightsModal({
             </button>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {onImportHighlights && novels.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  if (activeTab !== 'highlights') {
+                    onTabChange('highlights');
+                    setIsImportPanelOpen(true);
+                  } else {
+                    setIsImportPanelOpen((prev) => !prev);
+                  }
+                }}
+                aria-expanded={activeTab === 'highlights' && isImportPanelOpen}
+                title="Discover and import popular highlights with Gemini"
+                className={cn(
+                  'h-6 px-2 text-[11px] font-sans font-semibold whitespace-nowrap cursor-pointer gap-1',
+                  activeTab === 'highlights' && isImportPanelOpen
+                    ? 'border-amber-600 bg-amber-600/15 text-amber-800 dark:text-amber-300'
+                    : isDarkMode
+                      ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
+                      : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
+                )}
+              >
+                <Sparkles className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                <span>Import</span>
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -1869,6 +1923,26 @@ export function BookmarksHighlightsModal({
         {/* Tab 2: Highlights */}
         {activeTab === 'highlights' && (
           <>
+            {isImportPanelOpen && onImportHighlights && novels.length > 0 && (
+              <ImportPopularHighlightsPanel
+                novels={novels}
+                defaultNovelId={
+                  bookFilter !== 'all' ? bookFilter : currentNovelId || novels[0]?.id || null
+                }
+                bookVersions={bookVersions}
+                existingHighlights={highlights}
+                isDarkMode={isDarkMode}
+                onClose={() => setIsImportPanelOpen(false)}
+                onResolveLocations={onResolveHighlightLocations}
+                onImportHighlights={onImportHighlights}
+                onAfterImport={(importedNovelId, importedCount) => {
+                  if (importedCount > 0 && bookFilter !== 'all' && bookFilter !== importedNovelId) {
+                    setBookFilter(importedNovelId);
+                  }
+                }}
+              />
+            )}
+
             {highlights.length > 0 && (
               <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0 font-sans">
                 <div
@@ -1947,6 +2021,26 @@ export function BookmarksHighlightsModal({
                       'Try clearing your search query or adjusting the novel, chapter, or tag filters.'
                     )}
                   </p>
+                  {!isImportPanelOpen &&
+                    onImportHighlights &&
+                    novels.length > 0 &&
+                    (highlights.length === 0 || (scopedHighlights.length === 0 && bookFilter !== 'all')) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setIsImportPanelOpen(true)}
+                        className={cn(
+                          'h-7 px-2.5 text-xs font-medium cursor-pointer gap-1.5 mt-1',
+                          isDarkMode
+                            ? 'border-amber-600/50 bg-amber-950/30 text-amber-300 hover:bg-amber-950/55'
+                            : 'border-amber-600/50 bg-amber-50 text-amber-800 hover:bg-amber-100',
+                        )}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Import Popular Highlights with Gemini</span>
+                      </Button>
+                    )}
                   {hasActiveFilters && highlights.length > 0 && (
                     <div className="flex items-center gap-2 pt-1">
                       {bookFilter !== 'all' && highlights.length > scopedHighlights.length && (

@@ -40,15 +40,19 @@ import {
   analyzeBookForImport,
   type AnalyzeBookResponse,
   cancelBookImportJob,
+  clearImportErrorQueue,
   type ClientImportJobSnapshot,
   DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
   discardBookImportJob,
   type DiscoveredBookSource,
   type DiscoverySourceArchive,
   fetchImportCoverPreviewBlobUrl,
+  fetchImportErrorQueue,
   fetchImportSpritePreviewBlobUrl,
   fetchReimportSnapshot,
   getBookImportJob,
+  type ImportErrorQueueEntry,
+  type ImportErrorQueueResponse,
   listBookImportJobs,
   publishBookImportJob,
   regenerateImportCover,
@@ -60,6 +64,7 @@ import {
   type SourceCleaningOptions,
   startBookImportJob,
   stepBookImportJob,
+  updateImportErrorQueueStatus,
   updateImportReview,
 } from "../services/importService";
 import {
@@ -271,6 +276,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     "idle" | "saving" | "saved" | "error"
   >("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
 
   // Pre-Publish Review Gate State
   const [reviewTitle, setReviewTitle] = useState("");
@@ -306,6 +312,29 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const pauseRequestedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [errorQueue, setErrorQueue] = useState<ImportErrorQueueResponse | null>(null);
+  const [isLoadingErrorQueue, setIsLoadingErrorQueue] = useState(false);
+  const [showErrorQueue, setShowErrorQueue] = useState(false);
+  const [errorQueueFilter, setErrorQueueFilter] = useState<"open" | "validation" | "stage" | "all">("open");
+  const [expandedErrorInputIds, setExpandedErrorInputIds] = useState<Record<string, boolean>>({});
+  const [updatingErrorId, setUpdatingErrorId] = useState<string | null>(null);
+
+  const refreshErrorQueue = useCallback(async (forceRefresh = false) => {
+    setIsLoadingErrorQueue(true);
+    try {
+      const data = await fetchImportErrorQueue({
+        status: "all",
+        limit: 250,
+        refresh: forceRefresh,
+      });
+      setErrorQueue(data);
+    } catch {
+      // Non-fatal if S3 not configured
+    } finally {
+      setIsLoadingErrorQueue(false);
+    }
+  }, []);
+
   const refreshCloudBooks = useCallback(async (forceRefresh = false) => {
     setIsLoadingCloudBooks(true);
     try {
@@ -319,8 +348,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const refreshScratchJobs = useCallback(async () => {
     const jobs = await listBookImportJobs();
     setScratchDrafts(jobs.filter((j) => j.hasScratchCheckpoint && j.status !== "completed"));
+    void refreshErrorQueue(false);
     return jobs;
-  }, []);
+  }, [refreshErrorQueue]);
 
   const hydrateReviewFields = useCallback((job: ClientImportJobSnapshot) => {
     const draft = job.reviewDraft;
@@ -635,10 +665,20 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       pauseRequestedRef.current = false;
       setIsStepping(true);
       setErrorMessage(null);
+      setRetryNotice(null);
 
       try {
         while (!pauseRequestedRef.current) {
-          const { job, hasMoreSteps } = await stepBookImportJob(jobId);
+          const { job, hasMoreSteps } = await stepBookImportJob(jobId, {
+            shouldAbort: () => pauseRequestedRef.current,
+            onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
+              const sec = Math.max(1, Math.round(delayMs / 1000));
+              setRetryNotice(
+                `Temporary hiccup (${reason}) — retrying step in ${sec}s (attempt ${attempt}/${maxRetries})…`,
+              );
+            },
+          });
+          setRetryNotice(null);
           setActiveJob(job);
 
           if (job.status === "awaiting_review") {
@@ -658,9 +698,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           }
         }
       } catch (err: any) {
+        setRetryNotice(null);
         setErrorMessage(err?.message || "Import step interrupted. Your S3 checkpoints are saved — click Resume.");
         await refreshScratchJobs();
       } finally {
+        setRetryNotice(null);
         isSteppingRef.current = false;
         setIsStepping(false);
         setIsPausingJob(false);
@@ -1063,12 +1105,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     setErrorMessage(null);
     try {
       await handleSaveReviewEdits();
-      const published = await publishBookImportJob(activeJob.jobId);
+      const published = await publishBookImportJob(activeJob.jobId, {
+        onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
+          const sec = Math.max(1, Math.round(delayMs / 1000));
+          setRetryNotice(
+            `Publish hiccup (${reason}) — retrying in ${sec}s (attempt ${attempt}/${maxRetries})…`,
+          );
+        },
+      });
+      setRetryNotice(null);
       setActiveJob(published);
       await persistPublishedJobToFirestore(published);
     } catch (err: any) {
       setErrorMessage(err?.message || "Failed to publish book to library.");
     } finally {
+      setRetryNotice(null);
       setIsPublishing(false);
     }
   };
@@ -1366,6 +1417,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         </div>
       )}
 
+      {retryNotice && (
+        <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2.5">
+          <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+          <span className="flex-1">{retryNotice}</span>
+        </div>
+      )}
+
       {errorMessage && (
         <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1389,7 +1447,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               Resumable S3 Scratch Drafts ({otherResumableDrafts.length})
             </div>
             <span className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-              Checkpoints survive server restarts &amp; page reloads
+              Full S3 status records survive server restarts &amp; page reloads
             </span>
           </div>
           <div className="divide-y divide-amber-200/70 dark:divide-amber-900/40 bg-white/80 dark:bg-[#191613] rounded border border-amber-200/70 dark:border-amber-900/40">
@@ -1399,17 +1457,28 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
                       {draft.title}
                     </span>
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
-                      {draft.progressPercent}% · {draft.stage}
+                      {draft.progressPercent}% · {draft.lastResumableStage || draft.stage}
                     </span>
+                    {(draft.errorCount || 0) > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300">
+                        {draft.errorCount} error{draft.errorCount === 1 ? "" : "s"}
+                      </span>
+                    )}
+                    {(draft.resumeCount || 0) > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
+                        resume #{draft.resumeCount}
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
                     {draft.author} · {draft.completedChapters}/{draft.totalChapters} chapters saved ·{" "}
                     {formatUsd(draft.actualCostUsd)} spent
+                    {draft.error ? ` · Last error: ${draft.error.slice(0, 100)}` : ""}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -1466,6 +1535,246 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* Persistent S3 Import Error Queue (Validation Errors + Stage Errors + Parameters + Step Input) */}
+      {errorQueue && (errorQueue.counts.total > 0 || showErrorQueue) && (() => {
+        const filteredEntries = errorQueue.entries.filter((entry) => {
+          if (errorQueueFilter === "open") return entry.status === "open";
+          if (errorQueueFilter === "validation") return entry.kind === "validation" && entry.status === "open";
+          if (errorQueueFilter === "stage") return entry.kind !== "validation" && entry.status === "open";
+          return true;
+        });
+        return (
+          <div className="bg-red-50/60 dark:bg-red-950/15 border border-red-200/80 dark:border-red-900/50 rounded-lg p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowErrorQueue((v) => !v)}
+                className="flex items-center gap-2 text-xs font-semibold text-red-900 dark:text-red-200 text-left"
+              >
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                <span>
+                  Import Error Queue ({errorQueue.counts.open} open
+                  {errorQueue.counts.validationOpen > 0
+                    ? ` · ${errorQueue.counts.validationOpen} validation`
+                    : ""}
+                  {errorQueue.counts.stageOpen > 0
+                    ? ` · ${errorQueue.counts.stageOpen} stage/runtime`
+                    : ""}
+                  )
+                </span>
+                {showErrorQueue ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] font-mono text-red-800/75 dark:text-red-300/75">
+                  S3: {errorQueue.s3Key}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isLoadingErrorQueue}
+                  onClick={() => void refreshErrorQueue(true)}
+                  className="h-7 text-[11px]"
+                >
+                  <RefreshCw className={cn("w-3 h-3 mr-1", isLoadingErrorQueue && "animate-spin")} />
+                  Refresh
+                </Button>
+                {(errorQueue.counts.resolved > 0 || errorQueue.counts.dismissed > 0) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      await clearImportErrorQueue("resolved");
+                      await refreshErrorQueue(true);
+                    }}
+                    className="h-7 text-[11px]"
+                  >
+                    Clear Resolved
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {showErrorQueue && (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                  {(
+                    [
+                      { id: "open", label: `Open (${errorQueue.counts.open})` },
+                      { id: "validation", label: `Validation (${errorQueue.counts.validationOpen})` },
+                      { id: "stage", label: `Stage / Runtime (${errorQueue.counts.stageOpen})` },
+                      { id: "all", label: `All (${errorQueue.counts.total})` },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setErrorQueueFilter(tab.id)}
+                      className={cn(
+                        "px-2.5 py-1 rounded border text-[11px] font-medium transition-colors",
+                        errorQueueFilter === tab.id
+                          ? "bg-red-700 text-white border-red-700"
+                          : "bg-white/80 dark:bg-[#191613] text-[#4e4336] dark:text-[#c9beaf] border-red-200/80 dark:border-red-900/50 hover:bg-red-100/60 dark:hover:bg-red-950/30",
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {filteredEntries.length === 0 ? (
+                  <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b] py-3 text-center bg-white/70 dark:bg-[#191613] rounded border border-red-200/60 dark:border-red-900/40">
+                    No error queue entries in this view.
+                  </div>
+                ) : (
+                  <div className="max-h-80 overflow-y-auto divide-y divide-red-200/70 dark:divide-red-900/40 bg-white/85 dark:bg-[#191613] rounded border border-red-200/70 dark:border-red-900/40 custom-scrollbar">
+                    {filteredEntries.slice(0, 60).map((entry: ImportErrorQueueEntry) => {
+                      const matchingDraft = scratchDrafts.find((d) => d.jobId === entry.jobId);
+                      const paramEntries = Object.entries(entry.params || {}).filter(
+                        ([, v]) => v !== undefined && v !== null && v !== "",
+                      );
+                      const isInputOpen = Boolean(expandedErrorInputIds[entry.id]);
+                      return (
+                        <div key={entry.id} className="p-3 space-y-1.5 text-xs">
+                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={cn(
+                                    "text-[10px] font-mono uppercase px-1.5 py-0.5 rounded font-semibold",
+                                    entry.severity === "error"
+                                      ? "bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-300"
+                                      : "bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300",
+                                  )}
+                                >
+                                  {entry.severity}
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#4a3f32] dark:text-[#d5c8b6]">
+                                  {entry.code}
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300">
+                                  stage:{entry.stage}
+                                </span>
+                                {entry.status !== "open" && (
+                                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                                    {entry.status}
+                                  </span>
+                                )}
+                                <span className="font-serif font-semibold text-[#2c241a] dark:text-[#f5efe6] truncate">
+                                  {entry.title}
+                                </span>
+                                <span className="text-[10px] font-mono text-[#7c6f60] dark:text-[#9c8f7f]">
+                                  ({entry.novelId} · {entry.jobId})
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#2c241a] dark:text-[#efe7dc] break-words">
+                                {entry.message}
+                              </p>
+                              {paramEntries.length > 0 && (
+                                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                  {paramEntries.map(([k, v]) => (
+                                    <span
+                                      key={k}
+                                      className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5efe5] dark:bg-[#251f19] border border-[#e3d7c6] dark:border-[#382f26] text-[#594b3b] dark:text-[#cbbda9]"
+                                    >
+                                      {k}={Array.isArray(v) ? `[${v.join(",")}]` : String(v)}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                              {entry.stepInput && Object.keys(entry.stepInput).length > 0 && (
+                                <div className="pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedErrorInputIds((prev) => ({
+                                        ...prev,
+                                        [entry.id]: !prev[entry.id],
+                                      }))
+                                    }
+                                    className="text-[10px] font-mono text-[#8b7355] dark:text-[#d4b88c] hover:underline inline-flex items-center gap-1"
+                                  >
+                                    {isInputOpen ? (
+                                      <ChevronUp className="w-3 h-3" />
+                                    ) : (
+                                      <ChevronDown className="w-3 h-3" />
+                                    )}
+                                    {isInputOpen ? "Hide Step Input Data" : "Show Step Input Data"}
+                                  </button>
+                                  {isInputOpen && (
+                                    <pre className="mt-1 p-2 rounded bg-[#181411] text-[#d9cfc1] font-mono text-[10px] overflow-x-auto max-h-44 custom-scrollbar whitespace-pre-wrap break-words">
+                                      {JSON.stringify(entry.stepInput, null, 2)}
+                                    </pre>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {matchingDraft && (
+                                <Button
+                                  size="sm"
+                                  onClick={() => void handleOpenOrResumeDraft(matchingDraft)}
+                                  className="h-6 text-[10px] px-2 bg-[#8b7355] hover:bg-[#735e44] text-white"
+                                >
+                                  <Play className="w-2.5 h-2.5 mr-1" />
+                                  Resume
+                                </Button>
+                              )}
+                              {entry.status === "open" && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={updatingErrorId === entry.id}
+                                    onClick={async () => {
+                                      setUpdatingErrorId(entry.id);
+                                      try {
+                                        await updateImportErrorQueueStatus(entry.id, "resolved");
+                                        await refreshErrorQueue(true);
+                                      } finally {
+                                        setUpdatingErrorId(null);
+                                      }
+                                    }}
+                                    className="h-6 text-[10px] px-2"
+                                  >
+                                    Resolve
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={updatingErrorId === entry.id}
+                                    onClick={async () => {
+                                      setUpdatingErrorId(entry.id);
+                                      try {
+                                        await updateImportErrorQueueStatus(entry.id, "dismissed");
+                                        await refreshErrorQueue(true);
+                                      } finally {
+                                        setUpdatingErrorId(null);
+                                      }
+                                    }}
+                                    className="h-6 text-[10px] px-2"
+                                  >
+                                    Dismiss
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Active Import Progress, Resumable Controls & Pre-Publish Review Gate */}
       {activeJob && (
@@ -1708,15 +2017,37 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     )}
                   </div>
                   {activeJob.reviewDraft.validationReport.issues.length > 0 && (
-                    <div className="max-h-28 overflow-y-auto space-y-1 text-[11px] custom-scrollbar">
-                      {activeJob.reviewDraft.validationReport.issues.slice(0, 12).map((iss, i) => (
-                        <div key={i} className="flex items-start gap-1.5">
-                          <span className="font-mono uppercase text-[10px] opacity-80 shrink-0">
-                            [{iss.severity}]
-                          </span>
-                          <span>{iss.message}</span>
-                        </div>
-                      ))}
+                    <div className="max-h-44 overflow-y-auto space-y-1.5 text-[11px] custom-scrollbar">
+                      {activeJob.reviewDraft.validationReport.issues.slice(0, 40).map((iss, i) => {
+                        const paramPairs = Object.entries(iss.params || {}).filter(
+                          ([, v]) => v !== undefined && v !== null && v !== "",
+                        );
+                        return (
+                          <div key={i} className="space-y-0.5">
+                            <div className="flex items-start gap-1.5 flex-wrap">
+                              <span className="font-mono uppercase text-[10px] opacity-80 shrink-0">
+                                [{iss.severity}]
+                              </span>
+                              <span className="font-mono text-[10px] px-1 rounded bg-black/5 dark:bg-white/10 shrink-0">
+                                {iss.code}
+                              </span>
+                              <span>{iss.message}</span>
+                            </div>
+                            {paramPairs.length > 0 && (
+                              <div className="pl-4 flex items-center gap-1 flex-wrap">
+                                {paramPairs.map(([k, v]) => (
+                                  <span
+                                    key={k}
+                                    className="font-mono text-[9.5px] px-1 py-0.2 rounded bg-black/5 dark:bg-white/10 opacity-85"
+                                  >
+                                    {k}={Array.isArray(v) ? `[${v.join(",")}]` : String(v)}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -2128,6 +2459,94 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             </div>
           )}
 
+          {/* Active Job Recorded Errors & Validation Issues (from S3 Status Record) */}
+          {((activeJob.errors && activeJob.errors.length > 0) || activeJob.error) && (
+            <div className="rounded-lg border border-red-200/80 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/20 p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-semibold text-red-900 dark:text-red-200 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                  Recorded Errors &amp; Warnings ({activeJob.errors?.length || (activeJob.error ? 1 : 0)})
+                </span>
+                {activeJob.statusRecordS3Key && (
+                  <span className="text-[10px] font-mono text-red-800/75 dark:text-red-300/75">
+                    Status Record: {activeJob.statusRecordS3Key}
+                  </span>
+                )}
+              </div>
+              {activeJob.error && (!activeJob.errors || activeJob.errors.length === 0) && (
+                <div className="text-red-800 dark:text-red-300 font-mono text-[11px]">
+                  {activeJob.error}
+                </div>
+              )}
+              {activeJob.errors && activeJob.errors.length > 0 && (
+                <div className="max-h-48 overflow-y-auto space-y-1.5 custom-scrollbar">
+                  {activeJob.errors.slice(0, 25).map((errEntry) => {
+                    const paramPairs = Object.entries(errEntry.params || {}).filter(
+                      ([, v]) => v !== undefined && v !== null && v !== "",
+                    );
+                    const isInputOpen = Boolean(expandedErrorInputIds[errEntry.id]);
+                    return (
+                      <div
+                        key={errEntry.id}
+                        className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-red-200/60 dark:border-red-900/40 space-y-1 text-[11px]"
+                      >
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono uppercase text-[9.5px] px-1 rounded bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-300">
+                            {errEntry.severity}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#594b3b] dark:text-[#cbbda9]">
+                            [{errEntry.stage} · {errEntry.code}]
+                          </span>
+                          {errEntry.status === "resolved" && (
+                            <span className="font-mono text-[9.5px] px-1 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                              resolved
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[#2c241a] dark:text-[#efe7dc] break-words">
+                          {errEntry.message}
+                        </div>
+                        {paramPairs.length > 0 && (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {paramPairs.map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="font-mono text-[9.5px] px-1 rounded bg-[#f5efe5] dark:bg-[#251f19] text-[#594b3b] dark:text-[#cbbda9]"
+                              >
+                                {k}={Array.isArray(v) ? `[${v.join(",")}]` : String(v)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {errEntry.stepInput && Object.keys(errEntry.stepInput).length > 0 && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedErrorInputIds((prev) => ({
+                                  ...prev,
+                                  [errEntry.id]: !prev[errEntry.id],
+                                }))
+                              }
+                              className="text-[10px] font-mono text-[#8b7355] dark:text-[#d4b88c] hover:underline"
+                            >
+                              {isInputOpen ? "Hide step input" : "Show step input"}
+                            </button>
+                            {isInputOpen && (
+                              <pre className="mt-1 p-2 rounded bg-[#181411] text-[#d9cfc1] font-mono text-[10px] overflow-x-auto max-h-36 custom-scrollbar whitespace-pre-wrap break-words">
+                                {JSON.stringify(errEntry.stepInput, null, 2)}
+                              </pre>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Pipeline Logs */}
           <div>
             <button
@@ -2143,9 +2562,19 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               Pipeline Log ({activeJob.logs.length})
             </button>
             {showJobLogs && activeJob.logs.length > 0 && (
-              <div className="mt-2 max-h-40 overflow-y-auto rounded bg-[#181411] text-[#d9cfc1] font-mono text-[11px] p-3 space-y-1 custom-scrollbar">
+              <div className="mt-2 max-h-48 overflow-y-auto rounded bg-[#181411] text-[#d9cfc1] font-mono text-[11px] p-3 space-y-1 custom-scrollbar">
                 {activeJob.logs.map((line, idx) => (
-                  <div key={idx} className="leading-relaxed break-words">
+                  <div
+                    key={idx}
+                    className={cn(
+                      "leading-relaxed break-words",
+                      /\[(VALIDATION ERROR|ERROR)\]/.test(line)
+                        ? "text-red-400"
+                        : /\[(VALIDATION WARN|WARNING)\]/.test(line)
+                          ? "text-amber-300"
+                          : "",
+                    )}
+                  >
                     {line}
                   </div>
                 ))}
@@ -3109,14 +3538,14 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
-                  Character Portrait Sprites (Full Cast)
+                  Character Portrait Sprites (Max 15)
                 </div>
                 <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
                   {isReimportMode &&
                   reimportOptions.preserveSpritesAndCharacterIds &&
                   (reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0) > 0
-                    ? `Preserves ${reimportSnapshot?.characterAudit.spriteCharacterIds.length} existing S3 sprite(s) at $0; generates 3:4 portraits for all missing/new cast.`
-                    : "Generates 3:4 literary portraits for every non-narrator character ($0.039 each), optimizes JPEGs & binds assignments."}
+                    ? `Preserves ${reimportSnapshot?.characterAudit.spriteCharacterIds.length} existing S3 sprite(s) at $0; generates 3:4 portraits for missing/new top cast (up to 15 max).`
+                    : "Generates 3:4 literary portraits for up to 15 top non-narrator characters ($0.039 each), optimizes JPEGs & binds assignments."}
                 </p>
               </div>
             </label>

@@ -359,12 +359,23 @@ export interface AnalyzeBookResponse {
   };
 }
 
+export type ImportErrorParamValue =
+  | string
+  | number
+  | boolean
+  | null
+  | string[]
+  | number[];
+
+export type ImportErrorParams = Record<string, ImportErrorParamValue>;
+
 export interface ValidationIssue {
   severity: "error" | "warning";
   chapterId?: number;
   sceneId?: string;
   code: string;
   message: string;
+  params?: ImportErrorParams;
 }
 
 export interface ImportValidationReport {
@@ -376,6 +387,93 @@ export interface ImportValidationReport {
   repairedChapterIds: number[];
   repairRoundsUsed: number;
   issues: ValidationIssue[];
+}
+
+export type ImportErrorKind =
+  | "validation"
+  | "stage_error"
+  | "source_parse"
+  | "publish_warning";
+
+export type ImportErrorQueueStatus = "open" | "resolved" | "dismissed";
+
+export interface ImportErrorQueueEntry {
+  id: string;
+  jobId: string;
+  novelId: string;
+  title: string;
+  author: string;
+  isReimport?: boolean;
+  kind: ImportErrorKind;
+  stage: string;
+  severity: "error" | "warning";
+  code: string;
+  message: string;
+  params: ImportErrorParams;
+  stepInput?: Record<string, unknown>;
+  status: ImportErrorQueueStatus;
+  repairRound?: number;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface ImportStageRecord {
+  stage: string;
+  status: "pending" | "running" | "completed" | "failed" | "skipped";
+  startedAt: string | null;
+  updatedAt: string;
+  completedAt: string | null;
+  attempts: number;
+  errorCount: number;
+  lastError: string | null;
+}
+
+export interface ImportJobStatusRecord {
+  version: 1;
+  jobId: string;
+  novelId: string;
+  isReimport?: boolean;
+  title: string;
+  author: string;
+  sourceUrl?: string;
+  status: "queued" | "running" | "awaiting_review" | "completed" | "failed" | "cancelled";
+  stage: string;
+  lastResumableStage: string;
+  stageLabel: string;
+  progressPercent: number;
+  resumeCount: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  lastCheckpointAt: string;
+  hasScratchCheckpoint: boolean;
+  totalChapters: number;
+  completedChapterIndices: number[];
+  abridgedCompletedIndices: number[];
+  options: ImportPipelineOptions;
+  actualCostUsd: number;
+  stageHistory: Record<string, ImportStageRecord>;
+  validationReport: ImportValidationReport | null;
+  sourceParseReport?: SourceParseReport | null;
+  error: string | null;
+  errors: ImportErrorQueueEntry[];
+  logs: string[];
+}
+
+export interface ImportErrorQueueResponse {
+  s3Key: string;
+  updatedAt: string;
+  counts: {
+    total: number;
+    open: number;
+    openErrors: number;
+    validationOpen: number;
+    stageOpen: number;
+    resolved: number;
+    dismissed: number;
+  };
+  entries: ImportErrorQueueEntry[];
 }
 
 export interface CoverCriticResult {
@@ -433,8 +531,10 @@ export interface ClientImportJobSnapshot {
   author: string;
   status: "queued" | "running" | "awaiting_review" | "completed" | "failed" | "cancelled";
   stage: string;
+  lastResumableStage?: string;
   stageLabel: string;
   progressPercent: number;
+  resumeCount?: number;
   completedChapters: number;
   abridgedCompletedChapters: number;
   totalChapters: number;
@@ -442,12 +542,18 @@ export interface ClientImportJobSnapshot {
   updatedAt: number;
   finishedAt: number | null;
   hasScratchCheckpoint: boolean;
+  statusRecordS3Key?: string;
   options: ImportPipelineOptions;
   estimate: ImportCostEstimate;
   actualUsage: ActualUsageTracker;
   actualCostUsd: number;
   logs: string[];
   error: string | null;
+  errors?: ImportErrorQueueEntry[];
+  errorCount?: number;
+  validationErrorCount?: number;
+  stageHistory?: Record<string, ImportStageRecord>;
+  validationReport?: ImportValidationReport | null;
   reviewDraft: ImportReviewDraft | null;
   result: {
     record: ImportedCatalogRecord;
@@ -589,17 +695,130 @@ export async function startBookImportJob(payload: {
   return data.job as ClientImportJobSnapshot;
 }
 
+export interface ImportStepRetryInfo {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  reason: string;
+}
+
+export interface ImportStepRetryOptions {
+  maxRetries?: number;
+  shouldAbort?: () => boolean;
+  onRetry?: (info: ImportStepRetryInfo) => void;
+}
+
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 522, 524]);
+const RETRYABLE_ERROR_MESSAGE_RE =
+  /failed to fetch|networkerror|load failed|network request failed|econnreset|etimedout|socket hang up|temporarily unavailable|timed?\s*out|rate limit|too many requests|overloaded|bad gateway|gateway timeout|service unavailable|connection terminated/i;
+
+function isRetryableTransientError(status: number | null, message: string): boolean {
+  if (status !== null) {
+    if (RETRYABLE_HTTP_STATUSES.has(status)) return true;
+    // Never retry deterministic 4xx client/auth/validation errors
+    if (status >= 400 && status < 500) return false;
+  }
+  return RETRYABLE_ERROR_MESSAGE_RE.test(message);
+}
+
+async function sleepWithAbortCheck(
+  delayMs: number,
+  shouldAbort?: () => boolean,
+): Promise<boolean> {
+  const stepMs = 150;
+  let elapsed = 0;
+  while (elapsed < delayMs) {
+    if (shouldAbort?.()) return false;
+    const wait = Math.min(stepMs, delayMs - elapsed);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    elapsed += wait;
+  }
+  return !shouldAbort?.();
+}
+
+async function postImportActionWithRetry<T>(
+  url: string,
+  fallbackError: string,
+  options?: ImportStepRetryOptions & { defaultMaxRetries?: number },
+): Promise<T> {
+  const maxRetries = options?.maxRetries ?? options?.defaultMaxRetries ?? 4;
+  let attempt = 0;
+
+  while (true) {
+    let status: number | null = null;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      status = res.status;
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
+        return data as T;
+      }
+      const message =
+        typeof data?.error === "string" && data.error.trim()
+          ? data.error.trim()
+          : `${fallbackError} (HTTP ${res.status})`;
+
+      if (attempt < maxRetries && isRetryableTransientError(status, message) && !options?.shouldAbort?.()) {
+        attempt += 1;
+        const baseDelayMs = Math.min(15_000, 2000 * Math.pow(2, attempt - 1));
+        const delayMs = baseDelayMs + Math.floor(Math.random() * 500);
+        options?.onRetry?.({
+          attempt,
+          maxRetries,
+          delayMs,
+          reason: status ? `HTTP ${status}: ${message}` : message,
+        });
+        const shouldContinue = await sleepWithAbortCheck(delayMs, options?.shouldAbort);
+        if (!shouldContinue) {
+          throw new Error(message);
+        }
+        continue;
+      }
+      throw new Error(message);
+    } catch (err: any) {
+      const message = err?.message || fallbackError;
+      if (
+        status === null &&
+        attempt < maxRetries &&
+        isRetryableTransientError(null, message) &&
+        !options?.shouldAbort?.()
+      ) {
+        attempt += 1;
+        const baseDelayMs = Math.min(15_000, 2000 * Math.pow(2, attempt - 1));
+        const delayMs = baseDelayMs + Math.floor(Math.random() * 500);
+        options?.onRetry?.({
+          attempt,
+          maxRetries,
+          delayMs,
+          reason: message,
+        });
+        const shouldContinue = await sleepWithAbortCheck(delayMs, options?.shouldAbort);
+        if (!shouldContinue) {
+          throw err instanceof Error ? err : new Error(message);
+        }
+        continue;
+      }
+      throw err instanceof Error ? err : new Error(message);
+    }
+  }
+}
+
 export async function stepBookImportJob(
   jobId: string,
+  retryOptions?: ImportStepRetryOptions,
 ): Promise<{ job: ClientImportJobSnapshot; hasMoreSteps: boolean }> {
-  const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/step`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.success) {
-    throw new Error(data?.error || "Import step failed");
-  }
+  const data = await postImportActionWithRetry<{
+    success: boolean;
+    job: ClientImportJobSnapshot;
+    hasMoreSteps?: boolean;
+  }>(
+    `/api/import/jobs/${encodeURIComponent(jobId)}/step`,
+    "Import step failed",
+    { ...retryOptions, defaultMaxRetries: 4 },
+  );
   return {
     job: data.job as ClientImportJobSnapshot,
     hasMoreSteps: Boolean(data.hasMoreSteps),
@@ -735,15 +954,16 @@ export async function updateImportReview(
 
 export async function publishBookImportJob(
   jobId: string,
+  retryOptions?: ImportStepRetryOptions,
 ): Promise<ClientImportJobSnapshot> {
-  const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/publish`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.success) {
-    throw new Error(data?.error || "Failed to publish book");
-  }
+  const data = await postImportActionWithRetry<{
+    success: boolean;
+    job: ClientImportJobSnapshot;
+  }>(
+    `/api/import/jobs/${encodeURIComponent(jobId)}/publish`,
+    "Failed to publish book",
+    { ...retryOptions, defaultMaxRetries: 3 },
+  );
   return data.job as ClientImportJobSnapshot;
 }
 
@@ -832,4 +1052,90 @@ export async function unarchiveLibraryBook(novelId: string): Promise<string[]> {
     throw new Error(data?.error || "Failed to restore archived book");
   }
   return Array.isArray(data.archivedIds) ? data.archivedIds : [];
+}
+
+export async function fetchImportErrorQueue(params?: {
+  status?: "open" | "resolved" | "dismissed" | "all";
+  kind?: ImportErrorKind | "all";
+  jobId?: string;
+  novelId?: string;
+  limit?: number;
+  refresh?: boolean;
+}): Promise<ImportErrorQueueResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.kind) qs.set("kind", params.kind);
+  if (params?.jobId) qs.set("jobId", params.jobId);
+  if (params?.novelId) qs.set("novelId", params.novelId);
+  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+  if (params?.refresh) qs.set("refresh", "1");
+  const queryStr = qs.toString();
+  const res = await fetch(`/api/import/error-queue${queryStr ? `?${queryStr}` : ""}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to load import error queue");
+  }
+  return {
+    s3Key: String(data.s3Key || "metadata/import_error_queue.json"),
+    updatedAt: String(data.updatedAt || ""),
+    counts: data.counts || {
+      total: 0,
+      open: 0,
+      openErrors: 0,
+      validationOpen: 0,
+      stageOpen: 0,
+      resolved: 0,
+      dismissed: 0,
+    },
+    entries: Array.isArray(data.entries) ? (data.entries as ImportErrorQueueEntry[]) : [],
+  };
+}
+
+export async function updateImportErrorQueueStatus(
+  errorId: string,
+  status: ImportErrorQueueStatus,
+): Promise<ImportErrorQueueEntry> {
+  const res = await fetch(`/api/import/error-queue/${encodeURIComponent(errorId)}/status`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.entry) {
+    throw new Error(data?.error || "Failed to update error queue entry");
+  }
+  return data.entry as ImportErrorQueueEntry;
+}
+
+export async function clearImportErrorQueue(
+  scope: "resolved" | "dismissed" | "all" | "job",
+  jobId?: string,
+): Promise<{ removedCount: number; remainingCount: number }> {
+  const res = await fetch("/api/import/error-queue/clear", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scope, ...(jobId ? { jobId } : {}) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to clear import error queue");
+  }
+  return {
+    removedCount: Number(data.removedCount || 0),
+    remainingCount: Number(data.remainingCount || 0),
+  };
+}
+
+export async function fetchImportJobStatusRecord(
+  jobId: string,
+): Promise<{ s3Key: string; record: ImportJobStatusRecord }> {
+  const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/status-record`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.record) {
+    throw new Error(data?.error || "Failed to fetch S3 status record");
+  }
+  return {
+    s3Key: String(data.s3Key || ""),
+    record: data.record as ImportJobStatusRecord,
+  };
 }

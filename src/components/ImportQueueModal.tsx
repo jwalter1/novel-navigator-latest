@@ -366,7 +366,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       const matchedNovel =
         (item.importedNovelId
           ? catalogNovels.find((n) => n.id === item.importedNovelId) || null
-          : null) || findMatchingLibraryNovel(item.title, item.author, catalogNovels);
+          : null) ||
+        findMatchingLibraryNovel(item.title, item.author, catalogNovels, {
+          wikidataId: item.wikidataId,
+          openLibraryWorkId: item.openLibraryWorkId,
+        });
       const isLibraryArchived = Boolean(
         matchedNovel && archivedNovelIdSet.has(matchedNovel.id),
       );

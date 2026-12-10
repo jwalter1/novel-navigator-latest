@@ -750,13 +750,13 @@ export async function warmLibrarySearchPool(): Promise<boolean> {
 
   inFlightWarmPromise = (async () => {
     try {
-      await withSqlConnectionRetry(() => pool.query('SELECT 1'), 2);
+      await withSqlConnectionRetry(() => pool.query('SELECT 1'), 4);
       lastSqlWarmHealthyAt = Date.now();
       return true;
     } catch (error) {
       if (isTooManyConnectionsError(error)) {
         console.warn(
-          'Database warm-up deferred: Cloud SQL connection slots are momentarily full.',
+          'Database warm-up deferred: SQL connection slots are momentarily full.',
         );
       } else {
         console.error('Database warm-up query failed:', error);
@@ -827,6 +827,9 @@ export async function indexBookIntoSearchDb(
   if (!isSqlConfigured()) {
     throw new Error('Search database is not configured.');
   }
+
+  // Wake Neon / SQL compute cleanly before opening a bulk indexing transaction
+  await warmLibrarySearchPool();
 
   const runtimeChapters = prepareRuntimeChaptersForIndex(
     payload.chapters,
@@ -1252,6 +1255,7 @@ export async function indexBookCharactersIntoSearchDb(
   if (!isSqlConfigured()) {
     throw new Error('Search database is not configured.');
   }
+  await warmLibrarySearchPool();
   const characterRows = buildCharacterInsertRows(novelId, characters);
   await db.transaction(async (tx) => {
     await tx.delete(bookCharacters).where(sql`${bookCharacters.novelId} = ${novelId}`);

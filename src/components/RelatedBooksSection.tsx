@@ -9,6 +9,7 @@ import {
   ListPlus,
   Loader2,
   Plus,
+  RefreshCw,
   Star,
 } from "lucide-react";
 import { NovelMetadata } from "../types";
@@ -52,8 +53,32 @@ function normalizeBookDedupeKey(title: string, author: string): string {
   return `${normTitle}::${normAuthor}`;
 }
 
+export interface GeminiRelatedImportedItem {
+  novelId: string;
+  reason: string;
+}
+
+export interface GeminiRelatedUnimportedItem {
+  id: string;
+  title: string;
+  author: string;
+  year: string;
+  genre: string;
+  blurb: string;
+  reason: string;
+}
+
+export interface GeminiRelatedBooksPayload {
+  novelId: string;
+  generatedAt?: string;
+  cached?: boolean;
+  imported: GeminiRelatedImportedItem[];
+  unimported: GeminiRelatedUnimportedItem[];
+}
+
 export interface SemanticRelatedCandidate {
   novelId: string;
+  thematicSimilarity?: number | null;
   profileSimilarity: number | null;
   proseSimilarity: number | null;
   combinedSimilarity: number;
@@ -65,7 +90,7 @@ export interface RelatedNovelMatch {
   reason: string;
 }
 
-const semanticRelatedCache = new Map<string, SemanticRelatedCandidate[]>();
+const geminiRelatedCache = new Map<string, GeminiRelatedBooksPayload>();
 
 const STOPWORDS = new Set([
   "about",
@@ -220,7 +245,7 @@ export function getRelatedNovels(
     const candAuthors = normalizeAuthors(candidate.author || "");
     const sameAuthor = candAuthors.some((a) => currentAuthors.has(a));
     if (sameAuthor) {
-      score += hasSemantic ? 24 : 50;
+      score += hasSemantic ? 16 : 50;
     }
 
     // 2. Series match
@@ -260,12 +285,12 @@ export function getRelatedNovels(
         : sharedMoods.length * 10;
     }
 
-    // 5. Historical era proximity
+    // 5. Historical era proximity (kept very light when semantic vectors are available so origin/era doesn't outweigh topic)
     const candYear = parseNumericYear(candidate.year);
     if (currentYear !== null && candYear !== null) {
       const diff = Math.abs(currentYear - candYear);
-      if (diff <= 25) score += hasSemantic ? 3 : 6;
-      else if (diff <= 75) score += hasSemantic ? 1.5 : 3;
+      if (diff <= 25) score += hasSemantic ? 1 : 6;
+      else if (diff <= 75) score += hasSemantic ? 0.5 : 3;
     }
 
     // 6. Thematic keyword overlap (title + description)
@@ -282,44 +307,81 @@ export function getRelatedNovels(
         : Math.min(12, keywordHits * 3);
     }
 
-    // 7. Two-part semantic embedding match (book-profile vector + passage centroid vector)
+    // 7. Topic-first semantic embedding match (de-localized thematic vector + profile vector + passage centroid)
     const semEntry = semanticMap.get(candidate.id);
     let isStrongSemantic = false;
     let semanticReason: string | null = null;
     if (semEntry) {
       const { cand, rank } = semEntry;
-      const normalizedRel = Math.max(0, Math.min(1, (cand.combinedSimilarity - minCombined) / simSpan));
-      const rankBoost = Math.max(0, 14 - rank * 0.6);
-      const profilePts =
-        cand.profileSimilarity !== null
-          ? Math.max(0, (cand.profileSimilarity - 0.5) / 0.45) * 46
-          : 0;
-      const prosePts =
-        cand.proseSimilarity !== null
-          ? Math.max(0, (cand.proseSimilarity - 0.5) / 0.45) * 30
-          : 0;
-      const semanticPts =
-        cand.profileSimilarity !== null && cand.proseSimilarity !== null
-          ? profilePts + prosePts + normalizedRel * 16 + rankBoost
-          : (profilePts || prosePts) * 1.45 + normalizedRel * 16 + rankBoost;
-      score += semanticPts;
+      const normalizedRel = Math.max(
+        0,
+        Math.min(1, (cand.combinedSimilarity - minCombined) / simSpan),
+      );
+      const rankBoost = Math.max(0, 14 - rank * 0.55);
+      const hasThematic =
+        typeof cand.thematicSimilarity === "number" &&
+        Number.isFinite(cand.thematicSimilarity);
 
-      if (rank < 16 || normalizedRel >= 0.35) {
-        isStrongSemantic = true;
-        const pSim = cand.profileSimilarity ?? 0;
-        const sSim = cand.proseSimilarity ?? 0;
-        if (cand.profileSimilarity !== null && cand.proseSimilarity !== null) {
-          if (pSim >= 0.72 && sSim >= 0.78) {
+      if (hasThematic) {
+        const tSim = cand.thematicSimilarity as number;
+        const thematicPts = Math.max(0, (tSim - 0.5) / 0.45) * 56;
+        const profilePts =
+          cand.profileSimilarity !== null
+            ? Math.max(0, (cand.profileSimilarity - 0.5) / 0.45) * 16
+            : 0;
+        const prosePts =
+          cand.proseSimilarity !== null
+            ? Math.max(0, (cand.proseSimilarity - 0.5) / 0.45) * 10
+            : 0;
+        const semanticPts =
+          thematicPts + profilePts + prosePts + normalizedRel * 16 + rankBoost;
+        score += semanticPts;
+
+        if (rank < 18 || normalizedRel >= 0.32) {
+          isStrongSemantic = true;
+          const sSim = cand.proseSimilarity ?? 0;
+          if (tSim >= 0.74 && sSim >= 0.8) {
             semanticReason = "Themes & Style";
-          } else if (sSim - pSim >= 0.08) {
+          } else if (tSim >= 0.72) {
+            semanticReason = "Shared Themes";
+          } else if (cand.proseSimilarity !== null && sSim - tSim >= 0.12) {
             semanticReason = "Similar Prose & Tone";
           } else {
             semanticReason = "Thematic Match";
           }
-        } else if (cand.profileSimilarity !== null) {
-          semanticReason = "Thematic Match";
-        } else {
-          semanticReason = "Similar Prose & Tone";
+        }
+      } else {
+        const profilePts =
+          cand.profileSimilarity !== null
+            ? Math.max(0, (cand.profileSimilarity - 0.5) / 0.45) * 46
+            : 0;
+        const prosePts =
+          cand.proseSimilarity !== null
+            ? Math.max(0, (cand.proseSimilarity - 0.5) / 0.45) * 30
+            : 0;
+        const semanticPts =
+          cand.profileSimilarity !== null && cand.proseSimilarity !== null
+            ? profilePts + prosePts + normalizedRel * 16 + rankBoost
+            : (profilePts || prosePts) * 1.45 + normalizedRel * 16 + rankBoost;
+        score += semanticPts;
+
+        if (rank < 16 || normalizedRel >= 0.35) {
+          isStrongSemantic = true;
+          const pSim = cand.profileSimilarity ?? 0;
+          const sSim = cand.proseSimilarity ?? 0;
+          if (cand.profileSimilarity !== null && cand.proseSimilarity !== null) {
+            if (pSim >= 0.72 && sSim >= 0.78) {
+              semanticReason = "Themes & Style";
+            } else if (sSim - pSim >= 0.08) {
+              semanticReason = "Similar Prose & Tone";
+            } else {
+              semanticReason = "Thematic Match";
+            }
+          } else if (cand.profileSimilarity !== null) {
+            semanticReason = "Thematic Match";
+          } else {
+            semanticReason = "Similar Prose & Tone";
+          }
         }
       }
     }
@@ -353,7 +415,54 @@ export function getRelatedNovels(
     return a.novel.title.localeCompare(b.novel.title);
   });
 
-  return scored.slice(0, limit);
+  // Greedy author diversity reranking:
+  // - Max 1 book per author in the top 6 slots (unless Same Series)
+  // - Max 2 books per author overall across the visible row
+  const selected: RelatedNovelMatch[] = [];
+  const deferred: RelatedNovelMatch[] = [];
+  const authorCounts = new Map<string, number>();
+
+  for (const item of scored) {
+    if (selected.length >= limit) break;
+    const isSeries = item.reason === "Same Series";
+    const primaryAuthor = normalizeAuthors(item.novel.author || "")[0] || "";
+    const count = primaryAuthor ? authorCounts.get(primaryAuthor) || 0 : 0;
+    const maxForSlot = selected.length < 6 ? 1 : 2;
+
+    if (isSeries || !primaryAuthor || count < maxForSlot) {
+      selected.push(item);
+      if (primaryAuthor) {
+        authorCounts.set(primaryAuthor, count + 1);
+      }
+    } else {
+      deferred.push(item);
+    }
+  }
+
+  if (selected.length < limit && deferred.length > 0) {
+    for (const item of deferred) {
+      if (selected.length >= limit) break;
+      const primaryAuthor = normalizeAuthors(item.novel.author || "")[0] || "";
+      const count = primaryAuthor ? authorCounts.get(primaryAuthor) || 0 : 0;
+      if (!primaryAuthor || count < 2) {
+        selected.push(item);
+        if (primaryAuthor) authorCounts.set(primaryAuthor, count + 1);
+      }
+    }
+  }
+
+  if (selected.length < limit && deferred.length > 0) {
+    const selectedIds = new Set(selected.map((s) => s.novel.id));
+    for (const item of deferred) {
+      if (selected.length >= limit) break;
+      if (!selectedIds.has(item.novel.id)) {
+        selected.push(item);
+        selectedIds.add(item.novel.id);
+      }
+    }
+  }
+
+  return selected;
 }
 
 interface RelatedBooksSectionProps {
@@ -426,33 +535,66 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     });
   }, []);
 
-  const [semanticCandidates, setSemanticCandidates] = useState<
-    SemanticRelatedCandidate[] | undefined
-  >(() => semanticRelatedCache.get(currentMetadata.id));
+  const [geminiRelated, setGeminiRelated] = useState<
+    GeminiRelatedBooksPayload | null
+  >(() => geminiRelatedCache.get(currentMetadata.id) ?? null);
+  const [isLoadingRelated, setIsLoadingRelated] = useState<boolean>(
+    () => !geminiRelatedCache.has(currentMetadata.id),
+  );
+  const [isRegeneratingRelated, setIsRegeneratingRelated] = useState(false);
+  const [relatedError, setRelatedError] = useState<string | null>(null);
 
   useEffect(() => {
-    const cached = semanticRelatedCache.get(currentMetadata.id);
-    setSemanticCandidates(cached);
-    if (cached) return;
+    const targetId = currentMetadata.id;
+    const cached = geminiRelatedCache.get(targetId) ?? null;
+    setGeminiRelated(cached);
+    setRelatedError(null);
+    setIsRegeneratingRelated(false);
+    if (cached) {
+      setIsLoadingRelated(false);
+      return;
+    }
 
     const controller = new AbortController();
-    const targetId = currentMetadata.id;
+    setIsLoadingRelated(true);
 
     fetch(
-      resolveBackendUrl(`/api/related-novels/${encodeURIComponent(targetId)}?limit=30`),
+      resolveBackendUrl(`/api/related-novels/${encodeURIComponent(targetId)}`),
       { signal: controller.signal },
     )
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { matches?: SemanticRelatedCandidate[] } | null) => {
-        if (controller.signal.aborted) return;
-        const matches = Array.isArray(data?.matches) ? data.matches : [];
-        if (matches.length > 0) {
-          semanticRelatedCache.set(targetId, matches);
-          setSemanticCandidates(matches);
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(
+            typeof data?.error === "string" && data.error.trim()
+              ? data.error.trim()
+              : "Could not load related books.",
+          );
         }
+        return data as GeminiRelatedBooksPayload;
       })
-      .catch(() => {
-        // Silently keep metadata-based recommendations when offline or unindexed
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        const normalized: GeminiRelatedBooksPayload = {
+          novelId: targetId,
+          generatedAt: data.generatedAt,
+          cached: Boolean(data.cached),
+          imported: Array.isArray(data.imported) ? data.imported : [],
+          unimported: Array.isArray(data.unimported) ? data.unimported : [],
+        };
+        geminiRelatedCache.set(targetId, normalized);
+        setGeminiRelated(normalized);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setRelatedError(
+          err instanceof Error ? err.message : "Could not load related books.",
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingRelated(false);
+        }
       });
 
     return () => {
@@ -460,10 +602,94 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     };
   }, [currentMetadata.id]);
 
-  const relatedMatches = useMemo(
-    () => getRelatedNovels(currentMetadata, allNovels, 12, semanticCandidates),
-    [currentMetadata, allNovels, semanticCandidates],
-  );
+  const handleRegenerateRelated = useCallback(async () => {
+    if (isRegeneratingRelated) return;
+    const targetId = currentMetadata.id;
+    setIsRegeneratingRelated(true);
+    setRelatedError(null);
+    setDiscoverError(null);
+    setDiscoverNotice(null);
+
+    try {
+      const res = await apiFetch(
+        resolveBackendUrl(
+          `/api/related-novels/${encodeURIComponent(targetId)}/regenerate`,
+        ),
+        { method: "POST" },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          typeof data?.message === "string" && data.message.trim()
+            ? data.message.trim()
+            : typeof data?.error === "string" && data.error.trim()
+              ? data.error.trim()
+              : "Could not regenerate related books right now.";
+        throw new Error(msg);
+      }
+
+      if (activeDiscoverNovelIdRef.current !== targetId) return;
+
+      const normalized: GeminiRelatedBooksPayload = {
+        novelId: targetId,
+        generatedAt: data.generatedAt,
+        cached: false,
+        imported: Array.isArray(data.imported) ? data.imported : [],
+        unimported: Array.isArray(data.unimported) ? data.unimported : [],
+      };
+      geminiRelatedCache.set(targetId, normalized);
+      setGeminiRelated(normalized);
+      setDiscoveredByNovelId((prev) => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      setVisibleUnimportedCount(INITIAL_UNIMPORTED_VISIBLE);
+      if (sliderRef.current) {
+        sliderRef.current.scrollTo({ left: 0, behavior: "smooth" });
+      }
+    } catch (err) {
+      if (activeDiscoverNovelIdRef.current !== targetId) return;
+      setRelatedError(
+        err instanceof Error
+          ? err.message
+          : "Could not regenerate related books right now.",
+      );
+    } finally {
+      if (activeDiscoverNovelIdRef.current === targetId) {
+        setIsRegeneratingRelated(false);
+      }
+    }
+  }, [currentMetadata.id, isRegeneratingRelated]);
+
+  const relatedMatches = useMemo(() => {
+    if (geminiRelated && geminiRelated.imported.length > 0) {
+      const byId = new Map<string, NovelMetadata>(
+        allNovels.map((n) => [n.id, n]),
+      );
+      const seen = new Set<string>([currentMetadata.id]);
+      const resolved: RelatedNovelMatch[] = [];
+      geminiRelated.imported.forEach((item, idx) => {
+        if (!item?.novelId || seen.has(item.novelId)) return;
+        const novel = byId.get(item.novelId);
+        if (!novel || novel.available === false) return;
+        seen.add(item.novelId);
+        resolved.push({
+          novel,
+          score: 100 - idx,
+          reason: item.reason || "Shared Themes",
+        });
+      });
+      if (resolved.length > 0) {
+        return resolved.slice(0, 12);
+      }
+    }
+    if (isLoadingRelated && !geminiRelated) {
+      return [];
+    }
+    return getRelatedNovels(currentMetadata, allNovels, 12);
+  }, [geminiRelated, isLoadingRelated, currentMetadata, allNovels]);
 
   useEffect(() => {
     const el = sliderRef.current;
@@ -522,23 +748,49 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     [currentMetadata, allNovels, importedQueueItems, catalogVersion],
   );
 
+  const geminiUnimportedMatches = useMemo<UnimportedRelatedMatch[]>(() => {
+    if (!geminiRelated || geminiRelated.unimported.length === 0) return [];
+    const out: UnimportedRelatedMatch[] = [];
+    for (let i = 0; i < geminiRelated.unimported.length; i++) {
+      const raw = geminiRelated.unimported[i];
+      if (!raw?.title || !raw?.author) continue;
+      const entry: UnimportedBookEntry = {
+        id: raw.id || `ai-${currentMetadata.id}-${i}`,
+        title: raw.title,
+        author: raw.author,
+        year: raw.year || "",
+        genre: raw.genre || "Literature",
+        genres: [raw.genre || "Literature"],
+        moods: [],
+        blurb: raw.blurb || `A related work by ${raw.author}.`,
+        tags: [],
+      };
+      out.push({
+        book: entry,
+        score: 100 - i,
+        reason: raw.reason || raw.genre || "Shared Themes",
+      });
+    }
+    return out;
+  }, [geminiRelated, currentMetadata.id]);
+
   const unimportedMatches = useMemo(() => {
     const discovered = discoveredByNovelId[currentMetadata.id] ?? [];
-    if (discovered.length === 0) return curatedUnimportedMatches;
+    if (isLoadingRelated && !geminiRelated && discovered.length === 0) {
+      return [];
+    }
 
-    const seenKeys = new Set<string>(
-      curatedUnimportedMatches.map(({ book }) =>
-        normalizeBookDedupeKey(book.title, book.author),
-      ),
-    );
-    const currentKey = normalizeBookDedupeKey(
-      currentMetadata.title,
-      currentMetadata.author || "",
-    );
-    seenKeys.add(currentKey);
+    const baseList =
+      geminiUnimportedMatches.length > 0
+        ? [...geminiUnimportedMatches, ...discovered]
+        : [...curatedUnimportedMatches, ...discovered];
 
-    const filteredDiscovered: UnimportedRelatedMatch[] = [];
-    for (const match of discovered) {
+    const seenKeys = new Set<string>([
+      normalizeBookDedupeKey(currentMetadata.title, currentMetadata.author || ""),
+    ]);
+
+    const filtered: UnimportedRelatedMatch[] = [];
+    for (const match of baseList) {
       const key = normalizeBookDedupeKey(match.book.title, match.book.author);
       if (seenKeys.has(key)) continue;
       if (findMatchingLibraryNovel(match.book.title, match.book.author, allNovels)) {
@@ -551,13 +803,16 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         continue;
       }
       seenKeys.add(key);
-      filteredDiscovered.push(match);
+      filtered.push(match);
     }
 
-    return [...curatedUnimportedMatches, ...filteredDiscovered];
+    return filtered;
   }, [
+    geminiUnimportedMatches,
     curatedUnimportedMatches,
     discoveredByNovelId,
+    isLoadingRelated,
+    geminiRelated,
     currentMetadata.id,
     currentMetadata.title,
     currentMetadata.author,
@@ -804,9 +1059,9 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         isDarkMode ? "border-[#3a3128]" : "border-black/10",
       )}
     >
-      {relatedMatches.length > 0 && (
+      {(relatedMatches.length > 0 || isLoadingRelated) && (
         <>
-          <div className="flex items-center justify-between gap-3 mb-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 mb-3.5">
             <div className="flex items-center gap-2 min-w-0">
               <BookOpen className="w-4 h-4 text-amber-500 shrink-0" />
               <h2
@@ -824,12 +1079,12 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   isDarkMode ? "text-[#9c9284]" : "text-gray-500",
                 )}
               >
-                · Matched by author, genre &amp; mood
+                · Curated by theme &amp; literary kinship
               </span>
             </div>
 
-            {showSliderControls && (
-              <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {relatedMatches.length > 0 && (
                 <span
                   className={cn(
                     "hidden sm:inline text-[11px] font-sans tabular-nums mr-1",
@@ -838,54 +1093,148 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                 >
                   {relatedMatches.length} books
                 </span>
-                <button
-                  type="button"
-                  onClick={() => scrollRelatedSlider("prev")}
-                  disabled={!canScrollPrev}
-                  aria-label="Scroll related books left"
-                  title="Previous related books"
+              )}
+              <button
+                type="button"
+                onClick={() => void handleRegenerateRelated()}
+                disabled={isRegeneratingRelated || isLoadingRelated}
+                title="Regenerate related imported and unimported books"
+                className={cn(
+                  "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[11px] font-sans font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-55 disabled:cursor-wait",
+                  isDarkMode
+                    ? "border-[#463b30] bg-[#1a1612] text-[#e5dccf] hover:bg-white/10 hover:border-amber-500/50 hover:text-amber-200 cursor-pointer"
+                    : "border-[#d8cbb9] bg-white/80 text-[#3a3026] hover:bg-amber-50 hover:border-amber-600/50 hover:text-amber-900 cursor-pointer",
+                )}
+              >
+                <RefreshCw
                   className={cn(
-                    "inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
-                    canScrollPrev
-                      ? isDarkMode
-                        ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
-                        : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
-                      : isDarkMode
-                        ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
-                        : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                    "w-3 h-3 shrink-0",
+                    (isRegeneratingRelated || isLoadingRelated) && "animate-spin",
                   )}
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => scrollRelatedSlider("next")}
-                  disabled={!canScrollNext}
-                  aria-label="Scroll related books right"
-                  title="More related books"
-                  className={cn(
-                    "inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
-                    canScrollNext
-                      ? isDarkMode
-                        ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
-                        : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
-                      : isDarkMode
-                        ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
-                        : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
-                  )}
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+                />
+                <span>
+                  {isRegeneratingRelated ? "Regenerating..." : "Regenerate"}
+                </span>
+              </button>
+              {showSliderControls && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => scrollRelatedSlider("prev")}
+                    disabled={!canScrollPrev}
+                    aria-label="Scroll related books left"
+                    title="Previous related books"
+                    className={cn(
+                      "inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                      canScrollPrev
+                        ? isDarkMode
+                          ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
+                          : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
+                        : isDarkMode
+                          ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
+                          : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                    )}
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollRelatedSlider("next")}
+                    disabled={!canScrollNext}
+                    aria-label="Scroll related books right"
+                    title="More related books"
+                    className={cn(
+                      "inline-flex items-center justify-center w-7 h-7 rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                      canScrollNext
+                        ? isDarkMode
+                          ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
+                          : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
+                        : isDarkMode
+                          ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
+                          : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                    )}
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          <div
-            ref={sliderRef}
-            role="region"
-            aria-label="Related books slider"
-            className="flex gap-3 overflow-x-auto scroll-smooth snap-x snap-mandatory no-scrollbar pb-1"
-          >
+          {relatedError && (
+            <div
+              role="alert"
+              className={cn(
+                "mb-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border text-xs font-sans",
+                isDarkMode
+                  ? "bg-red-950/40 border-red-800/60 text-red-200"
+                  : "bg-red-50 border-red-200 text-red-800",
+              )}
+            >
+              <span className="min-w-0 flex-1">{relatedError}</span>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleRegenerateRelated()}
+                  disabled={isRegeneratingRelated}
+                  className="font-semibold underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRelatedError(null)}
+                  className="text-[11px] opacity-75 hover:opacity-100 cursor-pointer whitespace-nowrap"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isLoadingRelated && relatedMatches.length === 0 ? (
+            <div
+              aria-label="Loading related books"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-3 pb-1"
+            >
+              {[0, 1, 2, 3].map((idx) => (
+                <div
+                  key={idx}
+                  className={cn(
+                    "rounded-lg border p-2 animate-pulse",
+                    isDarkMode
+                      ? "bg-[#141210]/70 border-[#352c23]"
+                      : "bg-white/70 border-[#e2d8cb]",
+                  )}
+                >
+                  <div
+                    className={cn(
+                      "w-full aspect-[2/3] rounded mb-2",
+                      isDarkMode ? "bg-white/10" : "bg-black/10",
+                    )}
+                  />
+                  <div
+                    className={cn(
+                      "h-3 w-4/5 rounded mb-1.5",
+                      isDarkMode ? "bg-white/10" : "bg-black/10",
+                    )}
+                  />
+                  <div
+                    className={cn(
+                      "h-2.5 w-3/5 rounded",
+                      isDarkMode ? "bg-white/5" : "bg-black/5",
+                    )}
+                  />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div
+              ref={sliderRef}
+              role="region"
+              aria-label="Related books slider"
+              className="flex gap-3 overflow-x-auto scroll-smooth snap-x snap-mandatory no-scrollbar pb-1"
+            >
             {relatedMatches.map(({ novel: rel, reason }) => {
               const coverUrl = resolveCoverImage(rel, rel.id);
               const thumbUrl = resolveCoverThumbnail(coverUrl);
@@ -985,15 +1334,16 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                 </button>
               );
             })}
-          </div>
+            </div>
+          )}
         </>
       )}
 
       <div
         aria-labelledby="unimported-related-books-heading"
         className={cn(
-          relatedMatches.length > 0 && "mt-7 pt-6 border-t",
-          relatedMatches.length > 0 &&
+          (relatedMatches.length > 0 || isLoadingRelated) && "mt-7 pt-6 border-t",
+          (relatedMatches.length > 0 || isLoadingRelated) &&
             (isDarkMode ? "border-[#3a3128]" : "border-black/10"),
         )}
       >
@@ -1104,7 +1454,43 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
           </div>
         )}
 
-        {visibleUnimported.length > 0 ? (
+        {isLoadingRelated && visibleUnimported.length === 0 ? (
+          <div
+            aria-label="Loading unimported related books"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+          >
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className={cn(
+                  "rounded-lg border p-3.5 animate-pulse space-y-2",
+                  isDarkMode
+                    ? "bg-[#141210]/70 border-[#352c23]"
+                    : "bg-white/75 border-[#e2d8cb]",
+                )}
+              >
+                <div
+                  className={cn(
+                    "h-4 w-2/3 rounded",
+                    isDarkMode ? "bg-white/10" : "bg-black/10",
+                  )}
+                />
+                <div
+                  className={cn(
+                    "h-3 w-1/2 rounded",
+                    isDarkMode ? "bg-white/5" : "bg-black/5",
+                  )}
+                />
+                <div
+                  className={cn(
+                    "h-3 w-full rounded",
+                    isDarkMode ? "bg-white/5" : "bg-black/5",
+                  )}
+                />
+              </div>
+            ))}
+          </div>
+        ) : visibleUnimported.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {visibleUnimported.map(({ book, reason }) => {
               const existingQueueEntry = findDuplicateQueueItem(
