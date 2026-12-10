@@ -28,6 +28,10 @@ import {
 import { paginateChapters } from "../src/services/paginationService.ts";
 import { enrichNovelCharacters } from "../src/lib/characterEnrichment.ts";
 import {
+  canonicalizeBookTitle,
+  deduplicateBookCandidates,
+} from "../src/lib/bookSearchDedupe.ts";
+import {
   type ActualUsageTracker,
   ADAPTATION_BOUNDS,
   type AnalyzedBookMetrics,
@@ -3775,7 +3779,7 @@ export function registerBookImportRoutes(
       }
 
       const olRes = await fetch(
-        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=key,title,author_name,first_publish_year,subject,id_project_gutenberg&limit=18`,
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=key,title,author_name,first_publish_year,subject,id_project_gutenberg,edition_count&limit=30`,
         {
           signal: AbortSignal.timeout(7000),
           headers: {
@@ -3796,6 +3800,7 @@ export function registerBookImportRoutes(
           first_publish_year?: number;
           subject?: string[];
           id_project_gutenberg?: string[];
+          edition_count?: number;
         }>;
       };
 
@@ -3827,24 +3832,20 @@ export function registerBookImportRoutes(
         return "";
       };
 
-      const seen = new Set<string>();
-      const results: Array<{
+      const rawCandidates: Array<{
         id: string;
         title: string;
         author: string;
         year?: string;
         genre?: string;
         sourceUrl?: string;
+        editionCount: number;
       }> = [];
 
       for (const doc of data.docs || []) {
         const title = String(doc.title || "").replace(/\s+/g, " ").trim();
         const author = String(doc.author_name?.[0] || "").replace(/\s+/g, " ").trim();
         if (!title || !author || title.length > 220) continue;
-
-        const dedupeKey = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "")}|${author.toLowerCase().replace(/[^a-z0-9]+/g, "")}`;
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
 
         const rawYear = doc.first_publish_year;
         const year =
@@ -3862,16 +3863,25 @@ export function registerBookImportRoutes(
           : undefined;
 
         const genre = inferGenre(doc.subject) || undefined;
-        results.push({
-          id: doc.key || `ol-${results.length}-${dedupeKey.slice(0, 24)}`,
+        const canonicalKey = canonicalizeBookTitle(title, author).key;
+        rawCandidates.push({
+          id: doc.key || `ol-${rawCandidates.length}-${canonicalKey.slice(0, 24)}`,
           title,
           author,
           year,
           genre,
           sourceUrl,
+          editionCount:
+            typeof doc.edition_count === "number" && Number.isFinite(doc.edition_count)
+              ? doc.edition_count
+              : 0,
         });
-        if (results.length >= 12) break;
       }
+
+      const results = deduplicateBookCandidates(rawCandidates, {
+        query: q,
+        maxResults: 12,
+      }).map(({ editionCount: _editionCount, ...rest }) => rest);
 
       return res.json({ success: true, results });
     } catch {

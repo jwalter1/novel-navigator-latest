@@ -1,6 +1,6 @@
 import { config } from 'dotenv';
 import { drizzle } from 'drizzle-orm/node-postgres';
-import { Pool } from 'pg';
+import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from 'pg';
 import * as schema from './schema.ts';
 
 config();
@@ -42,7 +42,7 @@ export function isTooManyConnectionsError(error: unknown): boolean {
  */
 export async function withSqlConnectionRetry<T>(
   operation: () => Promise<T>,
-  maxRetries = 2,
+  maxRetries = 3,
 ): Promise<T> {
   let attempt = 0;
   while (true) {
@@ -53,7 +53,7 @@ export async function withSqlConnectionRetry<T>(
         throw error;
       }
       attempt += 1;
-      const delayMs = 600 * attempt + Math.floor(Math.random() * 250);
+      const delayMs = 350 * attempt + Math.floor(Math.random() * 200);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -64,9 +64,9 @@ function resolvePoolMax(): number {
   if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 10) {
     return parsed;
   }
-  // Keep per-process footprint tiny (default 3) so Cloud SQL Developer edition
+  // Keep per-process footprint tiny (default 2) so Cloud SQL Developer edition
   // never hits max_connections across dev, preview, and Cloud Run revisions.
-  return 3;
+  return 2;
 }
 
 export const createPool = () => {
@@ -78,7 +78,7 @@ export const createPool = () => {
       database: process.env['SQL_DB_NAME'],
       max: resolvePoolMax(),
       min: 0,
-      idleTimeoutMillis: 5000,
+      idleTimeoutMillis: 1500,
       connectionTimeoutMillis: 15000,
       statement_timeout: 25000,
       query_timeout: 25000,
@@ -113,3 +113,31 @@ export async function closeSqlPool(): Promise<void> {
 
 export const pool = createPool();
 export const db = drizzle(pool, { schema });
+
+export function queryWithRetry<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  values?: unknown[],
+  maxRetries = 3,
+): Promise<QueryResult<T>> {
+  return withSqlConnectionRetry(() => pool.query<T>(text, values), maxRetries);
+}
+
+export function connectWithRetry(maxRetries = 3): Promise<PoolClient> {
+  return withSqlConnectionRetry(() => pool.connect(), maxRetries);
+}
+
+/**
+ * Checks out a single pooled client with 53300 retry, runs the callback over that
+ * one connection, and always releases the client back to the pool.
+ */
+export async function withSinglePooledClient<T>(
+  fn: (client: PoolClient) => Promise<T>,
+  maxRetries = 3,
+): Promise<T> {
+  const client = await connectWithRetry(maxRetries);
+  try {
+    return await fn(client);
+  } finally {
+    client.release();
+  }
+}

@@ -1119,15 +1119,15 @@ export function BookmarksHighlightsModal({
     <Card
       className={cn(
         anchorEl
-          ? 'w-full p-3.5 sm:p-4 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-full min-h-0'
-          : 'max-w-3xl w-full p-3.5 sm:p-4 md:p-5 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-[min(90vh,var(--modal-safe-max-h))]',
+          ? 'w-full p-2.5 sm:p-3 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-full min-h-0'
+          : 'max-w-3xl w-full p-2.5 sm:p-3.5 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-[min(92vh,var(--modal-safe-max-h))]',
         isMaximized && 'modal-maximized-panel',
       )}
       onClick={(e) => e.stopPropagation()}
     >
         {/* Header with Tabs */}
-        <div className="flex justify-between items-center mb-2.5 border-b border-[#e2d8cb] dark:border-[#352c23] pb-2 shrink-0">
-          <div className="flex items-center gap-2.5 sm:gap-3.5 flex-wrap">
+        <div className="flex justify-between items-center mb-1.5 border-b border-[#e2d8cb] dark:border-[#352c23] pb-1.5 shrink-0 gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
             <button
               type="button"
               onClick={() => {
@@ -1136,7 +1136,7 @@ export function BookmarksHighlightsModal({
                 setShareMenuTarget(null);
               }}
               className={cn(
-                'text-sm md:text-base font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap',
+                'text-sm font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap',
                 activeTab === 'highlights'
                   ? 'text-[#1a1a1a] dark:text-[#fdfbf7] border-b-2 border-[#2c241a] dark:border-[#d4c5b0]'
                   : 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300',
@@ -1148,7 +1148,7 @@ export function BookmarksHighlightsModal({
                 ({scopedHighlights.length})
               </span>
             </button>
-            <span className="text-gray-300 dark:text-gray-700 font-light">|</span>
+            <span className="text-gray-300 dark:text-gray-700 font-light text-xs">|</span>
             <button
               type="button"
               onClick={() => {
@@ -1157,7 +1157,7 @@ export function BookmarksHighlightsModal({
                 setShareMenuTarget(null);
               }}
               className={cn(
-                'text-sm md:text-base font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap',
+                'text-sm font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap',
                 activeTab === 'bookmarks'
                   ? 'text-[#1a1a1a] dark:text-[#fdfbf7] border-b-2 border-[#2c241a] dark:border-[#d4c5b0]'
                   : 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300',
@@ -1171,76 +1171,48 @@ export function BookmarksHighlightsModal({
             </button>
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            <div className="relative">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  setShareMenuTarget((prev) => (prev === 'header' ? null : 'header'))
-                }
-                disabled={
-                  activeTab === 'highlights'
-                    ? filteredHighlights.length === 0
-                    : filteredBookmarks.length === 0
-                }
-                title={
-                  activeTab === 'highlights'
-                    ? 'Share visible highlights'
-                    : 'Share visible bookmarks'
-                }
-                aria-expanded={shareMenuTarget === 'header'}
-                aria-haspopup="menu"
-                className={cn(
-                  'h-7 px-2 text-[11px] font-sans font-semibold whitespace-nowrap cursor-pointer gap-1',
-                  isDarkMode
-                    ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                    : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
-                )}
-              >
-                {shareFeedback?.targetId === 'header' ? (
-                  <>
-                    <Check className="w-3 h-3 text-emerald-600" />
-                    <span>{shareFeedback.label}</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                    <span>Share</span>
-                    <ChevronDown className={cn('w-2.5 h-2.5 opacity-60 transition-transform', shareMenuTarget === 'header' && 'rotate-180')} />
-                  </>
-                )}
-              </Button>
-
-              {shareMenuTarget === 'header' && (() => {
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
                 const payload = getCollectionSharePayload();
-                if (!payload) return null;
-                return (
-                  <>
-                    <div
-                      className="fixed inset-0 z-20"
-                      onClick={() => setShareMenuTarget(null)}
-                    />
-                    <div
-                      role="menu"
-                      className={cn(
-                        'absolute right-0 top-full mt-1.5 z-30 w-44 rounded-lg border shadow-xl p-1.5 space-y-0.5',
-                        isDarkMode
-                          ? 'bg-[#211c18] border-[#3d342b]'
-                          : 'bg-[#fdfbf7] border-[#d4c5b0]',
-                      )}
-                    >
-                      {renderShareOptions(payload, 'header', 'dropdown')}
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
+                if (payload) handleDownloadShare(payload, 'header');
+              }}
+              disabled={
+                activeTab === 'highlights'
+                  ? filteredHighlights.length === 0
+                  : filteredBookmarks.length === 0
+              }
+              title={
+                activeTab === 'highlights'
+                  ? 'Download visible highlights'
+                  : 'Download visible bookmarks'
+              }
+              className={cn(
+                'h-6 px-2 text-[11px] font-sans font-semibold whitespace-nowrap cursor-pointer gap-1',
+                isDarkMode
+                  ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
+                  : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
+              )}
+            >
+              {shareFeedback?.targetId === 'header' ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-600" />
+                  <span>{shareFeedback.label}</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                  <span>Download</span>
+                </>
+              )}
+            </Button>
             {canSyncCloud && onSyncCloud && (
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-7 w-7 text-gray-400 hover:text-[#1a1a1a] dark:hover:text-[#fdfbf7] cursor-pointer"
+                className="h-6 w-6 text-gray-400 hover:text-[#1a1a1a] dark:hover:text-[#fdfbf7] cursor-pointer"
                 onClick={handleSync}
                 disabled={isSyncing}
                 title="Sync from cloud"
@@ -1251,40 +1223,39 @@ export function BookmarksHighlightsModal({
             <ModalMaximizeButton
               isMaximized={isMaximized}
               onToggle={toggleMaximize}
-              className="h-7 w-7 rounded-md text-gray-400 hover:text-[#1a1a1a] hover:bg-black/5 dark:hover:text-[#fdfbf7] dark:hover:bg-white/10"
+              className="h-6 w-6 rounded-md text-gray-400 hover:text-[#1a1a1a] hover:bg-black/5 dark:hover:text-[#fdfbf7] dark:hover:bg-white/10"
               iconClassName="w-3.5 h-3.5"
             />
             <Button
               variant="ghost"
               size="icon"
-              className="h-7 w-7 text-gray-400 hover:text-[#1a1a1a] dark:hover:text-[#fdfbf7] cursor-pointer"
+              className="h-6 w-6 text-gray-400 hover:text-[#1a1a1a] dark:hover:text-[#fdfbf7] cursor-pointer"
               onClick={onClose}
               aria-label="Close Highlights and Bookmarks"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
             </Button>
           </div>
         </div>
 
         {shareError && (
-          <div className="mb-2 px-2.5 py-1 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-[11px] text-red-700 dark:text-red-300 shrink-0">
+          <div className="mb-1.5 px-2 py-1 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-[11px] text-red-700 dark:text-red-300 shrink-0">
             {shareError}
           </div>
         )}
 
-        {/* Search, Novel & Chapter Filter Bar */}
-        <div className="space-y-2 mb-2 shrink-0">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        {/* Compact Search, Novel & Chapter Filter Toolbar */}
+        <div className="flex flex-wrap items-center gap-1.5 mb-1.5 shrink-0 font-sans">
+            <div className="relative flex-1 min-w-[160px]">
+              <Search className="w-3 h-3 text-gray-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
               <Input
                 ref={searchInputRef}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search passages, notes, tags, chapters, or novels..."
+                placeholder="Search passages, notes, tags, books..."
                 aria-label="Search bookmarks and highlights"
                 className={cn(
-                  'pl-8 pr-7 h-8 text-xs font-sans',
+                  'pl-7 pr-6 h-7 text-[11px] font-sans',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#7c7063]'
                     : 'bg-white border-[#dfd4c5] text-[#2c241a] placeholder:text-gray-400',
@@ -1294,130 +1265,114 @@ export function BookmarksHighlightsModal({
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
                   aria-label="Clear search"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3 h-3" />
                 </button>
               )}
             </div>
 
-            {booksWithSavedItems.length > 0 && (
-              <div className="flex items-center gap-1.5 shrink-0">
-                {currentNovelId && (
-                  <div className="inline-flex rounded-md border border-[#dfd4c5] dark:border-[#3d342b] overflow-hidden shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setBookFilter(currentNovelId)}
-                      className={cn(
-                        'px-2 h-8 text-[11px] font-sans font-medium whitespace-nowrap cursor-pointer transition-colors',
-                        bookFilter === currentNovelId
-                          ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613]'
-                          : 'bg-white dark:bg-[#211c18] text-[#5c4e3e] dark:text-[#bfb3a2] hover:bg-[#f4eee5] dark:hover:bg-[#2b241e]',
-                      )}
-                    >
-                      This Book
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setBookFilter('all')}
-                      className={cn(
-                        'px-2 h-8 text-[11px] font-sans font-medium whitespace-nowrap cursor-pointer transition-colors',
-                        bookFilter === 'all'
-                          ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613]'
-                          : 'bg-white dark:bg-[#211c18] text-[#5c4e3e] dark:text-[#bfb3a2] hover:bg-[#f4eee5] dark:hover:bg-[#2b241e]',
-                      )}
-                    >
-                      All Books
-                    </button>
-                  </div>
-                )}
-
-                <select
-                  value={bookFilter}
-                  onChange={(e) => setBookFilter(e.target.value)}
-                  aria-label="Filter by novel"
-                  className={cn(
-                    'h-8 rounded-md border px-2 text-[11px] font-sans max-w-[190px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600',
-                    isDarkMode
-                      ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                      : 'bg-white border-[#dfd4c5] text-[#2c241a]',
-                  )}
-                >
-                  <option value="all">All Novels ({booksWithSavedItems.length})</option>
-                  {booksWithSavedItems.map((book) => (
-                    <option key={book.id} value={book.id}>
-                      {book.title} ({book.activeCount})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {/* Chapter Filter & Active Reset Row */}
-          {(availableChapters.length > 0 || hasActiveFilters) && (
-            <div className="flex flex-wrap items-center gap-2 font-sans">
-              {availableChapters.length > 0 && (
-                <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
-                  <label
-                    htmlFor="bh-chapter-filter"
-                    className="text-[10.5px] font-medium text-[#7c6d5c] dark:text-[#968877] flex items-center gap-1 whitespace-nowrap shrink-0"
-                  >
-                    <Layers className="w-3 h-3 text-amber-600/80" />
-                    <span>Chapter:</span>
-                  </label>
-                  <select
-                    id="bh-chapter-filter"
-                    value={chapterFilter}
-                    onChange={(e) => setChapterFilter(e.target.value)}
-                    aria-label="Filter by chapter"
-                    className={cn(
-                      'h-7 rounded-md border px-2 text-[11px] font-sans max-w-[280px] sm:max-w-[320px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600',
-                      chapterFilter !== 'all'
-                        ? 'border-amber-600/70 dark:border-amber-500/60 font-medium'
-                        : '',
-                      isDarkMode
-                        ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                        : 'bg-white border-[#dfd4c5] text-[#2c241a]',
-                    )}
-                  >
-                    <option value="all">All Chapters ({availableChapters.length})</option>
-                    {availableChapters.map((ch) => (
-                      <option key={ch.key} value={ch.key}>
-                        {bookFilter === 'all' && booksWithSavedItems.length > 1
-                          ? `${ch.chapterTitle} — ${ch.novelTitle} (${ch.count})`
-                          : `${ch.chapterTitle} (${ch.count})`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {hasActiveFilters && (
+            {booksWithSavedItems.length > 0 && currentNovelId && (
+              <div className="inline-flex rounded-md border border-[#dfd4c5] dark:border-[#3d342b] overflow-hidden shrink-0">
                 <button
                   type="button"
-                  onClick={resetAllFilters}
+                  onClick={() => setBookFilter(currentNovelId)}
                   className={cn(
-                    'inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ml-auto',
-                    isDarkMode
-                      ? 'border-[#3d342b] bg-[#211c18] text-[#dfd5c6] hover:bg-[#2c251f] hover:border-amber-500/50'
-                      : 'border-[#dfd4c5] bg-white text-[#5c4e3e] hover:bg-[#f4eee5] hover:border-amber-600/50',
+                    'px-2 h-7 text-[11px] font-sans font-medium whitespace-nowrap cursor-pointer transition-colors',
+                    bookFilter === currentNovelId
+                      ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613]'
+                      : 'bg-white dark:bg-[#211c18] text-[#5c4e3e] dark:text-[#bfb3a2] hover:bg-[#f4eee5] dark:hover:bg-[#2b241e]',
                   )}
                 >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Reset filters</span>
+                  This Book
                 </button>
-              )}
-            </div>
-          )}
+                <button
+                  type="button"
+                  onClick={() => setBookFilter('all')}
+                  className={cn(
+                    'px-2 h-7 text-[11px] font-sans font-medium whitespace-nowrap cursor-pointer transition-colors',
+                    bookFilter === 'all'
+                      ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613]'
+                      : 'bg-white dark:bg-[#211c18] text-[#5c4e3e] dark:text-[#bfb3a2] hover:bg-[#f4eee5] dark:hover:bg-[#2b241e]',
+                  )}
+                >
+                  All Books
+                </button>
+              </div>
+            )}
+
+            {booksWithSavedItems.length > 0 && (
+              <select
+                value={bookFilter}
+                onChange={(e) => setBookFilter(e.target.value)}
+                aria-label="Filter by novel"
+                className={cn(
+                  'h-7 rounded-md border px-1.5 text-[11px] font-sans max-w-[165px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600 shrink-0',
+                  isDarkMode
+                    ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
+                    : 'bg-white border-[#dfd4c5] text-[#2c241a]',
+                )}
+              >
+                <option value="all">All Novels ({booksWithSavedItems.length})</option>
+                {booksWithSavedItems.map((book) => (
+                  <option key={book.id} value={book.id}>
+                    {book.title} ({book.activeCount})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {availableChapters.length > 0 && (
+              <select
+                id="bh-chapter-filter"
+                value={chapterFilter}
+                onChange={(e) => setChapterFilter(e.target.value)}
+                aria-label="Filter by chapter"
+                className={cn(
+                  'h-7 rounded-md border px-1.5 text-[11px] font-sans max-w-[180px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600 shrink-0',
+                  chapterFilter !== 'all'
+                    ? 'border-amber-600/70 dark:border-amber-500/60 font-medium'
+                    : '',
+                  isDarkMode
+                    ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
+                    : 'bg-white border-[#dfd4c5] text-[#2c241a]',
+                )}
+              >
+                <option value="all">All Chapters ({availableChapters.length})</option>
+                {availableChapters.map((ch) => (
+                  <option key={ch.key} value={ch.key}>
+                    {bookFilter === 'all' && booksWithSavedItems.length > 1
+                      ? `${ch.chapterTitle} — ${ch.novelTitle} (${ch.count})`
+                      : `${ch.chapterTitle} (${ch.count})`}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                title="Reset all filters"
+                className={cn(
+                  'inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors shrink-0',
+                  isDarkMode
+                    ? 'border-[#3d342b] bg-[#211c18] text-[#dfd5c6] hover:bg-[#2c251f] hover:border-amber-500/50'
+                    : 'border-[#dfd4c5] bg-white text-[#5c4e3e] hover:bg-[#f4eee5] hover:border-amber-600/50',
+                )}
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            )}
         </div>
 
-        {/* Custom Tag Filter Bar */}
+        {/* Custom Tag Filter Bar (single-line horizontal scroll to save vertical space) */}
         {activeTabTags.length > 0 && (
-          <div className="flex items-center justify-between gap-2 flex-wrap mb-2 pb-1.5 border-b border-[#efe7dc] dark:border-[#2d251e] shrink-0">
-            <div className="flex items-center gap-1 flex-wrap">
-              <span className="text-[10.5px] font-sans font-medium text-gray-400 flex items-center gap-1 mr-0.5">
+          <div className="flex items-center justify-between gap-2 mb-1.5 pb-1 border-b border-[#efe7dc] dark:border-[#2d251e] shrink-0">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
+              <span className="text-[10px] font-sans font-medium text-gray-400 flex items-center gap-0.5 mr-0.5 shrink-0">
                 <Tag className="w-2.5 h-2.5" />
                 Tags:
               </span>
@@ -1425,7 +1380,7 @@ export function BookmarksHighlightsModal({
                 type="button"
                 onClick={() => setSelectedTags([])}
                 className={cn(
-                  'px-1.5 py-0.5 rounded text-[11px] font-sans transition-colors cursor-pointer whitespace-nowrap border',
+                  'px-1.5 py-0.5 rounded text-[10.5px] leading-tight font-sans transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
                   selectedTags.length === 0
                     ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] border-transparent font-medium'
                     : 'bg-transparent border-[#dfd4c5] dark:border-[#3d342b] text-[#6b5d4d] dark:text-[#bfb3a2] hover:border-[#b9a68f]',
@@ -1444,7 +1399,7 @@ export function BookmarksHighlightsModal({
                     aria-pressed={isSelected}
                     onClick={() => toggleSelectedTag(tagItem.label)}
                     className={cn(
-                      'px-1.5 py-0.5 rounded text-[11px] font-sans transition-colors cursor-pointer whitespace-nowrap border',
+                      'px-1.5 py-0.5 rounded text-[10.5px] leading-tight font-sans transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
                       isSelected
                         ? 'bg-amber-600 text-white border-amber-600 font-medium'
                         : 'bg-transparent border-[#dfd4c5] dark:border-[#3d342b] text-[#5c4e3e] dark:text-[#cfc3b3] hover:border-amber-500/60',
@@ -1496,54 +1451,49 @@ export function BookmarksHighlightsModal({
         {activeTab === 'bookmarks' && (
           <>
             {bookmarks.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2 shrink-0 font-sans">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-medium text-[#7c6d5c] dark:text-[#968877]">
-                    Organize:
-                  </span>
-                  <div
-                    role="group"
-                    aria-label="Organize bookmarks"
-                    className={cn(
-                      'inline-flex items-center p-0.5 rounded-md border',
-                      isDarkMode
-                        ? 'bg-[#171310] border-[#352c23]'
-                        : 'bg-[#f4efe5] border-[#dfd4c5]',
-                    )}
-                  >
-                    {(
-                      [
-                        { id: 'none', label: 'Recent', icon: List },
-                        { id: 'book', label: 'By Book', icon: BookOpen },
-                        { id: 'chapter', label: 'By Chapter', icon: Layers },
-                        { id: 'date', label: 'By Date', icon: CalendarDays },
-                      ] as const
-                    ).map((opt) => {
-                      const Icon = opt.icon;
-                      const isActive = bookmarkGrouping === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setBookmarkGrouping(opt.id)}
-                          aria-pressed={isActive}
-                          className={cn(
-                            'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors',
-                            isActive
-                              ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] shadow-sm'
-                              : 'text-[#6b5d4d] dark:text-[#a89b8b] hover:text-[#1a140e] dark:hover:text-white',
-                          )}
-                        >
-                          <Icon className="w-2.5 h-2.5 shrink-0" />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+              <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0 font-sans">
+                <div
+                  role="group"
+                  aria-label="Organize bookmarks"
+                  className={cn(
+                    'inline-flex items-center p-0.5 rounded-md border overflow-x-auto no-scrollbar',
+                    isDarkMode
+                      ? 'bg-[#171310] border-[#352c23]'
+                      : 'bg-[#f4efe5] border-[#dfd4c5]',
+                  )}
+                >
+                  {(
+                    [
+                      { id: 'none', label: 'Recent', icon: List },
+                      { id: 'book', label: 'By Book', icon: BookOpen },
+                      { id: 'chapter', label: 'By Chapter', icon: Layers },
+                      { id: 'date', label: 'By Date', icon: CalendarDays },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const isActive = bookmarkGrouping === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setBookmarkGrouping(opt.id)}
+                        aria-pressed={isActive}
+                        className={cn(
+                          'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors',
+                          isActive
+                            ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] shadow-sm'
+                            : 'text-[#6b5d4d] dark:text-[#a89b8b] hover:text-[#1a140e] dark:hover:text-white',
+                        )}
+                      >
+                        <Icon className="w-2.5 h-2.5 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <span className="text-[10.5px] tabular-nums text-[#8a7c6c] dark:text-[#968877]">
+                <span className="text-[10.5px] tabular-nums text-[#8a7c6c] dark:text-[#968877] whitespace-nowrap shrink-0">
                   {hasActiveFilters
-                    ? `Showing ${filteredBookmarks.length} of ${bookmarks.length}`
+                    ? `${filteredBookmarks.length} / ${bookmarks.length}`
                     : `${filteredBookmarks.length} ${
                         filteredBookmarks.length === 1 ? 'bookmark' : 'bookmarks'
                       }`}
@@ -1920,54 +1870,49 @@ export function BookmarksHighlightsModal({
         {activeTab === 'highlights' && (
           <>
             {highlights.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2 shrink-0 font-sans">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[10.5px] font-medium text-[#7c6d5c] dark:text-[#968877]">
-                    Organize:
-                  </span>
-                  <div
-                    role="group"
-                    aria-label="Organize highlights"
-                    className={cn(
-                      'inline-flex items-center p-0.5 rounded-md border',
-                      isDarkMode
-                        ? 'bg-[#171310] border-[#352c23]'
-                        : 'bg-[#f4efe5] border-[#dfd4c5]',
-                    )}
-                  >
-                    {(
-                      [
-                        { id: 'none', label: 'Recent', icon: List },
-                        { id: 'book', label: 'By Book', icon: BookOpen },
-                        { id: 'chapter', label: 'By Chapter', icon: Layers },
-                        { id: 'date', label: 'By Date', icon: CalendarDays },
-                      ] as const
-                    ).map((opt) => {
-                      const Icon = opt.icon;
-                      const isActive = highlightGrouping === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setHighlightGrouping(opt.id)}
-                          aria-pressed={isActive}
-                          className={cn(
-                            'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors',
-                            isActive
-                              ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] shadow-sm'
-                              : 'text-[#6b5d4d] dark:text-[#a89b8b] hover:text-[#1a140e] dark:hover:text-white',
-                          )}
-                        >
-                          <Icon className="w-2.5 h-2.5 shrink-0" />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+              <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0 font-sans">
+                <div
+                  role="group"
+                  aria-label="Organize highlights"
+                  className={cn(
+                    'inline-flex items-center p-0.5 rounded-md border overflow-x-auto no-scrollbar',
+                    isDarkMode
+                      ? 'bg-[#171310] border-[#352c23]'
+                      : 'bg-[#f4efe5] border-[#dfd4c5]',
+                  )}
+                >
+                  {(
+                    [
+                      { id: 'none', label: 'Recent', icon: List },
+                      { id: 'book', label: 'By Book', icon: BookOpen },
+                      { id: 'chapter', label: 'By Chapter', icon: Layers },
+                      { id: 'date', label: 'By Date', icon: CalendarDays },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const isActive = highlightGrouping === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setHighlightGrouping(opt.id)}
+                        aria-pressed={isActive}
+                        className={cn(
+                          'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors',
+                          isActive
+                            ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] shadow-sm'
+                            : 'text-[#6b5d4d] dark:text-[#a89b8b] hover:text-[#1a140e] dark:hover:text-white',
+                        )}
+                      >
+                        <Icon className="w-2.5 h-2.5 shrink-0" />
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <span className="text-[10.5px] tabular-nums text-[#8a7c6c] dark:text-[#968877]">
+                <span className="text-[10.5px] tabular-nums text-[#8a7c6c] dark:text-[#968877] whitespace-nowrap shrink-0">
                   {hasActiveFilters
-                    ? `Showing ${filteredHighlights.length} of ${highlights.length}`
+                    ? `${filteredHighlights.length} / ${highlights.length}`
                     : `${filteredHighlights.length} ${
                         filteredHighlights.length === 1 ? 'highlight' : 'highlights'
                       }`}
@@ -2033,9 +1978,12 @@ export function BookmarksHighlightsModal({
                   hideBookBadge = false,
                 ) => {
                   const isEditing = editingKey === `highlight:${highlight.id}`;
-                  const isShareOpen = shareMenuTarget === `highlight:${highlight.id}`;
                   const isInsightExpanded = expandedInsightIds.has(highlight.id);
                   const showNovelLabel = !hideBookBadge;
+                  const highlightSharePayload = getHighlightSharePayload(highlight);
+                  const highlightIMessageHref = `sms:&body=${encodeURIComponent(
+                    truncateText(highlightSharePayload.fullText, 1800),
+                  )}`;
 
                   const highlightChapterKey = makeChapterKey(
                     highlight.novelId,
@@ -2125,23 +2073,50 @@ export function BookmarksHighlightsModal({
                               <Copy className="w-3 h-3" />
                             )}
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-gray-400 hover:text-[#1a1a1a] dark:hover:text-white h-6 w-6 cursor-pointer"
-                            onClick={() =>
-                              setShareMenuTarget((prev) =>
-                                prev === `highlight:${highlight.id}` ? null : `highlight:${highlight.id}`,
-                              )
-                            }
-                            title="Share highlight"
+                          <a
+                            href={highlightIMessageHref}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              notifyShareAction(`highlight:${highlight.id}:imessage`, 'iMessage opened');
+                            }}
+                            title="Share quote via iMessage"
+                            aria-label="Share quote via iMessage"
+                            className="inline-flex items-center justify-center gap-1 rounded-md h-6 w-6 sm:w-auto sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                           >
-                            {shareFeedback?.targetId === `highlight:${highlight.id}` ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
+                            {shareFeedback?.targetId === `highlight:${highlight.id}:imessage` ? (
+                              <Check className="w-3 h-3 text-emerald-600 shrink-0" />
                             ) : (
-                              <Share2 className="w-3 h-3" />
+                              <MessageCircle className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
                             )}
-                          </Button>
+                            <span className="hidden sm:inline">iMessage</span>
+                          </a>
+                          {onShareQuoteImage && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-6 w-6 sm:w-auto p-0 sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer gap-1 whitespace-nowrap shrink-0"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onShareQuoteImage({
+                                  text: highlight.text,
+                                  bookTitle:
+                                    novelMetaMap.get(highlight.novelId)?.title ||
+                                    highlight.novelId,
+                                  author:
+                                    novelMetaMap.get(highlight.novelId)?.author ||
+                                    '',
+                                  chapterTitle: highlight.chapterTitle,
+                                  coverImage:
+                                    novelMetaMap.get(highlight.novelId)?.coverImage,
+                                });
+                              }}
+                              title="Create quote image"
+                              aria-label="Create quote image"
+                            >
+                              <ImageIcon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span className="hidden sm:inline">Image</span>
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon"
@@ -2281,37 +2256,6 @@ export function BookmarksHighlightsModal({
                         </div>
                       )}
 
-                      {isShareOpen && (
-                        <div
-                          className={cn(
-                            'mt-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5',
-                            isDarkMode
-                              ? 'bg-[#171310] border-[#3d342b]'
-                              : 'bg-[#f8f4ed] border-[#dcd0bf]',
-                          )}
-                        >
-                          <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mr-1">
-                            Share via:
-                          </span>
-                          {renderShareOptions(
-                            getHighlightSharePayload(highlight),
-                            `highlight:${highlight.id}`,
-                            'inline',
-                            {
-                              text: highlight.text,
-                              bookTitle:
-                                novelMetaMap.get(highlight.novelId)?.title ||
-                                highlight.novelId,
-                              author:
-                                novelMetaMap.get(highlight.novelId)?.author ||
-                                '',
-                              chapterTitle: highlight.chapterTitle,
-                              coverImage:
-                                novelMetaMap.get(highlight.novelId)?.coverImage,
-                            },
-                          )}
-                        </div>
-                      )}
 
                       {isEditing && renderInlineEditor(() => commitHighlightEdit(highlight))}
 
@@ -2474,7 +2418,7 @@ export function BookmarksHighlightsModal({
         )}
 
         <Button
-          className="w-full mt-2.5 h-8 text-xs bg-[#2c241a] dark:bg-[#3d342b] text-[#fdfbf7] hover:bg-[#4a3e34] rounded-lg cursor-pointer transition-colors shrink-0"
+          className="w-full mt-1.5 h-7 text-[11px] bg-[#2c241a] dark:bg-[#3d342b] text-[#fdfbf7] hover:bg-[#4a3e34] rounded-md cursor-pointer transition-colors shrink-0"
           onClick={onClose}
         >
           Close
@@ -2488,9 +2432,9 @@ export function BookmarksHighlightsModal({
         isOpen={isOpen}
         anchorEl={anchorEl}
         onClose={onClose}
-        preferredWidth={780}
+        preferredWidth={800}
         align={anchorAlign}
-        maxHeightPx={700}
+        maxHeightPx={760}
         isMaximized={isMaximized}
         ariaLabel="Highlights and Bookmarks"
       >

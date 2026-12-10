@@ -6239,6 +6239,22 @@ self.addEventListener("activate", (event) => {
 `);
     });
 
+    // Guarantee /api/* never falls through to Vite's SPA HTML fallback (which causes
+    // "Unexpected token '<', <!doctype ... is not valid JSON" in client JSON parsers).
+    app.use("/api", (_req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.status(404).json({ error: "API endpoint not found." });
+    });
+    app.use(
+      "/api",
+      (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        if (res.headersSent) return;
+        const message = err instanceof Error ? err.message : "Internal server error.";
+        res.setHeader("Cache-Control", "no-store");
+        res.status(500).json({ error: message });
+      },
+    );
+
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -6752,6 +6768,19 @@ self.addEventListener("activate", (event) => {
           applyDistCacheHeaders(res, filePath, getCacheControlForDistFile(filePath));
         },
       }),
+    );
+    app.use('/api', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
+    app.use(
+      '/api',
+      (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+        if (res.headersSent) return;
+        const message = err instanceof Error ? err.message : 'Internal server error.';
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(500).json({ error: message });
+      },
     );
     app.get('*', (req, res) => {
       // Never serve index.html for missing JS/CSS/Wasm/media assets (prevents strict MIME type errors)

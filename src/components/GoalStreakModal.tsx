@@ -12,6 +12,7 @@ import {
   FileText,
   Sparkles,
   Check,
+  TrendingUp,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -62,6 +63,10 @@ import {
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
+import {
+  ReadingAccumulationChart,
+  type ReadingAccumulationMetric,
+} from './ReadingAccumulationChart';
 
 export type GoalStreakModalTab =
   | 'overview'
@@ -72,6 +77,8 @@ export type GoalStreakModalTab =
 
 export type ReadingDisplayMetric = 'dialogs' | 'pages' | 'time';
 
+export type OverviewChartMode = 'daily' | 'cumulative';
+
 interface GoalStreakModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -80,6 +87,8 @@ interface GoalStreakModalProps {
   novels?: NovelMetadata[];
   totalPagesRead?: number;
   initialTab?: GoalStreakModalTab;
+  initialOverviewMode?: OverviewChartMode;
+  initialMetric?: ReadingDisplayMetric;
   onSelectNovel?: (novelId: string) => void;
   anchorEl?: HTMLElement | null;
   anchorAlign?: AnchoredDropdownAlign;
@@ -463,6 +472,8 @@ export function GoalStreakModal({
   isDarkMode = true,
   novels,
   initialTab = 'overview',
+  initialOverviewMode = 'daily',
+  initialMetric,
   onSelectNovel,
   anchorEl = null,
   anchorAlign = 'left',
@@ -472,6 +483,8 @@ export function GoalStreakModal({
   const [sessionsVersion, setSessionsVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [activeTab, setActiveTab] = useState<GoalStreakModalTab>(initialTab);
+  const [overviewChartMode, setOverviewChartMode] =
+    useState<OverviewChartMode>(initialOverviewMode);
   const [displayMetric, setDisplayMetric] = useState<ReadingDisplayMetric>('pages');
   const [hoveredLegendNovelId, setHoveredLegendNovelId] = useState<string | null>(null);
   const [suggestedGoalApplied, setSuggestedGoalApplied] = useState(false);
@@ -948,12 +961,14 @@ export function GoalStreakModal({
     if (!isOpen) return;
     const current = getReadingGoalSummary();
     setActiveTab(initialTab);
+    setOverviewChartMode(initialOverviewMode);
     setDisplayMetric(
-      current.goalType === 'minutes'
-        ? 'time'
-        : current.goalType === 'dialogs'
-          ? 'dialogs'
-          : 'pages',
+      initialMetric ??
+        (current.goalType === 'minutes'
+          ? 'time'
+          : current.goalType === 'dialogs'
+            ? 'dialogs'
+            : 'pages'),
     );
     setHoveredLegendNovelId(null);
     setSuggestedGoalApplied(false);
@@ -983,7 +998,7 @@ export function GoalStreakModal({
       unsubSessions();
       unsubHistory();
     };
-  }, [isOpen, user?.uid, initialTab]);
+  }, [isOpen, user?.uid, initialTab, initialOverviewMode, initialMetric]);
 
   const handleSelectDialogPreset = (preset: number) => {
     setDraftDialogTarget(String(preset));
@@ -1305,21 +1320,45 @@ export function GoalStreakModal({
           : 'relative w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] rounded-2xl shadow-2xl overflow-hidden flex flex-col border',
         isDarkMode
           ? 'bg-[#171411] border-[#2e2822] text-[#ece6dd]'
-          : 'bg-[#fdfdfb] border-[#e5dfd5] text-[#1a1a1a]',
+          : 'bg-[#fbf9f5] border-[#ddd4c5] text-[#1f1b16]',
         isMaximized && 'modal-maximized-panel',
       )}
     >
             {/* Header */}
-            <div className="px-6 py-4 bg-[#1a1a1a] text-white border-b border-white/10 flex items-center justify-between shrink-0">
+            <div
+              className={cn(
+                'px-6 py-4 border-b flex items-center justify-between shrink-0',
+                isDarkMode
+                  ? 'bg-[#1a1a1a] text-white border-white/10'
+                  : 'bg-[#f3ede3] text-[#1f1b16] border-[#ddd4c5]',
+              )}
+            >
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-lg bg-amber-500/20 border border-amber-400/30 flex items-center justify-center">
-                  <Flame className="w-5 h-5 text-amber-400" />
+                <div
+                  className={cn(
+                    'w-9 h-9 rounded-lg border flex items-center justify-center',
+                    isDarkMode
+                      ? 'bg-amber-500/20 border-amber-400/30'
+                      : 'bg-amber-700/10 border-amber-700/25',
+                  )}
+                >
+                  <Flame
+                    className={cn(
+                      'w-5 h-5',
+                      isDarkMode ? 'text-amber-400' : 'text-amber-700',
+                    )}
+                  />
                 </div>
                 <div>
                   <h2 className="text-lg md:text-xl font-serif font-bold tracking-tight">
                     Reading Goal & Streak Details
                   </h2>
-                  <p className="text-xs font-sans text-white/60">
+                  <p
+                    className={cn(
+                      'text-xs font-sans',
+                      isDarkMode ? 'text-white/60' : 'text-[#665c50]',
+                    )}
+                  >
                     30-day overview, reading calendar, timelines, and goal target
                   </p>
                 </div>
@@ -1328,14 +1367,24 @@ export function GoalStreakModal({
                 <ModalMaximizeButton
                   isMaximized={isMaximized}
                   onToggle={toggleMaximize}
-                  className="h-9 w-9 text-white/70 hover:text-white hover:bg-white/10 rounded-full"
+                  className={cn(
+                    'h-9 w-9 rounded-full',
+                    isDarkMode
+                      ? 'text-white/70 hover:text-white hover:bg-white/10'
+                      : 'text-[#5c5246] hover:text-[#1f1b16] hover:bg-black/5',
+                  )}
                 />
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon"
                   onClick={onClose}
-                  className="text-white/70 hover:text-white hover:bg-white/10 rounded-full"
+                  className={cn(
+                    'rounded-full',
+                    isDarkMode
+                      ? 'text-white/70 hover:text-white hover:bg-white/10'
+                      : 'text-[#5c5246] hover:text-[#1f1b16] hover:bg-black/5',
+                  )}
                   aria-label="Close goal and streak details"
                 >
                   <X className="w-5 h-5" />
@@ -1349,7 +1398,7 @@ export function GoalStreakModal({
                 'px-5 md:px-6 py-2.5 border-b flex items-center gap-2 shrink-0 font-sans overflow-x-auto',
                 isDarkMode
                   ? 'bg-[#14110e] border-[#2e2822]'
-                  : 'bg-[#f7f4ee] border-[#e5dfd5]',
+                  : 'bg-[#f6f1e8] border-[#e2d9c9]',
               )}
             >
               <button
@@ -1830,7 +1879,7 @@ export function GoalStreakModal({
                   </div>
                 </form>
               ) : (
-                /* Overview Tab: 30-Day Stacked-by-Book Bar Chart ONLY */
+                /* Overview Tab: Daily Consistency or Cumulative Accumulation Chart */
                 <div
                   className={cn(
                     'rounded-xl border p-4 space-y-3',
@@ -1840,13 +1889,70 @@ export function GoalStreakModal({
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2">
-                      <BarChart3 className="w-4 h-4 text-amber-500 shrink-0" />
+                    <div className="flex items-center gap-2.5">
+                      {overviewChartMode === 'cumulative' ? (
+                        <TrendingUp className="w-4 h-4 text-amber-500 shrink-0" />
+                      ) : (
+                        <BarChart3 className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
                       <h3 className="text-sm font-semibold">
-                        30-Day Daily Reading Consistency
+                        {overviewChartMode === 'cumulative'
+                          ? 'Cumulative Reading Over Time'
+                          : '30-Day Daily Reading Consistency'}
                       </h3>
+                      <div
+                        role="group"
+                        aria-label="Chart view mode"
+                        className={cn(
+                          'inline-flex items-center p-0.5 rounded-lg border shrink-0',
+                          isDarkMode
+                            ? 'bg-[#120f0c] border-[#2e2822]'
+                            : 'bg-[#f4f0e8] border-[#e2dad0]',
+                        )}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={overviewChartMode === 'daily'}
+                          onClick={() => setOverviewChartMode('daily')}
+                          className={cn(
+                            'px-2.5 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                            overviewChartMode === 'daily'
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-white shadow-sm'
+                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : isDarkMode
+                                ? 'text-[#9c9284] hover:text-white'
+                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                          )}
+                        >
+                          Daily
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={overviewChartMode === 'cumulative'}
+                          onClick={() => {
+                            setOverviewChartMode('cumulative');
+                            if (displayMetric === 'dialogs') {
+                              setDisplayMetric('pages');
+                            }
+                          }}
+                          className={cn(
+                            'px-2.5 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
+                            overviewChartMode === 'cumulative'
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-white shadow-sm'
+                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : isDarkMode
+                                ? 'text-[#9c9284] hover:text-white'
+                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                          )}
+                        >
+                          Cumulative
+                        </button>
+                      </div>
                     </div>
 
+                    {overviewChartMode === 'daily' && (
                     <div className="flex flex-wrap items-center gap-3">
                       <div
                         className={cn(
@@ -1975,8 +2081,21 @@ export function GoalStreakModal({
                         </button>
                       </div>
                     </div>
+                    )}
                   </div>
 
+                  {overviewChartMode === 'cumulative' ? (
+                    <ReadingAccumulationChart
+                      uid={user?.uid}
+                      isDarkMode={isDarkMode}
+                      metric={displayMetric === 'time' ? 'time' : 'pages'}
+                      onMetricChange={(next: ReadingAccumulationMetric) =>
+                        setDisplayMetric(next)
+                      }
+                      height={272}
+                    />
+                  ) : (
+                    <>
                   {/* 30-day averages & one-click suggested goal bar */}
                   <div
                     className={cn(
@@ -2208,6 +2327,8 @@ export function GoalStreakModal({
                         </span>
                       )}
                     </div>
+                  )}
+                    </>
                   )}
                 </div>
               )}

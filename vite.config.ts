@@ -84,6 +84,7 @@ export default defineConfig(({mode}) => {
             },
             {
               urlPattern: ({url}) =>
+                url.origin === self.location.origin &&
                 url.pathname.startsWith('/assets/') &&
                 (url.pathname.endsWith('.js') ||
                   url.pathname.endsWith('.css') ||
@@ -130,9 +131,10 @@ export default defineConfig(({mode}) => {
             },
             {
               urlPattern: ({url}) =>
-                url.pathname.startsWith('/images/') ||
-                url.pathname.startsWith('/assets/') ||
-                url.pathname.startsWith('/audio/'),
+                url.origin === self.location.origin &&
+                (url.pathname.startsWith('/images/') ||
+                  url.pathname.startsWith('/assets/') ||
+                  url.pathname.startsWith('/audio/')),
               handler: 'CacheFirst',
               options: {
                 cacheName: 'local-visual-assets-cache-v3',
@@ -147,6 +149,7 @@ export default defineConfig(({mode}) => {
             },
             {
               urlPattern: ({url}) =>
+                url.origin === self.location.origin &&
                 url.pathname === '/api/s3/get' &&
                 (url.searchParams.get('key') || '').startsWith('covers/'),
               handler: 'CacheFirst',
@@ -162,7 +165,9 @@ export default defineConfig(({mode}) => {
               },
             },
             {
-              urlPattern: ({url}) => url.pathname.startsWith('/data/novels/'),
+              urlPattern: ({url}) =>
+                url.origin === self.location.origin &&
+                url.pathname.startsWith('/data/novels/'),
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'novel-json-data-cache',

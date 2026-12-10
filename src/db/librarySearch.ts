@@ -1,5 +1,15 @@
 import { sql } from 'drizzle-orm';
-import { db, isSqlConfigured, isTooManyConnectionsError, pool, withSqlConnectionRetry } from './index.ts';
+import type { PoolClient } from 'pg';
+import {
+  connectWithRetry,
+  db,
+  isSqlConfigured,
+  isTooManyConnectionsError,
+  pool,
+  queryWithRetry,
+  withSinglePooledClient,
+  withSqlConnectionRetry,
+} from './index.ts';
 import { bookCharacters, bookPassages, bookSections, indexedBooks } from './schema.ts';
 import {
   embedSearchQuery,
@@ -418,7 +428,7 @@ async function getCatalogScopeEntries(): Promise<CatalogScopeEntry[]> {
   if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
     return catalogCache.entries;
   }
-  const res = await pool.query<{ novel_id: string; title: string; author: string }>(
+  const res = await queryWithRetry<{ novel_id: string; title: string; author: string }>(
     `SELECT novel_id, title, author FROM indexed_books`,
   );
   const entries: CatalogScopeEntry[] = res.rows.map((row) => {
@@ -594,26 +604,26 @@ export async function suggestSpellingCorrection(
   if (candidateWords.length === 0) return null;
 
   const uniqueCores = Array.from(new Set(candidateWords.map((c) => c.core)));
-  const existingRes = await pool.query<{ word: string; doc_freq: number }>(
-    `SELECT word, doc_freq FROM search_vocabulary WHERE word = ANY($1::text[])`,
-    [uniqueCores],
-  );
-  const existingMap = new Map<string, number>();
-  for (const r of existingRes.rows) {
-    existingMap.set(r.word, Number(r.doc_freq || 0));
-  }
-
-  const replacements = new Map<string, string>();
-  const lookupCores = uniqueCores.filter((w) => !existingMap.has(w) || (existingMap.get(w) ?? 0) < 2);
-  if (lookupCores.length === 0) return null;
-
   const scopedNovelId = options?.scopedNovelId || null;
+  const replacements = new Map<string, string>();
 
-  await Promise.all(
-    lookupCores.map(async (core) => {
+  await withSinglePooledClient(async (client) => {
+    const existingRes = await client.query<{ word: string; doc_freq: number }>(
+      `SELECT word, doc_freq FROM search_vocabulary WHERE word = ANY($1::text[])`,
+      [uniqueCores],
+    );
+    const existingMap = new Map<string, number>();
+    for (const r of existingRes.rows) {
+      existingMap.set(r.word, Number(r.doc_freq || 0));
+    }
+
+    const lookupCores = uniqueCores.filter((w) => !existingMap.has(w) || (existingMap.get(w) ?? 0) < 2);
+    if (lookupCores.length === 0) return;
+
+    for (const core of lookupCores) {
       const p2 = core.slice(0, 2);
       const p2Next = nextAsciiPrefix(p2);
-      const res = await pool.query<{ word: string; doc_freq: number; sim: number }>(
+      const res = await client.query<{ word: string; doc_freq: number; sim: number }>(
         `
         SELECT
           word,
@@ -630,7 +640,7 @@ export async function suggestSpellingCorrection(
         [core, p2, p2Next],
       );
 
-      if (res.rows.length === 0) return;
+      if (res.rows.length === 0) continue;
 
       const coreSoundex = americanSoundex(core);
       const coreSkel = consonantSkeleton(core);
@@ -663,14 +673,14 @@ export async function suggestSpellingCorrection(
         scored.push({ word: row.word, score, dist });
       }
 
-      if (scored.length === 0) return;
+      if (scored.length === 0) continue;
       scored.sort((a, b) => b.score - a.score);
 
       // If we know the target book (e.g. moby-dick), boost candidates that actually appear in that book
       if (scopedNovelId && scored.length > 1) {
         const topPool = scored.slice(0, 12).map((s) => s.word);
         try {
-          const inBookRes = await pool.query<{ w: string }>(
+          const inBookRes = await client.query<{ w: string }>(
             `
             SELECT w
             FROM unnest($1::text[]) AS w
@@ -702,8 +712,8 @@ export async function suggestSpellingCorrection(
       if (best && best.score >= 0.52) {
         replacements.set(core, best.word);
       }
-    }),
-  );
+    }
+  });
 
   if (replacements.size === 0) return null;
 
@@ -772,21 +782,27 @@ export async function getSearchIndexStatus(): Promise<SearchIndexStatus> {
     };
   }
   try {
-    const [summaryRes, idsRes, embCov] = await Promise.all([
-      pool.query<{
+    const { summaryRes, idsRes } = await withSinglePooledClient(async (client) => {
+      const summary = await client.query<{
         book_count: string;
         total_passages: string | null;
         total_words: string | null;
+        embedded_passages: string | null;
+        fully_embedded_books: string | null;
       }>(`
         SELECT
           COUNT(*)::text AS book_count,
           COALESCE(SUM(passage_count), 0)::text AS total_passages,
-          COALESCE(SUM(word_count), 0)::text AS total_words
+          COALESCE(SUM(word_count), 0)::text AS total_words,
+          COALESCE(SUM(embedded_passage_count), 0)::text AS embedded_passages,
+          COUNT(*) FILTER (WHERE passage_count > 0 AND embedded_passage_count >= passage_count)::text AS fully_embedded_books
         FROM indexed_books
-      `),
-      pool.query<{ novel_id: string }>(`SELECT novel_id FROM indexed_books ORDER BY novel_id ASC`),
-      getEmbeddingCoverage(),
-    ]);
+      `);
+      const ids = await client.query<{ novel_id: string }>(
+        `SELECT novel_id FROM indexed_books ORDER BY novel_id ASC`,
+      );
+      return { summaryRes: summary, idsRes: ids };
+    });
 
     const row = summaryRes.rows[0];
     return {
@@ -794,8 +810,8 @@ export async function getSearchIndexStatus(): Promise<SearchIndexStatus> {
       indexedBookCount: Number(row?.book_count || 0),
       totalPassages: Number(row?.total_passages || 0),
       totalWords: Number(row?.total_words || 0),
-      embeddedPassages: embCov.embeddedPassages,
-      fullyEmbeddedBooks: embCov.fullyEmbeddedBooks,
+      embeddedPassages: Number(row?.embedded_passages || 0),
+      fullyEmbeddedBooks: Number(row?.fully_embedded_books || 0),
       indexedNovelIds: idsRes.rows.map((r) => r.novel_id),
     };
   } catch (error) {
@@ -1010,6 +1026,7 @@ async function queryBookSections(params: {
   limit: number;
   offset: number;
   allowTrigramFallback?: boolean;
+  client?: PoolClient;
 }): Promise<{ items: LibrarySectionMatch[]; total: number; hasMore: boolean }> {
   const {
     kind,
@@ -1020,6 +1037,7 @@ async function queryBookSections(params: {
     limit,
     offset,
     allowTrigramFallback = true,
+    client,
   } = params;
 
   const foldedLike = foldAccents(likeClean);
@@ -1113,13 +1131,18 @@ async function queryBookSections(params: {
     ) capped
   `;
 
-  const [listRes, countRes] = await Promise.all([
-    pool.query(listSql, queryParams),
-    pool.query<{ total: number }>(countSql, countParams),
-  ]);
+  const runQuery = <T extends Record<string, any> = any>(sqlText: string, values?: unknown[]) =>
+    client ? client.query<T>(sqlText, values) : queryWithRetry<T>(sqlText, values);
 
+  const listRes = await runQuery(listSql, queryParams);
   let rawRows = listRes.rows;
-  let total = Math.min(Number(countRes.rows[0]?.total || 0), MAX_COUNT_CAP);
+  let total: number;
+  if (offset === 0 && rawRows.length <= limit) {
+    total = rawRows.length;
+  } else {
+    const countRes = await runQuery<{ total: number }>(countSql, countParams);
+    total = Math.min(Number(countRes.rows[0]?.total || 0), MAX_COUNT_CAP);
+  }
 
   // Fast GIN trigram fuzzy fallback on chapter/scene titles when exact match found nothing
   if (allowTrigramFallback && offset === 0 && rawRows.length === 0 && foldedLike.length >= 4) {
@@ -1137,7 +1160,7 @@ async function queryBookSections(params: {
     const trgmLimitIdx = trgmParams.length;
     const trgmExtra = trgmFilters.length > 0 ? `AND ${trgmFilters.join(' AND ')}` : '';
 
-    const trgmRes = await pool.query(
+    const trgmRes = await runQuery(
       `
       SELECT
         bs.id,
@@ -1306,6 +1329,7 @@ async function queryBookCharacters(params: {
   limit: number;
   offset: number;
   allowTrigramFallback?: boolean;
+  client?: PoolClient;
 }): Promise<{
   items: LibraryCharacterMatch[];
   total: number;
@@ -1319,6 +1343,7 @@ async function queryBookCharacters(params: {
     limit,
     offset,
     allowTrigramFallback = true,
+    client,
   } = params;
 
   const foldedLike = foldAccents(likeClean);
@@ -1413,13 +1438,18 @@ async function queryBookCharacters(params: {
     ) capped
   `;
 
-  const [listRes, countRes] = await Promise.all([
-    pool.query(listSql, queryParams),
-    pool.query<{ total: number }>(countSql, countParams),
-  ]);
+  const runQuery = <T extends Record<string, any> = any>(sqlText: string, values?: unknown[]) =>
+    client ? client.query<T>(sqlText, values) : queryWithRetry<T>(sqlText, values);
 
+  const listRes = await runQuery(listSql, queryParams);
   let rawRows = listRes.rows;
-  let total = Math.min(Number(countRes.rows[0]?.total || 0), MAX_COUNT_CAP);
+  let total: number;
+  if (offset === 0 && rawRows.length <= limit) {
+    total = rawRows.length;
+  } else {
+    const countRes = await runQuery<{ total: number }>(countSql, countParams);
+    total = Math.min(Number(countRes.rows[0]?.total || 0), MAX_COUNT_CAP);
+  }
 
   if (allowTrigramFallback && offset === 0 && rawRows.length === 0 && foldedLike.length >= 3) {
     const trgmParams: Array<string | number> = [foldedLike];
@@ -1436,7 +1466,7 @@ async function queryBookCharacters(params: {
     const trgmLimitIdx = trgmParams.length;
     const trgmExtra = trgmFilters.length > 0 ? `AND ${trgmFilters.join(' AND ')}` : '';
 
-    const trgmRes = await pool.query(
+    const trgmRes = await runQuery(
       `
       SELECT
         bc.id,
@@ -1512,6 +1542,7 @@ async function queryKeywordPassages(params: {
   offset: number;
   matchSource?: PassageMatchSource;
   includeCount?: boolean;
+  client?: PoolClient;
 }): Promise<{
   matches: LibrarySearchMatch[];
   totalMatches: number;
@@ -1526,6 +1557,7 @@ async function queryKeywordPassages(params: {
     offset,
     matchSource = 'exact',
     includeCount = true,
+    client,
   } = params;
 
   const queryParams: Array<string | number> = [queryText];
@@ -1635,18 +1667,23 @@ async function queryKeywordPassages(params: {
     ) capped
   `;
 
-  const [searchRes, countRes] = await Promise.all([
-    pool.query(searchSql, queryParams),
-    includeCount
-      ? pool.query<{ total: number }>(countSql, countParams)
-      : Promise.resolve({ rows: [{ total: 0 }] }),
-  ]);
+  const runQuery = <T extends Record<string, any> = any>(sqlText: string, values?: unknown[]) =>
+    client ? client.query<T>(sqlText, values) : queryWithRetry<T>(sqlText, values);
 
+  const searchRes = await runQuery(searchSql, queryParams);
   const rawRows = searchRes.rows;
   const hasMore = rawRows.length > limit;
   const pageRows = hasMore ? rawRows.slice(0, limit) : rawRows;
 
-  const rawTotal = includeCount ? Number(countRes.rows[0]?.total || 0) : pageRows.length;
+  let rawTotal: number;
+  if (!includeCount) {
+    rawTotal = pageRows.length;
+  } else if (offset === 0 && !hasMore) {
+    rawTotal = pageRows.length;
+  } else {
+    const countRes = await runQuery<{ total: number }>(countSql, countParams);
+    rawTotal = Number(countRes.rows[0]?.total || 0);
+  }
   const totalCapped = rawTotal > MAX_COUNT_CAP;
   const totalMatches = totalCapped ? MAX_COUNT_CAP : rawTotal;
 
@@ -1698,7 +1735,7 @@ async function queryVectorPassages(params: {
   const limitIdx = queryParams.length;
   const extraWhere = filterClauses.length > 0 ? `AND ${filterClauses.join(' AND ')}` : '';
 
-  const client = await pool.connect();
+  const client = await connectWithRetry();
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL hnsw.ef_search = 64');
@@ -1954,9 +1991,9 @@ export async function searchLibraryPassages(params: {
       const useNovelId = filterOverride ? filterOverride.novelId : activeNovelIdFilter;
       const useAuthor = filterOverride ? filterOverride.author : activeAuthorFilter;
       const likeClean = stripSearchOperatorsForLike(activeQuery);
-      return Promise.all([
-        shouldQueryChapters
-          ? queryBookSections({
+      return withSinglePooledClient(async (client) => {
+        const chaptersRes = shouldQueryChapters
+          ? await queryBookSections({
               kind: 'chapter',
               normalizedQuery: activeQuery,
               likeClean,
@@ -1964,10 +2001,12 @@ export async function searchLibraryPassages(params: {
               authorFilter: useAuthor,
               limit: chapterLimit,
               offset: chapterOffset,
+              client,
             })
-          : Promise.resolve({ items: [] as LibrarySectionMatch[], total: 0, hasMore: false }),
-        shouldQueryScenes
-          ? queryBookSections({
+          : { items: [] as LibrarySectionMatch[], total: 0, hasMore: false };
+
+        const scenesRes = shouldQueryScenes
+          ? await queryBookSections({
               kind: 'scene',
               normalizedQuery: activeQuery,
               likeClean,
@@ -1975,34 +2014,51 @@ export async function searchLibraryPassages(params: {
               authorFilter: useAuthor,
               limit: sceneLimit,
               offset: sceneOffset,
+              client,
             })
-          : Promise.resolve({ items: [] as LibrarySectionMatch[], total: 0, hasMore: false }),
-        shouldQueryPassages
-          ? queryKeywordPassages({
+          : { items: [] as LibrarySectionMatch[], total: 0, hasMore: false };
+
+        const passagesRes = shouldQueryPassages
+          ? await queryKeywordPassages({
               queryText: activeQuery,
               novelIdFilter: useNovelId,
               authorFilter: useAuthor,
               limit: passageLimit,
               offset: passageOffset,
+              client,
             })
-          : Promise.resolve({
+          : {
               matches: [] as LibrarySearchMatch[],
               totalMatches: 0,
               totalCapped: false,
               hasMore: false,
-            }),
-        pool.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM indexed_books`),
-        shouldQueryCharacters
-          ? queryBookCharacters({
+            };
+
+        let indexedCount: number;
+        if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_CACHE_TTL_MS) {
+          indexedCount = catalogCache.entries.length;
+        } else {
+          const cntRes = await client.query<{ cnt: number }>(
+            `SELECT COUNT(*)::int AS cnt FROM indexed_books`,
+          );
+          indexedCount = Number(cntRes.rows[0]?.cnt || 0);
+        }
+        const bookCountRes = { rows: [{ cnt: indexedCount }] };
+
+        const charactersRes = shouldQueryCharacters
+          ? await queryBookCharacters({
               normalizedQuery: activeQuery,
               likeClean,
               novelIdFilter: useNovelId,
               authorFilter: useAuthor,
               limit: characterLimit,
               offset: characterOffset,
+              client,
             }).catch(() => ({ items: [] as LibraryCharacterMatch[], total: 0, hasMore: false }))
-          : Promise.resolve({ items: [] as LibraryCharacterMatch[], total: 0, hasMore: false }),
-      ]);
+          : { items: [] as LibraryCharacterMatch[], total: 0, hasMore: false };
+
+        return [chaptersRes, scenesRes, passagesRes, bookCountRes, charactersRes] as const;
+      });
     };
 
     // ------------------------------------------------------------------------
@@ -2011,20 +2067,20 @@ export async function searchLibraryPassages(params: {
     if (mode === 'hybrid' && shouldQueryPassages && isGeminiSemanticConfigured()) {
       const poolFetchLimit = Math.max(offset + limit + 20, 60);
 
-      // Run keyword pass + Gemini literary query expansion + embedding coverage check in parallel
-      const [keywordTuple, expansion, embCoverage] = await Promise.all([
+      // Run keyword pass + Gemini literary query expansion in parallel (1 DB connection max)
+      const [keywordTuple, expansion] = await Promise.all([
         runCoreKeywordPass(activeBaseQuery, poolFetchLimit, 0),
         expandLiteraryQuery(normalizedQuery).catch((err) => {
           console.warn('[HybridSearch] Query expansion skipped:', err?.message || err);
           return null;
         }),
-        getEmbeddingCoverage().catch(() => ({
-          totalPassages: 0,
-          embeddedPassages: 0,
-          totalBooks: 0,
-          fullyEmbeddedBooks: 0,
-        })),
       ]);
+      const embCoverage = await getEmbeddingCoverage().catch(() => ({
+        totalPassages: 0,
+        embeddedPassages: 0,
+        totalBooks: 0,
+        fullyEmbeddedBooks: 0,
+      }));
 
       let [chaptersRes, scenesRes, passagesRes, bookCountRes, charactersRes] = keywordTuple;
       let effectiveInnerQuery = activeBaseQuery;
@@ -2098,7 +2154,9 @@ export async function searchLibraryPassages(params: {
         ? `${effectiveQuery}\n${expansion.hypotheticalPassage}`
         : effectiveQuery;
 
-      const [expandedPassagesRes, vectorMatches] = await Promise.all([
+      // Overlap Gemini query embedding (HTTP, 0 DB connections) with expanded keyword query (1 DB connection),
+      // then execute pgvector retrieval sequentially so hybrid search never holds >1 DB connection concurrently.
+      const [expandedPassagesRes, vecLiteral] = await Promise.all([
         expandedOrQuery
           ? queryKeywordPassages({
               queryText: expandedOrQuery,
@@ -2111,21 +2169,24 @@ export async function searchLibraryPassages(params: {
             }).catch(() => ({ matches: [] as LibrarySearchMatch[] }))
           : Promise.resolve({ matches: [] as LibrarySearchMatch[] }),
         embCoverage.embeddedPassages > 0
-          ? embedSearchQuery(hydeText)
-              .then((vecLiteral) =>
-                queryVectorPassages({
-                  vectorLiteral: vecLiteral,
-                  novelIdFilter: activeNovelIdFilter,
-                  authorFilter: activeAuthorFilter,
-                  limit: poolFetchLimit,
-                }),
-              )
-              .catch((err) => {
-                console.warn('[HybridSearch] Vector retrieval skipped:', err?.message || err);
-                return [] as LibrarySearchMatch[];
-              })
-          : Promise.resolve([] as LibrarySearchMatch[]),
+          ? embedSearchQuery(hydeText).catch((err) => {
+              console.warn('[HybridSearch] Query embedding skipped:', err?.message || err);
+              return null;
+            })
+          : Promise.resolve(null),
       ]);
+
+      const vectorMatches = vecLiteral
+        ? await queryVectorPassages({
+            vectorLiteral: vecLiteral,
+            novelIdFilter: activeNovelIdFilter,
+            authorFilter: activeAuthorFilter,
+            limit: poolFetchLimit,
+          }).catch((err) => {
+            console.warn('[HybridSearch] Vector retrieval skipped:', err?.message || err);
+            return [] as LibrarySearchMatch[];
+          })
+        : [];
 
       const fused = fusePassagesRRF({
         keywordMatches: passagesRes.matches,
@@ -2253,7 +2314,13 @@ export async function searchLibraryPassages(params: {
       durationMs: Date.now() - startedAt,
     };
   } catch (error) {
-    console.error('Library full-text search query failed:', error);
+    if (isTooManyConnectionsError(error)) {
+      console.warn(
+        'Library search deferred: Cloud SQL connection slots are momentarily full.',
+      );
+    } else {
+      console.error('Library full-text search query failed:', error);
+    }
     throw new Error('Search query failed. Please try again.', { cause: error });
   }
 }

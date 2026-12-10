@@ -222,7 +222,7 @@ service cloud.firestore {
              (!('statusFilter' in filters) || filters.statusFilter in ['all', 'currently-reading', 'not-started', 'in-progress', 'not-completed', 'completed']) &&
              (!('selectedGenre' in filters) || filters.selectedGenre == null || (filters.selectedGenre is string && filters.selectedGenre.size() <= 80)) &&
              (!('selectedAuthor' in filters) || filters.selectedAuthor == null || (filters.selectedAuthor is string && filters.selectedAuthor.size() <= 140)) &&
-             (!('groupBy' in filters) || filters.groupBy in ['none', 'publication-date', 'genre', 'author']) &&
+             (!('groupBy' in filters) || filters.groupBy in ['none', 'publication-date', 'genre', 'author', 'status', 'greatest-books']) &&
              (!('sortBy' in filters) || filters.sortBy in ['default', 'greatest-books', 'pub-newest', 'pub-oldest', 'genre', 'import-newest', 'import-oldest', 'title']);
     }
 

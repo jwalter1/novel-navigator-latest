@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { isSqlConfigured, pool } from './index.ts';
+import { isSqlConfigured, pool, queryWithRetry } from './index.ts';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
 export const QUERY_EXPANSION_MODEL = 'gemini-3.1-flash-lite';
@@ -300,7 +300,22 @@ export function requestStopEmbeddingJob(): void {
   stopRequested = true;
 }
 
-export async function getEmbeddingCoverage(): Promise<{
+const EMBEDDING_COVERAGE_CACHE_TTL_MS = 60_000;
+let embeddingCoverageCache: {
+  value: {
+    totalPassages: number;
+    embeddedPassages: number;
+    totalBooks: number;
+    fullyEmbeddedBooks: number;
+  };
+  fetchedAt: number;
+} | null = null;
+
+export function invalidateEmbeddingCoverageCache(): void {
+  embeddingCoverageCache = null;
+}
+
+export async function getEmbeddingCoverage(options?: { bypassCache?: boolean }): Promise<{
   totalPassages: number;
   embeddedPassages: number;
   totalBooks: number;
@@ -309,7 +324,14 @@ export async function getEmbeddingCoverage(): Promise<{
   if (!isSqlConfigured()) {
     return { totalPassages: 0, embeddedPassages: 0, totalBooks: 0, fullyEmbeddedBooks: 0 };
   }
-  const res = await pool.query<{
+  if (
+    !options?.bypassCache &&
+    embeddingCoverageCache &&
+    Date.now() - embeddingCoverageCache.fetchedAt < EMBEDDING_COVERAGE_CACHE_TTL_MS
+  ) {
+    return embeddingCoverageCache.value;
+  }
+  const res = await queryWithRetry<{
     total_passages: string;
     embedded_passages: string;
     total_books: string;
@@ -323,12 +345,14 @@ export async function getEmbeddingCoverage(): Promise<{
     FROM indexed_books
   `);
   const row = res.rows[0];
-  return {
+  const value = {
     totalPassages: Number(row?.total_passages || 0),
     embeddedPassages: Number(row?.embedded_passages || 0),
     totalBooks: Number(row?.total_books || 0),
     fullyEmbeddedBooks: Number(row?.fully_embedded_books || 0),
   };
+  embeddingCoverageCache = { value, fetchedAt: Date.now() };
+  return value;
 }
 
 function buildPassageEmbeddingInput(row: {
@@ -436,7 +460,7 @@ export async function embedPassagesForNovel(
   }
 
   // Reconcile embedded_passage_count for this book
-  await pool.query(
+  await queryWithRetry(
     `
     UPDATE indexed_books
     SET embedded_passage_count = (
@@ -446,6 +470,7 @@ export async function embedPassagesForNovel(
     `,
     [novelId],
   );
+  invalidateEmbeddingCoverageCache();
 
   return { novelId, embedded: embeddedTotal };
 }

@@ -236,6 +236,56 @@ const RECENT_KIND_LABELS: Record<RecentSearchItemKind, string> = {
   chat: 'AI Companion',
 };
 
+const EMPTY_TAB_HEADINGS: Record<UnifiedSearchTab, string> = {
+  all: 'Most Recent',
+  books: 'Recent Books',
+  characters: 'Recent Characters',
+  chapters: 'Recent Chapters',
+  scenes: 'Recent Scenes',
+  text: 'Recent Passages',
+  saved: 'Recent Saved',
+  companion: 'Recent Companion Chats',
+};
+
+const EMPTY_TAB_DESCRIPTIONS: Record<UnifiedSearchTab, string> = {
+  all: 'Search books, characters, highlights, companion chats, and full text',
+  books: 'No recent books yet — search by title, author, or genre',
+  characters: 'No recent characters yet — search any character name or trait',
+  chapters: 'No recent chapters yet — search chapter titles or numbers',
+  scenes: 'No recent scenes yet — search scene titles or settings',
+  text: 'No recent passages yet — search quotes, themes, or keywords across full text',
+  saved: 'No recent highlights or bookmarks yet — save passages while reading to see them here',
+  companion: 'No recent AI Companion chats yet — ask the Companion while reading to see them here',
+};
+
+const MAX_RECENT_PER_TAB = 5;
+const NON_CHARACTER_SPEAKER_RE = /^(narrator|narration|system|unknown|none|stage|direction|epigraph|title|heading)$/i;
+
+class NonJsonSearchResponseError extends Error {
+  constructor() {
+    super('Search service is temporarily restarting. Please try again in a moment.');
+    this.name = 'NonJsonSearchResponseError';
+  }
+}
+
+async function parseSearchJsonSafely<T>(res: Response): Promise<T | null> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text();
+  const trimmed = rawText.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('<') ||
+    (contentType && !contentType.includes('json') && !trimmed.startsWith('{') && !trimmed.startsWith('['))
+  ) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    return null;
+  }
+}
+
 function shouldRunSemanticStage(rawQuery: string, exactOverride: boolean): boolean {
   if (exactOverride) return false;
   const trimmed = rawQuery.trim();
@@ -932,17 +982,31 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         if (opts.author) params.set('author', opts.author);
         if (opts.exact) params.set('exact', '1');
 
-        const res = await fetch(
-          resolveBackendUrl(`/api/library-search?${params.toString()}`),
-          { signal: controller.signal },
-        );
+        const searchUrl = resolveBackendUrl(`/api/library-search?${params.toString()}`);
+        let res = await fetch(searchUrl, { signal: controller.signal });
+        let parsedData = res.ok ? await parseSearchJsonSafely<LibrarySearchApiResponse>(res) : null;
+
+        // Retry once if the server/proxy transiently returned an HTML restart page or 502/503/504
+        if (
+          !controller.signal.aborted &&
+          ((res.ok && !parsedData) || res.status === 502 || res.status === 503 || res.status === 504)
+        ) {
+          await new Promise((resolve) => window.setTimeout(resolve, 650));
+          if (controller.signal.aborted || generation !== searchGenerationRef.current) return;
+          res = await fetch(searchUrl, { signal: controller.signal });
+          parsedData = res.ok ? await parseSearchJsonSafely<LibrarySearchApiResponse>(res) : null;
+        }
 
         if (!res.ok) {
-          const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+          const payload = await parseSearchJsonSafely<{ error?: string }>(res);
           throw new Error(payload?.error || 'Unable to complete search right now.');
         }
 
-        const data = (await res.json()) as LibrarySearchApiResponse;
+        if (!parsedData) {
+          throw new NonJsonSearchResponseError();
+        }
+
+        const data = parsedData;
         if (controller.signal.aborted || generation !== searchGenerationRef.current) return;
 
         if (opts.scope === 'all' || opts.scope === 'characters') {
@@ -1032,8 +1096,12 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   { signal: semController.signal },
                 );
                 if (!semRes.ok) return;
-                const semData = (await semRes.json()) as LibrarySearchApiResponse;
-                if (semController.signal.aborted || generation !== searchGenerationRef.current) {
+                const semData = await parseSearchJsonSafely<LibrarySearchApiResponse>(semRes);
+                if (
+                  !semData ||
+                  semController.signal.aborted ||
+                  generation !== searchGenerationRef.current
+                ) {
                   return;
                 }
 
@@ -1500,6 +1568,23 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     });
   }, [recentSearchItems, novelById, selectedAuthor, selectedNovelId]);
 
+  const filteredReadingHistory = useMemo<ReadingHistoryEntry[]>(() => {
+    if (!isOpen) return [];
+    try {
+      const entries = getReadingHistoryEntries(activeUserId);
+      return entries.filter((entry) => {
+        if (!entry?.novelId || entry.readAt <= 0) return false;
+        const meta = novelById.get(entry.novelId);
+        if (!meta || meta.available === false) return false;
+        if (selectedAuthor && meta.author !== selectedAuthor) return false;
+        if (selectedNovelId && entry.novelId !== selectedNovelId) return false;
+        return true;
+      });
+    } catch {
+      return [];
+    }
+  }, [isOpen, activeUserId, novelById, selectedAuthor, selectedNovelId]);
+
   const latestReadNovelId = effectiveRecentBooks[0]?.novel.id ?? null;
 
   type BlendedRecentEntry =
@@ -1516,14 +1601,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         key: string;
         sortTs: number;
         selection: RecentSearchSelection;
+        removable?: boolean;
       };
 
-  const blendedMostRecent = useMemo<BlendedRecentEntry[]>(() => {
-    const recentBookMap = new Map<string, LibraryRecentBookItem>();
-    for (const rb of effectiveRecentBooks) {
-      recentBookMap.set(rb.novel.id, rb);
-    }
-
+  const recentBookEntries = useMemo<BlendedRecentEntry[]>(() => {
     const mergedBookEntries = new Map<
       string,
       { book: LibraryRecentBookItem; sortTs: number; matchedSearchItemId?: string }
@@ -1532,25 +1613,27 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       mergedBookEntries.set(rb.novel.id, { book: rb, sortTs: rb.timestamp });
     }
 
-    const searchEntries: BlendedRecentEntry[] = [];
+    const searchOnlyBooks: BlendedRecentEntry[] = [];
     for (const sel of filteredRecentSearchItems) {
-      if (sel.kind === 'book' && mergedBookEntries.has(sel.novelId)) {
+      if (sel.kind !== 'book') continue;
+      if (mergedBookEntries.has(sel.novelId)) {
         const existing = mergedBookEntries.get(sel.novelId)!;
         if (sel.selectedAt > existing.sortTs) {
           existing.sortTs = sel.selectedAt;
         }
         existing.matchedSearchItemId = sel.id;
-        continue;
+      } else {
+        searchOnlyBooks.push({
+          kind: 'search-selection',
+          key: `recent-search:${sel.id}`,
+          sortTs: sel.selectedAt,
+          selection: sel,
+          removable: true,
+        });
       }
-      searchEntries.push({
-        kind: 'search-selection',
-        key: `recent-search:${sel.id}`,
-        sortTs: sel.selectedAt,
-        selection: sel,
-      });
     }
 
-    const bookEntries: BlendedRecentEntry[] = Array.from(mergedBookEntries.values()).map(
+    const readingBooks: BlendedRecentEntry[] = Array.from(mergedBookEntries.values()).map(
       ({ book, sortTs, matchedSearchItemId }) => ({
         kind: 'book-reading',
         key: `recent:${book.novel.id}`,
@@ -1561,23 +1644,434 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       }),
     );
 
-    const combined = [...bookEntries, ...searchEntries].sort((a, b) => b.sortTs - a.sortTs);
-    const MAX_COMBINED = 7;
-    if (combined.length <= MAX_COMBINED) return combined;
+    return [...readingBooks, ...searchOnlyBooks].sort((a, b) => b.sortTs - a.sortTs);
+  }, [effectiveRecentBooks, filteredRecentSearchItems, latestReadNovelId]);
 
-    const sliced = combined.slice(0, MAX_COMBINED);
+  const blendedMostRecent = useMemo<BlendedRecentEntry[]>(() => {
+    const nonBookSearchEntries: BlendedRecentEntry[] = filteredRecentSearchItems
+      .filter((sel) => sel.kind !== 'book')
+      .map((sel) => ({
+        kind: 'search-selection',
+        key: `recent-search:${sel.id}`,
+        sortTs: sel.selectedAt,
+        selection: sel,
+        removable: true,
+      }));
+
+    const combined = [...recentBookEntries, ...nonBookSearchEntries].sort(
+      (a, b) => b.sortTs - a.sortTs,
+    );
+    if (combined.length <= MAX_RECENT_PER_TAB) return combined;
+
+    const sliced = combined.slice(0, MAX_RECENT_PER_TAB);
     if (latestReadNovelId && !sliced.some((e) => e.kind === 'book-reading' && e.isLatestRead)) {
-      const latestEntry = bookEntries.find((e) => e.kind === 'book-reading' && e.isLatestRead);
+      const latestEntry = recentBookEntries.find(
+        (e) => e.kind === 'book-reading' && e.isLatestRead,
+      );
       if (latestEntry) {
-        return [...sliced.slice(0, MAX_COMBINED - 1), latestEntry];
+        return [...sliced.slice(0, MAX_RECENT_PER_TAB - 1), latestEntry];
       }
     }
     return sliced;
-  }, [effectiveRecentBooks, filteredRecentSearchItems, latestReadNovelId]);
+  }, [recentBookEntries, filteredRecentSearchItems, latestReadNovelId]);
+
+  const recentItemsByTab = useMemo<Record<UnifiedSearchTab, BlendedRecentEntry[]>>(() => {
+    const booksTab = recentBookEntries.slice(0, MAX_RECENT_PER_TAB);
+
+    // Characters: recent character search picks + recently encountered speakers in reading history
+    const charMap = new Map<string, BlendedRecentEntry>();
+    for (const sel of filteredRecentSearchItems) {
+      if (sel.kind !== 'character') continue;
+      const dedupeKey = `${sel.novelId}:${(sel.characterId || sel.title).toLowerCase()}`;
+      if (!charMap.has(dedupeKey)) {
+        charMap.set(dedupeKey, {
+          kind: 'search-selection',
+          key: `recent-char:${sel.id}`,
+          sortTs: sel.selectedAt,
+          selection: sel,
+          removable: true,
+        });
+      }
+    }
+    for (const h of filteredReadingHistory) {
+      const charId = (h.characterId || '').trim();
+      const speaker = (h.speakerName || '').trim();
+      if (!charId || !speaker) continue;
+      if (NON_CHARACTER_SPEAKER_RE.test(charId) || NON_CHARACTER_SPEAKER_RE.test(speaker)) continue;
+      const dedupeKey = `${h.novelId}:${charId.toLowerCase()}`;
+      if (charMap.has(dedupeKey)) continue;
+      const meta = novelById.get(h.novelId);
+      if (!meta) continue;
+      charMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-char-hist:${dedupeKey}`,
+        sortTs: h.readAt,
+        removable: false,
+        selection: {
+          id: `character:${h.novelId}:${charId}`,
+          kind: 'character',
+          selectedAt: h.readAt,
+          novelId: h.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: speaker,
+          subtitle: [meta.title, h.chapterTitle].filter(Boolean).join(' · '),
+          snippet: h.text?.trim() ? h.text.trim().slice(0, 140) : undefined,
+          characterId: charId,
+        },
+      });
+    }
+    const charactersTab = Array.from(charMap.values())
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, MAX_RECENT_PER_TAB);
+
+    // Chapters: recent chapter search picks + most recently read chapters
+    const chapterMap = new Map<string, BlendedRecentEntry>();
+    for (const sel of filteredRecentSearchItems) {
+      if (sel.kind !== 'chapter') continue;
+      const dedupeKey = sel.jumpTarget
+        ? `${sel.novelId}:${sel.jumpTarget.version}:${sel.jumpTarget.chapterIndex}`
+        : `sel:${sel.id}`;
+      if (!chapterMap.has(dedupeKey)) {
+        chapterMap.set(dedupeKey, {
+          kind: 'search-selection',
+          key: `recent-ch:${sel.id}`,
+          sortTs: sel.selectedAt,
+          selection: sel,
+          removable: true,
+        });
+      }
+    }
+    for (const h of filteredReadingHistory) {
+      const dedupeKey = `${h.novelId}:${h.version}:${h.chapterIndex}`;
+      if (chapterMap.has(dedupeKey)) continue;
+      const meta = novelById.get(h.novelId);
+      if (!meta) continue;
+      const chTitle = h.chapterTitle?.trim() || `Chapter ${h.chapterIndex + 1}`;
+      chapterMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-ch-hist:${dedupeKey}`,
+        sortTs: h.readAt,
+        removable: false,
+        selection: {
+          id: `chapter-hist:${dedupeKey}`,
+          kind: 'chapter',
+          selectedAt: h.readAt,
+          novelId: h.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: h.chapterTitle?.trim()
+            ? `Ch. ${h.chapterIndex + 1} · ${h.chapterTitle.trim()}`
+            : `Chapter ${h.chapterIndex + 1}`,
+          subtitle: [meta.title, meta.author].filter(Boolean).join(' · '),
+          jumpTarget: {
+            novelId: h.novelId,
+            version: h.version,
+            chapterIndex: h.chapterIndex,
+            sceneIndex: h.sceneIndex,
+            dialogueIndex: h.dialogueIndex,
+            chapterTitle: chTitle,
+            sceneTitle: h.sceneTitle || '',
+          },
+        },
+      });
+    }
+    const chaptersTab = Array.from(chapterMap.values())
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, MAX_RECENT_PER_TAB);
+
+    // Scenes: recent scene search picks + most recently read scenes
+    const sceneMap = new Map<string, BlendedRecentEntry>();
+    for (const sel of filteredRecentSearchItems) {
+      if (sel.kind !== 'scene') continue;
+      const dedupeKey = sel.jumpTarget
+        ? `${sel.novelId}:${sel.jumpTarget.version}:${sel.jumpTarget.chapterIndex}:${sel.jumpTarget.sceneIndex}`
+        : `sel:${sel.id}`;
+      if (!sceneMap.has(dedupeKey)) {
+        sceneMap.set(dedupeKey, {
+          kind: 'search-selection',
+          key: `recent-sc:${sel.id}`,
+          sortTs: sel.selectedAt,
+          selection: sel,
+          removable: true,
+        });
+      }
+    }
+    for (const h of filteredReadingHistory) {
+      const dedupeKey = `${h.novelId}:${h.version}:${h.chapterIndex}:${h.sceneIndex}`;
+      if (sceneMap.has(dedupeKey)) continue;
+      const meta = novelById.get(h.novelId);
+      if (!meta) continue;
+      const sceneLabel = h.sceneTitle?.trim() || `Scene ${h.sceneIndex + 1}`;
+      const chLabel = h.chapterTitle?.trim() || `Ch. ${h.chapterIndex + 1}`;
+      sceneMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-sc-hist:${dedupeKey}`,
+        sortTs: h.readAt,
+        removable: false,
+        selection: {
+          id: `scene-hist:${dedupeKey}`,
+          kind: 'scene',
+          selectedAt: h.readAt,
+          novelId: h.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: sceneLabel,
+          subtitle: `${meta.title} · Ch. ${h.chapterIndex + 1}${h.chapterTitle ? ` (${h.chapterTitle})` : ''}`,
+          jumpTarget: {
+            novelId: h.novelId,
+            version: h.version,
+            chapterIndex: h.chapterIndex,
+            sceneIndex: h.sceneIndex,
+            dialogueIndex: h.dialogueIndex,
+            chapterTitle: chLabel,
+            sceneTitle: sceneLabel,
+          },
+        },
+      });
+    }
+    const scenesTab = Array.from(sceneMap.values())
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, MAX_RECENT_PER_TAB);
+
+    // Full Text / Passages: recent passage search picks + most recently read passages
+    const passageMap = new Map<string, BlendedRecentEntry>();
+    for (const sel of filteredRecentSearchItems) {
+      if (sel.kind !== 'passage') continue;
+      const dedupeKey = sel.jumpTarget
+        ? `${sel.novelId}:${sel.jumpTarget.version}:${sel.jumpTarget.chapterIndex}:${sel.jumpTarget.sceneIndex}:${sel.jumpTarget.dialogueIndex}`
+        : `sel:${sel.id}`;
+      if (!passageMap.has(dedupeKey)) {
+        passageMap.set(dedupeKey, {
+          kind: 'search-selection',
+          key: `recent-txt:${sel.id}`,
+          sortTs: sel.selectedAt,
+          selection: sel,
+          removable: true,
+        });
+      }
+    }
+    for (const h of filteredReadingHistory) {
+      const text = (h.text || '').trim();
+      if (!text) continue;
+      const dedupeKey = `${h.novelId}:${h.version}:${h.chapterIndex}:${h.sceneIndex}:${h.dialogueIndex}`;
+      if (passageMap.has(dedupeKey)) continue;
+      const meta = novelById.get(h.novelId);
+      if (!meta) continue;
+      passageMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-txt-hist:${dedupeKey}`,
+        sortTs: h.readAt,
+        removable: false,
+        selection: {
+          id: `passage-hist:${dedupeKey}`,
+          kind: 'passage',
+          selectedAt: h.readAt,
+          novelId: h.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: meta.title,
+          subtitle: [
+            `Ch. ${h.chapterIndex + 1}`,
+            h.chapterTitle,
+            h.speakerName && !NON_CHARACTER_SPEAKER_RE.test(h.speakerName) ? h.speakerName : null,
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          snippet: text.slice(0, 160),
+          jumpTarget: {
+            novelId: h.novelId,
+            version: h.version,
+            chapterIndex: h.chapterIndex,
+            sceneIndex: h.sceneIndex,
+            dialogueIndex: h.dialogueIndex,
+            chapterTitle: h.chapterTitle || `Chapter ${h.chapterIndex + 1}`,
+            sceneTitle: h.sceneTitle || '',
+            matchText: text,
+          },
+        },
+      });
+    }
+    const textTab = Array.from(passageMap.values())
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, MAX_RECENT_PER_TAB);
+
+    // Saved: most recent highlights & bookmarks (merged with recent search picks)
+    const savedMap = new Map<string, BlendedRecentEntry>();
+    for (const sel of filteredRecentSearchItems) {
+      if (sel.kind !== 'highlight' && sel.kind !== 'bookmark') continue;
+      const dedupeKey =
+        sel.kind === 'highlight' && sel.highlightId
+          ? `highlight:${sel.highlightId}`
+          : sel.kind === 'bookmark' && sel.bookmarkId
+            ? `bookmark:${sel.bookmarkId}`
+            : `sel:${sel.id}`;
+      savedMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-saved:${dedupeKey}`,
+        sortTs: sel.selectedAt,
+        selection: sel,
+        removable: true,
+      });
+    }
+    for (const hl of effectiveHighlights) {
+      const meta = novelById.get(hl.novelId);
+      if (!meta || meta.available === false) continue;
+      if (selectedAuthor && meta.author !== selectedAuthor) continue;
+      if (selectedNovelId && hl.novelId !== selectedNovelId) continue;
+      const ts = hl.updatedAt || hl.timestamp || 0;
+      const dedupeKey = `highlight:${hl.id}`;
+      const existing = savedMap.get(dedupeKey);
+      if (existing && existing.sortTs >= ts) continue;
+      savedMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-saved:${dedupeKey}`,
+        sortTs: ts,
+        removable: existing?.kind === 'search-selection' ? existing.removable : false,
+        selection: {
+          id: dedupeKey,
+          kind: 'highlight',
+          selectedAt: ts,
+          novelId: hl.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: meta.title,
+          subtitle: [hl.chapterTitle, hl.sceneTitle].filter(Boolean).join(' — '),
+          snippet: (hl.note || hl.text || '').trim().slice(0, 160) || undefined,
+          highlightId: hl.id,
+          jumpTarget: {
+            novelId: hl.novelId,
+            version: hl.version || 'unabridged',
+            chapterIndex: hl.chapterIndex,
+            sceneIndex: hl.sceneIndex,
+            dialogueIndex: hl.dialogueIndex,
+            chapterTitle: hl.chapterTitle,
+            sceneTitle: hl.sceneTitle,
+            matchText: hl.text,
+          },
+        },
+      });
+    }
+    for (const bm of effectiveBookmarks) {
+      const meta = novelById.get(bm.novelId);
+      if (!meta || meta.available === false) continue;
+      if (selectedAuthor && meta.author !== selectedAuthor) continue;
+      if (selectedNovelId && bm.novelId !== selectedNovelId) continue;
+      const ts = bm.updatedAt || bm.timestamp || 0;
+      const dedupeKey = `bookmark:${bm.id}`;
+      const existing = savedMap.get(dedupeKey);
+      if (existing && existing.sortTs >= ts) continue;
+      savedMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-saved:${dedupeKey}`,
+        sortTs: ts,
+        removable: existing?.kind === 'search-selection' ? existing.removable : false,
+        selection: {
+          id: dedupeKey,
+          kind: 'bookmark',
+          selectedAt: ts,
+          novelId: bm.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: meta.title,
+          subtitle: [bm.chapterTitle, bm.sceneTitle].filter(Boolean).join(' — '),
+          snippet: (bm.note || bm.previewText || '').trim().slice(0, 160) || undefined,
+          bookmarkId: bm.id,
+          jumpTarget: {
+            novelId: bm.novelId,
+            version: bm.version || 'unabridged',
+            chapterIndex: bm.chapterIndex,
+            sceneIndex: bm.sceneIndex,
+            dialogueIndex: bm.dialogueIndex,
+            chapterTitle: bm.chapterTitle,
+            sceneTitle: bm.sceneTitle,
+            matchText: bm.previewText,
+          },
+        },
+      });
+    }
+    const savedTab = Array.from(savedMap.values())
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, MAX_RECENT_PER_TAB);
+
+    // Companion: most recent AI Companion chats (merged with recent search picks)
+    const chatMap = new Map<string, BlendedRecentEntry>();
+    for (const sel of filteredRecentSearchItems) {
+      if (sel.kind !== 'chat') continue;
+      const dedupeKey = sel.chatId ? `chat:${sel.novelId}:${sel.chatId}` : `sel:${sel.id}`;
+      chatMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-chat:${dedupeKey}`,
+        sortTs: sel.selectedAt,
+        selection: sel,
+        removable: true,
+      });
+    }
+    for (const session of bookChats) {
+      const meta = novelById.get(session.novelId);
+      if (!meta || meta.available === false) continue;
+      if (selectedAuthor && meta.author !== selectedAuthor) continue;
+      if (selectedNovelId && session.novelId !== selectedNovelId) continue;
+      const ts = session.updatedAt || session.createdAt || 0;
+      const dedupeKey = `chat:${session.novelId}:${session.id}`;
+      const existing = chatMap.get(dedupeKey);
+      if (existing && existing.sortTs >= ts) continue;
+      const lastMsg =
+        Array.isArray(session.messages) && session.messages.length > 0
+          ? session.messages[session.messages.length - 1]?.text
+          : '';
+      const snippet = (lastMsg || session.contextExcerpt || '').trim().slice(0, 160) || undefined;
+      chatMap.set(dedupeKey, {
+        kind: 'search-selection',
+        key: `recent-chat:${dedupeKey}`,
+        sortTs: ts,
+        removable: existing?.kind === 'search-selection' ? existing.removable : false,
+        selection: {
+          id: dedupeKey,
+          kind: 'chat',
+          selectedAt: ts,
+          novelId: session.novelId,
+          bookTitle: meta.title,
+          bookAuthor: meta.author || '',
+          title: session.title?.trim() || 'AI Companion Chat',
+          subtitle: [meta.title, session.chapterTitle].filter(Boolean).join(' · '),
+          snippet,
+          chatId: session.id,
+        },
+      });
+    }
+    const companionTab = Array.from(chatMap.values())
+      .sort((a, b) => b.sortTs - a.sortTs)
+      .slice(0, MAX_RECENT_PER_TAB);
+
+    return {
+      all: blendedMostRecent,
+      books: booksTab,
+      characters: charactersTab,
+      chapters: chaptersTab,
+      scenes: scenesTab,
+      text: textTab,
+      saved: savedTab,
+      companion: companionTab,
+    };
+  }, [
+    blendedMostRecent,
+    recentBookEntries,
+    filteredRecentSearchItems,
+    filteredReadingHistory,
+    effectiveHighlights,
+    effectiveBookmarks,
+    bookChats,
+    novelById,
+    selectedAuthor,
+    selectedNovelId,
+  ]);
+
+  const activeEmptyRecentItems = recentItemsByTab[activeTab];
 
   const flatItems = useMemo<FlatNavItem[]>(() => {
     if (query.trim().length < 2) {
-      return blendedMostRecent.map((entry) =>
+      return activeEmptyRecentItems.map((entry) =>
         entry.kind === 'book-reading'
           ? { type: 'recent' as const, key: entry.key, item: entry.book }
           : { type: 'recentSearch' as const, key: entry.key, item: entry.selection },
@@ -1627,7 +2121,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return list;
   }, [
     query,
-    blendedMostRecent,
+    activeEmptyRecentItems,
     topMatchItem,
     unifiedRanking.categoryOrder,
     sectionBooks,
@@ -2036,15 +2530,45 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const hasAnyResults = flatItems.length > 0;
   const highlightQuery = effectiveQuery || query;
 
+  const isSearchActive = query.trim().length >= 2;
   const tabs: Array<{ id: UnifiedSearchTab; label: string; count?: number; capped?: boolean }> = [
     { id: 'all', label: 'All' },
-    { id: 'books', label: 'Books', count: matchedBooks.length },
-    { id: 'characters', label: 'Characters', count: totalCharacters },
-    { id: 'chapters', label: 'Chapters', count: totalChapters },
-    { id: 'scenes', label: 'Scenes', count: totalScenes },
-    { id: 'text', label: 'Full Text', count: totalPassages, capped: totalPassagesCapped },
-    { id: 'saved', label: 'Saved', count: matchedSaved.length },
-    { id: 'companion', label: 'Companion', count: matchedChats.length },
+    {
+      id: 'books',
+      label: 'Books',
+      count: isSearchActive ? matchedBooks.length : recentItemsByTab.books.length,
+    },
+    {
+      id: 'characters',
+      label: 'Characters',
+      count: isSearchActive ? totalCharacters : recentItemsByTab.characters.length,
+    },
+    {
+      id: 'chapters',
+      label: 'Chapters',
+      count: isSearchActive ? totalChapters : recentItemsByTab.chapters.length,
+    },
+    {
+      id: 'scenes',
+      label: 'Scenes',
+      count: isSearchActive ? totalScenes : recentItemsByTab.scenes.length,
+    },
+    {
+      id: 'text',
+      label: 'Full Text',
+      count: isSearchActive ? totalPassages : recentItemsByTab.text.length,
+      capped: isSearchActive ? totalPassagesCapped : false,
+    },
+    {
+      id: 'saved',
+      label: 'Saved',
+      count: isSearchActive ? matchedSaved.length : recentItemsByTab.saved.length,
+    },
+    {
+      id: 'companion',
+      label: 'Companion',
+      count: isSearchActive ? matchedChats.length : recentItemsByTab.companion.length,
+    },
   ];
 
   const renderBookThumb = (novelId: string) => {
@@ -2245,7 +2769,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               {tabs.map((tab) => {
                 const isSelected = activeTab === tab.id;
                 const showCount =
-                  query.trim().length >= 2 && typeof tab.count === 'number';
+                  typeof tab.count === 'number' && (isSearchActive || tab.count > 0);
                 return (
                   <button
                     key={tab.id}
@@ -2428,7 +2952,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
             {tabs.map((tab) => {
               const isSelected = activeTab === tab.id;
               const showCount =
-                query.trim().length >= 2 && typeof tab.count === 'number';
+                typeof tab.count === 'number' && (isSearchActive || tab.count > 0);
               return (
                 <button
                   key={tab.id}
@@ -2478,11 +3002,11 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               ref={listRef}
               className="flex-1 overflow-y-auto px-4 py-3 space-y-4 min-h-[300px]"
             >
-              {/* Empty initial state: Most Recent (Latest Read + recent search selections) + Example Queries */}
+              {/* Empty initial state: Per-tab Most Recent items + Example Queries */}
               {query.trim().length < 2 && (
-                blendedMostRecent.length > 0 ? (
+                activeEmptyRecentItems.length > 0 ? (
                   <div className="space-y-4">
-                    <section aria-label="Most Recent" className="space-y-2">
+                    <section aria-label={EMPTY_TAB_HEADINGS[activeTab]} className="space-y-2">
                       <div className="flex items-center justify-between">
                         <h3
                           className={cn(
@@ -2491,9 +3015,11 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           )}
                         >
                           <Clock className="w-3.5 h-3.5" />
-                          <span>Most Recent</span>
+                          <span>{EMPTY_TAB_HEADINGS[activeTab]}</span>
                         </h3>
-                        {filteredRecentSearchItems.length > 0 && (
+                        {activeEmptyRecentItems.some(
+                          (item) => item.kind === 'search-selection' && item.removable,
+                        ) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -2513,7 +3039,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       </div>
 
                       <div className="space-y-1.5">
-                        {blendedMostRecent.map((entry) => {
+                        {activeEmptyRecentItems.map((entry) => {
                           const idx = indexByKey.get(entry.key) ?? -1;
                           const isActive = idx === activeIndex;
 
@@ -2777,25 +3303,27 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                               </button>
 
                               <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setRecentSearchItems(
-                                      removeRecentSearchItem(sel.id, activeUserId),
-                                    );
-                                  }}
-                                  aria-label={`Remove ${sel.title} from recent searches`}
-                                  title="Remove from recent"
-                                  className={cn(
-                                    'p-1 rounded transition-opacity cursor-pointer opacity-0 group-hover:opacity-80 hover:!opacity-100 focus:opacity-100',
-                                    isDarkMode
-                                      ? 'text-[#8e8477] hover:text-[#ece6dd] hover:bg-[#2a241e]'
-                                      : 'text-[#776d61] hover:text-[#1c1814] hover:bg-[#efeae2]',
-                                  )}
-                                >
-                                  <X className="w-3 h-3" />
-                                </button>
+                                {entry.removable && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setRecentSearchItems(
+                                        removeRecentSearchItem(sel.id, activeUserId),
+                                      );
+                                    }}
+                                    aria-label={`Remove ${sel.title} from recent searches`}
+                                    title="Remove from recent"
+                                    className={cn(
+                                      'p-1 rounded transition-opacity cursor-pointer opacity-0 group-hover:opacity-80 hover:!opacity-100 focus:opacity-100',
+                                      isDarkMode
+                                        ? 'text-[#8e8477] hover:text-[#ece6dd] hover:bg-[#2a241e]'
+                                        : 'text-[#776d61] hover:text-[#1c1814] hover:bg-[#efeae2]',
+                                    )}
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
                                 <ArrowRight
                                   className={cn(
                                     'w-3.5 h-3.5 shrink-0 transition-transform',
@@ -2859,7 +3387,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isDarkMode ? 'text-[#e5ddd2]' : 'text-[#29231d]',
                       )}
                     >
-                      Search books, characters, highlights, companion chats, and full text
+                      {EMPTY_TAB_DESCRIPTIONS[activeTab]}
                     </p>
                     <p
                       className={cn(

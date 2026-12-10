@@ -69,7 +69,7 @@ const TIMELINE_CHART_MARGIN = { top: 8, right: 6, left: -16, bottom: 0 };
 const TIMELINE_TOOLTIP_ESCAPE = { x: true, y: true };
 const TIMELINE_TOOLTIP_WRAPPER_STYLE: React.CSSProperties = {
   pointerEvents: 'none',
-  zIndex: 30,
+  zIndex: 95,
 };
 
 interface BookColorInfo {
@@ -413,7 +413,7 @@ function BarHoverTooltip({
     <div
       role="tooltip"
       className={cn(
-        'pointer-events-none absolute z-30 border px-3 py-2.5 shadow-xl text-xs font-sans w-72 sm:w-80 rounded-lg',
+        'pointer-events-none absolute z-[95] border px-3 py-2.5 shadow-xl text-xs font-sans w-72 sm:w-80 rounded-lg',
         placement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2',
         align === 'left'
           ? 'left-0'
@@ -422,7 +422,7 @@ function BarHoverTooltip({
             : 'left-1/2 -translate-x-1/2',
         isDarkMode
           ? 'bg-[#191511] border-[#3a3026] text-[#ece6dd]'
-          : 'bg-white border-[#d6cebe] text-[#1c1917]',
+          : 'bg-[#fbf9f5] border-[#d8cebe] text-[#1f1b16]',
       )}
     >
       <div className="flex items-start gap-2.5 min-w-0 mb-2">
@@ -2003,7 +2003,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                             data={activeSegment.tooltip}
                             isDarkMode={isDarkMode}
                             align={align}
-                            placement={groupIndex === 0 ? 'bottom' : 'top'}
+                            placement={groupIndex <= 1 ? 'bottom' : 'top'}
                           />
                         )}
                         <svg
@@ -2103,7 +2103,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                 )}
               </div>
             ) : (
-            timelineGroups.map((group) => {
+            timelineGroups.map((group, groupIndex) => {
               const isExpanded = expandedDayKeys.has(group.dateKey);
               const sessionsPanelId = `timeline-day-sessions-${group.dateKey}`;
               const uniqueDayBooks = Array.from(
@@ -2212,6 +2212,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                               data={activeSegment.tooltip}
                               isDarkMode={isDarkMode}
                               align={align}
+                              placement={groupIndex === 0 ? 'bottom' : 'top'}
                             />
                           )}
                           <svg
@@ -3017,7 +3018,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         compact ? 'px-3 py-2' : 'px-3.5 py-2.5',
         isDarkMode
           ? 'bg-[#16181e] border-[#262a34] text-slate-100'
-          : 'bg-white border-slate-200/90 text-slate-900',
+          : 'bg-[#fbf9f5] border-[#ddd4c5] text-[#1f1b16]',
       )}
     >
       {/* Main Compact Row: Title/Date | Inline 24h Bar (md+) | Stats & Full Timeline */}
@@ -3025,17 +3026,22 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         {/* Left: Label + Date (plus mobile stats/action on <md) */}
         <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0 text-xs">
-            <Clock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <Clock
+              className={cn(
+                'w-3.5 h-3.5 shrink-0',
+                isDarkMode ? 'text-amber-500' : 'text-amber-700',
+              )}
+            />
             <span
               className={cn(
                 'font-semibold whitespace-nowrap',
-                isDarkMode ? 'text-slate-100' : 'text-slate-900',
+                isDarkMode ? 'text-slate-100' : 'text-[#1f1b16]',
               )}
             >
               Today
             </span>
             <span
-              className={isDarkMode ? 'text-slate-600' : 'text-slate-300'}
+              className={isDarkMode ? 'text-slate-600' : 'text-[#b7aa97]'}
               aria-hidden="true"
             >
               ·
@@ -3043,7 +3049,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <span
               className={cn(
                 'whitespace-nowrap',
-                isDarkMode ? 'text-slate-400' : 'text-slate-500',
+                isDarkMode ? 'text-slate-400' : 'text-[#665c50]',
               )}
             >
               {todayFormattedDate}
@@ -3053,14 +3059,14 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
           {/* Mobile-only right summary + button */}
           <div className="flex md:hidden items-center gap-2 shrink-0 text-[11px] tabular-nums">
             {todaySummary.sessionsCount > 0 ? (
-              <span className={isDarkMode ? 'text-slate-300' : 'text-slate-700'}>
+              <span className={isDarkMode ? 'text-slate-300' : 'text-[#4a4238]'}>
                 <strong className="font-semibold">
                   {formatSessionDuration(todaySummary.totalSeconds)}
                 </strong>{' '}
                 · {formatPageCount(wordsToPages(todaySummary.totalWords))}p
               </span>
             ) : (
-              <span className={isDarkMode ? 'text-slate-500' : 'text-slate-400'}>
+              <span className={isDarkMode ? 'text-slate-500' : 'text-[#6e6459]'}>
                 No sessions
               </span>
             )}
@@ -3073,7 +3079,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                   prefersReducedMotion ? 'transition-none' : 'transition-colors',
                   isDarkMode
                     ? 'bg-[#1d2028] border-[#2e3442] text-slate-200 hover:bg-[#262b36]'
-                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100',
+                    : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
                 )}
               >
                 Full Timeline
@@ -3089,6 +3095,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               data={activeSegment.tooltip}
               isDarkMode={isDarkMode}
               align={tooltipAlign}
+              placement="bottom"
             />
           )}
           <svg
@@ -3104,7 +3111,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               width={240}
               height={5}
               rx={1}
-              fill={isDarkMode ? '#0f1116' : '#f1f5f9'}
+              fill={isDarkMode ? '#0f1116' : '#ebe4d7'}
             />
             {[60, 120, 180].map((tickX) => (
               <line
@@ -3113,7 +3120,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 y1={0.5}
                 x2={tickX}
                 y2={7.5}
-                stroke={isDarkMode ? '#272c38' : '#e2e8f0'}
+                stroke={isDarkMode ? '#272c38' : '#d6cab7'}
                 strokeWidth={0.75}
               />
             ))}
@@ -3125,7 +3132,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               stroke={
                 isDarkMode
                   ? 'rgba(245, 158, 11, 0.6)'
-                  : 'rgba(180, 83, 9, 0.55)'
+                  : 'rgba(180, 83, 9, 0.65)'
               }
               strokeWidth={0.75}
               strokeDasharray="1.5 1"
@@ -3148,7 +3155,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                     isHovered
                       ? isDarkMode
                         ? '#f8fafc'
-                        : '#0f172a'
+                        : '#1f1b16'
                       : 'none'
                   }
                   strokeWidth={isHovered ? 0.7 : 0}
@@ -3182,7 +3189,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
           <div
             className={cn(
               'mt-0.5 flex items-center justify-between text-[9.5px] leading-none tabular-nums',
-              isDarkMode ? 'text-slate-500' : 'text-slate-400',
+              isDarkMode ? 'text-slate-500' : 'text-[#6e6459]',
             )}
           >
             <span>12a</span>
@@ -3199,25 +3206,25 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <div
               className={cn(
                 'flex items-center gap-1.5 text-xs tabular-nums whitespace-nowrap',
-                isDarkMode ? 'text-slate-300' : 'text-slate-600',
+                isDarkMode ? 'text-slate-300' : 'text-[#52483d]',
               )}
             >
               <span
                 className={cn(
                   'font-semibold',
-                  isDarkMode ? 'text-slate-100' : 'text-slate-900',
+                  isDarkMode ? 'text-slate-100' : 'text-[#1f1b16]',
                 )}
               >
                 {formatSessionDuration(todaySummary.totalSeconds)}
               </span>
-              <span className="opacity-40" aria-hidden="true">
+              <span className="opacity-45" aria-hidden="true">
                 ·
               </span>
               <span>
                 {todaySummary.sessionsCount}{' '}
                 {todaySummary.sessionsCount === 1 ? 'session' : 'sessions'}
               </span>
-              <span className="opacity-40" aria-hidden="true">
+              <span className="opacity-45" aria-hidden="true">
                 ·
               </span>
               <span>
@@ -3229,7 +3236,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <span
               className={cn(
                 'text-xs whitespace-nowrap',
-                isDarkMode ? 'text-slate-500' : 'text-slate-400',
+                isDarkMode ? 'text-slate-500' : 'text-[#6e6459]',
               )}
             >
               No reading logged today
@@ -3241,11 +3248,11 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               type="button"
               onClick={onOpenFullTimeline}
               className={cn(
-                'h-6.5 px-2.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
+                'h-6.5 px-2.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
                 prefersReducedMotion ? 'transition-none' : 'transition-colors',
                 isDarkMode
                   ? 'bg-[#1d2028] border-[#2e3442] text-slate-200 hover:bg-[#262b36]'
-                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100',
+                  : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
               )}
             >
               Full Timeline
@@ -3259,7 +3266,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         <div
           className={cn(
             'mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] tabular-nums',
-            isDarkMode ? 'border-[#232732]' : 'border-slate-100',
+            isDarkMode ? 'border-[#232732]' : 'border-[#eae2d5]',
           )}
         >
           {todaySummary.books.map((book) => {
@@ -3289,13 +3296,13 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 <span
                   className={cn(
                     'font-medium truncate max-w-[170px]',
-                    isDarkMode ? 'text-slate-200' : 'text-slate-800',
+                    isDarkMode ? 'text-slate-200' : 'text-[#2c241a]',
                   )}
                 >
                   {book.novelTitle}
                 </span>
                 <span
-                  className={isDarkMode ? 'text-slate-400' : 'text-slate-500'}
+                  className={isDarkMode ? 'text-slate-400' : 'text-[#665c50]'}
                 >
                   · {formatSessionDuration(book.seconds)}
                 </span>
@@ -3306,10 +3313,10 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               <div
                 role="tooltip"
                 className={cn(
-                  'pointer-events-none absolute left-0 bottom-full mb-2 z-30 border px-3 py-2.5 shadow-xl text-xs font-sans w-64 rounded-lg text-left',
+                  'pointer-events-none absolute left-0 top-full mt-2 z-[95] border px-3 py-2.5 shadow-xl text-xs font-sans w-64 rounded-lg text-left',
                   isDarkMode
                     ? 'bg-[#15171c] border-[#2e3442] text-slate-100'
-                    : 'bg-white border-slate-200 text-slate-900',
+                    : 'bg-[#fbf9f5] border-[#d8cebe] text-[#1f1b16]',
                 )}
               >
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -3328,7 +3335,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                       <div
                         className={cn(
                           'text-[11px] truncate',
-                          isDarkMode ? 'text-slate-400' : 'text-slate-500',
+                          isDarkMode ? 'text-slate-400' : 'text-[#665c50]',
                         )}
                       >
                         {book.novelAuthor}
@@ -3337,7 +3344,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                     <div
                       className={cn(
                         'text-[11px] tabular-nums pt-0.5',
-                        isDarkMode ? 'text-slate-300' : 'text-slate-600',
+                        isDarkMode ? 'text-slate-300' : 'text-[#4a4238]',
                       )}
                     >
                       <span className="font-semibold">

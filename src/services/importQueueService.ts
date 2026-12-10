@@ -1587,14 +1587,26 @@ function getParsedAuthorInfo(author: string): ParsedAuthorInfo {
   const segments = cleaned.split(/\s*(?:&|,|;|\band\b)\s*/i);
   const surnames: string[] = [];
   for (const segment of segments) {
-    const segTokens = segment
+    const ofIndex = segment.search(/\bof\b/i);
+    const primarySegment = ofIndex > 0 ? segment.slice(0, ofIndex) : segment;
+    const primaryTokens = primarySegment
       .replace(/['’`]/g, '')
       .replace(/[^a-z0-9]+/g, ' ')
       .trim()
       .split(/\s+/)
       .filter((t) => t.length >= 4 && !AUTHOR_PARTICLES.has(t));
-    if (segTokens.length > 0) {
-      surnames.push(segTokens[segTokens.length - 1]);
+    if (primaryTokens.length > 0) {
+      surnames.push(primaryTokens[primaryTokens.length - 1]);
+    } else {
+      const segTokens = segment
+        .replace(/['’`]/g, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t.length >= 4 && !AUTHOR_PARTICLES.has(t));
+      if (segTokens.length > 0) {
+        surnames.push(segTokens[segTokens.length - 1]);
+      }
     }
   }
 
@@ -1627,10 +1639,40 @@ function isGenericOrMissingAuthor(author: string): boolean {
   return getParsedAuthorInfo(author).isGeneric;
 }
 
+const AUTHOR_HONORIFIC_TOKENS = new Set([
+  'saint',
+  'st',
+  'sir',
+  'lady',
+  'lord',
+  'dr',
+  'fr',
+  'rev',
+  'pope',
+  'emperor',
+  'king',
+  'queen',
+]);
+
+function stripAuthorHonorificsAndToponym(tokens: string[]): string[] {
+  let start = 0;
+  while (start < tokens.length && AUTHOR_HONORIFIC_TOKENS.has(tokens[start])) {
+    start++;
+  }
+  let end = tokens.length;
+  const ofIdx = tokens.indexOf('of', start);
+  if (ofIdx > start) {
+    end = ofIdx;
+  }
+  return tokens.slice(start, end);
+}
+
 function firstNamesConflictFromTokens(tokensA: string[], tokensB: string[]): boolean {
-  if (tokensA.length < 2 || tokensB.length < 2) return false;
-  const firstA = tokensA[0];
-  const firstB = tokensB[0];
+  const cleanA = stripAuthorHonorificsAndToponym(tokensA);
+  const cleanB = stripAuthorHonorificsAndToponym(tokensB);
+  if (cleanA.length < 2 || cleanB.length < 2) return false;
+  const firstA = cleanA[0];
+  const firstB = cleanB[0];
   if (firstA === firstB) return false;
   // Allow single-letter initial match (e.g. "F. Scott Fitzgerald" vs "Francis Scott Fitzgerald")
   if (firstA.length === 1 && firstB.startsWith(firstA)) return false;

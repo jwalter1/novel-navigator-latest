@@ -64,10 +64,16 @@ import { getGreatestBooksScoreForBook } from '../data/greatestBooksScores';
 import { getGreatestAuthorScore } from '../data/greatestAuthorsScores';
 import { REIMPORT_CANDIDATE_SEEDS } from '../data/reimportQueueSeed';
 import { ImportQueueAuthorBrowser } from './ImportQueueAuthorBrowser';
+import { ImportQueueListBrowser } from './ImportQueueListBrowser';
 import { cleanImportQueueNote } from '../data/novelShortOverviews';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 import type { BookImportDraft } from './BookImporterTab';
 import type { ImportedCatalogRecord } from '../lib/dynamicCatalog';
+import {
+  canonicalizeBookTitle,
+  deduplicateBookCandidates,
+  extractAuthorSurname,
+} from '../lib/bookSearchDedupe';
 
 const LazyBookImporterTab = React.lazy(() =>
   import('./BookImporterTab').then((m) => ({ default: m.BookImporterTab })),
@@ -143,7 +149,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const [importerDraft, setImporterDraft] = useState<BookImportDraft | null>(null);
   const [items, setItems] = useState<ImportQueueItem[]>(() => getImportQueueItems());
   const [syncState, setSyncState] = useState(() => getImportQueueSyncState());
-  const [activeTab, setActiveTab] = useState<'queued' | 'reimport' | 'imported' | 'author'>('queued');
+  const [activeTab, setActiveTab] = useState<'queued' | 'reimport' | 'imported' | 'author' | 'list'>('queued');
   const [reimportItems, setReimportItems] = useState<ReimportQueueEntryDto[]>(() =>
     REIMPORT_CANDIDATE_SEEDS.map((s) => ({
       novelId: s.novelId,
@@ -413,7 +419,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   }, [showArchivedImported, counts.archived]);
 
   const filteredEntries = useMemo(() => {
-    if (activeTab === 'reimport' || activeTab === 'author') return [];
+    if (activeTab === 'reimport' || activeTab === 'author' || activeTab === 'list') return [];
     const q = searchQuery.trim().toLowerCase();
     return itemsWithMatch
       .filter(({ item, isImported, isArchived }) => {
@@ -447,19 +453,15 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
   // Unified zero-input + live-search candidates for the Add Book picker
   const addPickerCandidates = useMemo<BookPickerCandidate[]>(() => {
-    const normalizePair = (t: string, a: string) =>
-      `${t.toLowerCase().replace(/[^a-z0-9]+/g, '')}|${a.toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
+    const makeCandidateKey = (t: string, a: string) =>
+      `${canonicalizeBookTitle(t, a).key}|${extractAuthorSurname(a)}`;
     const q = addSearchQuery.trim();
-    const seen = new Set<string>();
-    const out: BookPickerCandidate[] = [];
 
     if (!q) {
-      for (const entry of nextGreatestCandidates.nextBatch.slice(0, 15)) {
-        const key = normalizePair(entry.title, entry.author);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          key,
+      const zeroInputRaw: BookPickerCandidate[] = nextGreatestCandidates.nextBatch
+        .slice(0, 20)
+        .map((entry) => ({
+          key: makeCandidateKey(entry.title, entry.author),
           title: entry.title,
           author: entry.author,
           year: entry.year,
@@ -471,17 +473,15 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             author: entry.author,
           }),
           isCurated: true,
-        });
-      }
-      return out;
+        }));
+      return deduplicateBookCandidates(zeroInputRaw, { maxResults: 15 });
     }
 
+    const combinedRaw: BookPickerCandidate[] = [];
+
     for (const entry of searchCuratedCatalogEntries(q, 10)) {
-      const key = normalizePair(entry.title, entry.author);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({
-        key,
+      combinedRaw.push({
+        key: makeCandidateKey(entry.title, entry.author),
         title: entry.title,
         author: entry.author,
         year: entry.year,
@@ -497,11 +497,8 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     }
 
     for (const remote of remoteBookResults) {
-      const key = normalizePair(remote.title, remote.author);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({
-        key,
+      combinedRaw.push({
+        key: makeCandidateKey(remote.title, remote.author),
         title: remote.title,
         author: remote.author,
         year: remote.year,
@@ -516,7 +513,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       });
     }
 
-    return out;
+    return deduplicateBookCandidates(combinedRaw, { query: q });
   }, [addSearchQuery, nextGreatestCandidates.nextBatch, remoteBookResults]);
 
   const handleAddNextGreatestBatch = async () => {
@@ -597,6 +594,30 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
         : ' Sign in to sync across devices.';
       setFeedbackNotice(
         `Added ${count} ${count === 1 ? 'book' : 'books'} by ${author} to the queue.${syncSuffix}`,
+      );
+    }
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 7000);
+  };
+
+  const handleListBatchAdded = ({
+    count,
+    listName,
+    syncedToCloud,
+  }: {
+    count: number;
+    listName: string;
+    syncedToCloud: boolean;
+  }) => {
+    setFeedbackError(null);
+    if (count === 0) {
+      setFeedbackNotice(`Those books from "${listName}" are already in the queue.`);
+    } else {
+      const syncSuffix = syncedToCloud
+        ? ''
+        : ' Sign in to sync across devices.';
+      setFeedbackNotice(
+        `Added ${count} ${count === 1 ? 'book' : 'books'} from "${listName}" to the queue.${syncSuffix}`,
       );
     }
     if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
@@ -1274,6 +1295,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     { key: 'reimport', label: 'Reimport', count: counts.reimport },
                     { key: 'imported', label: 'Imported', count: counts.imported },
                     { key: 'author', label: 'By Author', count: null },
+                    { key: 'list', label: 'By List', count: null },
                   ] as const
                 ).map((tab) => {
                   const active = activeTab === tab.key;
@@ -1307,8 +1329,8 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 })}
               </div>
 
-              {/* Search (hidden in By Author tab, which has its own author & work filters) */}
-              {activeTab !== 'author' && (
+              {/* Search (hidden in By Author / By List tabs, which have their own filters) */}
+              {activeTab !== 'author' && activeTab !== 'list' && (
                 <div className="relative w-full sm:w-56">
                   <Search
                     className={cn(
@@ -1390,7 +1412,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               </div>
             )}
 
-            {/* Modal Body: By Author Browser, Reimport Area, or Queue List */}
+            {/* Modal Body: By Author Browser, By List Browser, Reimport Area, or Queue List */}
             {activeTab === 'author' ? (
               <ImportQueueAuthorBrowser
                 novels={catalogNovels}
@@ -1399,6 +1421,16 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 onSelectNovel={onSelectNovel}
                 onCloseModal={onClose}
                 onBatchAdded={handleAuthorBatchAdded}
+                onError={(msg) => setFeedbackError(msg)}
+              />
+            ) : activeTab === 'list' ? (
+              <ImportQueueListBrowser
+                novels={catalogNovels}
+                queueItems={items}
+                isDarkMode={isDarkMode}
+                onSelectNovel={onSelectNovel}
+                onCloseModal={onClose}
+                onBatchAdded={handleListBatchAdded}
                 onError={(msg) => setFeedbackError(msg)}
               />
             ) : activeTab === 'reimport' ? (

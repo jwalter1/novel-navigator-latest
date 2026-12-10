@@ -214,7 +214,10 @@ export function canUseCdnForFetch(): boolean {
   return true;
 }
 
-export function markCdnFetchCorsResult(supported: boolean): void {
+export function markCdnFetchCorsResult(
+  supported: boolean,
+  failureDetail?: string,
+): void {
   if (supported) {
     cdnFetchCorsState = 'supported';
     cdnConsecutiveFetchFailures = 0;
@@ -228,8 +231,9 @@ export function markCdnFetchCorsResult(supported: boolean): void {
   cdnFetchCorsRetryAfter = Date.now() + CDN_CORS_RETRY_COOLDOWN_MS;
   if (!loggedCdnCorsFallbackWarning) {
     loggedCdnCorsFallbackWarning = true;
+    const detailSuffix = failureDetail ? ` Last error: ${failureDetail}.` : '';
     console.warn(
-      `[CDN] Direct fetch from ${getCdnBaseUrl()} failed ${cdnConsecutiveFetchFailures} times (CORS or network); temporarily falling back to /api/s3/get. Ensure CloudFront uses Response Headers Policy "Managed-SimpleCORS" and Allowed HTTP methods "GET, HEAD, OPTIONS".`,
+      `[CDN] Direct fetch from ${getCdnBaseUrl()} failed ${cdnConsecutiveFetchFailures} times (CORS or network); temporarily falling back to /api/s3/get.${detailSuffix} Ensure CloudFront uses Response Headers Policy "Managed-SimpleCORS" and Allowed HTTP methods "GET, HEAD, OPTIONS".`,
     );
   }
 }

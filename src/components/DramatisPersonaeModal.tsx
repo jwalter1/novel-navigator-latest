@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   BookOpen,
@@ -42,6 +42,67 @@ function getInitials(name: string): string {
   return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
 }
 
+function normalizeCharacterLookupKey(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function stripCharacterHonorific(normalized: string): string {
+  return normalized.replace(
+    /^(captain|capt|mr|mrs|ms|miss|dr|doctor|prof|professor|sir|lady|lord|king|queen|prince|princess|count|countess|duke|duchess|general|colonel|major|lieutenant|father|mother|brother|sister|reverend|rev|saint|st)\s+/,
+    '',
+  );
+}
+
+function resolveTargetCharacter(
+  targetId: string | null | undefined,
+  characters: Record<string, Character>,
+  characterList: Character[],
+): Character | null {
+  const raw = (targetId || '').trim();
+  if (!raw || raw.toLowerCase() === 'narrator') return null;
+
+  const byKey = characters[raw];
+  if (byKey && byKey.id !== 'narrator') {
+    return byKey;
+  }
+
+  const byExactId = characterList.find((c) => c.id === raw);
+  if (byExactId) return byExactId;
+
+  const normalizedTarget = normalizeCharacterLookupKey(raw);
+  if (!normalizedTarget) return null;
+
+  for (const [key, char] of Object.entries(characters)) {
+    if (!char || char.id === 'narrator') continue;
+    if (
+      normalizeCharacterLookupKey(key) === normalizedTarget ||
+      normalizeCharacterLookupKey(char.id) === normalizedTarget ||
+      normalizeCharacterLookupKey(char.name) === normalizedTarget
+    ) {
+      return char;
+    }
+  }
+
+  const strippedTarget = stripCharacterHonorific(normalizedTarget);
+  if (strippedTarget && strippedTarget !== normalizedTarget) {
+    for (const [key, char] of Object.entries(characters)) {
+      if (!char || char.id === 'narrator') continue;
+      if (
+        stripCharacterHonorific(normalizeCharacterLookupKey(key)) === strippedTarget ||
+        stripCharacterHonorific(normalizeCharacterLookupKey(char.id)) === strippedTarget ||
+        stripCharacterHonorific(normalizeCharacterLookupKey(char.name)) === strippedTarget
+      ) {
+        return char;
+      }
+    }
+  }
+
+  return null;
+}
+
 export function DramatisPersonaeModal({
   isOpen,
   onClose,
@@ -58,9 +119,8 @@ export function DramatisPersonaeModal({
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [searchQuery, setSearchQuery] = useState('');
   const [genderFilter, setGenderFilter] = useState<GenderFilter>('all');
-  const [selectedCharId, setSelectedCharId] = useState<string | null>(null);
-  const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [failedPortraits, setFailedPortraits] = useState<Record<string, boolean>>({});
+  const castListRef = useRef<HTMLDivElement | null>(null);
 
   // Order Principal Figures (isMain) ahead of Supporting Figures while preserving curated relative order
   const characterList = useMemo(() => {
@@ -69,6 +129,14 @@ export function DramatisPersonaeModal({
     const supporting = raw.filter((c) => !c.isMain);
     return [...principals, ...supporting];
   }, [characters]);
+
+  const [selectedCharId, setSelectedCharId] = useState<string | null>(() => {
+    const matched = resolveTargetCharacter(initialCharacterId, characters, characterList);
+    return matched?.id ?? characterList[0]?.id ?? null;
+  });
+  const [mobileShowDetail, setMobileShowDetail] = useState<boolean>(() =>
+    Boolean(resolveTargetCharacter(initialCharacterId, characters, characterList)),
+  );
 
   const filteredCharacters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -109,12 +177,9 @@ export function DramatisPersonaeModal({
     setSearchQuery('');
     setGenderFilter('all');
     setFailedPortraits({});
-    if (
-      initialCharacterId &&
-      initialCharacterId !== 'narrator' &&
-      characters[initialCharacterId]
-    ) {
-      setSelectedCharId(initialCharacterId);
+    const matched = resolveTargetCharacter(initialCharacterId, characters, characterList);
+    if (matched) {
+      setSelectedCharId(matched.id);
       setMobileShowDetail(true);
     } else if (characterList.length > 0) {
       setSelectedCharId(characterList[0].id);
@@ -128,11 +193,27 @@ export function DramatisPersonaeModal({
   useEffect(() => {
     if (!isOpen) return;
     if (filteredCharacters.length === 0) return;
-    const stillVisible = filteredCharacters.some((c) => c.id === selectedCharId);
-    if (!stillVisible) {
-      setSelectedCharId(filteredCharacters[0].id);
+    setSelectedCharId((current) => {
+      if (current && filteredCharacters.some((c) => c.id === current)) {
+        return current;
+      }
+      return filteredCharacters[0].id;
+    });
+  }, [filteredCharacters, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !initialCharacterId) return;
+    const matched = resolveTargetCharacter(initialCharacterId, characters, characterList);
+    if (!matched) return;
+    const listEl = castListRef.current;
+    if (!listEl) return;
+    const rowEl = listEl.querySelector<HTMLElement>(
+      `[data-char-id="${CSS.escape(matched.id)}"]`,
+    );
+    if (rowEl) {
+      rowEl.scrollIntoView({ block: 'nearest' });
     }
-  }, [filteredCharacters, selectedCharId, isOpen]);
+  }, [isOpen, initialCharacterId, characters, characterList]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -395,7 +476,10 @@ export function DramatisPersonaeModal({
               </div>
 
               {/* Cast Roster List */}
-              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#e6dfd3] dark:divide-[#26201b]">
+              <div
+                ref={castListRef}
+                className="flex-1 min-h-0 overflow-y-auto divide-y divide-[#e6dfd3] dark:divide-[#26201b]"
+              >
                 {filteredCharacters.length === 0 ? (
                   <div className="p-8 text-center space-y-2">
                     <Users
@@ -461,6 +545,7 @@ export function DramatisPersonaeModal({
                         )}
                         <button
                           type="button"
+                          data-char-id={char.id}
                           onClick={() => {
                             setSelectedCharId(char.id);
                             setMobileShowDetail(true);

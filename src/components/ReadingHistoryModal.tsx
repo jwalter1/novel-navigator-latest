@@ -955,34 +955,34 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
       className={cn(
         anchorEl
           ? 'w-full h-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden min-h-0'
-          : 'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
+          : 'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(92vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
         isDarkMode
           ? 'bg-[#15171c] border-[#2b2f3a] text-slate-100'
           : 'bg-[#fcfcfb] border-slate-200 text-slate-900',
         isMaximized && 'modal-maximized-panel',
       )}
     >
-            {/* Header */}
+            {/* Compact Header & Controls */}
             <div
               className={cn(
-                'px-3.5 sm:px-6 pt-[max(0.75rem,calc(env(safe-area-inset-top)+0.5rem))] sm:pt-5 pb-2.5 sm:pb-4 border-b shrink-0',
+                'px-3 sm:px-4 pt-[max(0.5rem,calc(env(safe-area-inset-top)+0.35rem))] sm:pt-2.5 pb-2 border-b shrink-0',
                 isDarkMode ? 'border-[#262a34]' : 'border-slate-200',
               )}
             >
-              <div className="flex items-start justify-between gap-2.5 sm:gap-4">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <History className="w-4 h-4 text-amber-500 shrink-0" />
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <History className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     <h2
                       id="reading-history-title"
-                      className="text-lg sm:text-2xl font-serif font-bold tracking-tight truncate"
+                      className="text-base sm:text-lg font-serif font-bold tracking-tight whitespace-nowrap"
                     >
                       Reading History
                     </h2>
                   </div>
                   <p
                     className={cn(
-                      'mt-0.5 sm:mt-1 text-xs sm:text-sm font-sans flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 tabular-nums',
+                      'text-[11px] sm:text-xs font-sans flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums',
                       isDarkMode ? 'text-slate-400' : 'text-slate-600',
                     )}
                   >
@@ -1003,13 +1003,13 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     )}
                     {summaryStats.words > 0 && (
                       <>
-                        <span className="hidden sm:inline" aria-hidden="true">·</span>
-                        <span className="hidden sm:inline">
+                        <span className="hidden md:inline" aria-hidden="true">·</span>
+                        <span className="hidden md:inline">
                           {summaryStats.words.toLocaleString()} words
                         </span>
-                        <span className="hidden sm:inline" aria-hidden="true">·</span>
+                        <span className="hidden md:inline" aria-hidden="true">·</span>
                         <span
-                          className="hidden sm:inline"
+                          className="hidden md:inline"
                           title="Estimated at 250 words per page"
                         >
                           {formatPageCountLabel(summaryStats.words)}
@@ -1020,6 +1020,94 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
+                  {/* Inline Admin Reader Switcher on sm+ */}
+                  {isAdmin && (
+                    <div
+                      className={cn(
+                        'hidden sm:flex items-center gap-1.5 px-1.5 py-0.5 rounded-md border text-[11px] font-sans mr-1',
+                        isViewingOtherUser
+                          ? isDarkMode
+                            ? 'bg-amber-500/10 border-amber-500/35 text-amber-100'
+                            : 'bg-amber-50 border-amber-300/80 text-amber-950'
+                          : isDarkMode
+                            ? 'bg-[#101216] border-[#262a34] text-slate-300'
+                            : 'bg-slate-100/80 border-slate-200 text-slate-700',
+                      )}
+                    >
+                      <Users
+                        className={cn(
+                          'w-3 h-3 shrink-0',
+                          isViewingOtherUser
+                            ? isDarkMode
+                              ? 'text-amber-300'
+                              : 'text-amber-700'
+                            : isDarkMode
+                              ? 'text-slate-400'
+                              : 'text-slate-500',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <select
+                        id="reading-history-user-select"
+                        aria-label="Select reader reading history"
+                        value={isViewingOtherUser && selectedUserUid ? selectedUserUid : '__self__'}
+                        onChange={(e) => handleSelectUserChange(e.target.value)}
+                        className={cn(
+                          'h-6 px-1.5 rounded border text-[11px] font-sans max-w-[170px] truncate cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500',
+                          isDarkMode
+                            ? 'bg-[#15171c] border-[#2e3340] text-slate-100'
+                            : 'bg-white border-slate-300 text-slate-900',
+                        )}
+                      >
+                        <option value="__self__">My History</option>
+                        {otherRegisteredUsers.map((u) => {
+                          const isNew = newUserIdSet.has(u.uid);
+                          return (
+                            <option key={u.uid} value={u.uid}>
+                              {formatUserLabel(u)}
+                              {isNew ? ' • New' : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      {isViewingOtherUser && (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectUserChange('__self__')}
+                          title="Return to My History (currently viewing read-only)"
+                          className={cn(
+                            'text-[10.5px] font-medium underline underline-offset-2 cursor-pointer whitespace-nowrap',
+                            isDarkMode
+                              ? 'text-amber-300 hover:text-amber-200'
+                              : 'text-amber-800 hover:text-amber-950',
+                          )}
+                        >
+                          Mine
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleAdminRefresh()}
+                        disabled={isRefreshingUsers || isLoadingOtherUser}
+                        title="Refresh users and history"
+                        aria-label="Refresh users and history"
+                        className={cn(
+                          'p-0.5 rounded transition-colors cursor-pointer disabled:opacity-50',
+                          isDarkMode
+                            ? 'text-slate-400 hover:text-white hover:bg-white/10'
+                            : 'text-slate-500 hover:text-slate-900 hover:bg-slate-200/70',
+                        )}
+                      >
+                        <RefreshCw
+                          className={cn(
+                            'w-3 h-3',
+                            (isRefreshingUsers || isLoadingOtherUser) && 'animate-spin',
+                          )}
+                        />
+                      </button>
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => setMobileFiltersOpen((prev) => !prev)}
@@ -1030,7 +1118,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         : 'Show search and filters'
                     }
                     className={cn(
-                      'sm:hidden relative h-10 min-w-[40px] px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-sans font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
+                      'sm:hidden relative h-8 min-w-[34px] px-2 rounded-md inline-flex items-center justify-center gap-1 text-xs font-sans font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
                       mobileFiltersOpen || activeMobileFilterCount > 0
                         ? isDarkMode
                           ? 'bg-amber-500/15 text-amber-300'
@@ -1040,7 +1128,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100',
                     )}
                   >
-                    <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
                     {activeMobileFilterCount > 0 && (
                       <span className="tabular-nums font-semibold">
                         {activeMobileFilterCount}
@@ -1052,11 +1140,12 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     isMaximized={isMaximized}
                     onToggle={toggleMaximize}
                     className={cn(
-                      'hidden sm:inline-flex h-9 w-9 rounded-lg shrink-0',
+                      'hidden sm:inline-flex h-7 w-7 rounded-md shrink-0',
                       isDarkMode
                         ? 'text-slate-400 hover:text-white hover:bg-white/10'
                         : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
                     )}
+                    iconClassName="w-3.5 h-3.5"
                   />
 
                   <Button
@@ -1066,22 +1155,22 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     onClick={onClose}
                     aria-label="Close reading history"
                     className={cn(
-                      'h-10 w-10 sm:h-9 sm:w-9 rounded-lg shrink-0 cursor-pointer',
+                      'h-8 w-8 sm:h-7 sm:w-7 rounded-md shrink-0 cursor-pointer',
                       isDarkMode
                         ? 'text-slate-400 hover:text-white hover:bg-white/10'
                         : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
                     )}
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-3.5 h-3.5" />
                   </Button>
                 </div>
               </div>
 
-              {/* Admin User Switcher */}
+              {/* Mobile-only Admin User Switcher */}
               {isAdmin && (
                 <div
                   className={cn(
-                    'mt-3.5 px-3 py-2 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-xs font-sans',
+                    'sm:hidden mt-1.5 px-2 py-1 rounded-md border flex items-center justify-between gap-1.5 text-[11px] font-sans',
                     isViewingOtherUser
                       ? isDarkMode
                         ? 'bg-amber-500/10 border-amber-500/35 text-amber-100'
@@ -1091,33 +1180,14 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         : 'bg-slate-100/80 border-slate-200 text-slate-700',
                   )}
                 >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <Users
-                      className={cn(
-                        'w-3.5 h-3.5 shrink-0',
-                        isViewingOtherUser
-                          ? isDarkMode
-                            ? 'text-amber-300'
-                            : 'text-amber-700'
-                          : isDarkMode
-                            ? 'text-slate-400'
-                            : 'text-slate-500',
-                      )}
-                      aria-hidden="true"
-                    />
-                    <label
-                      htmlFor="reading-history-user-select"
-                      className="font-medium shrink-0"
-                    >
-                      Reader:
-                    </label>
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <Users className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
                     <select
-                      id="reading-history-user-select"
                       aria-label="Select reader reading history"
                       value={isViewingOtherUser && selectedUserUid ? selectedUserUid : '__self__'}
                       onChange={(e) => handleSelectUserChange(e.target.value)}
                       className={cn(
-                        'h-7 px-2 rounded-md border text-xs font-sans min-w-0 max-w-[320px] flex-1 truncate cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
+                        'h-6 px-1.5 rounded border text-[11px] font-sans min-w-0 flex-1 truncate cursor-pointer focus:outline-none',
                         isDarkMode
                           ? 'bg-[#15171c] border-[#2e3340] text-slate-100'
                           : 'bg-white border-slate-300 text-slate-900',
@@ -1135,48 +1205,26 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       })}
                     </select>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {isViewingOtherUser && (
-                      <>
-                        <span
-                          className={cn(
-                            'text-[11px] font-medium whitespace-nowrap',
-                            isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
-                          )}
-                        >
-                          Read-only
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleSelectUserChange('__self__')}
-                          className={cn(
-                            'text-[11px] font-medium underline underline-offset-2 cursor-pointer whitespace-nowrap',
-                            isDarkMode
-                              ? 'text-slate-200 hover:text-white'
-                              : 'text-slate-800 hover:text-black',
-                          )}
-                        >
-                          My History
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectUserChange('__self__')}
+                        className="text-[11px] font-medium underline underline-offset-2 cursor-pointer whitespace-nowrap"
+                      >
+                        Mine
+                      </button>
                     )}
                     <button
                       type="button"
                       onClick={() => void handleAdminRefresh()}
                       disabled={isRefreshingUsers || isLoadingOtherUser}
-                      title="Refresh users and history"
                       aria-label="Refresh users and history"
-                      className={cn(
-                        'p-1 rounded transition-colors cursor-pointer disabled:opacity-50',
-                        isDarkMode
-                          ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-200/70',
-                      )}
+                      className="p-0.5 rounded cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw
                         className={cn(
-                          'w-3.5 h-3.5',
+                          'w-3 h-3',
                           (isRefreshingUsers || isLoadingOtherUser) && 'animate-spin',
                         )}
                       />
@@ -1185,12 +1233,12 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 </div>
               )}
 
-              {/* Filter Toolbar */}
-              <div className="mt-2.5 sm:mt-3.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
+              {/* Compact Filter Toolbar */}
+              <div className="mt-1.5 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5">
                 {/* Date Window Segmented Control — always visible, full-width 4-col grid on mobile */}
                 <div
                   className={cn(
-                    'grid grid-cols-4 sm:inline-flex items-center p-0.5 rounded-lg border text-xs font-sans w-full sm:w-auto sm:shrink-0 sm:order-2',
+                    'grid grid-cols-4 sm:inline-flex items-center p-0.5 rounded-md border text-[11px] font-sans w-full sm:w-auto sm:shrink-0 sm:order-2',
                     isDarkMode
                       ? 'bg-[#101216] border-[#262a34]'
                       : 'bg-slate-100 border-slate-200',
@@ -1215,7 +1263,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         }
                       }}
                       className={cn(
-                        'px-2 sm:px-2.5 py-2 sm:py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap text-center',
+                        'px-2 py-1 sm:py-0.5 rounded font-medium transition-colors cursor-pointer whitespace-nowrap text-center',
                         windowFilter === value
                           ? isDarkMode
                             ? 'bg-[#252934] text-white'
@@ -1233,14 +1281,14 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 {/* Secondary Filters & Search — collapsible on mobile, always inline on sm+ */}
                 <div
                   className={cn(
-                    'flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-2.5 sm:flex-1 sm:order-3',
+                    'flex-col sm:flex-row sm:flex-wrap sm:items-center gap-1.5 sm:flex-1 sm:order-3',
                     mobileFiltersOpen ? 'flex' : 'hidden sm:flex',
                   )}
                 >
                   {activeNovelId && (
                     <div
                       className={cn(
-                        'grid grid-cols-2 sm:inline-flex items-center p-0.5 rounded-lg border text-xs font-sans w-full sm:w-auto sm:shrink-0',
+                        'grid grid-cols-2 sm:inline-flex items-center p-0.5 rounded-md border text-[11px] font-sans w-full sm:w-auto sm:shrink-0',
                         isDarkMode
                           ? 'bg-[#101216] border-[#262a34]'
                           : 'bg-slate-100 border-slate-200',
@@ -1250,7 +1298,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         type="button"
                         onClick={() => setScope('current')}
                         className={cn(
-                          'px-2.5 py-2 sm:py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap text-center',
+                          'px-2 py-1 sm:py-0.5 rounded font-medium transition-colors cursor-pointer whitespace-nowrap text-center',
                           scope === 'current'
                             ? isDarkMode
                               ? 'bg-[#252934] text-white'
@@ -1271,7 +1319,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         type="button"
                         onClick={() => setScope('all')}
                         className={cn(
-                          'px-2.5 py-2 sm:py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap text-center',
+                          'px-2 py-1 sm:py-0.5 rounded font-medium transition-colors cursor-pointer whitespace-nowrap text-center',
                           scope === 'all'
                             ? isDarkMode
                               ? 'bg-[#252934] text-white'
@@ -1292,7 +1340,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       value={selectedBookId}
                       onChange={(e) => setSelectedBookId(e.target.value)}
                       className={cn(
-                        'h-10 sm:h-8 px-3 sm:px-2.5 rounded-lg border text-sm sm:text-xs font-sans w-full sm:w-auto sm:max-w-[200px] truncate cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
+                        'h-8 sm:h-7 px-2 rounded-md border text-xs sm:text-[11px] font-sans w-full sm:w-auto sm:max-w-[180px] truncate cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500',
                         isDarkMode
                           ? 'bg-[#101216] border-[#2a2f3b] text-slate-200'
                           : 'bg-white border-slate-200 text-slate-800',
@@ -1307,10 +1355,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     </select>
                   )}
 
-                  <div className="relative flex-1 min-w-0 sm:min-w-[180px]">
+                  <div className="relative flex-1 min-w-0 sm:min-w-[170px]">
                     <Search
                       className={cn(
-                        'w-4 h-4 sm:w-3.5 sm:h-3.5 absolute left-3 sm:left-2.5 top-1/2 -translate-y-1/2 pointer-events-none',
+                        'w-3.5 h-3.5 sm:w-3 sm:h-3 absolute left-2.5 sm:left-2 top-1/2 -translate-y-1/2 pointer-events-none',
                         isDarkMode ? 'text-slate-500' : 'text-slate-400',
                       )}
                     />
@@ -1321,7 +1369,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       placeholder="Search read dialogs, speakers, chapters..."
                       aria-label="Search reading history"
                       className={cn(
-                        'h-10 sm:h-8 pl-9 sm:pl-8 pr-9 sm:pr-7 text-sm sm:text-xs font-sans rounded-lg',
+                        'h-8 sm:h-7 pl-8 sm:pl-7 pr-7 text-xs sm:text-[11px] font-sans rounded-md',
                         isDarkMode
                           ? 'bg-[#101216] border-[#2a2f3b] text-slate-100 placeholder:text-slate-500'
                           : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400',
@@ -1333,13 +1381,13 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         onClick={() => setSearchQuery('')}
                         aria-label="Clear search"
                         className={cn(
-                          'absolute right-2 top-1/2 -translate-y-1/2 p-1.5 sm:p-0.5 rounded cursor-pointer',
+                          'absolute right-1.5 top-1/2 -translate-y-1/2 p-1 sm:p-0.5 rounded cursor-pointer',
                           isDarkMode
                             ? 'text-slate-400 hover:text-white'
                             : 'text-slate-400 hover:text-slate-700',
                         )}
                       >
-                        <X className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                        <X className="w-3 h-3" />
                       </button>
                     )}
                   </div>
@@ -1354,7 +1402,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 role="navigation"
                 aria-label="Daily dialog timeline"
                 className={cn(
-                  'sm:hidden shrink-0 border-b flex items-center gap-1.5 px-3 py-2 overflow-x-auto no-scrollbar touch-pan-x overscroll-x-contain',
+                  'sm:hidden shrink-0 border-b flex items-center gap-1.5 px-2.5 py-1.5 overflow-x-auto no-scrollbar touch-pan-x overscroll-x-contain',
                   isDarkMode
                     ? 'bg-[#121419] border-[#262a34]'
                     : 'bg-[#f7f6f2] border-slate-200',
@@ -1375,7 +1423,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       aria-current={isActive ? 'location' : undefined}
                       aria-label={`${day.label}, ${day.dialogCount} ${day.dialogCount === 1 ? 'dialog' : 'dialogs'}`}
                       className={cn(
-                        'shrink-0 min-w-[76px] min-h-[40px] px-2.5 py-1.5 rounded-lg border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
+                        'shrink-0 min-w-[70px] min-h-[34px] px-2 py-1 rounded-md border text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
                         isActive
                           ? isDarkMode
                             ? 'bg-amber-500/15 border-amber-500/45 text-slate-50'
@@ -1459,7 +1507,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 >
                   <div
                     className={cn(
-                      'px-2.5 sm:px-3 py-2.5 border-b shrink-0 flex items-baseline justify-between gap-1 text-[11px] font-sans',
+                      'px-2.5 py-1.5 border-b shrink-0 flex items-baseline justify-between gap-1 text-[10.5px] font-sans',
                       isDarkMode ? 'border-[#232732]' : 'border-slate-200/90',
                     )}
                   >
@@ -1483,7 +1531,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
 
                   <div
                     ref={timelineScrollRef}
-                    className="flex-1 min-h-0 overflow-y-auto px-2 sm:px-2.5 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    className="flex-1 min-h-0 overflow-y-auto px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                   >
                     <div ref={timelineListRef} className="relative">
                       {/* Continuous Vertical Timeline Spine (top to bottom) */}
@@ -2504,10 +2552,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
               </div>
             </div>
 
-            {/* Footer */}
+            {/* Compact Footer */}
             <div
               className={cn(
-                'px-3.5 sm:px-6 pt-2.5 sm:py-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] border-t flex flex-wrap items-center justify-between gap-2 sm:gap-3 text-xs font-sans shrink-0',
+                'px-3 sm:px-4 pt-1.5 sm:py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans shrink-0',
                 isDarkMode
                   ? 'border-[#262a34] bg-[#121419] text-slate-400'
                   : 'border-slate-200 bg-slate-50 text-slate-600',
@@ -2537,7 +2585,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           void clearAllReadingHistory(uid);
                           setConfirmClearAll(false);
                         }}
-                        className="px-3 sm:px-2.5 py-1.5 sm:py-1 rounded bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1 sm:py-0.5 rounded bg-red-600 hover:bg-red-700 text-white font-semibold cursor-pointer whitespace-nowrap"
                       >
                         Yes, clear all
                       </button>
@@ -2545,7 +2593,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         type="button"
                         onClick={() => setConfirmClearAll(false)}
                         className={cn(
-                          'px-3 sm:px-2.5 py-1.5 sm:py-1 rounded cursor-pointer whitespace-nowrap',
+                          'px-2.5 py-1 sm:py-0.5 rounded cursor-pointer whitespace-nowrap',
                           isDarkMode
                             ? 'text-slate-300 hover:bg-white/10'
                             : 'text-slate-700 hover:bg-slate-200',
@@ -2559,7 +2607,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       type="button"
                       onClick={() => setConfirmClearAll(true)}
                       className={cn(
-                        'py-1.5 sm:py-0 transition-colors cursor-pointer whitespace-nowrap',
+                        'py-0.5 sm:py-0 transition-colors cursor-pointer whitespace-nowrap',
                         isDarkMode
                           ? 'text-slate-400 hover:text-red-400'
                           : 'text-slate-500 hover:text-red-600',
@@ -2584,7 +2632,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
             onClose={onClose}
             preferredWidth={960}
             align={anchorAlign}
-            maxHeightPx={720}
+            maxHeightPx={760}
             isMaximized={isMaximized}
             ariaLabelledBy="reading-history-title"
           >

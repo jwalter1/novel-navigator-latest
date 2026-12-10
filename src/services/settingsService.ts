@@ -39,7 +39,13 @@ export type NovelSortOption =
   | 'import-oldest'
   | 'title';
 
-export type NovelGroupOption = 'none' | 'publication-date' | 'genre' | 'author';
+export type NovelGroupOption =
+  | 'none'
+  | 'publication-date'
+  | 'genre'
+  | 'author'
+  | 'status'
+  | 'greatest-books';
 
 export interface AvailableNovelsFilters {
   statusFilter: NovelStatusFilterOption;
@@ -66,7 +72,14 @@ const VALID_STATUS_FILTERS = new Set<string>([
   'completed',
 ]);
 
-const VALID_GROUP_OPTIONS = new Set<string>(['none', 'publication-date', 'genre', 'author']);
+const VALID_GROUP_OPTIONS = new Set<string>([
+  'none',
+  'publication-date',
+  'genre',
+  'author',
+  'status',
+  'greatest-books',
+]);
 
 const VALID_SORT_OPTIONS = new Set<string>([
   'default',

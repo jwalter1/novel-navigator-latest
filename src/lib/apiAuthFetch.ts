@@ -274,27 +274,56 @@ export async function apiFetch(
     const hasRangeHeader = Boolean(incomingHeaders?.has("range"));
     const cdnUrl = !hasRangeHeader ? resolveCdnAssetUrl(rawUrl) : null;
     if (cdnUrl && cdnUrl !== rawUrl) {
-      try {
-        // Avoid cache: 'no-store'/'no-cache'/'reload' on cross-origin CDN fetches because
-        // browsers attach Cache-Control/Pragma headers that trigger an OPTIONS preflight.
-        // Instead, preserve or append a ?cb= query param for fresh fetches.
-        let effectiveCdnUrl = cdnUrl;
-        const wantsFresh =
-          init?.cache === "no-store" ||
-          init?.cache === "no-cache" ||
-          init?.cache === "reload";
-        if (wantsFresh && !effectiveCdnUrl.includes("cb=")) {
-          const sep = effectiveCdnUrl.includes("?") ? "&" : "?";
-          effectiveCdnUrl = `${effectiveCdnUrl}${sep}cb=${Date.now()}`;
-        }
+      // Tag CORS fetch URLs with ?cors=1 so the browser HTTP cache never collides with
+      // non-CORS <img> loads or pre-CORS immutable disk-cache entries (CloudFront's
+      // CachingOptimized policy ignores query strings, so edge cache hits are unaffected).
+      let effectiveCdnUrl = cdnUrl;
+      if (!effectiveCdnUrl.includes("cors=")) {
+        const sep = effectiveCdnUrl.includes("?") ? "&" : "?";
+        effectiveCdnUrl = `${effectiveCdnUrl}${sep}cors=1`;
+      }
+      // Avoid cache: 'no-store'/'no-cache'/'reload' on cross-origin CDN fetches because
+      // browsers attach Cache-Control/Pragma headers that trigger an OPTIONS preflight.
+      // Instead, preserve or append a ?cb= query param for fresh fetches.
+      const wantsFresh =
+        init?.cache === "no-store" ||
+        init?.cache === "no-cache" ||
+        init?.cache === "reload";
+      if (wantsFresh && !effectiveCdnUrl.includes("cb=")) {
+        const sep = effectiveCdnUrl.includes("?") ? "&" : "?";
+        effectiveCdnUrl = `${effectiveCdnUrl}${sep}cb=${Date.now()}`;
+      }
 
-        const cdnInit: RequestInit = {
-          method: rawMethod,
-          mode: "cors",
-          credentials: "omit",
-          signal: init?.signal,
-        };
-        const cdnResponse = await nativeFetch(effectiveCdnUrl, cdnInit);
+      const cdnInit: RequestInit = {
+        method: rawMethod,
+        mode: "cors",
+        credentials: "omit",
+        signal: init?.signal,
+      };
+
+      const fetchCdnWith304Recovery = async (): Promise<Response> => {
+        try {
+          return await nativeFetch(effectiveCdnUrl, cdnInit);
+        } catch (firstErr) {
+          if (
+            isAbortSignalAborted(input, init) ||
+            !(firstErr instanceof TypeError) ||
+            effectiveCdnUrl.includes("cb=")
+          ) {
+            throw firstErr;
+          }
+          // CloudFront's Managed-SimpleCORS omits Access-Control-Allow-Origin on HTTP 304
+          // Not Modified responses (and pre-CORS browser disk cache entries also lack it).
+          // Retrying once with a fresh &cb= param bypasses browser conditional revalidation
+          // while still hitting the same CloudFront edge cache with a 200 OK + ACAO: *.
+          const sep = effectiveCdnUrl.includes("?") ? "&" : "?";
+          const freshCdnUrl = `${effectiveCdnUrl}${sep}cb=${Date.now()}`;
+          return await nativeFetch(freshCdnUrl, cdnInit);
+        }
+      };
+
+      try {
+        const cdnResponse = await fetchCdnWith304Recovery();
         markCdnFetchCorsResult(true);
         // For /images/covers/* paths, Express has a .jpg -> .png S3 fallback; fall through on 403/404.
         const isCoverFallbackPath =
@@ -308,7 +337,7 @@ export async function apiFetch(
           throw err;
         }
         if (err instanceof TypeError) {
-          markCdnFetchCorsResult(false);
+          markCdnFetchCorsResult(false, `${effectiveCdnUrl} (${err.message})`);
         }
       }
     }

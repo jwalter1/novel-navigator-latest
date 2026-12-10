@@ -10,6 +10,7 @@ import {
   getImportQueueDeletedFilters,
   type ImportQueueItem,
 } from './importQueueService';
+import { deduplicateBookCandidates } from '../lib/bookSearchDedupe';
 
 /**
  * Computes the next ranked batch of Greatest Books not yet in the library or import queue.
@@ -85,6 +86,10 @@ export function searchCuratedCatalogEntries(
       return b.score - a.score;
     });
 
-  return scored.slice(0, safeLimit).map((s) => s.entry);
+  const deduped = deduplicateBookCandidates(
+    scored.map((s) => ({ ...s.entry, isCurated: true })),
+    { query: q, maxResults: safeLimit },
+  );
+  return deduped;
 }
 

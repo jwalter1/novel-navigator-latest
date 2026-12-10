@@ -805,7 +805,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
           top: `${Math.round(top)}px`,
           left: `${Math.round(left)}px`,
           width: `${cardWidth}px`,
-          zIndex: 120,
+          zIndex: 145,
         }}
         className={cn(
           'rounded-xl border shadow-2xl p-3.5 font-sans transition-opacity duration-100',
