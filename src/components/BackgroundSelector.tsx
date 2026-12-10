@@ -29,6 +29,8 @@ import { loadNovelPromptConfig, loadScenePromptConfig } from '../services/prompt
 import { Chapter, Scene } from '../types';
 import { deleteFromCache } from '../services/cacheService';
 import { NOVEL_THEMES } from '../data/thematicBackgrounds';
+import { loadNovelThemes } from '../lib/thematicBackgroundsLoader';
+import { subscribeCatalogHydration } from '../lib/catalogDataLoader';
 import { Textarea } from '@/components/ui/textarea';
 import { NOVELS_METADATA } from '../data/bookData';
 import { resolveSceneBackground, resolveCoverImage, getDeterministicSceneKey, getDeterministicPageKey } from '../lib/resolutionUtils';
@@ -94,6 +96,17 @@ export function BackgroundSelector({
   onChangeStageTextureIntensity,
 }: BackgroundSelectorProps) {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
+  const [, setThemesHydrationTick] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const unsub = subscribeCatalogHydration(() => {
+      setThemesHydrationTick((n) => n + 1);
+    });
+    void loadNovelThemes().catch(() => {});
+    return unsub;
+  }, [isOpen]);
+
   const [internalStageTexture, setInternalStageTexture] = useState<StageTextureType>(() =>
     loadStoredStageTexture(),
   );

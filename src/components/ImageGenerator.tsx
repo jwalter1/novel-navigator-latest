@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { apiFetch as fetch } from '../lib/apiAuthFetch';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -6,6 +6,8 @@ import { Loader2, CheckCircle2, AlertCircle, Image as ImageIcon } from 'lucide-r
 import { generateImage } from '../services/imageService';
 import { NOVEL_THEMES } from '../data/thematicBackgrounds';
 import { NOVELS_METADATA } from '../data/novels/metadata';
+import { loadNovelThemes } from '../lib/thematicBackgroundsLoader';
+import { subscribeCatalogHydration } from '../lib/catalogDataLoader';
 
 function buildDynamicBackgroundCategories(novelId: string): Record<string, string> {
   const metadata = NOVELS_METADATA.find((n) => n.id === novelId);
@@ -41,8 +43,21 @@ export function ImageGenerator({
   const [status, setStatus] = useState<Record<string, 'idle' | 'generating' | 'saving' | 'done' | 'error'>>({});
   const [isProcessing, setIsProcessing] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
+  const [themesVersion, setThemesVersion] = useState(0);
 
-  const categories = useMemo(() => buildDynamicBackgroundCategories(novelId), [novelId]);
+  useEffect(() => {
+    const unsub = subscribeCatalogHydration(() => {
+      setThemesVersion((v) => v + 1);
+    });
+    void loadNovelThemes().catch(() => {});
+    return unsub;
+  }, []);
+
+  const categories = useMemo(
+    () => buildDynamicBackgroundCategories(novelId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [novelId, themesVersion],
+  );
 
   const addLog = (msg: string) => setLogs((prev) => [...prev, msg]);
 

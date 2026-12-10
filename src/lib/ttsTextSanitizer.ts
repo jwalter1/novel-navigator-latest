@@ -94,7 +94,7 @@ export interface PreparedClientTtsText {
 }
 
 /**
- * Prepares raw novel dialogue text + optional audio tag for ElevenLabs v4 & Gemini TTS.
+ * Prepares raw novel dialogue text + optional audio tag for ElevenLabs v4 TTS.
  * - Preserves exact original text and cache keys when speakable text already exists outside `[...]`.
  * - Unwraps stage directions / editorial text wrapped entirely in `[...]` (e.g. `[Exit.]`, `[Aside.]`)
  *   so ElevenLabs v4 does not strip them as speaker tags and fail with an empty-text 400 error.

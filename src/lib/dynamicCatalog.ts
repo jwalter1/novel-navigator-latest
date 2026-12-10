@@ -3,12 +3,15 @@ import { NOVEL_PAGE_COUNTS, type NovelPageCountInfo } from '../data/novelPageCou
 import { NOVEL_SHORT_OVERVIEWS } from '../data/novelShortOverviews.ts';
 import { GREATEST_BOOKS_SCORES } from '../data/greatestBooksScores.ts';
 import { GREATEST_AUTHORS_SCORES } from '../data/greatestAuthorsScores.ts';
+import { NOVEL_THEMES } from '../data/thematicBackgrounds.ts';
+import { registerCorePostHydrateHook } from './catalogHydration.ts';
 
 export interface ImportedCatalogRecord {
   id: string;
   metadata: NovelMetadata;
   shortOverview?: string;
   pageCounts?: NovelPageCountInfo;
+  themeBackgroundKeys?: string[];
   storageMode: 's3' | 'firestore';
   /** Version stamp appended as ?v= on S3 fetches for multi-instance cache freshness */
   dataVersion?: string;
@@ -73,6 +76,18 @@ function applyRecordToRuntimeTables(record: ImportedCatalogRecord): void {
       GREATEST_AUTHORS_SCORES[authorKey] = Math.round(record.greatestAuthorScore);
     }
   }
+  const coverUrl = record.metadata.coverImage || `/images/covers/${id}.jpg`;
+  if (!NOVEL_THEMES[id]) {
+    const map: Record<string, string> = { default: coverUrl };
+    if (Array.isArray(record.themeBackgroundKeys)) {
+      for (const key of record.themeBackgroundKeys) {
+        if (typeof key === 'string' && key.trim()) {
+          map[key.trim()] = coverUrl;
+        }
+      }
+    }
+    NOVEL_THEMES[id] = map;
+  }
 }
 
 export function registerDynamicCatalogRecord(record: ImportedCatalogRecord): void {
@@ -124,3 +139,9 @@ export function subscribeDynamicCatalog(listener: () => void): () => void {
     listeners.delete(listener);
   };
 }
+
+registerCorePostHydrateHook(() => {
+  for (const record of dynamicCatalogMap.values()) {
+    applyRecordToRuntimeTables(record);
+  }
+});

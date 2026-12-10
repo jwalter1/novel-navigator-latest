@@ -30,6 +30,8 @@ interface QueuedBook {
   notes: string;
   premise?: string;
   importedNovelId?: string;
+  pinned?: boolean;
+  pinnedAt?: number;
   createdAt: number;
   updatedAt: number;
   greatestBooksScore: number | null;
@@ -141,6 +143,8 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
       (isMeaningfulImportQueueNote(cleanedNote) ? cleanedNote : undefined) ??
       lookupGreatestBooksListPremise(title, author);
     const importedNovelId = str("importedNovelId") || undefined;
+    const pinned = f.pinned?.booleanValue === true;
+    const pinnedAt = pinned ? num("pinnedAt") || num("updatedAt") : undefined;
     const id = str("id") || String(d.name || "").split("/").pop() || "";
     items.push({
       id,
@@ -154,6 +158,7 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
       notes,
       ...(premise ? { premise } : {}),
       importedNovelId,
+      ...(pinned ? { pinned: true, pinnedAt } : {}),
       createdAt: num("createdAt"),
       updatedAt: num("updatedAt"),
       greatestBooksScore: lookupGreatestBooksEntry({
@@ -317,8 +322,9 @@ async function main() {
       item.greatestBooksScore !== null
         ? `GB ${item.greatestBooksScore}`
         : "GB —";
+    const pinnedPrefix = item.pinned ? "PINNED | " : "";
     console.log(
-      `${marker} [${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
+      `${marker} [${pinnedPrefix}${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
     );
     if (item.sourceUrl) console.log(`         Source: ${item.sourceUrl}`);
     if (item.premise) console.log(`         Premise: ${item.premise}`);

@@ -264,6 +264,7 @@ export interface StackedReaderViewProps {
   vocabLookup?: ReaderVocabLookup | null;
   onVocabWordHover?: (targetEl: HTMLElement | null) => void;
   onShareQuote?: (payload: QuoteSharePayload) => void;
+  onViewReady?: () => void;
 }
 
 export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
@@ -361,6 +362,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   vocabLookup = null,
   onVocabWordHover,
   onShareQuote,
+  onViewReady,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const clickSelectTimerRef = useRef<number | null>(null);
@@ -459,6 +461,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   const [hoveredPortraitCard, setHoveredPortraitCard] = useState<{
     speaker: Character;
     mood: CharacterMoodBadgeInfo | null;
+    spriteUrl: string;
     rect: { left: number; top: number; right: number; bottom: number };
   } | null>(null);
 
@@ -568,6 +571,11 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   const bgUrlCacheRef = useRef<Map<string, string>>(new Map());
   const decodedBgImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const lastBgRefreshKeyRef = useRef(mainImageRefreshKey);
+  const onViewReadyRef = useRef(onViewReady);
+  onViewReadyRef.current = onViewReady;
+  const viewSessionKey = selectedNovelId ? `${selectedNovelId}:${activeVersion}` : "";
+  const [bgSettledSessionKey, setBgSettledSessionKey] = useState<string>("");
+  const notifiedViewReadyKeyRef = useRef<string>("");
 
   useEffect(() => {
     try {
@@ -771,6 +779,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     }
 
     if (!targetRawBgUrl) {
+      if (viewSessionKey) {
+        setBgSettledSessionKey(viewSessionKey);
+      }
       return () => {
         active = false;
       };
@@ -809,6 +820,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           alt: sceneTitle,
         };
       });
+      if (viewSessionKey) {
+        setBgSettledSessionKey(viewSessionKey);
+      }
     };
 
     const loadBackgroundSmoothly = async () => {
@@ -868,7 +882,54 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     return () => {
       active = false;
     };
-  }, [targetRawBgUrl, mainImageRefreshKey, visualScene?.title, currentScene?.title]);
+  }, [targetRawBgUrl, mainImageRefreshKey, visualScene?.title, currentScene?.title, viewSessionKey]);
+
+  // Signal parent once StackedReaderView has mounted, settled its initial backdrop, and painted
+  const isInitialBgReady =
+    !showSceneArt ||
+    !targetRawBgUrl ||
+    bgSettledSessionKey === viewSessionKey;
+
+  useEffect(() => {
+    if (!viewSessionKey || isInitialBgReady) return;
+    const fallbackTimer = window.setTimeout(() => {
+      setBgSettledSessionKey(viewSessionKey);
+    }, 1200);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [viewSessionKey, isInitialBgReady]);
+
+  useEffect(() => {
+    if (
+      !viewSessionKey ||
+      !currentChapter ||
+      !currentScene ||
+      !isInitialBgReady ||
+      notifiedViewReadyKeyRef.current === viewSessionKey
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let raf2: number | null = null;
+    const raf1 = requestAnimationFrame(() => {
+      if (cancelled) return;
+      raf2 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        notifiedViewReadyKeyRef.current = viewSessionKey;
+        onViewReadyRef.current?.();
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2 !== null) {
+        cancelAnimationFrame(raf2);
+      }
+    };
+  }, [viewSessionKey, currentChapter, currentScene, isInitialBgReady]);
 
   // Fallback seed from parent cachedBackgroundUrl if initial scene resolves fast
   useEffect(() => {
@@ -3792,7 +3853,11 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           (() => {
             const viewportWidth = window.innerWidth;
             const viewportHeight = window.innerHeight;
-            const cardWidth = Math.min(300, viewportWidth - 24);
+            const hasPortrait = Boolean(hoveredPortraitCard.spriteUrl);
+            const cardWidth = Math.min(
+              hasPortrait ? 440 : 300,
+              viewportWidth - 24,
+            );
             const left = Math.max(
               12,
               Math.min(
@@ -3801,7 +3866,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               ),
             );
             const showBelow =
-              hoveredPortraitCard.rect.bottom + 240 <= viewportHeight;
+              hoveredPortraitCard.rect.bottom + (hasPortrait ? 260 : 240) <=
+              viewportHeight;
             const positionStyle: React.CSSProperties = showBelow
               ? {
                   left,
@@ -3820,13 +3886,15 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             return (
               <div
                 style={positionStyle}
-                className="fixed z-[120] pointer-events-none"
+                className="fixed z-[120] pointer-events-none animate-in fade-in duration-150"
               >
                 <CharacterHoverCard
                   character={hoveredPortraitCard.speaker}
                   mood={hoveredPortraitCard.mood}
                   isDarkMode={isDarkMode}
                   actionHint="Click for cast"
+                  portraitUrl={hoveredPortraitCard.spriteUrl || undefined}
+                  portraitRefreshKey={assetVersion}
                 />
               </div>
             );

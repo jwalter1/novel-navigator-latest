@@ -73,22 +73,24 @@ const HEADER_SEARCH_TAB_PLACEHOLDERS: Record<UnifiedSearchTab, string> = {
   companion: 'Search Companion chats...',
 };
 
-const GoalStreakModal = React.lazy(() =>
+import { lazyWithRetry } from '../lib/lazyWithRetry';
+
+const GoalStreakModal = lazyWithRetry(() =>
   import('./GoalStreakModal').then((m) => ({ default: m.GoalStreakModal })),
 );
-const ImportQueueModal = React.lazy(() =>
+const ImportQueueModal = lazyWithRetry(() =>
   import('./ImportQueueModal').then((m) => ({ default: m.ImportQueueModal })),
 );
-const LibrarySearchModal = React.lazy(() =>
+const LibrarySearchModal = lazyWithRetry(() =>
   import('./LibrarySearchModal').then((m) => ({ default: m.LibrarySearchModal })),
 );
-const TodayReadingTimeline = React.lazy(() =>
+const TodayReadingTimeline = lazyWithRetry(() =>
   import('./ReadingTimeline').then((m) => ({ default: m.TodayReadingTimeline })),
 );
-const ReadingCalendarHeatmap = React.lazy(() =>
+const ReadingCalendarHeatmap = lazyWithRetry(() =>
   import('./ReadingCalendarHeatmap').then((m) => ({ default: m.ReadingCalendarHeatmap })),
 );
-const ReadingAccumulationChart = React.lazy(() =>
+const ReadingAccumulationChart = lazyWithRetry(() =>
   import('./ReadingAccumulationChart').then((m) => ({ default: m.ReadingAccumulationChart })),
 );
 import { MiniAccumulationSparkline } from './MiniAccumulationSparkline';
@@ -102,10 +104,8 @@ import {
   getGreatestAuthorScore,
   compareAuthorsByGreatestScore,
 } from '../data/greatestAuthorsScores';
-import {
-  buildImportQueueNotesByNovelId,
-  getQuickBookOverview,
-} from '../data/novelShortOverviews';
+import { getQuickBookOverview } from '../data/novelShortOverviews';
+import { buildImportQueueNotesByNovelId } from '../services/importQueueService';
 import { resolveBackendUrl, resolveDirectMediaUrl } from '../lib/platform';
 import { resolveCoverThumbnail } from '../lib/resolutionUtils';
 import {
@@ -1124,6 +1124,8 @@ const STATUS_GROUP_BUCKETS = [
 interface NovelLandingProps {
   /** Whether the landing page is currently visible/active (false when kept warm in memory while reading). */
   isActive?: boolean;
+  /** True during initial cold load before S3 catalog metadata finishes hydrating. */
+  isCatalogLoading?: boolean;
   novels?: NovelMetadata[];
   onSelect: (id: string) => void;
   pinnedNovelIds?: string[];
@@ -1302,6 +1304,7 @@ const EMPTY_STRING_ARRAY: string[] = [];
 
 export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function NovelLanding({
   isActive = true,
+  isCatalogLoading = false,
   novels = NOVELS_METADATA, 
   onSelect, 
   pinnedNovelIds = EMPTY_STRING_ARRAY, 
@@ -5225,53 +5228,57 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         </div>
 
         {filteredNovels.length === 0 ? (
-          <div className="py-16 text-center animate-in fade-in slide-in-from-bottom-4 duration-500">
-            <SearchIcon className="w-10 h-10 mx-auto mb-3 opacity-10" />
-            <h3 className="text-base font-bold mb-0.5">No novels found</h3>
-            <p className="text-xs text-muted-foreground font-sans">
-              Try adjusting your search query or saved filters
-            </p>
-            <Button
-              variant="link"
-              onClick={() => {
-                setSearchQuery('');
-                setSelectedGroupFilter(null);
-                updateFilters((prev) => ({
-                  ...prev,
-                  statusFilter: 'all',
-                  selectedGenre: null,
-                  selectedAuthor: null,
-                }));
-              }}
-              className="mt-2 text-primary text-xs"
-            >
-              Clear search &amp; filters
-            </Button>
-          </div>
+          isCatalogLoading && novels.length === 0 ? (
+            <div className="py-20 text-center animate-in fade-in duration-300">
+              <Loader2 className="w-7 h-7 mx-auto mb-3 animate-spin text-primary/70" />
+              <p className="text-xs text-muted-foreground font-sans">
+                Loading library catalog…
+              </p>
+            </div>
+          ) : (
+            <div className="py-16 text-center animate-in fade-in slide-in-from-bottom-4 duration-500">
+              <SearchIcon className="w-10 h-10 mx-auto mb-3 opacity-10" />
+              <h3 className="text-base font-bold mb-0.5">No novels found</h3>
+              <p className="text-xs text-muted-foreground font-sans">
+                Try adjusting your search query or saved filters
+              </p>
+              <Button
+                variant="link"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedGroupFilter(null);
+                  updateFilters((prev) => ({
+                    ...prev,
+                    statusFilter: 'all',
+                    selectedGenre: null,
+                    selectedAuthor: null,
+                  }));
+                }}
+                className="mt-2 text-primary text-xs"
+              >
+                Clear search &amp; filters
+              </Button>
+            </div>
+          )
         ) : (() => {
           const renderNovelCard = (novel: NovelMetadata, cardIndex: number) => {
             const isAvailable = novel.available !== false;
             const isPinned = pinnedIdSet.has(novel.id);
             const isCurrentlyReading = currentlyReadingIdSet.has(novel.id);
-            const isCompleted = completedIdSet.has(novel.id);
-            const activeEdition = novelActiveEdition[novel.id];
-            const defaultVersion: BookVersion =
+            const editionVersion: BookVersion =
               novel.allowedVersions && !novel.allowedVersions.includes('unabridged')
                 ? 'abridged'
                 : 'unabridged';
-            const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
             const pageInfo = novelPageProgress[novel.id];
             const totalPages =
-              activeEdition?.total && activeEdition.total > 0
-                ? activeEdition.total
-                : pageInfo && pageInfo.total > 0
-                  ? pageInfo.total
-                  : getNovelBookPageCount(novel.id, editionVersion);
-            const readPages = activeEdition?.read ?? pageInfo?.read ?? 0;
+              pageInfo && pageInfo.total > 0
+                ? pageInfo.total
+                : getNovelBookPageCount(novel.id, editionVersion);
+            const readPages = pageInfo?.read ?? 0;
             const percent =
-              activeEdition?.percent ??
               novelCompletions[novel.id] ??
               (totalPages > 0 ? Math.min(100, Math.round((readPages / totalPages) * 100)) : 0);
+            const isCompleted = percent >= 100 || completedIdSet.has(novel.id);
             const showCoverImage = Boolean(novel.coverImage && !coverErrorIds[novel.id]);
             const novelGenres = getNovelGenres(novel);
             const bookPrimaryGenre = novelGenres[0];

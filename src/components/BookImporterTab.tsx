@@ -41,14 +41,18 @@ import {
   type AnalyzeBookResponse,
   cancelBookImportJob,
   type ClientImportJobSnapshot,
+  DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
   discardBookImportJob,
   type DiscoveredBookSource,
   type DiscoverySourceArchive,
   fetchImportCoverPreviewBlobUrl,
+  fetchReimportSnapshot,
   getBookImportJob,
   listBookImportJobs,
   publishBookImportJob,
   regenerateImportCover,
+  type ReimportPreservationOptions,
+  type ReimportSnapshotSummary,
   researchBookAdaptation,
   searchMultiArchiveBookSources,
   type SourceCleaningOptions,
@@ -57,7 +61,6 @@ import {
   updateImportReview,
 } from "../services/importService";
 import {
-  cleanFirestoreBookForReimport,
   deleteImportedNovel,
   listImportedNovels,
   saveImportedCatalogRecord,
@@ -224,6 +227,16 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [reimportTargetNovelId, setReimportTargetNovelId] = useState<string | null>(null);
   const [reimportReason, setReimportReason] = useState<string | null>(null);
   const [preferredReimportBookMode, setPreferredReimportBookMode] = useState<ImportBookMode | null>(null);
+  const [reimportOptions, setReimportOptions] = useState<ReimportPreservationOptions>({
+    ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
+  });
+  const [reimportSnapshot, setReimportSnapshot] = useState<ReimportSnapshotSummary | null>(null);
+  const [reimportLimits, setReimportLimits] = useState<{
+    maxSourceParseRetries: number;
+    maxChapterValidationRetries: number;
+  }>({ maxSourceParseRetries: 2, maxChapterValidationRetries: 2 });
+  const [isLoadingReimportSnapshot, setIsLoadingReimportSnapshot] = useState(false);
+  const [reimportSnapshotError, setReimportSnapshotError] = useState<string | null>(null);
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysis, setAnalysis] = useState<AnalyzeBookResponse | null>(null);
@@ -473,6 +486,47 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     onClearInitialDraft?.();
   }, [initialDraft, onClearInitialDraft]);
 
+  // Fetch read-only S3 Reimport Preservation Snapshot whenever Reimport Harness mode activates
+  useEffect(() => {
+    if (!isReimportMode || !reimportTargetNovelId) {
+      setReimportSnapshot(null);
+      setReimportSnapshotError(null);
+      setIsLoadingReimportSnapshot(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingReimportSnapshot(true);
+    setReimportSnapshotError(null);
+    setReimportOptions({ ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS });
+
+    void fetchReimportSnapshot(reimportTargetNovelId)
+      .then(({ snapshot, limits }) => {
+        if (!active) return;
+        setReimportSnapshot(snapshot);
+        setReimportLimits(limits);
+        // When an existing S3 cover is preserved, skip cover generation in the cost estimator by default
+        if (snapshot.cover.exists) {
+          setOptions((prev) => ({
+            ...prev,
+            generateCover: false,
+            runCoverCritic: false,
+          }));
+        }
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        setReimportSnapshot(null);
+        setReimportSnapshotError(err?.message || "Failed to inspect existing S3 assets.");
+      })
+      .finally(() => {
+        if (active) setIsLoadingReimportSnapshot(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isReimportMode, reimportTargetNovelId]);
+
   // Live recalculated cost estimate whenever options change
   const liveEstimate = useMemo(() => {
     if (!analysis) return null;
@@ -680,6 +734,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         adaptationChapters: payload.adaptationChapters,
         recleanToken: payload.recleanToken,
         cleaningOptions: payload.adaptationMode ? undefined : activeCleaning,
+        useAdaptiveSourceParser: isReimportMode ? reimportOptions.useAdaptiveSourceParser : true,
+        reimportReason: isReimportMode ? reimportReason : null,
+        reimportOptions: isReimportMode ? reimportOptions : undefined,
         options,
       });
       setAnalysis(res);
@@ -814,11 +871,6 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         novelIdInput.trim() ||
         analysis.metrics.suggestedId;
 
-      if (isReimportMode && targetNovelId) {
-        invalidateClientNovelCache(targetNovelId);
-        await cleanFirestoreBookForReimport(targetNovelId);
-      }
-
       const job = await startBookImportJob({
         analysisToken: analysis.analysisToken,
         novelId: targetNovelId,
@@ -832,6 +884,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         goodreadsUrl: goodreadsUrlInput.trim() || undefined,
         shortOverview: shortOverviewHint.trim() || undefined,
         isReimport: isReimportMode,
+        reimportOptions: isReimportMode ? reimportOptions : undefined,
         options,
       });
       setActiveJob(job);
@@ -983,35 +1036,224 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       </div>
 
       {isReimportMode && reimportTargetNovelId && (
-        <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 text-amber-950 dark:text-amber-100 text-xs flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-semibold">
-                Clean Reimport Mode · <span className="font-mono">{reimportTargetNovelId}</span>
-              </div>
-              {reimportReason && (
-                <p className="text-amber-900/90 dark:text-amber-200/90">
-                  Audit finding: {reimportReason}
+        <div className="p-4 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-300/80 dark:border-emerald-800/60 text-emerald-950 dark:text-emerald-100 text-xs space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-semibold flex flex-wrap items-center gap-2">
+                  <span>
+                    Reimport Harness · <span className="font-mono">{reimportTargetNovelId}</span>
+                  </span>
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-800 dark:text-emerald-300">
+                    Asset-Preserving · Max {reimportLimits.maxSourceParseRetries} Parse /{" "}
+                    {reimportLimits.maxChapterValidationRetries} Chapter Retries
+                  </span>
+                </div>
+                {reimportReason && (
+                  <p className="text-emerald-900/90 dark:text-emerald-200/90">
+                    Audit finding: {reimportReason}
+                  </p>
+                )}
+                <p className="text-[11px] text-emerald-800/85 dark:text-emerald-300/80">
+                  Live readers stay undisturbed while the new text builds in S3 scratch. Verified
+                  covers, bespoke thematic plates, character sprites, valid ElevenLabs voices, and
+                  curated metadata are preserved automatically; stale audio &amp; scene overrides
+                  are cleaned atomically on publish.
                 </p>
-              )}
-              <p className="text-[11px] text-amber-800/85 dark:text-amber-300/80">
-                Starting this reimport will clean out the existing S3 datasets, stale scene assignments &amp; audio caches, voice registry entry, search index rows, and Firestore metadata for this book, then import fresh under the latest architecture.
-              </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setIsReimportMode(false);
+                setReimportTargetNovelId(null);
+                setReimportReason(null);
+                setPreferredReimportBookMode(null);
+                setReimportSnapshot(null);
+                setOptions((prev) => ({
+                  ...prev,
+                  generateCover: true,
+                  runCoverCritic: true,
+                }));
+              }}
+              className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300 hover:underline shrink-0 cursor-pointer"
+            >
+              Exit Reimport
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setIsReimportMode(false);
-              setReimportTargetNovelId(null);
-              setReimportReason(null);
-              setPreferredReimportBookMode(null);
-            }}
-            className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline shrink-0 cursor-pointer"
-          >
-            Exit Reimport
-          </button>
+
+          {isLoadingReimportSnapshot ? (
+            <div className="flex items-center gap-2 text-[11px] text-emerald-800 dark:text-emerald-300">
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              Auditing live S3 cover, thematic plates, sprites, voices &amp; stale caches...
+            </div>
+          ) : reimportSnapshotError ? (
+            <div className="text-[11px] text-amber-800 dark:text-amber-300">
+              Snapshot warning: {reimportSnapshotError}
+            </div>
+          ) : reimportSnapshot ? (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+                <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
+                  Cover &amp; Thumb
+                </div>
+                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  {reimportSnapshot.cover.exists
+                    ? `${Math.round(reimportSnapshot.cover.bytes / 1024)} KB`
+                    : "Missing"}
+                  {reimportSnapshot.cover.thumbnailExists ? " + Thumb" : ""}
+                </div>
+              </div>
+              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+                <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
+                  Bespoke Plates
+                </div>
+                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  {reimportSnapshot.themes.bespokeThemeKeys.length} themes (
+                  {reimportSnapshot.themes.s3FallbackPlateCount} S3)
+                </div>
+              </div>
+              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+                <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
+                  Sprites &amp; Cast
+                </div>
+                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  {reimportSnapshot.characterAudit.spriteCharacterIds.length} sprites ·{" "}
+                  {reimportSnapshot.characterCount} chars
+                </div>
+              </div>
+              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+                <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
+                  Valid Voices
+                </div>
+                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  {reimportSnapshot.characterAudit.validVoiceCharacterIds.length} /{" "}
+                  {reimportSnapshot.characterCount} valid
+                </div>
+              </div>
+              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+                <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
+                  Stale to Purge
+                </div>
+                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  {reimportSnapshot.staleAssets.audioCount} audio ·{" "}
+                  {reimportSnapshot.staleAssets.sceneBackgroundCount} scenes
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-900/40 text-[11px]">
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.preserveCover}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setReimportOptions((prev) => ({ ...prev, preserveCover: checked }));
+                  if (reimportSnapshot?.cover.exists) {
+                    setOptions((prev) => ({
+                      ...prev,
+                      generateCover: !checked,
+                      runCoverCritic: !checked,
+                    }));
+                  }
+                }}
+                className="accent-emerald-700"
+              />
+              <span>Preserve Cover &amp; Thumb</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.preserveThematicBackgrounds}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({
+                    ...prev,
+                    preserveThematicBackgrounds: e.target.checked,
+                  }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Preserve Bespoke Plates</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.preserveSpritesAndCharacterIds}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({
+                    ...prev,
+                    preserveSpritesAndCharacterIds: e.target.checked,
+                  }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Preserve Sprites &amp; IDs</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.preserveVoices}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({ ...prev, preserveVoices: e.target.checked }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Preserve Valid Voices</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.preserveMetadata}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({ ...prev, preserveMetadata: e.target.checked }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Preserve Curated Metadata</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.useAdaptiveSourceParser}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({
+                    ...prev,
+                    useAdaptiveSourceParser: e.target.checked,
+                  }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Adaptive Source Parser</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.cleanStaleAudio}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({ ...prev, cleanStaleAudio: e.target.checked }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Clean Stale Audio</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reimportOptions.cleanStaleSceneBackgrounds}
+                onChange={(e) =>
+                  setReimportOptions((prev) => ({
+                    ...prev,
+                    cleanStaleSceneBackgrounds: e.target.checked,
+                  }))
+                }
+                className="accent-emerald-700"
+              />
+              <span>Clean Scene Overrides</span>
+            </label>
+          </div>
         </div>
       )}
 
@@ -2314,6 +2556,60 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     </div>
                   </div>
                 </div>
+              )}
+            </div>
+          )}
+
+          {/* Adaptive Source-Structure Validation Report */}
+          {analysis.sourceParseReport && (
+            <div
+              className={cn(
+                "rounded-lg border p-3 text-xs space-y-1.5",
+                analysis.sourceParseReport.passed
+                  ? "bg-emerald-50/60 dark:bg-emerald-950/15 border-emerald-200 dark:border-emerald-900/50 text-emerald-950 dark:text-emerald-100"
+                  : "bg-amber-50/70 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/60 text-amber-950 dark:text-amber-100",
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  {analysis.sourceParseReport.passed ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  )}
+                  <span>
+                    Source Structure Validation:{" "}
+                    {analysis.sourceParseReport.passed ? "Passed" : "Needs Attention"}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                    Parser:{" "}
+                    {analysis.sourceParseReport.method === "adaptive_llm"
+                      ? "Adaptive Spec LLM"
+                      : "Heuristic"}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                    Score: {analysis.sourceParseReport.score}/100
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                    Reparse Retries: {analysis.sourceParseReport.roundsUsed}/
+                    {analysis.sourceParseReport.maxRounds}
+                  </span>
+                </div>
+              </div>
+              {(analysis.sourceParseReport.errors.length > 0 ||
+                analysis.sourceParseReport.warnings.length > 0) && (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px] opacity-90">
+                  {analysis.sourceParseReport.errors.map((err, idx) => (
+                    <li key={`err-${idx}`} className="font-medium">
+                      {err}
+                    </li>
+                  ))}
+                  {analysis.sourceParseReport.warnings.map((warn, idx) => (
+                    <li key={`warn-${idx}`}>{warn}</li>
+                  ))}
+                </ul>
               )}
             </div>
           )}

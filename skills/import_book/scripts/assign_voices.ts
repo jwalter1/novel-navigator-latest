@@ -8,7 +8,6 @@ import {
   ElevenLabsLibraryVoice,
 } from '../../../src/lib/voiceMatcher';
 import { NOVELS_METADATA } from '../../../src/data/novels/metadata';
-import { NOVEL_VOICE_ASSIGNMENTS } from '../../../src/data/voiceAssignments';
 
 const BASE = process.env.LOCAL_APP_URL || 'http://127.0.0.1:3000';
 const IPC_SOCKET_PATH = path.join(os.tmpdir(), 'novel-navigator-import-ipc.sock');
@@ -199,13 +198,6 @@ async function assignVoicesForBook(bookId: string) {
       VALID_ELEVENLABS_ID_RE.test(charObj.voiceId)
     ) {
       existingAssignments[charId] = charObj.voiceId;
-    }
-  }
-  const staticMap =
-    (NOVEL_VOICE_ASSIGNMENTS as Record<string, Record<string, any>>)[bookId] || {};
-  for (const [charId, entry] of Object.entries(staticMap)) {
-    if (typeof entry?.voiceId === 'string' && VALID_ELEVENLABS_ID_RE.test(entry.voiceId)) {
-      existingAssignments[charId] = entry.voiceId;
     }
   }
   const s3BookMap = s3All[bookId] || {};

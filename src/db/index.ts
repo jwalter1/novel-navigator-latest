@@ -83,13 +83,13 @@ export async function withSqlConnectionRetry<T>(
 
 function resolvePoolMax(usingNeon: boolean): number {
   const parsed = Number.parseInt(process.env['SQL_POOL_MAX'] || '', 10);
-  const upperBound = usingNeon ? 20 : 10;
+  const upperBound = usingNeon ? 25 : 10;
   if (Number.isFinite(parsed) && parsed >= 1 && parsed <= upperBound) {
     return parsed;
   }
-  // Neon routes through managed PgBouncer, so 5 concurrent clients are safe;
+  // Neon routes through managed PgBouncer, so 12 concurrent clients are safe for parallel writes;
   // Cloud SQL Developer edition uses a tight per-process cap (2).
-  return usingNeon ? 5 : 2;
+  return usingNeon ? 12 : 2;
 }
 
 export const createPool = () => {

@@ -17,11 +17,9 @@ export function hashString(str: string): string {
   return Math.abs(hash).toString(36);
 }
 
-export type VoiceName = 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' | 'Algieba' | 'Algenib' | 'Dipper' | 'ElevenLabs';
+export type VoiceName = 'ElevenLabs';
 
-export const AVAILABLE_VOICES: VoiceName[] = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr', 'Algieba', 'Algenib', 'Dipper', 'ElevenLabs'];
-
-export const GOOGLE_FALLBACK_VOICES: VoiceName[] = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr', 'Algieba', 'Algenib', 'Dipper'];
+export const AVAILABLE_VOICES: VoiceName[] = ['ElevenLabs'];
 
 const VOICE_CONFIG_CACHE: Record<string, any> = {};
 const IN_FLIGHT_VOICE_CONFIG = new Map<string, Promise<any>>();
@@ -122,44 +120,81 @@ interface ParsedTtsResponse {
 
 const TTS_PROXY_RETRY_DELAYS_MS = [600, 1400];
 const TTS_RETRIABLE_STATUSES = new Set([502, 503, 504]);
+const MAX_CLIENT_ELEVENLABS_CONCURRENT_REQUESTS = 5;
+
+let activeClientElevenLabsRequests = 0;
+const clientElevenLabsWaiters: Array<() => void> = [];
+
+async function runWithClientElevenLabsLimit<T>(task: () => Promise<T>): Promise<T> {
+  if (activeClientElevenLabsRequests >= MAX_CLIENT_ELEVENLABS_CONCURRENT_REQUESTS) {
+    await new Promise<void>((resolve) => {
+      clientElevenLabsWaiters.push(resolve);
+    });
+  }
+  activeClientElevenLabsRequests += 1;
+  try {
+    return await task();
+  } finally {
+    activeClientElevenLabsRequests = Math.max(0, activeClientElevenLabsRequests - 1);
+    const next = clientElevenLabsWaiters.shift();
+    if (next) next();
+  }
+}
+
+function isConcurrencyLimitResponse(status: number, data: any): boolean {
+  if (status !== 400 && status !== 429) return false;
+  const msg = String(
+    data?.message || data?.detail?.message || data?.details?.detail?.message || '',
+  ).toLowerCase();
+  return msg.includes('too many concurrent') || msg.includes('concurrent requests');
+}
 
 async function postTtsJsonWithRetry(
   url: string,
   payload: Record<string, unknown>,
 ): Promise<ParsedTtsResponse> {
+  const isElevenLabsTts = url === '/api/tts/elevenlabs';
   let lastResult: ParsedTtsResponse | null = null;
   for (let attempt = 0; attempt <= TTS_PROXY_RETRY_DELAYS_MS.length; attempt++) {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
+    const executeFetch = async (): Promise<ParsedTtsResponse> => {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
 
-    const rawText = await response.text();
-    const headerIsHtml = isHtmlResponseHeader(response);
-    let data: any | null = null;
-    let isHtml = headerIsHtml;
-    let parseError: string | undefined;
+      const rawText = await response.text();
+      const headerIsHtml = isHtmlResponseHeader(response);
+      let data: any | null = null;
+      let isHtml = headerIsHtml;
+      let parseError: string | undefined;
 
-    if (!headerIsHtml && rawText.trim().length > 0) {
-      try {
-        data = JSON.parse(rawText);
-      } catch (err: any) {
-        isHtml = looksLikeHtmlText(rawText);
-        parseError = err?.message || 'Invalid JSON response';
+      if (!headerIsHtml && rawText.trim().length > 0) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (err: any) {
+          isHtml = looksLikeHtmlText(rawText);
+          parseError = err?.message || 'Invalid JSON response';
+        }
+      } else if (headerIsHtml) {
+        parseError = 'Received HTML instead of JSON from TTS endpoint';
       }
-    } else if (headerIsHtml) {
-      parseError = 'Received HTML instead of JSON from TTS endpoint';
-    }
 
-    lastResult = { response, data, isHtml, parseError };
+      return { response, data, isHtml, parseError };
+    };
+
+    lastResult = isElevenLabsTts
+      ? await runWithClientElevenLabsLimit(executeFetch)
+      : await executeFetch();
 
     const shouldRetry =
       attempt < TTS_PROXY_RETRY_DELAYS_MS.length &&
-      (isHtml || TTS_RETRIABLE_STATUSES.has(response.status));
+      (lastResult.isHtml ||
+        TTS_RETRIABLE_STATUSES.has(lastResult.response.status) ||
+        isConcurrencyLimitResponse(lastResult.response.status, lastResult.data));
 
     if (!shouldRetry) {
       return lastResult;
@@ -275,12 +310,12 @@ export function clearVoiceConfigCache(novelId?: string) {
 export async function generateSpeechDetailed(
   text: string, 
   characterId?: string, 
-  voiceOverride?: VoiceName, 
+  _voiceOverride?: VoiceName, 
   force = false, 
   novelId?: string, 
   gender?: 'male' | 'female', 
   customVoiceId?: string,
-  onGenerationStart?: (service: 'ElevenLabs' | 'Gemini' | 'Cache') => void,
+  onGenerationStart?: (service: 'ElevenLabs' | 'Cache') => void,
   assetFilter: string = 'abridged',
   targetSpeed: number = 1.0,
   audioTag?: string,
@@ -297,18 +332,16 @@ export async function generateSpeechDetailed(
       skippedSilent: true,
     };
   }
-  const { cleanTag, taggedText, plainText } = preparedText;
+  const { cleanTag, taggedText } = preparedText;
 
   try {
     const charId = characterId || "narrator";
     const defaultAssignment = charId === "narrator" ? DEFAULT_NARRATOR_VOICE : undefined;
-    
-    const voiceName = voiceOverride || defaultAssignment?.voiceProvider || "ElevenLabs";
-    const tone = defaultAssignment?.tone || "neutral";
+    const voiceName: VoiceName = "ElevenLabs";
     
     let actualVoiceId = customVoiceId || "";
     
-    if (voiceName === 'ElevenLabs' && !actualVoiceId) {
+    if (!actualVoiceId) {
       if (novelId) {
         const configCacheKey = `${novelId}-${assetFilter}`;
         if (!VOICE_CONFIG_CACHE[configCacheKey]) {
@@ -492,209 +525,107 @@ export async function generateSpeechDetailed(
         }
       }
 
-      // Prefix the text with a style instruction for the Gemini TTS fallback
-      const geminiDeliveryMap: Record<string, string> = {
-        whispers: 'whispering softly',
-        shouts: 'shouting forcefully',
-        sighs: 'with a weary sigh',
-        'soft chuckle': 'with a soft chuckle',
-        laughs: 'laughing lightly',
-        gasps: 'with a startled gasp',
-        dryly: 'in a dry, wry tone',
-      };
-      const geminiStyle = cleanTag
-        ? geminiDeliveryMap[cleanTag.toLowerCase()] || `in a ${cleanTag} tone`
-        : `in a ${tone} tone`;
-      const styledText = `Say this ${geminiStyle} with an American accent: ${plainText}`;
-    
-      let base64Audio: string | undefined;
-      let voiceToUseForGemini = voiceName === 'ElevenLabs' ? 'Zephyr' : voiceName;
+      const voiceId = actualVoiceId;
+      console.log(`[TTS] Requesting ElevenLabs proxy (eleven_v4) for voiceId: ${voiceId}${cleanTag ? ` [tag: ${cleanTag}]` : ''}`);
+      if (onGenerationStart) onGenerationStart('ElevenLabs');
+      try {
+        const { response, data, isHtml, parseError } = await postTtsJsonWithRetry(
+          '/api/tts/elevenlabs',
+          {
+            text: taggedText,
+            voiceId,
+            novelId,
+            characterId: charId,
+            force,
+          },
+        );
 
-      if (voiceName === 'ElevenLabs') {
-        const voiceId = actualVoiceId;
-        console.log(`[TTS] Requesting ElevenLabs proxy (eleven_v4) for voiceId: ${voiceId}${cleanTag ? ` [tag: ${cleanTag}]` : ''}`);
-        if (onGenerationStart) onGenerationStart('ElevenLabs');
-        try {
-          const { response, data, isHtml, parseError } = await postTtsJsonWithRetry(
-            '/api/tts/elevenlabs',
-            {
-              text: taggedText,
-              voiceId,
-              novelId,
-              characterId: charId,
-              force,
-            },
-          );
+        if (response.ok && data && !isHtml) {
+          if (data.skippedSilent) {
+            return {
+              audio: null,
+              appliedApiSpeed: 1.0,
+              playbackRate: safeTargetSpeed,
+              skippedSilent: true,
+            };
+          }
+          const base64Audio: string | undefined = data.base64Data;
+          console.log(`[TTS] ElevenLabs proxy successful, received ${base64Audio?.length || 0} bytes`);
+          if (base64Audio) {
+            const predecodedBlobUrl = await persistAudio(cacheKey, s3Key, base64Audio, Boolean(data.cachedInS3));
+            return {
+              audio: base64Audio,
+              appliedApiSpeed: requestedElevenLabsApiSpeed,
+              playbackRate: computeResidualPlaybackRate(safeTargetSpeed, requestedElevenLabsApiSpeed),
+              predecodedBlobUrl,
+            };
+          }
+        } else {
+          const errorData = data && typeof data === 'object' ? data : {};
+          const errorMessage = isHtml
+            ? "Audio service is reconnecting. Please try again."
+            : errorData.message || parseError || "ElevenLabs request failed";
 
-          if (response.ok && data && !isHtml) {
-            if (data.skippedSilent) {
-              return {
-                audio: null,
-                appliedApiSpeed: 1.0,
-                playbackRate: safeTargetSpeed,
-                skippedSilent: true,
-              };
-            }
-            base64Audio = data.base64Data;
-            console.log(`[TTS] ElevenLabs proxy successful, received ${base64Audio?.length || 0} bytes`);
-            if (base64Audio) {
-              const predecodedBlobUrl = await persistAudio(cacheKey, s3Key, base64Audio, Boolean(data.cachedInS3));
-              return {
-                audio: base64Audio,
-                appliedApiSpeed: requestedElevenLabsApiSpeed,
-                playbackRate: computeResidualPlaybackRate(safeTargetSpeed, requestedElevenLabsApiSpeed),
-                predecodedBlobUrl,
-              };
-            }
-          } else {
-            const errorData = data && typeof data === 'object' ? data : {};
-            const errorMessage = isHtml
-              ? "TTS service temporarily unavailable (server reconnecting)"
-              : errorData.message || parseError || "ElevenLabs request failed";
-
-            if (response.status === 429 && errorData?.error === "DAILY_QUOTA_EXCEEDED") {
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new CustomEvent('tts-warning', {
-                  detail: { message: errorMessage }
-                }));
-              }
-              return {
-                audio: null,
-                appliedApiSpeed: 1.0,
-                playbackRate: safeTargetSpeed,
-              };
-            }
-
-            console.warn(`[TTS] ElevenLabs fallback initiated (status ${response.status}):`, errorMessage);
-            
-            voiceToUseForGemini = 'Algieba';
-            
-            let friendlyError = "ElevenLabs fell back to Gemini.";
-            if (isHtml) {
-              friendlyError = "Audio service is reconnecting. Falling back to Gemini (Algieba).";
-            } else if (
-              response.status === 401 || 
-              (errorData.error && String(errorData.error).toLowerCase().includes("invalid")) ||
-              (errorMessage && errorMessage.toLowerCase().includes("key")) ||
-              (errorMessage && errorMessage.toLowerCase().includes("invalid"))
-            ) {
-              friendlyError = "ElevenLabs API key is invalid or unconfigured. Falling back to Gemini (Algieba).";
-            } else if (response.status === 429 || 
-                       errorMessage.toLowerCase().includes('quota') || 
-                       errorMessage.toLowerCase().includes('credit') ||
-                       errorMessage.toLowerCase().includes('limit') ||
-                       errorMessage.toLowerCase().includes('exhausted')) {
-              friendlyError = "ElevenLabs quota exceeded. Falling back to Gemini (Algieba).";
-            } else {
-              friendlyError = `ElevenLabs error: ${errorMessage}. Falling back to Gemini (Algieba).`;
-            }
-            
+          if (response.status === 429 && errorData?.error === "DAILY_QUOTA_EXCEEDED") {
             if (typeof window !== 'undefined') {
-              window.dispatchEvent(new CustomEvent('tts-warning', { 
-                detail: { message: friendlyError }
+              window.dispatchEvent(new CustomEvent('tts-warning', {
+                detail: { message: errorMessage }
               }));
             }
+            return {
+              audio: null,
+              appliedApiSpeed: 1.0,
+              playbackRate: safeTargetSpeed,
+            };
           }
-        } catch (fetchError: any) {
-          const msg = fetchError.message || '';
-          console.warn(`[TTS] ElevenLabs connection/fetch failed: ${msg}. Falling back to Gemini with voice Algieba.`);
-          voiceToUseForGemini = 'Algieba';
-          
-          let friendlyError = "ElevenLabs request failed. Falling back to Gemini (Algieba).";
-          if (msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('credit') || msg.toLowerCase().includes('limit') || msg.toLowerCase().includes('exhausted')) {
-            friendlyError = "ElevenLabs quota exceeded. Falling back to Gemini (Algieba).";
+
+          console.warn(`[TTS] ElevenLabs request failed (status ${response.status}):`, errorMessage);
+
+          let friendlyError = `ElevenLabs error: ${errorMessage}`;
+          if (isHtml) {
+            friendlyError = "Audio service is reconnecting. Please try again.";
+          } else if (
+            response.status === 401 ||
+            (errorData.error && String(errorData.error).toLowerCase().includes("invalid")) ||
+            (errorMessage && errorMessage.toLowerCase().includes("key")) ||
+            (errorMessage && errorMessage.toLowerCase().includes("invalid"))
+          ) {
+            friendlyError = "ElevenLabs API key is invalid or unconfigured.";
+          } else if (
+            response.status === 429 ||
+            errorMessage.toLowerCase().includes('quota') ||
+            errorMessage.toLowerCase().includes('credit') ||
+            errorMessage.toLowerCase().includes('limit') ||
+            errorMessage.toLowerCase().includes('exhausted')
+          ) {
+            friendlyError = "ElevenLabs quota exceeded.";
           }
-          
+
           if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('tts-warning', { 
+            window.dispatchEvent(new CustomEvent('tts-warning', {
               detail: { message: friendlyError }
             }));
           }
         }
-      }
+      } catch (fetchError: any) {
+        const msg = fetchError?.message || '';
+        console.warn(`[TTS] ElevenLabs connection/fetch failed: ${msg}`);
 
-      // Gemini path (direct Gemini voice or fallback after ElevenLabs error).
-      // Gemini renders at 1.0x and caches under defaultCacheKey / defaultS3Key.
-      if (!force && defaultCacheKey !== cacheKey) {
-        const memDefault = getMemoryAudioEntry(defaultCacheKey);
-        if (memDefault) {
-          if (onGenerationStart) onGenerationStart('Cache');
-          return {
-            audio: memDefault.blobUrl,
-            appliedApiSpeed: 1.0,
-            playbackRate: safeTargetSpeed,
-            predecodedBlobUrl: memDefault.blobUrl,
-          };
+        let friendlyError = "ElevenLabs audio request failed.";
+        if (
+          msg.toLowerCase().includes('quota') ||
+          msg.toLowerCase().includes('credit') ||
+          msg.toLowerCase().includes('limit') ||
+          msg.toLowerCase().includes('exhausted')
+        ) {
+          friendlyError = "ElevenLabs quota exceeded.";
         }
-        const cachedDefault = await checkCachedOrS3Audio(defaultCacheKey, defaultS3Key, defaultDocId);
-        if (cachedDefault) {
-          if (onGenerationStart) onGenerationStart('Cache');
-          return {
-            audio: cachedDefault.blobUrl,
-            appliedApiSpeed: 1.0,
-            playbackRate: safeTargetSpeed,
-            predecodedBlobUrl: cachedDefault.blobUrl,
-          };
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('tts-warning', {
+            detail: { message: friendlyError }
+          }));
         }
-      }
-
-      console.log(`[TTS] Generating with Gemini model via backend route using voice: ${voiceToUseForGemini}`);
-      if (onGenerationStart) onGenerationStart('Gemini');
-      const {
-        response: res,
-        data,
-        isHtml,
-        parseError,
-      } = await postTtsJsonWithRetry("/api/tts/gemini", {
-        text: styledText,
-        voice: voiceToUseForGemini,
-        novelId,
-        characterId: charId,
-        cacheText: taggedText,
-        isDirectGeminiVoice: voiceName !== 'ElevenLabs',
-        force,
-      });
-
-      if (isHtml || (!data && parseError)) {
-        throw new Error(
-          "NETWORK_ERROR: Failed to connect to the TTS service (received an HTML response instead of JSON; the server may be restarting).",
-        );
-      }
-
-      if (!res.ok) {
-        const errData = data && typeof data === "object" ? data : {};
-        if (res.status === 429 && errData?.error === "DAILY_QUOTA_EXCEEDED") {
-          if (typeof window !== "undefined") {
-            window.dispatchEvent(
-              new CustomEvent("tts-warning", {
-                detail: {
-                  message:
-                    errData.message ||
-                    "Daily AI narration quota reached. Your quota resets at midnight UTC.",
-                },
-              }),
-            );
-          }
-          return {
-            audio: null,
-            appliedApiSpeed: 1.0,
-            playbackRate: safeTargetSpeed,
-          };
-        }
-        throw new Error(errData?.message || "Failed to generate fallback Gemini TTS");
-      }
-
-      base64Audio = data?.base64Audio;
-      console.log(`[TTS] Gemini generation finished, received ${base64Audio?.length || 0} bytes`);
-
-      if (base64Audio) {
-        const predecodedBlobUrl = await persistAudio(defaultCacheKey, defaultS3Key, base64Audio, Boolean(data?.cachedInS3));
-        return {
-          audio: base64Audio,
-          appliedApiSpeed: 1.0,
-          playbackRate: safeTargetSpeed,
-          predecodedBlobUrl,
-        };
       }
 
       return {
@@ -738,7 +669,7 @@ export async function generateSpeech(
   novelId?: string, 
   gender?: 'male' | 'female', 
   customVoiceId?: string,
-  onGenerationStart?: (service: 'ElevenLabs' | 'Gemini' | 'Cache') => void,
+  onGenerationStart?: (service: 'ElevenLabs' | 'Cache') => void,
   assetFilter: string = 'abridged',
   targetSpeed: number = 1.0,
   audioTag?: string

@@ -190,6 +190,8 @@
         "notes": { "type": "string", "maxLength": 1500 },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "importedNovelId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pinned": { "type": "boolean" },
+        "pinnedAt": { "type": "number" },
         "createdAt": { "type": "number" },
         "updatedAt": { "type": "number" }
       },

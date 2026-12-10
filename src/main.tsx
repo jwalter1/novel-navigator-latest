@@ -7,6 +7,8 @@ import {PrivacyPolicyPage} from './components/PrivacyPolicyPage.tsx';
 import {SupportPage} from './components/SupportPage.tsx';
 import './index.css';
 import {installApiAuthFetchInterceptor} from './lib/apiAuthFetch';
+import {ensureCoreCatalogLoaded} from './lib/catalogDataLoader';
+import {isDynamicImportFetchError, triggerGuardedReloadOnce} from './lib/lazyWithRetry';
 import {initNativeShell, isNativeApp} from './lib/platform';
 
 const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
@@ -38,18 +40,17 @@ if (standalonePage) {
 } else {
   installApiAuthFetchInterceptor();
   initNativeShell(true);
+  void ensureCoreCatalogLoaded().catch(() => {});
 
   if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', (event) => {
-      const reloadKey = 'nn_preload_reload_once';
-      try {
-        if (!sessionStorage.getItem(reloadKey)) {
-          sessionStorage.setItem(reloadKey, '1');
-          event.preventDefault();
-          window.location.reload();
-        }
-      } catch {
-        // Ignore storage errors
+      if (triggerGuardedReloadOnce()) {
+        event.preventDefault();
+      }
+    });
+    window.addEventListener('unhandledrejection', (event) => {
+      if (isDynamicImportFetchError(event.reason) && triggerGuardedReloadOnce()) {
+        event.preventDefault();
       }
     });
   }

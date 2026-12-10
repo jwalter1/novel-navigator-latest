@@ -1,8 +1,9 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Character } from "../types";
 import { CharacterMoodBadgeInfo } from "../utils/characterMood";
+import { CachedAsset } from "./CachedAsset";
 
 interface CharacterHoverCardProps {
   character: Character;
@@ -16,6 +17,18 @@ interface CharacterHoverCardProps {
   onClose?: () => void;
   alternateCharacters?: Character[];
   onSelectAlternateCharacter?: (character: Character) => void;
+  portraitUrl?: string;
+  portraitRefreshKey?: number;
+}
+
+function getCharacterInitials(name: string): string {
+  const parts = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0] || ""}${parts[parts.length - 1][0] || ""}`.toUpperCase();
 }
 
 export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
@@ -30,7 +43,15 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
   onClose,
   alternateCharacters,
   onSelectAlternateCharacter,
+  portraitUrl,
+  portraitRefreshKey,
 }) => {
+  const [portraitFailed, setPortraitFailed] = useState(false);
+
+  useEffect(() => {
+    setPortraitFailed(false);
+  }, [portraitUrl, portraitRefreshKey, character.id]);
+
   const roleLabel =
     character.id === "narrator"
       ? "Narrator"
@@ -48,6 +69,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
   const metaParts = [roleLabel, genderLabel, mood?.label].filter(Boolean);
   const accentColor = character.color || "#8b7355";
   const temperament = character.personality || character.tone;
+  const hasPortrait = Boolean(portraitUrl);
 
   return (
     <div
@@ -68,21 +90,69 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
         style={{ backgroundColor: accentColor }}
       />
 
-      <div className="pl-4 pr-3.5 py-3 flex flex-col min-h-0">
-        <div
-          className={cn(
-            "pb-2 border-b shrink-0 flex items-start justify-between gap-2",
-            isDarkMode ? "border-[#3d342b]/80" : "border-[#d4c5b0]/60",
-          )}
-        >
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 min-w-0">
+      <div
+        className={cn(
+          "pl-4 pr-3.5 py-3 min-h-0",
+          hasPortrait ? "flex items-start gap-3.5" : "flex flex-col",
+        )}
+      >
+        {hasPortrait && (
+          <div
+            className={cn(
+              "relative w-[104px] sm:w-[132px] aspect-[3/4] shrink-0 overflow-hidden border flex items-center justify-center self-start",
+              isDarkMode
+                ? "bg-[#1d1915] border-[#3d342b]"
+                : "bg-[#efeae0] border-[#d4c5b0]",
+            )}
+          >
+            <div
+              aria-hidden={!portraitFailed}
+              className="flex flex-col items-center justify-center p-2 text-center select-none"
+            >
               <span
-                aria-hidden="true"
-                className="w-2 h-2 shrink-0"
-                style={{ backgroundColor: accentColor }}
+                className="text-2xl font-serif font-bold tracking-wider"
+                style={{ color: accentColor }}
+              >
+                {getCharacterInitials(character.name)}
+              </span>
+            </div>
+            {!portraitFailed && portraitUrl && (
+              <CachedAsset
+                src={portraitUrl}
+                alt={character.name}
+                store="sprites"
+                refreshKey={portraitRefreshKey}
+                hideSpinner
+                smoothFade
+                className="absolute inset-0 w-full h-full object-cover object-top grayscale-[0.06] sepia-[0.1]"
+                onError={() => setPortraitFailed(true)}
               />
-              <h4 className="font-serif font-bold text-sm sm:text-base leading-snug truncate">
+            )}
+            <div
+              aria-hidden="true"
+              className={cn(
+                "absolute inset-0 pointer-events-none border",
+                isDarkMode ? "border-white/5" : "border-black/5",
+              )}
+            />
+          </div>
+        )}
+
+        <div className="flex flex-col min-w-0 flex-1 min-h-0">
+          <div
+            className={cn(
+              "pb-2 border-b shrink-0 flex items-start justify-between gap-2",
+              isDarkMode ? "border-[#3d342b]/80" : "border-[#d4c5b0]/60",
+            )}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-2 h-2 shrink-0"
+                  style={{ backgroundColor: accentColor }}
+                />
+                <h4 className="font-serif font-bold text-sm sm:text-base leading-snug truncate">
                 {character.name}
               </h4>
             </div>
@@ -277,6 +347,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
             )}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

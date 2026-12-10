@@ -378,7 +378,7 @@ service cloud.firestore {
 
     function isValidImportQueueItem(data, itemId) {
       return data.keys().hasAll(['id', 'title', 'author', 'priority', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['id', 'title', 'author', 'year', 'genre', 'priority', 'status', 'sourceUrl', 'notes', 'createdByUid', 'importedNovelId', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'title', 'author', 'year', 'genre', 'priority', 'status', 'sourceUrl', 'notes', 'createdByUid', 'importedNovelId', 'pinned', 'pinnedAt', 'createdAt', 'updatedAt']) &&
              data.id == itemId &&
              isValidId(data.id) &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
@@ -391,6 +391,8 @@ service cloud.firestore {
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 1500)) &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
              (!('importedNovelId' in data) || (data.importedNovelId is string && (data.importedNovelId.size() == 0 || isValidId(data.importedNovelId)))) &&
+             (!('pinned' in data) || data.pinned is bool) &&
+             (!('pinnedAt' in data) || (data.pinnedAt is number && data.pinnedAt > 0)) &&
              data.createdAt is number && data.createdAt > 0 &&
              data.updatedAt is number && data.updatedAt >= data.createdAt;
     }
@@ -545,7 +547,7 @@ service cloud.firestore {
                       request.resource.data.id == resource.data.id &&
                       request.resource.data.createdByUid == resource.data.createdByUid &&
                       request.resource.data.createdAt == resource.data.createdAt &&
-                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'author', 'year', 'genre', 'priority', 'status', 'sourceUrl', 'notes', 'importedNovelId', 'updatedAt']) &&
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'author', 'year', 'genre', 'priority', 'status', 'sourceUrl', 'notes', 'importedNovelId', 'pinned', 'pinnedAt', 'updatedAt']) &&
                       (
                         isAdmin() ||
                         (resource.data.createdByUid == request.auth.uid && resource.data.status != 'imported' && resource.data.status != 'archived' && request.resource.data.status in ['queued', 'in_progress']) ||

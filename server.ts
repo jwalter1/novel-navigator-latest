@@ -40,7 +40,11 @@ import { renderMarketingPageHtml } from "./server/marketingPageHtml.ts";
 import { closeSqlPool, isNeonConfigured, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
 import {
   bootstrapSearchDatabaseSchema,
+  dropPassageEmbeddingHnswIndex,
+  hasPassageEmbeddingHnswIndex,
+  rebuildPassageEmbeddingHnswIndex,
   rebuildSearchVocabulary,
+  refreshSearchVocabularyForNovel,
 } from "./src/db/bootstrapSearchSchema.ts";
 import {
   getSearchIndexStatus,
@@ -52,10 +56,18 @@ import {
   runCatalogReindex,
 } from "./src/db/catalogIndexer.ts";
 import {
+  ensureEmbeddingHnswIndexIfComplete,
+  getEmbeddingCoverage,
   getEmbeddingJobSnapshot,
+  isGeminiSemanticConfigured,
   requestStopEmbeddingJob,
   runPassageEmbeddingBackfill,
 } from "./src/db/semanticSearch.ts";
+import {
+  generateTwoPartBookEmbeddings,
+  getBookEmbeddingStats,
+  getSemanticRelatedBooks,
+} from "./src/db/bookRecommendations.ts";
 import {
   requireAdminSqlAuth,
   type AuthRequest,
@@ -64,8 +76,26 @@ import { getOrCreateUser } from "./src/db/users.ts";
 import {
   fetchSafePublicBookBuffer,
   getArchivedBookIdsSet,
+  markReimportCompletedInS3,
   registerBookImportRoutes,
 } from "./server/bookImportPipeline.ts";
+import {
+  ensureServerCatalogHydrated,
+  getServerCatalogNovelById,
+  loadCatalogBundleFromS3,
+  registerStaticCatalogRoutes,
+  updateNovelCoverInS3Catalog,
+  updateThematicBackgroundsInS3Catalog,
+  writeCatalogBundleToS3,
+  type AuxiliaryCatalogBundlePayload,
+  type CoreCatalogBundlePayload,
+  type ThematicCatalogBundlePayload,
+} from "./server/catalogStore.ts";
+import {
+  hydrateCoreCatalogTables,
+  hydrateThematicBackgroundsTable,
+} from "./src/lib/catalogHydration.ts";
+import { hydrateReimportQueueSeedData } from "./src/data/reimportQueueSeed.ts";
 
 // Load environment variables
 config(); // Load .env
@@ -1545,9 +1575,15 @@ async function startServer() {
     },
   );
 
+  // Track whether dev startup auto-resume check is still in flight
+  let devBackfillStartupPending = process.env.NODE_ENV !== "production";
+
   // Health check
   app.get("/api/health", (req, res) => {
-    res.json({ status: "ok", s3Configured: !!getS3Client() });
+    const isDev = process.env.NODE_ENV !== "production";
+    const backfillActive =
+      isDev && (devBackfillStartupPending || getEmbeddingJobSnapshot().running);
+    res.json({ status: "ok", s3Configured: !!getS3Client(), backfillActive });
   });
 
   // Global API Logger to help debugging
@@ -1593,7 +1629,6 @@ async function startServer() {
   );
   app.post("/api/related-books/discover", enforceApiQuota("ai", 1));
   app.post("/api/import-queue/author-works", enforceApiQuota("ai", 1));
-  app.post("/api/tts/gemini", enforceApiQuota("tts", 1));
   app.post("/api/tts/elevenlabs", enforceApiQuota("tts", 2));
 
   // Transparent S3 Emulator Middleware when AWS credentials are not fully set up
@@ -2134,100 +2169,85 @@ async function startServer() {
     }
   });
 
-  // Admin API to update thematicBackgrounds.ts
-  app.post("/api/admin/update-thematic-backgrounds", (req, res) => {
-    const { novelId, themeData } = req.body;
-    if (!novelId || !themeData) {
+  // Admin API to update thematic backgrounds in S3 catalog bundle
+  app.post("/api/admin/update-thematic-backgrounds", requireAdminMiddleware, async (req, res) => {
+    const novelId = String(req.body?.novelId || "").trim();
+    const themeData = req.body?.themeData;
+    if (!novelId || !themeData || typeof themeData !== "object" || Array.isArray(themeData)) {
       return res.status(400).json({ error: "Missing novelId or themeData" });
     }
 
     try {
-      const filePath = path.join(process.cwd(), "src/data/thematicBackgrounds.ts");
-      let content = fs.readFileSync(filePath, "utf-8");
-
-      // We want to find the object for this novel and update its keys
-      // This is a bit tricky with regex but since the structure is consistent:
-      // 'novel-id': { ... }
-      
-      const escapedId = String(novelId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      const themeEntryRegex = new RegExp(`(['"]${escapedId}['"]\\s*:\\s*\\{[\\s\\S]*?\\})`, "m");
-      const match = content.match(themeEntryRegex);
-
-      // Only unquote valid JS identifiers and indent cleanly under NOVEL_THEMES
-      const formatEntry = (data: Record<string, string>) =>
-        JSON.stringify(data, null, 2)
-          .replace(/"([a-zA-Z_$][a-zA-Z0-9_$]*)":/g, "$1:")
-          .replace(/\n/g, "\n  ");
-
-      if (match) {
-        const newEntry = `'${novelId}': ${formatEntry(themeData)}`;
-        content = content.replace(themeEntryRegex, newEntry);
-      } else {
-        // Append new novel entry before the last };
-        const lastBraceIndex = content.lastIndexOf("};");
-        const newEntry = `  '${novelId}': ${formatEntry(themeData)},\n`;
-        content = content.slice(0, lastBraceIndex) + newEntry + content.slice(lastBraceIndex);
-      }
-
-      fs.writeFileSync(filePath, content);
-      res.json({ success: true });
+      const result = await updateThematicBackgroundsInS3Catalog(novelId, themeData, {
+        getS3Client,
+        getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+        onThematicCatalogLoaded: (payload: ThematicCatalogBundlePayload) => {
+          hydrateThematicBackgroundsTable(payload);
+        },
+      });
+      res.json({ success: true, ...result });
     } catch (error) {
-      console.error("Error updating thematic backgrounds:", error);
-      res.status(500).json({ error: "Failed to update thematic backgrounds file" });
+      console.error("Error updating thematic backgrounds in S3:", error);
+      res.status(500).json({ error: "Failed to update thematic backgrounds" });
     }
   });
 
-  // Admin API to update coverImage in src/data/novels/metadata.ts
-  app.post("/api/admin/update-novel-cover", (req, res) => {
-    const { novelId, coverUrl } = req.body;
+  // Admin API to update coverImage in S3 core catalog
+  app.post("/api/admin/update-novel-cover", async (req, res) => {
+    const novelId = String(req.body?.novelId || "").trim();
+    const coverUrl = String(req.body?.coverUrl || "").trim();
     if (!novelId || !coverUrl) {
       return res.status(400).json({ error: "Missing novelId or coverUrl" });
     }
 
     try {
-      const filePath = path.join(process.cwd(), "src/data/novels/metadata.ts");
-      let content = fs.readFileSync(filePath, "utf-8");
-
-      const novelEntryRegex = new RegExp(`({[\\s\\S]*?id:\\s*['"]${novelId}['"][\\s\\S]*?coverImage:\\s*['"])([^'"]*)(['"][\\s\\S]*?})`, "m");
-      if (novelEntryRegex.test(content)) {
-        content = content.replace(novelEntryRegex, `$1${coverUrl}$3`);
-        fs.writeFileSync(filePath, content);
-        console.log(`Updated coverImage for ${novelId} in metadata.ts to ${coverUrl}`);
+      const result = await updateNovelCoverInS3Catalog(novelId, coverUrl, {
+        getS3Client,
+        getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+        onCoreCatalogLoaded: (payload: CoreCatalogBundlePayload) => {
+          hydrateCoreCatalogTables(payload);
+        },
+      });
+      if (result.updated) {
+        console.log(`Updated coverImage for ${novelId} in S3 catalog to ${coverUrl}`);
         return res.json({ success: true, coverUrl });
-      } else {
-        return res.status(404).json({ error: `Novel ${novelId} not found in metadata.ts` });
       }
+      return res.status(404).json({ error: `Novel ${novelId} not found in catalog` });
     } catch (error: any) {
       console.error("Error updating novel cover:", error);
-      res.status(500).json({ error: "Failed to update metadata.ts", message: error.message });
+      const status = error?.message?.startsWith("Invalid ") ? 400 : 500;
+      return res.status(status).json({ error: "Failed to update novel cover", message: error.message });
     }
   });
 
   // Express endpoint to generate and save/upload a cover illustration for a novel
   app.post("/api/admin/generate-novel-cover", async (req, res) => {
-    const { novelId, customPrompt } = req.body;
-    if (!novelId) return res.status(400).json({ error: "Missing novelId" });
+    const novelId = String(req.body?.novelId || "").trim();
+    const customPrompt = typeof req.body?.customPrompt === "string" ? req.body.customPrompt : "";
+    if (!novelId || !/^[a-z0-9][a-z0-9-]{0,120}$/.test(novelId)) {
+      return res.status(400).json({ error: "Missing or invalid novelId" });
+    }
 
     try {
-      const metaPath = path.join(process.cwd(), "src/data/novels/metadata.ts");
-      const metaContent = fs.readFileSync(metaPath, "utf-8");
-      
+      const catalogDeps = {
+        getS3Client,
+        getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+        onCoreCatalogLoaded: (payload: CoreCatalogBundlePayload) => {
+          hydrateCoreCatalogTables(payload);
+        },
+      };
+      const novelMeta = await getServerCatalogNovelById(novelId, catalogDeps);
+
       let prompt = customPrompt;
       if (!prompt) {
-        const entryBlockMatch = metaContent.match(new RegExp(`\\{[\\s\\S]*?id:\\s*['"]${novelId}['"][\\s\\S]*?\\n\\s*\\}`, "m"));
-        const entryBlock = entryBlockMatch ? entryBlockMatch[0] : "";
-        const coverPromptMatch = entryBlock.match(/coverPrompt:\s*['"]([^'"]+)['"]/);
-
-        if (coverPromptMatch) {
-          prompt = coverPromptMatch[1];
+        if ((novelMeta as any)?.coverPrompt) {
+          prompt = String((novelMeta as any).coverPrompt);
         } else {
-          const titleMatch = entryBlock.match(/title:\s*['"]([^'"]+)['"]/);
-          const authorMatch = entryBlock.match(/author:\s*['"]([^'"]+)['"]/);
-          const styleMatch = entryBlock.match(/stylePrompt:\s*['"]([^'"]+)['"]/);
-
-          const title = titleMatch ? titleMatch[1] : novelId;
-          const author = authorMatch ? authorMatch[1] : "";
-          const style = styleMatch ? styleMatch[1] : "masterpiece oil painting style, atmospheric lighting";
+          const title = novelMeta?.title || novelId;
+          const author = novelMeta?.author || "";
+          const style =
+            novelMeta?.stylePrompt ||
+            "masterpiece oil painting style, atmospheric lighting";
 
           prompt = `An evocative, iconic classic book cover illustration for "${title}" by ${author}. ${style}. High detail, artistic composition, museum-quality cover art, 3:4 portrait.`;
         }
@@ -2352,10 +2372,10 @@ async function startServer() {
         invalidateS3CoverCache(`covers/thumbs/${novelId}`);
       }
 
-      const novelEntryRegex = new RegExp(`({[\\s\\S]*?id:\\s*['"]${novelId}['"][\\s\\S]*?coverImage:\\s*['"])([^'"]*)(['"][\\s\\S]*?})`, "m");
-      if (novelEntryRegex.test(metaContent)) {
-        const updatedContent = metaContent.replace(novelEntryRegex, `$1${coverUrl}$3`);
-        fs.writeFileSync(metaPath, updatedContent);
+      try {
+        await updateNovelCoverInS3Catalog(novelId, coverUrl, catalogDeps);
+      } catch (catalogErr) {
+        console.warn(`[Cover Gen] Failed to persist coverUrl in S3 catalog for ${novelId}:`, catalogErr);
       }
 
       console.log(`[Cover Gen] Successfully generated and saved cover for ${novelId}: ${coverUrl}`);
@@ -3773,7 +3793,26 @@ Return the single most likely correctly spelled book title (just the title, no e
     }
   });
 
-  // Register dynamic S3 catalog manifest + full in-app book import pipeline with cost estimation
+  // Register S3-backed catalog metadata, thematic backgrounds, and auxiliary lookup routes
+  const staticCatalogDeps = {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    onCoreCatalogLoaded: (payload: CoreCatalogBundlePayload) => {
+      hydrateCoreCatalogTables(payload);
+    },
+    onThematicCatalogLoaded: (payload: ThematicCatalogBundlePayload) => {
+      hydrateThematicBackgroundsTable(payload);
+    },
+    onAuxiliaryCatalogLoaded: (payload: AuxiliaryCatalogBundlePayload) => {
+      if (Array.isArray(payload.reimportCandidateSeeds)) {
+        hydrateReimportQueueSeedData(payload.reimportCandidateSeeds);
+      }
+    },
+  };
+  registerStaticCatalogRoutes(app, staticCatalogDeps);
+  void ensureServerCatalogHydrated(staticCatalogDeps);
+
+  // Register dynamic S3 catalog manifest + full in-app book import & reimport harnesses
   registerBookImportRoutes(app, {
     getGenAI,
     getS3Client,
@@ -3783,6 +3822,7 @@ Return the single most likely correctly spelled book title (just the title, no e
     invalidateS3CoverCache,
     setCachedS3Cover,
     invalidateNovelAssetsBundleCache,
+    catalogDeps: staticCatalogDeps,
   });
 
   // Book Import Proxy (SSRF-validated)
@@ -4981,87 +5021,6 @@ Rules:
     }
   });
 
-  // Gemini TTS Route (fallback for ElevenLabs)
-  app.post("/api/tts/gemini", async (req, res) => {
-    const {
-      text,
-      voice,
-      novelId,
-      characterId,
-      cacheText,
-      isDirectGeminiVoice,
-      force,
-    } = req.body || {};
-    if (typeof text !== "string" || !text.trim() || text.length > 5500) {
-      return res.status(400).json({ error: "Missing or invalid text parameter" });
-    }
-
-    const safeVoice =
-      typeof voice === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(voice.trim())
-        ? voice.trim()
-        : "Algieba";
-
-    try {
-      const gAI = getGenAIV1Beta();
-      if (!gAI) {
-        return res.status(500).json({ error: "Gemini client not initialized. GEMINI_API_KEY may be missing." });
-      }
-
-      console.log(`[Server TTS] Generating with Gemini model: gemini-3.8-flash-lite-tts using voice: ${safeVoice}`);
-      const response = await gAI.models.generateContent({
-        model: "gemini-3.8-flash-lite-tts",
-        contents: [{ role: "user", parts: [{ text }] }],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: safeVoice,
-              },
-            },
-          },
-        },
-      });
-
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      let cachedInS3 = false;
-
-      if (base64Audio && isDirectGeminiVoice === true && typeof cacheText === "string" && cacheText.trim()) {
-        const strippedCacheText = cacheText.replace(/^\s*\[[a-zA-Z][a-zA-Z\s-]{1,32}\]\s*/, "").trim();
-        if (strippedCacheText && text.includes(strippedCacheText)) {
-          const s3Key = buildValidatedTtsS3Key({
-            novelId,
-            characterId,
-            voiceIdentifier: safeVoice,
-            text: cacheText,
-          });
-          if (s3Key) {
-            const cacheResult = await writeTtsAudioToS3Cache({
-              s3Client: getS3Client(),
-              bucket: process.env.AWS_S3_BUCKET_NAME,
-              key: s3Key,
-              audioBuffer: Buffer.from(base64Audio, "base64"),
-              allowOverwrite: Boolean(req.authUser?.isAdmin && force === true),
-            });
-            cachedInS3 = cacheResult === "written" || cacheResult === "exists";
-          }
-        }
-      }
-
-      res.json({ success: true, base64Audio, cachedInS3 });
-    } catch (error: any) {
-      console.error("Gemini TTS fallback failed:", error);
-      const formatted = formatGeminiRouteError(
-        error,
-        "Failed to generate audio via Gemini TTS fallback",
-      );
-      res.status(formatted.statusCode).json({
-        error: formatted.error,
-        message: formatted.message,
-      });
-    }
-  });
-
   // Helper function to validate ElevenLabs API Key presence
   const getValidatedElevenLabsApiKey = (res: express.Response): string | null => {
     const rawApiKey = process.env.ELEVENLABS_API_KEY;
@@ -5078,6 +5037,58 @@ Rules:
     return apiKey;
   };
 
+  const MAX_ELEVENLABS_CONCURRENT_REQUESTS = 5;
+  const ELEVENLABS_CONCURRENT_RETRY_DELAYS_MS = [650, 1500];
+  let activeElevenLabsRequests = 0;
+  const elevenLabsHighPriorityQueue: Array<() => void> = [];
+  const elevenLabsLowPriorityQueue: Array<() => void> = [];
+
+  const acquireElevenLabsSlot = (highPriority = true): Promise<void> => {
+    if (activeElevenLabsRequests < MAX_ELEVENLABS_CONCURRENT_REQUESTS) {
+      activeElevenLabsRequests += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const queue = highPriority ? elevenLabsHighPriorityQueue : elevenLabsLowPriorityQueue;
+      queue.push(() => {
+        activeElevenLabsRequests += 1;
+        resolve();
+      });
+    });
+  };
+
+  const releaseElevenLabsSlot = () => {
+    activeElevenLabsRequests = Math.max(0, activeElevenLabsRequests - 1);
+    const next =
+      elevenLabsHighPriorityQueue.shift() || elevenLabsLowPriorityQueue.shift();
+    if (next) {
+      next();
+    }
+  };
+
+  const runWithElevenLabsLimit = async <T,>(
+    task: () => Promise<T>,
+    options?: { highPriority?: boolean },
+  ): Promise<T> => {
+    await acquireElevenLabsSlot(options?.highPriority ?? true);
+    try {
+      return await task();
+    } finally {
+      releaseElevenLabsSlot();
+    }
+  };
+
+  const isElevenLabsConcurrencyError = (status: number, errorData: any): boolean => {
+    if (status !== 400 && status !== 429) return false;
+    const code = String(errorData?.detail?.status || errorData?.detail?.code || "").toLowerCase();
+    const msg = String(errorData?.detail?.message || errorData?.message || "").toLowerCase();
+    return (
+      code.includes("too_many_concurrent") ||
+      msg.includes("too many concurrent") ||
+      msg.includes("concurrent requests")
+    );
+  };
+
   // ElevenLabs TTS Proxy
   app.post("/api/tts/elevenlabs", async (req, res) => {
     const {
@@ -5088,6 +5099,7 @@ Rules:
       novelId,
       characterId,
       force,
+      priority,
     } = req.body || {};
     const apiKey = getValidatedElevenLabsApiKey(res);
     if (!apiKey) return;
@@ -5099,6 +5111,7 @@ Rules:
       return res.status(400).json({ error: "Invalid voiceId parameter" });
     }
     const safeVoiceId = voiceId.trim();
+    const highPriority = priority !== "low";
 
     const sanitizedTts = sanitizeServerElevenLabsText(text);
     if (!sanitizedTts.speakable) {
@@ -5115,37 +5128,75 @@ Rules:
       similarity_boost: typeof similarityBoost === 'number' && Number.isFinite(similarityBoost) ? similarityBoost : 0.75,
     };
 
-    const callElevenLabs = (ttsText: string) =>
-      fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(safeVoiceId)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'xi-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          text: ttsText,
-          model_id: "eleven_v4",
-          voice_settings: voiceSettings
-        }),
-      });
+    interface ElevenLabsCallResult {
+      ok: boolean;
+      buffer?: Buffer;
+      status?: number;
+      errorData?: any;
+    }
+
+    // Hold the concurrency slot across both fetch and full response body read,
+    // since ElevenLabs counts a TTS stream as active until the body finishes transferring.
+    const executeElevenLabsTts = async (ttsText: string): Promise<ElevenLabsCallResult> => {
+      for (let attempt = 0; attempt <= ELEVENLABS_CONCURRENT_RETRY_DELAYS_MS.length; attempt++) {
+        const result = await runWithElevenLabsLimit<ElevenLabsCallResult>(
+          async () => {
+            const response = await fetch(
+              `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(safeVoiceId)}`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'xi-api-key': apiKey,
+                },
+                body: JSON.stringify({
+                  text: ttsText,
+                  model_id: "eleven_v4",
+                  voice_settings: voiceSettings,
+                }),
+              },
+            );
+            if (!response.ok) {
+              const errorData = await response.json().catch(() => ({ message: "Unknown error" }));
+              return { ok: false, status: response.status, errorData };
+            }
+            const arrayBuffer = await response.arrayBuffer();
+            return { ok: true, buffer: Buffer.from(arrayBuffer) };
+          },
+          { highPriority },
+        );
+
+        if (
+          !result.ok &&
+          attempt < ELEVENLABS_CONCURRENT_RETRY_DELAYS_MS.length &&
+          isElevenLabsConcurrencyError(result.status ?? 0, result.errorData)
+        ) {
+          const jitter = Math.floor(Math.random() * 250);
+          await new Promise((resolve) =>
+            setTimeout(resolve, ELEVENLABS_CONCURRENT_RETRY_DELAYS_MS[attempt] + jitter),
+          );
+          continue;
+        }
+        return result;
+      }
+      return { ok: false, status: 429, errorData: { message: "Too many concurrent requests" } };
+    };
 
     try {
-      let response = await callElevenLabs(sanitizedTts.text);
+      let result = await executeElevenLabsTts(sanitizedTts.text);
 
-      if (!response.ok) {
-        let errorData = await response.json().catch(() => ({ message: "Unknown error" }));
-        const rawErrMsg = String(errorData.detail?.message || errorData.message || "");
+      if (!result.ok) {
+        const rawErrMsg = String(result.errorData?.detail?.message || result.errorData?.message || "");
 
         // Defensive retry if ElevenLabs v4 still considers the text empty after stripping tags/emojis
-        if (response.status === 400 && /empty text/i.test(rawErrMsg)) {
+        if (result.status === 400 && /empty text/i.test(rawErrMsg)) {
           const strippedLeading = sanitizedTts.text.replace(/^\s*\[[^\]]*\]\s*/, "");
           const plainFallback = unwrapBracketsForSpeech(strippedLeading || sanitizedTts.text);
           if (plainFallback && plainFallback !== sanitizedTts.text && /[\p{L}\p{N}]/u.test(plainFallback)) {
-            response = await callElevenLabs(plainFallback);
-            if (!response.ok) {
-              errorData = await response.json().catch(() => ({ message: "Unknown error" }));
-              const retryErrMsg = String(errorData.detail?.message || errorData.message || "");
-              if (response.status === 400 && /empty text/i.test(retryErrMsg)) {
+            result = await executeElevenLabsTts(plainFallback);
+            if (!result.ok) {
+              const retryErrMsg = String(result.errorData?.detail?.message || result.errorData?.message || "");
+              if (result.status === 400 && /empty text/i.test(retryErrMsg)) {
                 return res.status(200).json({
                   success: true,
                   base64Data: null,
@@ -5164,16 +5215,18 @@ Rules:
           }
         }
 
-        if (!response.ok) {
+        if (!result.ok) {
+          const status = result.status ?? 400;
+          const errorData = result.errorData || {};
           const isInvalidKey = 
-            response.status === 401 || 
-            response.status === 403 ||
+            status === 401 || 
+            status === 403 ||
             errorData.detail?.type === 'authentication_error' ||
             errorData.detail?.code === 'invalid_api_key' ||
             (errorData.detail?.status && String(errorData.detail.status).includes('invalid_api_key')) ||
             (errorData.detail?.message && errorData.detail.message.toLowerCase().includes('api key'));
           
-          const statusCode = (response.status >= 400) ? 400 : response.status;
+          const statusCode = (status >= 400) ? 400 : status;
           return res.status(statusCode).json({ 
             error: isInvalidKey ? "Invalid ElevenLabs API Key" : "ElevenLabs API error", 
             message: errorData.detail?.message || errorData.message || (isInvalidKey 
@@ -5184,8 +5237,7 @@ Rules:
         }
       }
 
-      const arrayBuffer = await response.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
+      const buffer = result.buffer!;
       const base64Data = buffer.toString('base64');
 
       let cachedInS3 = false;
@@ -5345,28 +5397,46 @@ Rules:
         "https://api.elevenlabs.io/v1/text-to-voice/create-previews",
       ];
 
-      let lastResponse: globalThis.Response | null = null;
-      let lastEndpoint = "";
+      type PreviewAttemptResult = {
+        ok: boolean;
+        status: number;
+        contentType: string;
+        generatedVoiceId: string | null;
+        bodyBuffer: Buffer;
+        endpoint: string;
+      };
+
+      let lastResult: PreviewAttemptResult | null = null;
 
       for (const url of endpoints) {
-        lastEndpoint = url;
         console.log(`[ElevenLabs] Trying voice preview design. URL: ${url}`);
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'xi-api-key': apiKey,
-          },
-          body: JSON.stringify(requestPayload),
+        const attemptResult = await runWithElevenLabsLimit<PreviewAttemptResult>(async () => {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'xi-api-key': apiKey,
+            },
+            body: JSON.stringify(requestPayload),
+          });
+          const bodyBuffer = Buffer.from(await response.arrayBuffer());
+          return {
+            ok: response.ok,
+            status: response.status,
+            contentType: response.headers.get("content-type") || "",
+            generatedVoiceId: response.headers.get("generated_voice_id"),
+            bodyBuffer,
+            endpoint: url,
+          };
         });
 
-        lastResponse = response;
-        if (response.ok) break;
-        if (response.status !== 404) break;
+        lastResult = attemptResult;
+        if (attemptResult.ok) break;
+        if (attemptResult.status !== 404) break;
       }
 
-      if (!lastResponse || !lastResponse.ok) {
-        const errorText = lastResponse ? await lastResponse.text() : "No response from ElevenLabs";
+      if (!lastResult || !lastResult.ok) {
+        const errorText = lastResult ? lastResult.bodyBuffer.toString("utf8") : "No response from ElevenLabs";
         let errorData: any = {};
         try {
           errorData = JSON.parse(errorText);
@@ -5374,7 +5444,8 @@ Rules:
           errorData = { detail: { message: errorText } };
         }
 
-        const status = lastResponse?.status || 500;
+        const status = lastResult?.status || 500;
+        const lastEndpoint = lastResult?.endpoint || "";
         console.warn(`[ElevenLabs Voice Design] Status ${status} at ${lastEndpoint}:`, errorData);
 
         let message = extractElevenLabsErrorMessage(errorData, errorText);
@@ -5389,9 +5460,9 @@ Rules:
         });
       }
 
-      const contentType = lastResponse.headers.get("content-type") || "";
+      const contentType = lastResult.contentType;
       if (contentType.includes("application/json")) {
-        const data = await lastResponse.json();
+        const data = JSON.parse(lastResult.bodyBuffer.toString("utf8"));
         const previews = Array.isArray(data?.previews) ? data.previews : [];
         const firstPreview = previews[0];
 
@@ -5417,10 +5488,8 @@ Rules:
       }
 
       // Fallback for legacy binary audio responses
-      const previewId = lastResponse.headers.get("generated_voice_id");
-      const arrayBuffer = await lastResponse.arrayBuffer();
-      const buffer = Buffer.from(arrayBuffer);
-      const base64Data = buffer.toString('base64');
+      const previewId = lastResult.generatedVoiceId;
+      const base64Data = lastResult.bodyBuffer.toString('base64');
 
       res.json({ success: true, previewId, base64Data });
     } catch (error: any) {
@@ -5971,6 +6040,26 @@ Rules:
     }
   });
 
+  // Public: Semantic related-book recommendations powered by two-part book embeddings
+  app.get("/api/related-novels/:novelId", async (req, res) => {
+    const novelId = String(req.params.novelId || "").trim();
+    if (!/^[a-z0-9-]+$/i.test(novelId)) {
+      return res.status(400).json({ error: "Invalid novel ID." });
+    }
+    const rawLimit = Number.parseInt(String(req.query.limit || "24"), 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 40) : 24;
+    if (!isSqlConfigured()) {
+      return res.json({ novelId, matches: [] });
+    }
+    try {
+      const matches = await getSemanticRelatedBooks(novelId, limit);
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.json({ novelId, matches });
+    } catch {
+      return res.json({ novelId, matches: [] });
+    }
+  });
+
   // Admin: inspect library full-text search index coverage & background job progress
   app.get(
     "/api/admin/search-index/status",
@@ -6023,7 +6112,7 @@ Rules:
 
         const currentJob = getEmbeddingJobSnapshot();
         if (!currentJob.running) {
-          void runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize: 50 }).catch((err) => {
+          void runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize: 100 }).catch((err) => {
             console.error("[Embeddings] Background backfill failed:", err);
           });
         }
@@ -6061,9 +6150,12 @@ Rules:
 
         const currentJob = getReindexJobSnapshot();
         if (!currentJob.running) {
-          void runCatalogReindex({ novelIds, force, concurrency: 3 }).catch((err) => {
-            console.error("[SearchIndex] Background reindex failed:", err);
-          });
+          void ensureServerCatalogHydrated(staticCatalogDeps)
+            .catch(() => {})
+            .then(() => runCatalogReindex({ novelIds, force, concurrency: 3 }))
+            .catch((err) => {
+              console.error("[SearchIndex] Background reindex failed:", err);
+            });
         }
         return res.status(202).json({
           started: !currentJob.running,
@@ -6342,10 +6434,39 @@ self.addEventListener("activate", (event) => {
         });
       }
     });
-    internalImportApp.post("/internal/search-index/rebuild-vocab", async (_req, res) => {
+    internalImportApp.post("/internal/search-index/rebuild-vocab", async (req, res) => {
       try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const novelId =
+          typeof body.novelId === "string" && /^[a-z0-9-]+$/i.test(body.novelId.trim())
+            ? body.novelId.trim()
+            : null;
+        if (novelId) {
+          const result = await refreshSearchVocabularyForNovel(novelId);
+          return res.json({ ok: true, mode: "incremental", ...result });
+        }
         const result = await rebuildSearchVocabulary();
-        res.json({ ok: true, ...result });
+        return res.json({ ok: true, mode: "full", ...result });
+      } catch (err: any) {
+        res.status(500).json({ ok: false, error: err?.message || String(err) });
+      }
+    });
+    internalImportApp.post("/internal/search-index/book-embeddings", async (req, res) => {
+      try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        if (body.action === "status") {
+          const stats = await getBookEmbeddingStats();
+          return res.json({ ok: true, stats });
+        }
+        const novelIds = Array.isArray(body.novelIds)
+          ? body.novelIds.filter(
+              (v: unknown): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v),
+            )
+          : undefined;
+        const force = Boolean(body.force);
+        await ensureServerCatalogHydrated(staticCatalogDeps).catch(() => {});
+        const result = await generateTwoPartBookEmbeddings({ novelIds, force });
+        return res.json({ ok: true, ...result });
       } catch (err: any) {
         res.status(500).json({ ok: false, error: err?.message || String(err) });
       }
@@ -6357,6 +6478,7 @@ self.addEventListener("activate", (event) => {
         const novelIds = Array.isArray(body.novelIds)
           ? body.novelIds.filter((v: unknown): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v))
           : undefined;
+        await ensureServerCatalogHydrated(staticCatalogDeps).catch(() => {});
         if (body.await === true) {
           const snapshot = await runCatalogReindex({ novelIds, force, concurrency: 3 });
           return res.json({ started: false, completed: true, job: snapshot });
@@ -6383,20 +6505,42 @@ self.addEventListener("activate", (event) => {
           ? body.novelIds.filter((v: unknown): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v))
           : undefined;
         const maxBooks = Number.isFinite(Number(body.maxBooks)) && Number(body.maxBooks) > 0 ? Number(body.maxBooks) : 600;
-        const batchSize = Number.isFinite(Number(body.batchSize)) && Number(body.batchSize) >= 5 ? Number(body.batchSize) : 50;
+        const batchSize = Number.isFinite(Number(body.batchSize)) && Number(body.batchSize) >= 5 ? Number(body.batchSize) : 100;
+        const concurrency = Number.isFinite(Number(body.concurrency)) && Number(body.concurrency) >= 1 ? Number(body.concurrency) : 4;
+        const batchDelayMs = Number.isFinite(Number(body.batchDelayMs)) && Number(body.batchDelayMs) >= 0 ? Number(body.batchDelayMs) : 0;
+        const deferHnswIndex = body.deferHnswIndex !== false;
+        const opts = { novelIds, maxBooks, batchSize, concurrency, batchDelayMs, deferHnswIndex };
         if (body.await === true) {
-          const snapshot = await runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize });
+          const snapshot = await runPassageEmbeddingBackfill(opts);
           return res.json({ started: false, completed: true, embeddingJob: snapshot });
         }
         const current = getEmbeddingJobSnapshot();
         if (!current.running) {
-          void runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize }).catch((err) => {
+          void runPassageEmbeddingBackfill(opts).catch((err) => {
             console.error("[Import IPC] Embedding backfill failed:", err);
           });
         }
         return res.status(202).json({ started: !current.running, embeddingJob: getEmbeddingJobSnapshot() });
       } catch (err: any) {
         res.status(500).json({ error: err?.message || String(err) });
+      }
+    });
+    internalImportApp.post("/internal/search-index/hnsw", async (req, res) => {
+      try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const action = String(body.action || "status");
+        if (action === "drop") {
+          const result = await dropPassageEmbeddingHnswIndex();
+          return res.json({ ok: true, action, ...result });
+        }
+        if (action === "rebuild") {
+          const result = await rebuildPassageEmbeddingHnswIndex();
+          return res.json({ ok: true, action, ...result });
+        }
+        const exists = await hasPassageEmbeddingHnswIndex();
+        return res.json({ ok: true, action: "status", exists });
+      } catch (err: any) {
+        res.status(500).json({ ok: false, error: err?.message || String(err) });
       }
     });
     internalImportApp.post("/internal/s3/voice-registry", async (req, res) => {
@@ -6584,10 +6728,278 @@ self.addEventListener("activate", (event) => {
         };
 
         await Promise.all(Array.from({ length: Math.min(CONCURRENCY, tasks.length) }, () => worker()));
+        // Bust in-memory server LRU caches for any synced novel datasets or covers so live routes serve fresh data immediately
+        const syncedNovelIds = new Set<string>();
+        for (const task of tasks) {
+          if (task.key.startsWith("novel-data/")) {
+            const parts = task.key.split("/");
+            if (parts[1]) syncedNovelIds.add(parts[1]);
+          } else if (task.key.startsWith("covers/")) {
+            invalidateS3CoverCache(task.key);
+          }
+        }
+        for (const nid of syncedNovelIds) {
+          invalidateS3NovelDataCache(`novel-data/${nid}/`);
+          invalidateNovelAssetsBundleCache(nid);
+        }
         res.json({ success: true, total: tasks.length, uploaded, skipped });
       } catch (err: any) {
         console.error("[Import IPC] Static asset S3 sync failed:", err);
         res.status(500).json({ error: "S3_SYNC_FAILED", message: err?.message || "Failed to sync static assets to S3." });
+      }
+    });
+
+    internalImportApp.post("/internal/reimport/update-catalog", async (req, res) => {
+      const client = getS3Client();
+      const bucket = process.env.AWS_S3_BUCKET_NAME;
+      if (!client || !bucket) {
+        res.status(503).json({
+          error: "S3_NOT_CONFIGURED",
+          message: "Real AWS S3 credentials are required to update catalog bundles.",
+        });
+        return;
+      }
+      const novelId = typeof req.body?.novelId === "string" ? req.body.novelId.trim() : "";
+      if (!/^[a-z0-9][a-z0-9-]{0,120}$/.test(novelId)) {
+        res.status(400).json({ error: "INVALID_NOVEL_ID", message: "Valid kebab-case novelId is required." });
+        return;
+      }
+      try {
+        const pageCountsPatch =
+          req.body?.pageCounts && typeof req.body.pageCounts === "object" && !Array.isArray(req.body.pageCounts)
+            ? req.body.pageCounts
+            : null;
+        const metadataPatch =
+          req.body?.metadataPatch && typeof req.body.metadataPatch === "object" && !Array.isArray(req.body.metadataPatch)
+            ? req.body.metadataPatch
+            : null;
+        const shortOverview =
+          typeof req.body?.shortOverview === "string" && req.body.shortOverview.trim()
+            ? req.body.shortOverview.trim()
+            : null;
+        const themePatch =
+          req.body?.themePatch && typeof req.body.themePatch === "object" && !Array.isArray(req.body.themePatch)
+            ? (req.body.themePatch as Record<string, string>)
+            : null;
+        const markReimportDone = req.body?.markReimportDone !== false;
+
+        let coreUpdated = false;
+        let themesUpdated = false;
+        let existingNovelFound = false;
+
+        if (pageCountsPatch || metadataPatch || shortOverview) {
+          const coreEntry = await loadCatalogBundleFromS3("core", staticCatalogDeps, true);
+          const novels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
+          const idx = novels.findIndex((item) => item.id === novelId);
+          if (idx >= 0) {
+            existingNovelFound = true;
+            if (metadataPatch) {
+              // Merge patch onto existing record while keeping id immutable
+              novels[idx] = { ...novels[idx], ...metadataPatch, id: novelId };
+            }
+          }
+          const nextPageCounts = {
+            ...coreEntry.payload.novelPageCounts,
+            ...(pageCountsPatch ? { [novelId]: { ...(coreEntry.payload.novelPageCounts[novelId] || {}), ...pageCountsPatch } } : {}),
+          };
+          const nextShortOverviews = {
+            ...coreEntry.payload.novelShortOverviews,
+            ...(shortOverview ? { [novelId]: shortOverview } : {}),
+          };
+          const nextCore: CoreCatalogBundlePayload = {
+            ...coreEntry.payload,
+            version: new Date().toISOString(),
+            novelsMetadata: novels,
+            novelPageCounts: nextPageCounts,
+            novelShortOverviews: nextShortOverviews,
+          };
+          await writeCatalogBundleToS3("core", nextCore, staticCatalogDeps);
+          coreUpdated = true;
+        }
+
+        if (themePatch && Object.keys(themePatch).length > 0) {
+          await updateThematicBackgroundsInS3Catalog(novelId, themePatch, staticCatalogDeps);
+          themesUpdated = true;
+        }
+
+        invalidateS3NovelDataCache(`novel-data/${novelId}/`);
+        invalidateNovelAssetsBundleCache(novelId);
+        if (req.body?.coverUpdated) {
+          invalidateS3CoverCache(`covers/${novelId}`);
+          invalidateS3CoverCache(`covers/thumbs/${novelId}`);
+        }
+
+        if (markReimportDone) {
+          await markReimportCompletedInS3(
+            { getS3Client, getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME },
+            novelId,
+          );
+        }
+
+        res.json({
+          success: true,
+          novelId,
+          existingNovelFound,
+          coreUpdated,
+          themesUpdated,
+          markedReimportDone: markReimportDone,
+        });
+      } catch (err: any) {
+        console.error(`[Import IPC] Reimport catalog update failed for ${novelId}:`, err);
+        res.status(500).json({ error: "REIMPORT_CATALOG_UPDATE_FAILED", message: err?.message || "Failed to update S3 catalog." });
+      }
+    });
+
+    internalImportApp.post("/internal/reimport/clean-stale-assets", async (req, res) => {
+      const client = getS3Client();
+      const bucket = process.env.AWS_S3_BUCKET_NAME;
+      if (!client || !bucket) {
+        res.status(503).json({
+          error: "S3_NOT_CONFIGURED",
+          message: "Real AWS S3 credentials are required to clean stale assets.",
+        });
+        return;
+      }
+      const novelId = typeof req.body?.novelId === "string" ? req.body.novelId.trim() : "";
+      if (!/^[a-z0-9][a-z0-9-]{0,120}$/.test(novelId)) {
+        res.status(400).json({ error: "INVALID_NOVEL_ID", message: "Valid kebab-case novelId is required." });
+        return;
+      }
+      const cleanAudio = req.body?.cleanAudio !== false;
+      const cleanSceneBackgrounds = req.body?.cleanSceneBackgrounds !== false;
+      const pruneOrphanSpriteIds: string[] = Array.isArray(req.body?.pruneOrphanSpriteIds)
+        ? req.body.pruneOrphanSpriteIds.filter(
+            (id: unknown): id is string => typeof id === "string" && /^[a-z0-9_-]{1,80}$/i.test(id),
+          )
+        : [];
+
+      const deleteKeysWithPrefix = async (prefix: string): Promise<string[]> => {
+        const deleted: string[] = [];
+        let token: string | undefined;
+        do {
+          const listRes = await sendS3WithRetry(() =>
+            client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: token })),
+          );
+          const keys = (listRes.Contents || []).map((item) => item.Key).filter((k): k is string => Boolean(k));
+          for (let i = 0; i < keys.length; i += 100) {
+            const batch = keys.slice(i, i + 100);
+            await sendS3WithRetry(() =>
+              client.send(
+                new DeleteObjectsCommand({
+                  Bucket: bucket,
+                  Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
+                }),
+              ),
+            );
+            deleted.push(...batch);
+          }
+          token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+        } while (token);
+        return deleted;
+      };
+
+      try {
+        const deletedAudioKeys = cleanAudio
+          ? await deleteKeysWithPrefix(`novels/${novelId}/audio/`)
+          : [];
+        const deletedSceneBgKeys = cleanSceneBackgrounds
+          ? await deleteKeysWithPrefix(`novels/${novelId}/backgrounds/`)
+          : [];
+
+        let assignmentsSanitized = false;
+        let preservedSpriteAssignmentCount = 0;
+        let preservedVoiceAssignmentCount = 0;
+
+        if (cleanSceneBackgrounds) {
+          const assignmentKeyCandidates = [
+            `novels/${novelId}/assignments.json`,
+            `novels/${novelId}/unabridged/assignments.json`,
+            `novels/${novelId}/abridged/assignments.json`,
+          ];
+          for (const assignmentKey of assignmentKeyCandidates) {
+            try {
+              const objRes = await sendS3WithRetry(() =>
+                client.send(new GetObjectCommand({ Bucket: bucket, Key: assignmentKey })),
+              );
+              const rawText = await objRes.Body?.transformToString("utf-8");
+              if (!rawText) continue;
+              const parsed = JSON.parse(rawText);
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+              const nextAssignments: Record<string, unknown> = {
+                ...parsed,
+                backgrounds: {},
+                scenes: {},
+                pages: {},
+                chapters: {},
+              };
+              if (parsed.sprites && typeof parsed.sprites === "object") {
+                preservedSpriteAssignmentCount += Object.keys(parsed.sprites).length;
+              }
+              if (parsed.voices && typeof parsed.voices === "object") {
+                preservedVoiceAssignmentCount += Object.keys(parsed.voices).length;
+              }
+              await sendS3WithRetry(() =>
+                client.send(
+                  new PutObjectCommand({
+                    Bucket: bucket,
+                    Key: assignmentKey,
+                    Body: Buffer.from(JSON.stringify(nextAssignments, null, 2), "utf8"),
+                    ContentType: "application/json",
+                  }),
+                ),
+              );
+              assignmentsSanitized = true;
+            } catch (err: any) {
+              if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+                console.warn(`[Import IPC] Failed to sanitize ${assignmentKey}:`, err?.message || err);
+              }
+            }
+          }
+        }
+
+        const deletedOrphanSpriteKeys: string[] = [];
+        if (pruneOrphanSpriteIds.length > 0) {
+          const keysToDelete: string[] = [];
+          for (const charId of pruneOrphanSpriteIds) {
+            keysToDelete.push(
+              `novels/${novelId}/sprites/${charId}.png`,
+              `novels/${novelId}/sprites/${charId}_history.json`,
+            );
+          }
+          for (let i = 0; i < keysToDelete.length; i += 100) {
+            const batch = keysToDelete.slice(i, i + 100);
+            await sendS3WithRetry(() =>
+              client.send(
+                new DeleteObjectsCommand({
+                  Bucket: bucket,
+                  Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
+                }),
+              ),
+            );
+            deletedOrphanSpriteKeys.push(...batch);
+          }
+        }
+
+        invalidateNovelAssetsBundleCache(novelId);
+        res.json({
+          success: true,
+          novelId,
+          deletedAudioCount: deletedAudioKeys.length,
+          deletedSceneBackgroundCount: deletedSceneBgKeys.length,
+          deletedOrphanSpriteCount: deletedOrphanSpriteKeys.length,
+          assignmentsSanitized,
+          preservedSpriteAssignmentCount,
+          preservedVoiceAssignmentCount,
+          preservedAssets: [
+            `covers/${novelId}.*`,
+            `covers/thumbs/${novelId}.*`,
+            `backgrounds/fallbacks/${novelId}/*`,
+            `novels/${novelId}/sprites/* (except explicitly pruned IDs)`,
+          ],
+        });
+      } catch (err: any) {
+        console.error(`[Import IPC] Selective reimport cleanup failed for ${novelId}:`, err);
+        res.status(500).json({ error: "REIMPORT_CLEANUP_FAILED", message: err?.message || "Failed to clean stale assets." });
       }
     });
 
@@ -6673,7 +7085,49 @@ self.addEventListener("activate", (event) => {
         // Ignore cleanup errors
       }
     };
+    // Auto-resume incomplete Neon embedding backfill on dev server boot
+    const autoResumeTimer = setTimeout(() => {
+      if (!isNeonConfigured() || !isGeminiSemanticConfigured()) {
+        devBackfillStartupPending = false;
+        return;
+      }
+      void (async () => {
+        try {
+          const coverage = await getEmbeddingCoverage({ bypassCache: true });
+          if (coverage.totalPassages > 0 && coverage.embeddedPassages < coverage.totalPassages) {
+            if (!getEmbeddingJobSnapshot().running) {
+              console.log(
+                `[Embeddings] Auto-resuming Neon backfill (${coverage.embeddedPassages.toLocaleString()}/${coverage.totalPassages.toLocaleString()} passages embedded)...`,
+              );
+              void runPassageEmbeddingBackfill({
+                maxBooks: 600,
+                batchSize: 100,
+                concurrency: 4,
+                batchDelayMs: 0,
+                deferHnswIndex: true,
+              }).catch((err) => {
+                console.error("[Embeddings] Auto-resume backfill failed:", err);
+              });
+            }
+          } else if (coverage.totalPassages > 0 && coverage.embeddedPassages >= coverage.totalPassages) {
+            const idxCheck = await ensureEmbeddingHnswIndexIfComplete();
+            if (idxCheck.rebuilt) {
+              console.log(
+                `[Embeddings] Finished HNSW vector index rebuild on boot in ${((idxCheck.durationMs || 0) / 1000).toFixed(1)}s.`,
+              );
+            }
+          }
+        } catch (err) {
+          console.warn("[Embeddings] Auto-resume check skipped:", err);
+        } finally {
+          devBackfillStartupPending = false;
+        }
+      })();
+    }, 250);
+    autoResumeTimer.unref?.();
+
     shutdownHooks.push(() => {
+      clearTimeout(autoResumeTimer);
       ipcServer.close();
       cleanupIpcSocket();
     });

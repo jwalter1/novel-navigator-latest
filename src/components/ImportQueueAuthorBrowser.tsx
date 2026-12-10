@@ -39,6 +39,10 @@ import {
   RemoteAuthorWork,
   UnifiedAuthorWork,
 } from '../services/authorWorksService';
+import {
+  ensureAuxiliaryCatalogLoaded,
+  subscribeCatalogHydration,
+} from '../lib/catalogDataLoader';
 
 interface ImportQueueAuthorBrowserProps {
   novels: NovelMetadata[];
@@ -627,6 +631,14 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
     useState<AuthorSortDirection>('desc');
 
   const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    const unsub = subscribeCatalogHydration(() => {
+      setDirectoryRevision((r) => r + 1);
+    });
+    void ensureAuxiliaryCatalogLoaded().catch(() => {});
+    return unsub;
+  }, []);
 
   const handleToggleAuthorSort = useCallback((field: AuthorSortField) => {
     setAuthorSortField((prevField) => {

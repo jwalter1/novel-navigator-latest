@@ -15,6 +15,7 @@ import {
   embedSearchQuery,
   expandLiteraryQuery,
   getEmbeddingCoverage,
+  isEmbeddingHnswDeferred,
   isGeminiSemanticConfigured,
 } from './semanticSearch.ts';
 
@@ -1718,6 +1719,9 @@ async function queryVectorPassages(params: {
   authorFilter: string | null;
   limit: number;
 }): Promise<LibrarySearchMatch[]> {
+  if (isEmbeddingHnswDeferred()) {
+    return [];
+  }
   const { vectorLiteral, novelIdFilter, authorFilter, limit } = params;
   const queryParams: Array<string | number> = [vectorLiteral];
   const filterClauses: string[] = [];

@@ -195,84 +195,86 @@ import {
 } from "./services/sessionGoalTimerService";
 import { ReadingMilestoneProgressBar } from "./components/ReadingMilestoneProgressBar";
 
-const ImageGenerator = lazy(() =>
+import { lazyWithRetry } from "./lib/lazyWithRetry";
+
+const ImageGenerator = lazyWithRetry(() =>
   import("./components/ImageGenerator").then((m) => ({ default: m.ImageGenerator })),
 );
-const RelatedBooksSection = lazy(() =>
+const RelatedBooksSection = lazyWithRetry(() =>
   import("./components/RelatedBooksSection").then((m) => ({ default: m.RelatedBooksSection })),
 );
-const ImportQueueModal = lazy(() =>
+const ImportQueueModal = lazyWithRetry(() =>
   import("./components/ImportQueueModal").then((m) => ({ default: m.ImportQueueModal })),
 );
-const ProgressView = lazy(() =>
+const ProgressView = lazyWithRetry(() =>
   import("./components/ProgressView").then((m) => ({ default: m.ProgressView })),
 );
-const BackgroundSelector = lazy(() =>
+const BackgroundSelector = lazyWithRetry(() =>
   import("./components/BackgroundSelector").then((m) => ({ default: m.BackgroundSelector })),
 );
-const AdminPanel = lazy(() =>
+const AdminPanel = lazyWithRetry(() =>
   import("./components/AdminPanel").then((m) => ({ default: m.AdminPanel })),
 );
-const RelationshipMapModal = lazy(() =>
+const RelationshipMapModal = lazyWithRetry(() =>
   import("./components/RelationshipMapModal").then((m) => ({ default: m.RelationshipMapModal })),
 );
-const DramatisPersonaeModal = lazy(() =>
+const DramatisPersonaeModal = lazyWithRetry(() =>
   import("./components/DramatisPersonaeModal").then((m) => ({ default: m.DramatisPersonaeModal })),
 );
-const BookmarksHighlightsModal = lazy(() =>
+const BookmarksHighlightsModal = lazyWithRetry(() =>
   import("./components/BookmarksHighlightsModal").then((m) => ({ default: m.BookmarksHighlightsModal })),
 );
-const AnnotationDialog = lazy(() =>
+const AnnotationDialog = lazyWithRetry(() =>
   import("./components/AnnotationDialog").then((m) => ({ default: m.AnnotationDialog })),
 );
-const ReaderChatModal = lazy(() =>
+const ReaderChatModal = lazyWithRetry(() =>
   import("./components/ReaderChatModal").then((m) => ({ default: m.ReaderChatModal })),
 );
-const ReaderSideNotesPanel = lazy(() =>
+const ReaderSideNotesPanel = lazyWithRetry(() =>
   import("./components/ReaderSideNotesPanel").then((m) => ({ default: m.ReaderSideNotesPanel })),
 );
-const ShakespeareModernPanel = lazy(() =>
+const ShakespeareModernPanel = lazyWithRetry(() =>
   import("./components/ShakespeareModernPanel").then((m) => ({ default: m.ShakespeareModernPanel })),
 );
-const AuthModal = lazy(() =>
+const AuthModal = lazyWithRetry(() =>
   import("./components/AuthModal").then((m) => ({ default: m.AuthModal })),
 );
-const CloudSyncStatusModal = lazy(() =>
+const CloudSyncStatusModal = lazyWithRetry(() =>
   import("./components/CloudSyncStatusDashboard").then((m) => ({
     default: m.CloudSyncStatusModal,
   })),
 );
-const PreviewAllVoicesModal = lazy(() =>
+const PreviewAllVoicesModal = lazyWithRetry(() =>
   import("./components/PreviewAllVoicesModal").then((m) => ({ default: m.PreviewAllVoicesModal })),
 );
-const CharacterVoiceModal = lazy(() =>
+const CharacterVoiceModal = lazyWithRetry(() =>
   import("./components/CharacterVoiceModal").then((m) => ({ default: m.CharacterVoiceModal })),
 );
-const QuickJumpModal = lazy(() =>
+const QuickJumpModal = lazyWithRetry(() =>
   import("./components/QuickJumpModal").then((m) => ({ default: m.QuickJumpModal })),
 );
-const LibrarySearchModal = lazy(() =>
+const LibrarySearchModal = lazyWithRetry(() =>
   import("./components/LibrarySearchModal").then((m) => ({ default: m.LibrarySearchModal })),
 );
-const ChapterTreeModal = lazy(() =>
+const ChapterTreeModal = lazyWithRetry(() =>
   import("./components/ChapterTreeModal").then((m) => ({ default: m.ChapterTreeModal })),
 );
-const ReadingSessionSummaryModal = lazy(() =>
+const ReadingSessionSummaryModal = lazyWithRetry(() =>
   import("./components/ReadingSessionSummaryModal").then((m) => ({ default: m.ReadingSessionSummaryModal })),
 );
-const ReadingSessionLogModal = lazy(() =>
+const ReadingSessionLogModal = lazyWithRetry(() =>
   import("./components/ReadingSessionLogModal").then((m) => ({ default: m.ReadingSessionLogModal })),
 );
-const ReadingHistoryModal = lazy(() =>
+const ReadingHistoryModal = lazyWithRetry(() =>
   import("./components/ReadingHistoryModal").then((m) => ({ default: m.ReadingHistoryModal })),
 );
-const VocabularyBuilderModal = lazy(() =>
+const VocabularyBuilderModal = lazyWithRetry(() =>
   import("./components/VocabularyBuilderModal").then((m) => ({ default: m.VocabularyBuilderModal })),
 );
-const StackedReaderView = lazy(() =>
+const StackedReaderView = lazyWithRetry(() =>
   import("./components/StackedReaderView").then((m) => ({ default: m.StackedReaderView })),
 );
-const QuoteShareModal = lazy(() =>
+const QuoteShareModal = lazyWithRetry(() =>
   import("./components/QuoteShareModal").then((m) => ({ default: m.QuoteShareModal })),
 );
 
@@ -314,6 +316,13 @@ import {
   isWindowUnloading,
   NOVELS_METADATA,
 } from "./data/bookData";
+import {
+  ensureAuxiliaryCatalogLoaded,
+  ensureCoreCatalogLoaded,
+  isCoreCatalogHydrated,
+  isThemesCatalogHydrated,
+  subscribeCatalogHydration,
+} from "./lib/catalogDataLoader";
 import {
   getNovelBookPageCount,
   getNovelDefaultTotalPages,
@@ -394,10 +403,7 @@ import {
   deriveCharacterMood,
   getDialogueAudioTag,
 } from "./utils/characterMood";
-import {
-  GOOGLE_FALLBACK_VOICES,
-  VoiceName,
-} from "./services/ttsService";
+import { VoiceName } from "./services/ttsService";
 import {
   auth,
   signInWithPopup,
@@ -698,10 +704,6 @@ export default function App() {
     }
   }, []);
   const [isVoiceSettingsOpen, setIsVoiceSettingsOpen] = useState(false);
-  const [showGoogleFallbackInSettings, setShowGoogleFallbackInSettings] =
-    useState(false);
-  const [fallbackTargetSpeakerId, setFallbackTargetSpeakerId] =
-    useState<string>("narrator");
   const [isPreviewAllVoicesOpen, setIsPreviewAllVoicesOpen] = useState(false);
   const [isCharVoiceSelectorOpen, setIsCharVoiceSelectorOpen] = useState(false);
   const [selectedCharForVoice, setSelectedCharForVoice] =
@@ -877,7 +879,12 @@ export default function App() {
   );
   const [novel, setNovel] = useState<Novel | null>(null);
 
-  const isReaderActive = Boolean(
+  const activeReaderVersion: BookVersion =
+    (selectedNovelId && bookVersions[selectedNovelId]) ||
+    novel?.version ||
+    "unabridged";
+
+  const hasActiveReaderScene = Boolean(
     selectedNovelId &&
       novel &&
       novel.metadata?.id === selectedNovelId &&
@@ -888,6 +895,34 @@ export default function App() {
       !isAdminOpen &&
       novel.chapters?.[currentChapterIndex]?.scenes?.[currentSceneIndex],
   );
+
+  const readerViewSessionKey = hasActiveReaderScene
+    ? `${selectedNovelId}:${activeReaderVersion}:${readerViewMode}`
+    : "";
+  const [readyReaderViewKey, setReadyReaderViewKey] = useState<string>("");
+  const readerViewSessionKeyRef = useRef<string>(readerViewSessionKey);
+  readerViewSessionKeyRef.current = readerViewSessionKey;
+
+  const isReaderViewReady = Boolean(
+    readerViewSessionKey && readyReaderViewKey === readerViewSessionKey,
+  );
+  const isReaderViewReadyRef = useRef<boolean>(isReaderViewReady);
+  isReaderViewReadyRef.current = isReaderViewReady;
+
+  const markReaderViewReady = useCallback(() => {
+    const key = readerViewSessionKeyRef.current;
+    if (!key) return;
+    isReaderViewReadyRef.current = true;
+    setReadyReaderViewKey((prev) => (prev === key ? prev : key));
+  }, []);
+
+  useEffect(() => {
+    if (!readerViewSessionKey) {
+      setReadyReaderViewKey("");
+    }
+  }, [readerViewSessionKey]);
+
+  const isReaderActive = Boolean(hasActiveReaderScene && isReaderViewReady);
 
   useEffect(() => {
     soundscapeEngine.setBookContext(novel?.metadata ?? null);
@@ -1067,37 +1102,6 @@ export default function App() {
     }
   });
 
-  const addToCurrentlyReading = useCallback((id: string) => {
-    if (!id) return;
-    setCurrentlyReadingInitialized(true);
-    setCurrentlyReadingNovelIds((prev) => {
-      if (prev.includes(id)) return prev;
-      return [id, ...prev].slice(0, 50);
-    });
-    setCurrentlyReadingDismissedIds((d) =>
-      d.includes(id) ? d.filter((item) => item !== id) : d,
-    );
-  }, []);
-
-  // Automatically add a book to Currently Reading once the user actually enters reading mode
-  // (merely opening a book's title page with isMenuOpen === true does not add it).
-  useEffect(() => {
-    if (
-      !isMenuOpen &&
-      selectedNovelId &&
-      novel &&
-      novel.metadata.id === selectedNovelId
-    ) {
-      addToCurrentlyReading(selectedNovelId);
-    }
-  }, [
-    isMenuOpen,
-    selectedNovelId,
-    novel,
-    isGlobalSettingsLoaded,
-    addToCurrentlyReading,
-  ]);
-
   const { pinnedVoices: pinnedElevenLabsVoices } = usePinnedElevenLabsVoices();
   const { voiceTagsMap: elevenLabsVoiceTags } = useElevenLabsVoiceTags();
 
@@ -1121,7 +1125,10 @@ export default function App() {
     [user?.uid],
   );
 
-  const [allMetadata, setAllMetadata] = useState(NOVELS_METADATA);
+  const [allMetadata, setAllMetadata] = useState(() => [...NOVELS_METADATA]);
+  const [isCatalogLoading, setIsCatalogLoading] = useState(
+    () => !isCoreCatalogHydrated() && NOVELS_METADATA.length === 0,
+  );
   const [archivedNovelIds, setArchivedNovelIds] = useState<string[]>([]);
   const archivedNovelIdSet = useMemo(
     () => new Set(archivedNovelIds),
@@ -1134,6 +1141,83 @@ export default function App() {
         : allMetadata.filter((m) => !archivedNovelIdSet.has(m.id)),
     [allMetadata, archivedNovelIdSet],
   );
+
+  useEffect(() => {
+    let active = true;
+    let lastThemesHydrated = isThemesCatalogHydrated();
+    const syncHydratedMetadata = () => {
+      if (!active) return;
+      const nowThemesHydrated = isThemesCatalogHydrated();
+      if (nowThemesHydrated && !lastThemesHydrated) {
+        lastThemesHydrated = true;
+        setThemesReadyVersion((v) => v + 1);
+      }
+      if (NOVELS_METADATA.length === 0) return;
+      setIsCatalogLoading(false);
+      setAllMetadata((prev) => {
+        const base = [...NOVELS_METADATA];
+        if (prev.length === 0) return base;
+        const baseIds = new Set(base.map((m) => m.id));
+        const extras = prev.filter((m) => !baseIds.has(m.id));
+        return extras.length > 0 ? [...base, ...extras] : base;
+      });
+    };
+
+    if (NOVELS_METADATA.length > 0) {
+      syncHydratedMetadata();
+    }
+    const unsub = subscribeCatalogHydration(syncHydratedMetadata);
+
+    let idleHandle: number | null = null;
+    const scheduleAuxiliaryPrefetch = () => {
+      if (!active) return;
+      const win = typeof window !== "undefined" ? window : null;
+      if (win && "requestIdleCallback" in win) {
+        idleHandle = (
+          win as unknown as {
+            requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number;
+          }
+        ).requestIdleCallback(
+          () => {
+            if (active) void ensureAuxiliaryCatalogLoaded().catch(() => {});
+          },
+          { timeout: 2500 },
+        );
+      } else {
+        idleHandle = globalThis.setTimeout(() => {
+          if (active) void ensureAuxiliaryCatalogLoaded().catch(() => {});
+        }, 1500) as unknown as number;
+      }
+    };
+
+    void ensureCoreCatalogLoaded()
+      .then(() => {
+        syncHydratedMetadata();
+        if (active) {
+          void loadNovelThemes().catch(() => {});
+        }
+        scheduleAuxiliaryPrefetch();
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsCatalogLoading(false);
+      });
+
+    return () => {
+      active = false;
+      unsub();
+      if (idleHandle !== null) {
+        const win = typeof window !== "undefined" ? window : null;
+        if (win && "cancelIdleCallback" in win) {
+          (
+            win as unknown as { cancelIdleCallback: (id: number) => void }
+          ).cancelIdleCallback(idleHandle);
+        } else {
+          globalThis.clearTimeout(idleHandle);
+        }
+      }
+    };
+  }, []);
 
   const handleBookArchiveChanged = useCallback(
     (novelId: string, archived: boolean) => {
@@ -1260,7 +1344,10 @@ export default function App() {
 
   const handleRefreshLibrary = useCallback(async () => {
     try {
-      const [bootstrap, globalSettings] = await Promise.all([
+      const [, bootstrap, globalSettings] = await Promise.all([
+        ensureCoreCatalogLoaded().catch((e) => {
+          console.error("Failed to load core catalog during refresh:", e);
+        }),
         fetchCatalogBootstrap(),
         user
           ? loadGlobalSettingsFromCloud(user.uid).catch((e) => {
@@ -4557,6 +4644,9 @@ Keep the response concise and formatted with markdown.`;
   const isLoadingAssetsRef = useRef(false);
   const lastLoadedAssetKey = useRef<string>("");
   const pendingAssetReloadRef = useRef(false);
+  const [assetsLoadedNovelId, setAssetsLoadedNovelId] = useState<string | null>(
+    null,
+  );
 
   const loadAssets = useCallback(async () => {
     if (!selectedNovelId) return;
@@ -4616,6 +4706,9 @@ Keep the response concise and formatted with markdown.`;
 
       if (assetMeta.hadTransientError) {
         lastLoadedAssetKey.current = "";
+      }
+      if (selectedNovelIdRef.current === selectedNovelId) {
+        setAssetsLoadedNovelId(selectedNovelId);
       }
     } catch (err) {
       console.error("Asset metadata loading failed:", err);
@@ -5696,6 +5789,66 @@ Keep the response concise and formatted with markdown.`;
     isScenePaused,
   ]);
 
+  // Mark Visual Stage view ready once mounted, its initial scene backdrop has settled, and painted
+  useEffect(() => {
+    if (
+      !readerViewSessionKey ||
+      readerViewMode !== "visual" ||
+      readyReaderViewKey === readerViewSessionKey
+    ) {
+      return;
+    }
+
+    const isStageBgReady =
+      !currentRawBackgroundUrl ||
+      Boolean(
+        selectedNovelId &&
+          displayedStageBg?.key?.startsWith(`${selectedNovelId}:`),
+      );
+
+    let cancelled = false;
+    let raf1: number | null = null;
+    let raf2: number | null = null;
+    let fallbackTimer: number | null = null;
+
+    const notifyPaintedReady = () => {
+      raf1 = requestAnimationFrame(() => {
+        if (cancelled) return;
+        raf2 = requestAnimationFrame(() => {
+          if (cancelled) return;
+          setReadyReaderViewKey((prev) =>
+            prev === readerViewSessionKey ? prev : readerViewSessionKey,
+          );
+        });
+      });
+    };
+
+    if (isStageBgReady) {
+      notifyPaintedReady();
+    } else {
+      fallbackTimer = window.setTimeout(() => {
+        fallbackTimer = null;
+        if (!cancelled) {
+          notifyPaintedReady();
+        }
+      }, 1200);
+    }
+
+    return () => {
+      cancelled = true;
+      if (raf1 !== null) cancelAnimationFrame(raf1);
+      if (raf2 !== null) cancelAnimationFrame(raf2);
+      if (fallbackTimer !== null) window.clearTimeout(fallbackTimer);
+    };
+  }, [
+    readerViewSessionKey,
+    readerViewMode,
+    readyReaderViewKey,
+    currentRawBackgroundUrl,
+    displayedStageBg?.key,
+    selectedNovelId,
+  ]);
+
   const clearPendingAutoAdvance = useCallback(() => {
     if (autoAdvanceTimerRef.current !== null) {
       window.clearTimeout(autoAdvanceTimerRef.current);
@@ -6325,7 +6478,6 @@ Keep the response concise and formatted with markdown.`;
       landingScrollYRef.current = window.scrollY;
     }
     setIsLibrarySearchOpen(false);
-    addToCurrentlyReading(highlight.novelId);
     handleLoadHighlight(highlight);
   };
 
@@ -6334,7 +6486,6 @@ Keep the response concise and formatted with markdown.`;
       landingScrollYRef.current = window.scrollY;
     }
     setIsLibrarySearchOpen(false);
-    addToCurrentlyReading(bookmark.novelId);
     handleLoadBookmark(bookmark);
   };
 
@@ -6351,7 +6502,6 @@ Keep the response concise and formatted with markdown.`;
     if (!selectedNovelId) {
       landingScrollYRef.current = window.scrollY;
     }
-    addToCurrentlyReading(session.novelId);
     setRequestedChatId(session.id);
     setIsChatOpen(true);
     void jumpToSavedLocation({
@@ -7475,6 +7625,232 @@ Keep the response concise and formatted with markdown.`;
     };
   }, [currentCharacter?.id, selectedNovelId]);
 
+  // Background-load and warm all character sprites for the active novel without blocking view load or audio
+  const bgPreloadedSpriteKeysRef = useRef<Set<string>>(new Set());
+  const lastBgSpriteScopeRef = useRef<string>("");
+  const spriteManifestSignature = useMemo(() => {
+    const entries = Object.entries(generatedSprites)
+      .filter(
+        ([charId, url]) =>
+          Boolean(charId) &&
+          charId !== "narrator" &&
+          typeof url === "string" &&
+          url.length > 0 &&
+          !url.startsWith("blob:") &&
+          !url.startsWith("data:"),
+      )
+      .sort(([a], [b]) => a.localeCompare(b));
+    return entries.map(([k, v]) => `${k}=${v}`).join("|");
+  }, [generatedSprites]);
+
+  useEffect(() => {
+    if (!selectedNovelId || !novel || novel.metadata?.id !== selectedNovelId) {
+      return;
+    }
+
+    const scopeKey = `${selectedNovelId}:${assetVersion}`;
+    if (lastBgSpriteScopeRef.current !== scopeKey) {
+      lastBgSpriteScopeRef.current = scopeKey;
+      bgPreloadedSpriteKeysRef.current.clear();
+    }
+
+    const allCharEntries = Object.entries(novel.characters || {}).filter(
+      ([charId]) => Boolean(charId) && charId !== "narrator",
+    );
+    if (allCharEntries.length === 0) return;
+
+    // Prioritize current scene speakers -> upcoming speakers in reading order -> rest of cast
+    const orderedCharIds: string[] = [];
+    const seenCharIds = new Set<string>();
+    const enqueueChar = (charId?: string) => {
+      if (
+        !charId ||
+        charId === "narrator" ||
+        seenCharIds.has(charId) ||
+        !(novel.characters as Record<string, any>)?.[charId]
+      ) {
+        return;
+      }
+      seenCharIds.add(charId);
+      orderedCharIds.push(charId);
+    };
+
+    const { chapter: startChap, scene: startScene, dialogue: startDial } =
+      currentDialogueRef.current;
+    const novelChapters = novel.chapters || [];
+    const activeSceneDialogues =
+      novelChapters[startChap]?.scenes?.[startScene]?.dialogue || [];
+    for (let d = Math.max(0, startDial); d < activeSceneDialogues.length; d++) {
+      enqueueChar(activeSceneDialogues[d]?.characterId);
+    }
+    for (let d = 0; d < Math.min(startDial, activeSceneDialogues.length); d++) {
+      enqueueChar(activeSceneDialogues[d]?.characterId);
+    }
+
+    for (let c = startChap; c < novelChapters.length; c++) {
+      const chapScenes = novelChapters[c]?.scenes || [];
+      const firstS = c === startChap ? startScene + 1 : 0;
+      for (let s = firstS; s < chapScenes.length; s++) {
+        const lines = chapScenes[s]?.dialogue || [];
+        for (let d = 0; d < lines.length; d++) {
+          enqueueChar(lines[d]?.characterId);
+        }
+      }
+    }
+    for (let c = 0; c <= Math.min(startChap, novelChapters.length - 1); c++) {
+      const chapScenes = novelChapters[c]?.scenes || [];
+      const lastS = c === startChap ? startScene : chapScenes.length;
+      for (let s = 0; s < lastS; s++) {
+        const lines = chapScenes[s]?.dialogue || [];
+        for (let d = 0; d < lines.length; d++) {
+          enqueueChar(lines[d]?.characterId);
+        }
+      }
+    }
+    for (const [charId] of allCharEntries) {
+      enqueueChar(charId);
+    }
+
+    let cancelled = false;
+    const effectNovelId = selectedNovelId;
+    let idleHandle: number | null = null;
+    let startTimer: number | null = null;
+
+    const runBackgroundSpritePreload = async () => {
+      const queue = [...orderedCharIds];
+      const hydratedSprites: Record<string, string> = {};
+      const CONCURRENCY = 3;
+
+      const worker = async () => {
+        while (
+          queue.length > 0 &&
+          !cancelled &&
+          selectedNovelIdRef.current === effectNovelId
+        ) {
+          const charId = queue.shift();
+          if (!charId) break;
+
+          const char = (novel.characters as Record<string, any>)[charId];
+          if (!char) continue;
+
+          let rawUrl = generatedSpritesRef.current[charId] || char.image || "";
+
+          // Hydrate locally cached sprite from IndexedDB if not yet in state
+          if (!rawUrl) {
+            try {
+              const cached = await getFromCache("sprites", charId);
+              if (cancelled || selectedNovelIdRef.current !== effectNovelId) {
+                return;
+              }
+              if (cached instanceof Blob && cached.size > 0) {
+                const objUrl = URL.createObjectURL(cached);
+                hydratedSprites[charId] = objUrl;
+                rawUrl = objUrl;
+              } else if (typeof cached === "string" && cached) {
+                hydratedSprites[charId] = cached;
+                rawUrl = cached;
+              }
+            } catch {
+              // Ignore local cache lookup errors in background preloader
+            }
+          }
+
+          if (
+            typeof rawUrl === "string" &&
+            rawUrl &&
+            !rawUrl.startsWith("blob:") &&
+            !rawUrl.startsWith("data:")
+          ) {
+            const sanitized = sanitizeS3Url(rawUrl);
+            if (sanitized) {
+              const dedupeKey = `${effectNovelId}:${assetVersion}:${charId}:${sanitized}`;
+              if (!bgPreloadedSpriteKeysRef.current.has(dedupeKey)) {
+                bgPreloadedSpriteKeysRef.current.add(dedupeKey);
+                try {
+                  await preloadCachedAsset(sanitized, "sprites");
+                } catch {
+                  bgPreloadedSpriteKeysRef.current.delete(dedupeKey);
+                }
+              }
+            }
+          }
+
+          if (!cancelled) {
+            await new Promise<void>((resolve) => window.setTimeout(resolve, 12));
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from(
+          { length: Math.min(CONCURRENCY, queue.length) },
+          () => worker(),
+        ),
+      );
+
+      if (
+        !cancelled &&
+        selectedNovelIdRef.current === effectNovelId &&
+        Object.keys(hydratedSprites).length > 0
+      ) {
+        setGeneratedSprites((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [charId, url] of Object.entries(hydratedSprites)) {
+            if (!next[charId]) {
+              next[charId] = url;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+    };
+
+    const scheduleStart = () => {
+      if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+        idleHandle = (window as any).requestIdleCallback(
+          () => {
+            idleHandle = null;
+            if (!cancelled) {
+              void runBackgroundSpritePreload();
+            }
+          },
+          { timeout: 350 },
+        );
+      } else {
+        startTimer = globalThis.setTimeout(() => {
+          startTimer = null;
+          if (!cancelled) {
+            void runBackgroundSpritePreload();
+          }
+        }, 180) as unknown as number;
+      }
+    };
+
+    scheduleStart();
+
+    return () => {
+      cancelled = true;
+      if (
+        idleHandle !== null &&
+        typeof window !== "undefined" &&
+        "cancelIdleCallback" in window
+      ) {
+        (window as any).cancelIdleCallback(idleHandle);
+      }
+      if (startTimer !== null) {
+        window.clearTimeout(startTimer);
+      }
+    };
+  }, [
+    selectedNovelId,
+    novel,
+    assetVersion,
+    assetsLoadedNovelId,
+    spriteManifestSignature,
+  ]);
+
   useEffect(() => {
     const handleTtsWarning = (event: Event) => {
       const customEvent = event as CustomEvent;
@@ -7526,7 +7902,7 @@ Keep the response concise and formatted with markdown.`;
   };
 
   const handlePlayAudio = async (force = false) => {
-    if (!currentDialogue) return;
+    if (!currentDialogue || !isReaderViewReadyRef.current) return;
 
     // Capture request ID and coordinates so rapid transitions supersede previous in-flight loads cleanly
     const requestId = ++audioRequestIdRef.current;
@@ -7616,8 +7992,9 @@ Keep the response concise and formatted with markdown.`;
       );
       clearLoadingTimer();
 
-      // Check if this request was superseded or user already moved to another dialogue
+      // Check if this request was superseded, view is no longer ready, or user already moved to another dialogue
       if (
+        !isReaderViewReadyRef.current ||
         audioRequestIdRef.current !== requestId ||
         currentDialogueRef.current.chapter !== startIndices.chapter ||
         currentDialogueRef.current.scene !== startIndices.scene ||
@@ -7846,6 +8223,7 @@ Keep the response concise and formatted with markdown.`;
       void unlockAudio();
       if (
         isAudioEnabled &&
+        isReaderViewReadyRef.current &&
         !isMenuOpenRef.current &&
         !isScenePaused &&
         !isManualPausedRef.current
@@ -8391,7 +8769,13 @@ Keep the response concise and formatted with markdown.`;
   ]);
 
   useEffect(() => {
-    if (isAudioEnabled && !isMenuOpen && currentDialogue && !isScenePaused) {
+    if (
+      isAudioEnabled &&
+      !isMenuOpen &&
+      isReaderViewReady &&
+      currentDialogue &&
+      !isScenePaused
+    ) {
       handlePlayAudio();
     }
   }, [
@@ -8400,19 +8784,21 @@ Keep the response concise and formatted with markdown.`;
     currentDialogueIndex,
     isAudioEnabled,
     isMenuOpen,
+    isReaderViewReady,
     currentDialogue,
     isScenePaused,
   ]);
 
   const wasStackedReaderActiveRef = useRef(false);
-  const prevMenuOpenForStackedRef = useRef(isMenuOpen);
+  const prevReaderReadyForStackedRef = useRef(isReaderViewReady);
   useEffect(() => {
-    const prevMenuOpen = prevMenuOpenForStackedRef.current;
-    prevMenuOpenForStackedRef.current = isMenuOpen;
+    const prevReaderReady = prevReaderReadyForStackedRef.current;
+    prevReaderReadyForStackedRef.current = isReaderViewReady;
 
     const isStackedOpen =
       readerViewMode === "stacked" &&
       !isMenuOpen &&
+      isReaderViewReady &&
       Boolean(currentChapter && currentScene);
 
     if (isStackedOpen && !wasStackedReaderActiveRef.current) {
@@ -8424,7 +8810,7 @@ Keep the response concise and formatted with markdown.`;
           resumeAudio();
           setIsAudioPaused(false);
         } else if (
-          !prevMenuOpen &&
+          prevReaderReady &&
           !isAudioPlaying &&
           !isAudioLoading &&
           currentDialogue &&
@@ -8439,6 +8825,7 @@ Keep the response concise and formatted with markdown.`;
   }, [
     readerViewMode,
     isMenuOpen,
+    isReaderViewReady,
     currentChapter,
     currentScene,
     isAudioEnabled,
@@ -8954,6 +9341,47 @@ Keep the response concise and formatted with markdown.`;
     };
   }, []);
 
+  // In dev mode, quietly keep the dev container warm while an active embedding backfill runs
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+    let inactiveChecks = 0;
+
+    const ping = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch("/api/health", { cache: "no-store" });
+        if (!res.ok) {
+          if (!cancelled) timerId = window.setTimeout(ping, 15_000);
+          return;
+        }
+        const data = (await res.json()) as { backfillActive?: boolean };
+        if (cancelled) return;
+        if (data.backfillActive) {
+          inactiveChecks = 0;
+          timerId = window.setTimeout(ping, 20_000);
+        } else {
+          inactiveChecks += 1;
+          if (inactiveChecks < 2) {
+            timerId = window.setTimeout(ping, 10_000);
+          }
+        }
+      } catch {
+        // Retry after a brief pause if the dev server is restarting
+        if (!cancelled) {
+          timerId = window.setTimeout(ping, 15_000);
+        }
+      }
+    };
+
+    timerId = window.setTimeout(ping, 2_000);
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, []);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && novel) {
@@ -9249,9 +9677,6 @@ Keep the response concise and formatted with markdown.`;
   const handleStartReading = async (
     forceStartFromBeginning: boolean = false,
   ) => {
-    if (selectedNovelId) {
-      addToCurrentlyReading(selectedNovelId);
-    }
     handleStopAudio();
     unlockAudio();
     soundscapeEngine.resume();
@@ -10494,6 +10919,7 @@ Keep the response concise and formatted with markdown.`;
           novel={novel}
           selectedNovelId={selectedNovelId}
           activeVersion={activeBookVersion}
+          onViewReady={markReaderViewReady}
           chapters={chapters}
           currentChapter={currentChapter}
           currentChapterIndex={currentChapterIndex}
@@ -10580,6 +11006,7 @@ Keep the response concise and formatted with markdown.`;
                 });
               }
               if (options?.forceReplay && isAudioEnabled) {
+                markReaderViewReady();
                 void handlePlayAudio();
               }
             }
@@ -10602,6 +11029,7 @@ Keep the response concise and formatted with markdown.`;
           onTogglePlayPause={toggleAudioPlayback}
           onStartOneByOneFromCurrent={() => {
             unlockAudio();
+            markReaderViewReady();
             setIsAutoAdvance(true);
             setIsManualPaused(false);
             if (isAudioPaused) {
@@ -10620,6 +11048,7 @@ Keep the response concise and formatted with markdown.`;
           }}
           onRegenerateAudio={() => {
             unlockAudio();
+            markReaderViewReady();
             void handlePlayAudio(true);
           }}
           readingSpeed={readingSpeed}
@@ -12776,6 +13205,7 @@ Keep the response concise and formatted with markdown.`;
         >
           <NovelLanding
             isActive={isLandingVisible}
+            isCatalogLoading={isCatalogLoading && visibleLibraryMetadata.length === 0}
             novels={visibleLibraryMetadata}
             allCatalogNovels={allMetadata}
             archivedNovelIds={archivedNovelIds}
@@ -12821,7 +13251,6 @@ Keep the response concise and formatted with markdown.`;
             }}
             onBeginReading={(id, version, viewMode) => {
               landingScrollYRef.current = window.scrollY;
-              addToCurrentlyReading(id);
               handleStopAudio();
               unlockAudio();
               soundscapeEngine.resume();
@@ -12911,7 +13340,6 @@ Keep the response concise and formatted with markdown.`;
               if (!selectedNovelId) {
                 landingScrollYRef.current = window.scrollY;
               }
-              addToCurrentlyReading(target.novelId);
               void jumpToSavedLocation(target);
             }}
             onSelectCharacterFromSearch={handleSelectCharacterFromSearch}
@@ -13862,8 +14290,6 @@ Keep the response concise and formatted with markdown.`;
                         return `ElevenLabs (${voiceId.slice(0, 8)}...)`;
                       };
 
-                      const narratorProvider: VoiceName =
-                        voiceOverrides["narrator"] || "ElevenLabs";
                       const narratorVoiceId =
                         voiceIdOverrides["narrator"] ||
                         (characters as any)?.["narrator"]?.voiceId ||
@@ -13876,36 +14302,6 @@ Keep the response concise and formatted with markdown.`;
                         string,
                         any,
                       ][];
-                      const activeFallbackSpeakers = [
-                        ...(narratorProvider !== "ElevenLabs"
-                          ? [
-                              {
-                                id: "narrator",
-                                name: "Narrator",
-                                provider: narratorProvider,
-                              },
-                            ]
-                          : []),
-                        ...characterEntries.flatMap(([id, char]) => {
-                          const provider: VoiceName =
-                            voiceOverrides[id] || "ElevenLabs";
-                          return provider !== "ElevenLabs"
-                            ? [{ id, name: char.name, provider }]
-                            : [];
-                        }),
-                      ];
-
-                      const activeFallbackTargetId =
-                        fallbackTargetSpeakerId === "narrator" ||
-                        (characters as any)?.[fallbackTargetSpeakerId]
-                          ? fallbackTargetSpeakerId
-                          : "narrator";
-                      const activeFallbackTargetChar =
-                        activeFallbackTargetId === "narrator"
-                          ? null
-                          : (characters as any)?.[activeFallbackTargetId];
-                      const activeFallbackTargetProvider: VoiceName =
-                        voiceOverrides[activeFallbackTargetId] || "ElevenLabs";
 
                       return (
                         <>
@@ -13935,50 +14331,17 @@ Keep the response concise and formatted with markdown.`;
                                       : "text-[#5c4e3e]",
                                   )}
                                 >
-                                  {narratorProvider === "ElevenLabs" ? (
-                                    <>
-                                      <span className="font-medium text-amber-600 dark:text-amber-400">
-                                        ElevenLabs
-                                      </span>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="truncate">
-                                        {narratorVoiceLabel}
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <span className="font-medium text-amber-600 dark:text-amber-400">
-                                        Google Fallback
-                                      </span>
-                                      <span aria-hidden="true">·</span>
-                                      <span>{narratorProvider}</span>
-                                    </>
-                                  )}
+                                  <span className="font-medium text-amber-600 dark:text-amber-400">
+                                    ElevenLabs
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="truncate">
+                                    {narratorVoiceLabel}
+                                  </span>
                                 </div>
                               </div>
 
                               <div className="flex items-center gap-2 flex-wrap shrink-0">
-                                {narratorProvider !== "ElevenLabs" && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className={cn(
-                                      "h-8 px-2.5 rounded-lg text-xs whitespace-nowrap cursor-pointer",
-                                      isDarkMode
-                                        ? "border-[#4b3e30] bg-[#2a221b] text-[#ece6dd] hover:bg-[#342a21]"
-                                        : "border-[#d4c5b0] bg-[#f8f4ed] text-[#2c241a] hover:bg-[#efe6d8]",
-                                    )}
-                                    onClick={() =>
-                                      setVoiceOverrides((prev) => ({
-                                        ...prev,
-                                        narrator: "ElevenLabs",
-                                      }))
-                                    }
-                                  >
-                                    Use ElevenLabs
-                                  </Button>
-                                )}
                                 <Button
                                   type="button"
                                   size="sm"
@@ -13994,7 +14357,7 @@ Keep the response concise and formatted with markdown.`;
                                       await generateSpeechDetailed(
                                         "In the quiet of the evening, every voice carries its own story.",
                                         "narrator",
-                                        narratorProvider,
+                                        "ElevenLabs",
                                         false,
                                         selectedNovelId || undefined,
                                         "male",
@@ -14048,8 +14411,6 @@ Keep the response concise and formatted with markdown.`;
                             </h3>
                             <div className="space-y-2.5">
                               {characterEntries.map(([id, char]) => {
-                                const charProvider: VoiceName =
-                                  voiceOverrides[id] || "ElevenLabs";
                                 const charVoiceId =
                                   voiceIdOverrides[id] ||
                                   char?.voiceId ||
@@ -14082,50 +14443,17 @@ Keep the response concise and formatted with markdown.`;
                                             : "text-[#5c4e3e]",
                                         )}
                                       >
-                                        {charProvider === "ElevenLabs" ? (
-                                          <>
-                                            <span className="font-medium text-amber-600 dark:text-amber-400">
-                                              ElevenLabs
-                                            </span>
-                                            <span aria-hidden="true">·</span>
-                                            <span className="truncate">
-                                              {charVoiceLabel}
-                                            </span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <span className="font-medium text-amber-600 dark:text-amber-400">
-                                              Google Fallback
-                                            </span>
-                                            <span aria-hidden="true">·</span>
-                                            <span>{charProvider}</span>
-                                          </>
-                                        )}
+                                        <span className="font-medium text-amber-600 dark:text-amber-400">
+                                          ElevenLabs
+                                        </span>
+                                        <span aria-hidden="true">·</span>
+                                        <span className="truncate">
+                                          {charVoiceLabel}
+                                        </span>
                                       </div>
                                     </div>
 
                                     <div className="flex items-center gap-2 flex-wrap shrink-0">
-                                      {charProvider !== "ElevenLabs" && (
-                                        <Button
-                                          type="button"
-                                          size="sm"
-                                          variant="outline"
-                                          className={cn(
-                                            "h-8 px-2.5 rounded-lg text-xs whitespace-nowrap cursor-pointer",
-                                            isDarkMode
-                                              ? "border-[#4b3e30] bg-[#2a221b] text-[#ece6dd] hover:bg-[#342a21]"
-                                              : "border-[#d4c5b0] bg-[#f8f4ed] text-[#2c241a] hover:bg-[#efe6d8]",
-                                          )}
-                                          onClick={() =>
-                                            setVoiceOverrides((prev) => ({
-                                              ...prev,
-                                              [id]: "ElevenLabs",
-                                            }))
-                                          }
-                                        >
-                                          Use ElevenLabs
-                                        </Button>
-                                      )}
                                       <Button
                                         type="button"
                                         size="sm"
@@ -14141,7 +14469,7 @@ Keep the response concise and formatted with markdown.`;
                                             await generateSpeechDetailed(
                                               "Hello, I am " + char.name + ".",
                                               id,
-                                              charProvider,
+                                              "ElevenLabs",
                                               false,
                                               selectedNovelId || undefined,
                                               char.gender,
@@ -14188,243 +14516,6 @@ Keep the response concise and formatted with markdown.`;
                                 );
                               })}
                             </div>
-                          </div>
-
-                          {/* Secondary Google Fallback Voices (Collapsed by Default) */}
-                          <div
-                            className={cn(
-                              "rounded-lg border",
-                              isDarkMode
-                                ? "bg-[#1c1814] border-[#352c23]"
-                                : "bg-[#f8f4ed] border-[#e2d8cb]",
-                            )}
-                          >
-                            <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setShowGoogleFallbackInSettings(
-                                    (prev) => !prev,
-                                  )
-                                }
-                                aria-expanded={showGoogleFallbackInSettings}
-                                className={cn(
-                                  "flex items-center gap-2 text-left cursor-pointer min-w-0 text-xs font-sans font-semibold",
-                                  isDarkMode
-                                    ? "text-[#bfb3a2] hover:text-[#ece6dd]"
-                                    : "text-[#5c4e3e] hover:text-[#2c241a]",
-                                )}
-                              >
-                                <ChevronDown
-                                  className={cn(
-                                    "w-3.5 h-3.5 shrink-0 transition-transform",
-                                    !showGoogleFallbackInSettings &&
-                                      "-rotate-90",
-                                  )}
-                                />
-                                <span>
-                                  Google Fallback Voices (
-                                  {GOOGLE_FALLBACK_VOICES.length})
-                                </span>
-                                {activeFallbackSpeakers.length > 0 && (
-                                  <span className="text-[11px] font-normal text-amber-600 dark:text-amber-400">
-                                    · {activeFallbackSpeakers.length} active
-                                  </span>
-                                )}
-                              </button>
-
-                              {activeFallbackSpeakers.length > 0 ? (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() =>
-                                    setVoiceOverrides((prev) => {
-                                      const next = { ...prev };
-                                      for (const s of activeFallbackSpeakers) {
-                                        next[s.id] = "ElevenLabs";
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  className={cn(
-                                    "h-7 px-2.5 rounded-lg text-[11px] whitespace-nowrap cursor-pointer",
-                                    isDarkMode
-                                      ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]"
-                                      : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f1e9dd]",
-                                  )}
-                                >
-                                  Use ElevenLabs for All
-                                </Button>
-                              ) : (
-                                <span
-                                  className={cn(
-                                    "text-[11px]",
-                                    isDarkMode
-                                      ? "text-[#9c8f7d]"
-                                      : "text-[#7a6b58]",
-                                  )}
-                                >
-                                  Using ElevenLabs
-                                </span>
-                              )}
-                            </div>
-
-                            {showGoogleFallbackInSettings && (
-                              <div
-                                className={cn(
-                                  "px-3.5 pb-3.5 pt-3 border-t space-y-3",
-                                  isDarkMode
-                                    ? "border-[#352c23]"
-                                    : "border-[#e2d8cb]",
-                                )}
-                              >
-                                <p
-                                  className={cn(
-                                    "text-xs",
-                                    isDarkMode
-                                      ? "text-[#bfb3a2]"
-                                      : "text-[#5c4e3e]",
-                                  )}
-                                >
-                                  Optional secondary Google voices used only
-                                  when selected instead of ElevenLabs.
-                                </p>
-
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <label className="flex items-center gap-2 text-xs font-sans">
-                                    <span
-                                      className={cn(
-                                        "font-medium",
-                                        isDarkMode
-                                          ? "text-[#bfb3a2]"
-                                          : "text-[#5c4e3e]",
-                                      )}
-                                    >
-                                      Speaker:
-                                    </span>
-                                    <select
-                                      value={activeFallbackTargetId}
-                                      onChange={(e) =>
-                                        setFallbackTargetSpeakerId(
-                                          e.target.value,
-                                        )
-                                      }
-                                      className={cn(
-                                        "h-8 px-2.5 rounded-lg border text-xs font-sans focus:outline-none",
-                                        isDarkMode
-                                          ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd]"
-                                          : "bg-white border-[#d4c5b0] text-[#2c241a]",
-                                      )}
-                                    >
-                                      <option value="narrator">Narrator</option>
-                                      {characterEntries.map(([id, char]) => (
-                                        <option key={id} value={id}>
-                                          {char.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-
-                                  {activeFallbackTargetProvider !==
-                                    "ElevenLabs" && (
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="outline"
-                                      onClick={() =>
-                                        setVoiceOverrides((prev) => ({
-                                          ...prev,
-                                          [activeFallbackTargetId]:
-                                            "ElevenLabs",
-                                        }))
-                                      }
-                                      className={cn(
-                                        "h-8 px-2.5 rounded-lg text-xs whitespace-nowrap cursor-pointer",
-                                        isDarkMode
-                                          ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]"
-                                          : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f1e9dd]",
-                                      )}
-                                    >
-                                      Switch to ElevenLabs
-                                    </Button>
-                                  )}
-                                </div>
-
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                  {GOOGLE_FALLBACK_VOICES.map((voice) => {
-                                    const isSelected =
-                                      activeFallbackTargetProvider === voice;
-                                    return (
-                                      <div
-                                        key={voice}
-                                        className={cn(
-                                          "h-8 rounded-lg border flex items-center justify-between overflow-hidden",
-                                          isSelected
-                                            ? isDarkMode
-                                              ? "bg-[#8b7355] border-[#8b7355] text-white"
-                                              : "bg-[#2c241a] border-[#2c241a] text-white"
-                                            : isDarkMode
-                                              ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd]"
-                                              : "border-[#dcd0bf] bg-white text-[#2c241a]",
-                                        )}
-                                      >
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setVoiceOverrides((prev) => ({
-                                              ...prev,
-                                              [activeFallbackTargetId]: voice,
-                                            }))
-                                          }
-                                          className="flex-1 h-full px-2.5 text-left text-xs font-medium truncate cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
-                                        >
-                                          {voice}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          title={`Preview ${voice}`}
-                                          aria-label={`Preview ${voice}`}
-                                          onClick={async () => {
-                                            const speakerName =
-                                              activeFallbackTargetId ===
-                                              "narrator"
-                                                ? "narrator"
-                                                : activeFallbackTargetChar?.name ||
-                                                  activeFallbackTargetId;
-                                            const speechResult =
-                                              await generateSpeechDetailed(
-                                                activeFallbackTargetId ===
-                                                  "narrator"
-                                                  ? `This is a preview of the ${voice} voice.`
-                                                  : `Hello, I am ${speakerName}.`,
-                                                activeFallbackTargetId,
-                                                voice,
-                                                false,
-                                                selectedNovelId || undefined,
-                                                activeFallbackTargetChar?.gender ||
-                                                  "male",
-                                                undefined,
-                                                undefined,
-                                                assetFilter,
-                                                readingSpeed,
-                                              );
-                                            if (speechResult.audio)
-                                              playAudio(
-                                                speechResult.audio,
-                                                speechResult.playbackRate,
-                                              );
-                                          }}
-                                          className="h-full px-2 flex items-center justify-center cursor-pointer hover:bg-black/10 dark:hover:bg-white/15 shrink-0"
-                                        >
-                                          <Volume2 className="w-3 h-3" />
-                                        </button>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
                           </div>
                         </>
                       );
@@ -17067,7 +17158,6 @@ Keep the response concise and formatted with markdown.`;
                   landingScrollYRef.current = window.scrollY;
                 }
                 setIsLibrarySearchOpen(false);
-                addToCurrentlyReading(target.novelId);
                 void jumpToSavedLocation(target);
               }}
             />

@@ -20,7 +20,11 @@ function getDirectNeonUrl(): string {
   }
 }
 
-async function withAdminClient<T>(fn: (query: (sql: string) => Promise<any>) => Promise<T>): Promise<T> {
+async function withAdminClient<T>(
+  fn: (query: (sql: string) => Promise<any>) => Promise<T>,
+  options?: { statementTimeoutMs?: number },
+): Promise<T> {
+  const timeoutMs = options?.statementTimeoutMs ?? 120000;
   const directNeonUrl = getDirectNeonUrl();
   if (directNeonUrl) {
     const directPool = new Pool({
@@ -29,8 +33,8 @@ async function withAdminClient<T>(fn: (query: (sql: string) => Promise<any>) => 
       max: 1,
       idleTimeoutMillis: 5000,
       connectionTimeoutMillis: 15000,
-      statement_timeout: 120000,
-      query_timeout: 120000,
+      statement_timeout: timeoutMs,
+      query_timeout: timeoutMs,
     });
     try {
       return await fn((sql) => directPool.query(sql));
@@ -77,9 +81,13 @@ export async function bootstrapSearchDatabaseSchema(): Promise<{
         embedded_passage_count INTEGER NOT NULL DEFAULT 0,
         word_count INTEGER NOT NULL DEFAULT 0,
         source_key TEXT NOT NULL DEFAULT '',
-        indexed_at TIMESTAMP NOT NULL DEFAULT NOW()
+        indexed_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        passage_centroid halfvec(768),
+        profile_embedding halfvec(768)
       )
     `);
+    await run(`ALTER TABLE indexed_books ADD COLUMN IF NOT EXISTS passage_centroid halfvec(768)`);
+    await run(`ALTER TABLE indexed_books ADD COLUMN IF NOT EXISTS profile_embedding halfvec(768)`);
     await run(`CREATE INDEX IF NOT EXISTS indexed_books_author_idx ON indexed_books (author)`);
 
     await run(`
@@ -214,3 +222,114 @@ export async function rebuildSearchVocabulary(): Promise<{ wordCount: number }> 
     return { wordCount: Number(countRes.rows[0]?.cnt || 0) };
   });
 }
+
+/**
+ * Incrementally merges vocabulary words from a single newly imported or updated novel
+ * into search_vocabulary without scanning the entire 500+ book corpus.
+ */
+export async function refreshSearchVocabularyForNovel(novelId: string): Promise<{
+  novelId: string;
+  wordsMerged: number;
+}> {
+  if (!isSqlConfigured()) {
+    throw new Error('SQL database is not configured.');
+  }
+  const cleanId = novelId.trim();
+  if (!/^[a-z0-9-]+$/i.test(cleanId)) {
+    throw new Error(`Invalid novelId: ${novelId}`);
+  }
+  const res = await pool.query<{ word_count: number }>(
+    `
+    WITH per_novel_words AS (
+      SELECT lexeme AS word, COUNT(*)::int AS ndoc
+      FROM (
+        SELECT unnest(tsvector_to_array(search_vector)) AS lexeme
+        FROM book_passages
+        WHERE novel_id = $1
+        UNION ALL
+        SELECT unnest(tsvector_to_array(search_vector)) AS lexeme
+        FROM book_characters
+        WHERE novel_id = $1
+        UNION ALL
+        SELECT unnest(tsvector_to_array(search_vector)) AS lexeme
+        FROM book_sections
+        WHERE novel_id = $1
+      ) raw_words
+      WHERE length(lexeme) >= 3 AND lexeme ~ '^[a-z]+$'
+      GROUP BY lexeme
+    ),
+    upserted AS (
+      INSERT INTO search_vocabulary (word, doc_freq)
+      SELECT word, ndoc FROM per_novel_words
+      ON CONFLICT (word) DO UPDATE
+        SET doc_freq = GREATEST(search_vocabulary.doc_freq, EXCLUDED.doc_freq)
+      RETURNING 1
+    )
+    SELECT COUNT(*)::int AS word_count FROM upserted
+    `,
+    [cleanId],
+  );
+  return {
+    novelId: cleanId,
+    wordsMerged: Number(res.rows[0]?.word_count || 0),
+  };
+}
+
+export async function hasPassageEmbeddingHnswIndex(): Promise<boolean> {
+  if (!isSqlConfigured()) return false;
+  const res = await pool.query<{ exists: boolean }>(
+    `
+    SELECT EXISTS (
+      SELECT 1
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND tablename = 'book_passages'
+        AND indexname = 'book_passages_embedding_hnsw_idx'
+    ) AS exists
+    `,
+  );
+  return Boolean(res.rows[0]?.exists);
+}
+
+export async function dropPassageEmbeddingHnswIndex(): Promise<{ dropped: boolean }> {
+  if (!isSqlConfigured()) {
+    throw new Error('SQL database is not configured.');
+  }
+  const existed = await hasPassageEmbeddingHnswIndex();
+  if (!existed) return { dropped: false };
+  await withAdminClient(
+    async (run) => {
+      await run(`DROP INDEX IF EXISTS book_passages_embedding_hnsw_idx`);
+    },
+    { statementTimeoutMs: 0 },
+  );
+  return { dropped: true };
+}
+
+export async function rebuildPassageEmbeddingHnswIndex(): Promise<{
+  rebuilt: boolean;
+  durationMs: number;
+}> {
+  if (!isSqlConfigured()) {
+    throw new Error('SQL database is not configured.');
+  }
+  const start = Date.now();
+  await withAdminClient(
+    async (run) => {
+      try {
+        await run(`SET maintenance_work_mem = '512MB'`);
+      } catch {
+        // Ignore if database role or plan caps maintenance_work_mem lower
+      }
+      await run(`
+        CREATE INDEX IF NOT EXISTS book_passages_embedding_hnsw_idx
+        ON book_passages USING hnsw (embedding halfvec_cosine_ops)
+        WITH (m = 16, ef_construction = 64)
+      `);
+      await run(`ANALYZE book_passages`);
+    },
+    { statementTimeoutMs: 0 },
+  );
+  return { rebuilt: true, durationMs: Date.now() - start };
+}
+

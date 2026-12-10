@@ -1168,6 +1168,7 @@ function computeNovelLandingEntrySync(
   let maxLastOpened = 0;
   let primaryRead = 0;
   let primaryTotal = 0;
+  let primaryPercent: number | null = null;
 
   let bestEdition: ActiveReadingEditionInfo | null = null;
   let bestEditionTime = -1;
@@ -1228,6 +1229,7 @@ function computeNovelLandingEntrySync(
       if (typedVersion === primaryVersion) {
         primaryRead = readBookPages;
         primaryTotal = totalBookPages;
+        primaryPercent = completion;
       }
 
       const editionCandidate: ActiveReadingEditionInfo = {
@@ -1287,6 +1289,7 @@ function computeNovelLandingEntrySync(
       if (typedVersion === primaryVersion) {
         primaryRead = estimatedReadBookPages;
         primaryTotal = fallbackBookPages;
+        primaryPercent = fallbackPercent;
       }
 
       const editionCandidate: ActiveReadingEditionInfo = {
@@ -1312,8 +1315,8 @@ function computeNovelLandingEntrySync(
   }
 
   const completion =
-    bestEdition && bestEdition.version === primaryVersion
-      ? bestEdition.percent
+    primaryPercent !== null
+      ? primaryPercent
       : primaryTotal > 0
         ? Math.min(100, Math.round((primaryRead / primaryTotal) * 100))
         : 0;

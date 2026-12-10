@@ -1,5 +1,5 @@
-import type { Character, NovelMetadata } from "../types";
-import { DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments";
+import type { Character, NovelMetadata } from "../types.ts";
+import { DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments.ts";
 
 export interface ElevenLabsLibraryVoice {
   voice_id: string;
@@ -1180,6 +1180,7 @@ const NOVEL_CULTURE_MAP: Record<string, NovelCulture> = {
   "exhalation": "american",
   "three-moments-of-an-explosion": "british",
   "hugo-and-nebula-masters": "american",
+  "the-color-purple": "american",
 };
 
 function inferNovelCulture(

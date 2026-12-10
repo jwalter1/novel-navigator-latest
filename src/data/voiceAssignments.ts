@@ -1,7 +1,7 @@
 export interface VoiceAssignment {
   voiceId?: string; // ElevenLabs Voice ID
   voiceName?: string;
-  voiceProvider?: string; // eg ElevenLabs, Puck, etc.
+  voiceProvider?: string; // ElevenLabs
   tone?: string;
 }
 

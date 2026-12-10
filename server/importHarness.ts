@@ -23,6 +23,11 @@ import {
   NOVEL_SHORT_OVERVIEWS,
 } from "../src/data/novelShortOverviews.ts";
 import { lookupGreatestBooksListPremise } from "../src/data/greatestBooksListPremises.ts";
+import {
+  assignBestElevenLabsVoicesForNovel,
+  type ElevenLabsLibraryVoice,
+} from "../src/lib/voiceMatcher.ts";
+import { DEFAULT_NARRATOR_VOICE } from "../src/data/voiceAssignments.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -69,9 +74,149 @@ export interface CoverCriticResult {
   hasWhiteBorder: boolean;
   hasGarbledText: boolean;
   hasWatermark: boolean;
-  actionTaken: "approved" | "shaved_border" | "regenerated" | "skipped";
+  hasCornerSignature?: boolean;
+  actionTaken: "approved" | "shaved_border" | "cropped_signature" | "regenerated" | "skipped";
   feedback: string;
   usageMetadata?: any;
+}
+
+export interface LiveImportPrereqsResult {
+  ready: boolean;
+  s3Configured: boolean;
+  s3VoiceRegistryReadable: boolean;
+  elevenLabsAccountReady: boolean;
+  elevenLabsLibraryReady: boolean;
+  errors: string[];
+}
+
+export const AUDITED_GENRES_SET = new Set([
+  "Literary Fiction",
+  "Philosophical Fiction",
+  "Drama",
+  "Philosophy",
+  "Satire",
+  "Modernist",
+  "Tragedy",
+  "Romance",
+  "Coming-of-Age",
+  "Russian Literature",
+  "Adventure",
+  "Nonfiction",
+  "Epic",
+  "Psychological Fiction",
+  "Religious",
+  "Dystopian",
+  "Mystery",
+  "Fantasy",
+  "Historical Fiction",
+  "Science Fiction",
+  "Expressionist",
+  "Folklore",
+  "Political Science",
+  "Mythology",
+  "Gothic Fiction",
+]);
+
+const GENERIC_SCENE_PREFIX_RE = /^(Scene|Passage|Section|Part)\b/i;
+const OVERVIEW_BOILERPLATE_RE =
+  /\b(pulitzer|nobel|hugo|nebula|adaptation|gutenberg|verbatim|unabridged)\b/i;
+const VALID_ELEVENLABS_VOICE_ID_RE = /^[A-Za-z0-9]{15,}$/;
+
+/**
+ * Live preflight gate matching skills/import_book/scripts/check_import_prereqs.ts.
+ * Verifies real AWS S3 access (including metadata/all_voice_assignments.json)
+ * AND live ElevenLabs API credentials (account voices + public Voice Library).
+ */
+export async function checkLiveImportPrereqs(params: {
+  s3Client: S3Client | null;
+  bucket: string | undefined;
+}): Promise<LiveImportPrereqsResult> {
+  const errors: string[] = [];
+  const s3Configured = Boolean(params.s3Client && params.bucket);
+  let s3VoiceRegistryReadable = false;
+  let elevenLabsAccountReady = false;
+  let elevenLabsLibraryReady = false;
+
+  if (!s3Configured) {
+    errors.push(
+      "AWS S3 credentials are not configured on the server (set AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_S3_BUCKET_NAME).",
+    );
+  } else if (params.s3Client && params.bucket) {
+    try {
+      const resp = await params.s3Client.send(
+        new GetObjectCommand({ Bucket: params.bucket, Key: VOICE_REGISTRY_S3_KEY }),
+      );
+      if (resp.Body) {
+        s3VoiceRegistryReadable = true;
+      } else {
+        errors.push(`S3 ${VOICE_REGISTRY_S3_KEY} returned an empty response body.`);
+      }
+    } catch (err: any) {
+      errors.push(
+        `S3 voice registry read failed (${VOICE_REGISTRY_S3_KEY}): ${err?.message || "access error"}`,
+      );
+    }
+  }
+
+  const apiKey = (process.env.ELEVENLABS_API_KEY || "").trim();
+  if (!apiKey) {
+    errors.push("ELEVENLABS_API_KEY is not configured on the server.");
+  } else {
+    try {
+      const accRes = await fetch("https://api.elevenlabs.io/v1/voices", {
+        signal: AbortSignal.timeout(8000),
+        headers: { "xi-api-key": apiKey },
+      });
+      if (accRes.ok) {
+        const data = (await accRes.json()) as { voices?: unknown[] };
+        if (Array.isArray(data.voices) && data.voices.length > 0) {
+          elevenLabsAccountReady = true;
+        } else {
+          errors.push("ElevenLabs /v1/voices returned 0 voices.");
+        }
+      } else {
+        errors.push(`ElevenLabs /v1/voices failed (HTTP ${accRes.status}).`);
+      }
+    } catch (err: any) {
+      errors.push(`ElevenLabs account check failed: ${err?.message || err}`);
+    }
+
+    try {
+      const libRes = await fetch(
+        "https://api.elevenlabs.io/v1/shared-voices?page_size=5&language=en&gender=male&accent=british",
+        {
+          signal: AbortSignal.timeout(8000),
+          headers: { "xi-api-key": apiKey },
+        },
+      );
+      if (libRes.ok) {
+        const data = (await libRes.json()) as { voices?: unknown[] };
+        if (Array.isArray(data.voices) && data.voices.length > 0) {
+          elevenLabsLibraryReady = true;
+        } else {
+          errors.push("ElevenLabs public Voice Library returned 0 voices.");
+        }
+      } else {
+        errors.push(`ElevenLabs Voice Library search failed (HTTP ${libRes.status}).`);
+      }
+    } catch (err: any) {
+      errors.push(`ElevenLabs Voice Library check failed: ${err?.message || err}`);
+    }
+  }
+
+  return {
+    ready:
+      errors.length === 0 &&
+      s3Configured &&
+      s3VoiceRegistryReadable &&
+      elevenLabsAccountReady &&
+      elevenLabsLibraryReady,
+    s3Configured,
+    s3VoiceRegistryReadable,
+    elevenLabsAccountReady,
+    elevenLabsLibraryReady,
+    errors,
+  };
 }
 
 // ============================================================================
@@ -90,6 +235,11 @@ const BLOCKED_SAFETY_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   {
     pattern: /\b(child\s+sexual|csam|pedophil\w*\s+manual)\b/i,
     reason: "Illegal or exploitative content is strictly prohibited.",
+  },
+  {
+    pattern: /\blolita\b/i,
+    reason:
+      "Works whose core premise centers on sexual exploitation or abuse of minors are excluded from visual-novel dramatization.",
   },
 ];
 
@@ -254,6 +404,10 @@ export function validateBookDraft(input: {
   chapters: Chapter[];
   abridgedChapters?: Chapter[];
   rawChapters?: Array<{ index: number; wordCount: number }>;
+  shortOverview?: string;
+  genre?: string[];
+  greatestBooksScore?: number | null;
+  requireAssignedVoices?: boolean;
   previousRepairedChapterIds?: number[];
   repairRoundsUsed?: number;
 }): ImportValidationReport {
@@ -261,6 +415,7 @@ export function validateBookDraft(input: {
   const failingChapters = new Set<number>();
   const validCharIds = new Set(Object.keys(input.characters));
   const seenSceneIds = new Set<string>();
+  const speakerCounts = new Map<string, number>();
 
   if (!Array.isArray(input.chapters) || input.chapters.length === 0) {
     issues.push({
@@ -268,6 +423,72 @@ export function validateBookDraft(input: {
       code: "NO_CHAPTERS",
       message: "Book has zero chapters.",
     });
+  }
+
+  // Character schema & vocal cue audit (parity with validate_book.ts & SKILL.md)
+  for (const [key, ch] of Object.entries(input.characters || {})) {
+    if (ch.gender && ch.gender !== "male" && ch.gender !== "female") {
+      issues.push({
+        severity: "error",
+        code: "INVALID_CHARACTER_GENDER",
+        message: `Character "${key}" has invalid gender "${String(ch.gender)}" (must be "male" or "female").`,
+      });
+    }
+    const leadDesc = ((ch.description || "").split(/(?<=[.!?])\s+/)[0] || "");
+    if (/\b(?:\w+|\d+)-years?-old\b/i.test(leadDesc)) {
+      issues.push({
+        severity: "warning",
+        code: "HYPHENATED_AGE_DESCRIPTOR",
+        message: `Character "${key}" uses a hyphenated age phrase in description ("${leadDesc.slice(0, 80)}"); prefer "young", "teenage", or "elderly" for exact voice matching.`,
+      });
+    }
+    if (input.requireAssignedVoices) {
+      if (!ch.voiceId || !VALID_ELEVENLABS_VOICE_ID_RE.test(ch.voiceId)) {
+        issues.push({
+          severity: "error",
+          code: "MISSING_VOICE_ID",
+          message: `Character "${key}" is missing a valid ElevenLabs voiceId.`,
+        });
+      }
+      if (!ch.voiceName || !ch.voiceName.trim()) {
+        issues.push({
+          severity: "error",
+          code: "MISSING_VOICE_NAME",
+          message: `Character "${key}" is missing human-readable voiceName.`,
+        });
+      }
+    }
+  }
+
+  // Metadata / Short Overview / Audited Genre validation (parity with validate_book.ts)
+  if (typeof input.shortOverview === "string" && input.shortOverview.trim()) {
+    const trimmedOverview = input.shortOverview.trim();
+    const overviewWords = countWordsSimple(trimmedOverview);
+    if (overviewWords < 7 || overviewWords > 22) {
+      issues.push({
+        severity: "warning",
+        code: "OVERVIEW_WORD_COUNT",
+        message: `Short overview has ${overviewWords} words (recommended 7–22 words): "${trimmedOverview}".`,
+      });
+    }
+    if (OVERVIEW_BOILERPLATE_RE.test(trimmedOverview)) {
+      issues.push({
+        severity: "warning",
+        code: "OVERVIEW_BOILERPLATE",
+        message: `Short overview contains award/edition boilerplate — write a pure high-concept premise.`,
+      });
+    }
+  }
+  if (Array.isArray(input.genre) && input.genre.length > 0) {
+    for (const g of input.genre) {
+      if (!AUDITED_GENRES_SET.has(g)) {
+        issues.push({
+          severity: "error",
+          code: "UNAUDITED_GENRE",
+          message: `Genre "${g}" is not in the audited 25-genre taxonomy.`,
+        });
+      }
+    }
   }
 
   input.chapters.forEach((chapter, idx) => {
@@ -349,7 +570,7 @@ export function validateBookDraft(input: {
           });
           failingChapters.add(expectedId);
         }
-        if (FORBIDDEN_GENERIC_SCENE_TITLES.has(sceneTitle)) {
+        if (FORBIDDEN_GENERIC_SCENE_TITLES.has(sceneTitle) || GENERIC_SCENE_PREFIX_RE.test(sceneTitle)) {
           issues.push({
             severity: "error",
             chapterId: expectedId,
@@ -397,6 +618,7 @@ export function validateBookDraft(input: {
           failingChapters.add(expectedId);
         }
         const cid = line.characterId || "narrator";
+        speakerCounts.set(cid, (speakerCounts.get(cid) || 0) + 1);
         if (!validCharIds.has(cid)) {
           issues.push({
             severity: "error",
@@ -472,6 +694,104 @@ export function validateBookDraft(input: {
     }
   });
 
+  // Per-character speaker count audit (flags silent cast members)
+  const silentCast = Object.keys(input.characters || {}).filter(
+    (cid) => cid !== "narrator" && (speakerCounts.get(cid) || 0) === 0,
+  );
+  if (silentCast.length > 0) {
+    issues.push({
+      severity: "warning",
+      code: "SILENT_CAST_MEMBERS",
+      message: `${silentCast.length} cast character(s) have 0 attributed dialogue lines: ${silentCast.slice(0, 6).join(", ")}.`,
+    });
+  }
+
+  // Full abridged edition validation (parity with validate_book.ts)
+  if (Array.isArray(input.abridgedChapters) && input.abridgedChapters.length > 0) {
+    const seenAbridgedSceneIds = new Set<string>();
+    input.abridgedChapters.forEach((chapter, idx) => {
+      const expectedId = idx + 1;
+      if (chapter.id !== expectedId) {
+        issues.push({
+          severity: "error",
+          chapterId: expectedId,
+          code: "ABRIDGED_NON_SEQUENTIAL_CHAPTER_ID",
+          message: `Abridged Chapter ${idx + 1} has id=${chapter.id} (expected ${expectedId}).`,
+        });
+      }
+      if (NUMERAL_PATTERN.test(String(chapter.title || ""))) {
+        issues.push({
+          severity: "error",
+          chapterId: expectedId,
+          code: "ABRIDGED_NUMERAL_CHAPTER_TITLE",
+          message: `Abridged Chapter ${expectedId} title "${chapter.title}" contains numerals.`,
+        });
+      }
+      for (const scene of chapter.scenes || []) {
+        if (seenAbridgedSceneIds.has(scene.id)) {
+          issues.push({
+            severity: "error",
+            chapterId: expectedId,
+            sceneId: scene.id,
+            code: "ABRIDGED_DUPLICATE_SCENE_ID",
+            message: `Abridged duplicate scene id "${scene.id}".`,
+          });
+        }
+        seenAbridgedSceneIds.add(scene.id);
+        const st = String(scene.title || "").trim();
+        if (NUMERAL_PATTERN.test(st)) {
+          issues.push({
+            severity: "error",
+            chapterId: expectedId,
+            sceneId: scene.id,
+            code: "ABRIDGED_NUMERAL_SCENE_TITLE",
+            message: `Abridged scene ${scene.id} title "${st}" contains numerals.`,
+          });
+        }
+        if (FORBIDDEN_GENERIC_SCENE_TITLES.has(st) || GENERIC_SCENE_PREFIX_RE.test(st)) {
+          issues.push({
+            severity: "error",
+            chapterId: expectedId,
+            sceneId: scene.id,
+            code: "ABRIDGED_GENERIC_SCENE_TITLE",
+            message: `Abridged scene ${scene.id} uses generic title "${st}".`,
+          });
+        }
+        const dlg = Array.isArray(scene.dialogue) ? scene.dialogue : [];
+        if (dlg.length === 0 || dlg.length > 20) {
+          issues.push({
+            severity: "error",
+            chapterId: expectedId,
+            sceneId: scene.id,
+            code: "ABRIDGED_SCENE_DIALOG_BOUNDS",
+            message: `Abridged scene ${scene.id} has ${dlg.length} dialogs (must be 1..20).`,
+          });
+        }
+        for (const line of dlg) {
+          const cid = line.characterId || "narrator";
+          if (!validCharIds.has(cid)) {
+            issues.push({
+              severity: "error",
+              chapterId: expectedId,
+              sceneId: scene.id,
+              code: "ABRIDGED_UNKNOWN_CHARACTER_ID",
+              message: `Abridged scene ${scene.id} references unknown characterId "${cid}".`,
+            });
+          }
+          if (input.bookMode === "early_modern_verse" && (!line.modernText || !line.modernText.trim())) {
+            issues.push({
+              severity: "error",
+              chapterId: expectedId,
+              sceneId: scene.id,
+              code: "ABRIDGED_MISSING_MODERN_TEXT",
+              message: `Abridged scene ${scene.id} is missing modernText on a verse line.`,
+            });
+          }
+        }
+      }
+    });
+  }
+
   // Editorial adaptation disclosure & abridged distinctness checks
   if (input.bookMode === "editorial_adaptation" && input.chapters.length > 0) {
     const firstLine = input.chapters[0]?.scenes?.[0]?.dialogue?.[0]?.text || "";
@@ -490,11 +810,11 @@ export function validateBookDraft(input: {
         input.abridgedChapters[0]?.scenes?.[0]?.dialogue?.[0]?.text || "";
       if (!/Editorial Note:/i.test(abridgedFirstLine)) {
         issues.push({
-          severity: "warning",
+          severity: "error",
           chapterId: 1,
           code: "MISSING_ABRIDGED_EDITORIAL_NOTE",
           message:
-            'Abridged Chapter 1, Scene 1, Line 1 should begin with an explicit "Editorial Note:" disclosure.',
+            'Abridged Chapter 1, Scene 1, Line 1 must begin with an explicit "Editorial Note:" disclosure.',
         });
       }
       const unabLineCount = input.chapters.reduce(
@@ -505,7 +825,14 @@ export function validateBookDraft(input: {
         (sum, c) => sum + (c.scenes || []).reduce((s, sc) => s + (sc.dialogue || []).length, 0),
         0,
       );
-      if (unabLineCount > 0 && abrLineCount >= Math.round(unabLineCount * 0.85)) {
+      if (input.chapters.length > 1 && unabLineCount > 0 && abrLineCount >= unabLineCount) {
+        issues.push({
+          severity: "error",
+          chapterId: 1,
+          code: "ABRIDGED_NOT_CONDENSED",
+          message: `Abridged edition (${abrLineCount} lines) is not condensed relative to Unabridged (${unabLineCount} lines).`,
+        });
+      } else if (unabLineCount > 0 && abrLineCount >= Math.round(unabLineCount * 0.85)) {
         issues.push({
           severity: "warning",
           chapterId: 1,
@@ -562,9 +889,10 @@ export async function critiqueCoverWithVision(
 Evaluate strictly:
 1. hasWhiteBorder: true if there is ANY visible white/cream outer frame, canvas margin, border strip, or 3D physical book mockup edge instead of full-bleed edge-to-edge art.
 2. hasGarbledText: true if the title "${title}" or author "${author}" is misspelled, mangled, duplicated awkwardly, or contains unreadable gibberish text.
-3. hasWatermark: true if there is any watermark, signature stamp, UI icon, or AI logo.
-4. passed: true ONLY if hasWhiteBorder is false, hasGarbledText is false, and hasWatermark is false.
-5. feedback: one concise sentence explaining the visual quality or exact defect.`,
+3. hasWatermark: true if there is a prominent stock watermark, UI icon, or AI logo across the artwork.
+4. hasCornerSignature: true if there is only a small faux painterly artist signature/initials tucked into a bottom corner (without a broader watermark).
+5. passed: true ONLY if hasWhiteBorder is false, hasGarbledText is false, hasWatermark is false, and hasCornerSignature is false.
+6. feedback: one concise sentence explaining the visual quality or exact defect.`,
             },
           ],
         },
@@ -579,9 +907,17 @@ Evaluate strictly:
             hasWhiteBorder: { type: Type.BOOLEAN },
             hasGarbledText: { type: Type.BOOLEAN },
             hasWatermark: { type: Type.BOOLEAN },
+            hasCornerSignature: { type: Type.BOOLEAN },
             feedback: { type: Type.STRING },
           },
-          required: ["passed", "hasWhiteBorder", "hasGarbledText", "hasWatermark", "feedback"],
+          required: [
+            "passed",
+            "hasWhiteBorder",
+            "hasGarbledText",
+            "hasWatermark",
+            "hasCornerSignature",
+            "feedback",
+          ],
         },
       },
     });
@@ -590,13 +926,20 @@ Evaluate strictly:
     const hasWhiteBorder = Boolean(parsed.hasWhiteBorder);
     const hasGarbledText = Boolean(parsed.hasGarbledText);
     const hasWatermark = Boolean(parsed.hasWatermark);
-    const passed = !hasWhiteBorder && !hasGarbledText && !hasWatermark && parsed.passed !== false;
+    const hasCornerSignature = Boolean(parsed.hasCornerSignature);
+    const passed =
+      !hasWhiteBorder &&
+      !hasGarbledText &&
+      !hasWatermark &&
+      !hasCornerSignature &&
+      parsed.passed !== false;
 
     return {
       passed,
       hasWhiteBorder,
       hasGarbledText,
       hasWatermark,
+      hasCornerSignature,
       actionTaken: passed ? "approved" : "skipped",
       feedback: String(parsed.feedback || (passed ? "Full-bleed cover passed vision QA." : "Defect detected.")).slice(0, 260),
       usageMetadata: resp.usageMetadata,
@@ -607,6 +950,7 @@ Evaluate strictly:
       hasWhiteBorder: false,
       hasGarbledText: false,
       hasWatermark: false,
+      hasCornerSignature: false,
       actionTaken: "skipped",
       feedback: `Vision critic skipped (${err?.message || "transient error"}).`,
     };
@@ -615,7 +959,7 @@ Evaluate strictly:
 
 export async function optimizeCoverWithImageMagick(
   rawBuffer: Buffer,
-  options?: { shaveBorder?: boolean },
+  options?: { shaveBorder?: boolean; cropCornerSignature?: boolean },
 ): Promise<{
   fullBuffer: Buffer;
   thumbBuffer: Buffer;
@@ -634,6 +978,9 @@ export async function optimizeCoverWithImageMagick(
     const fullArgs: string[] = [tmpIn];
     if (options?.shaveBorder) {
       fullArgs.push("-shave", "48x64", "+repage");
+    }
+    if (options?.cropCornerSignature) {
+      fullArgs.push("-gravity", "North", "-crop", "94%x94%+0+0", "+repage");
     }
     fullArgs.push(
       "-resize",
@@ -696,22 +1043,20 @@ export async function optimizeCoverWithImageMagick(
 // ElevenLabs Voice Library Matching + LLM Quality Audit + S3 Registry Sync
 // ============================================================================
 
-interface SharedVoiceCandidate {
-  voice_id: string;
-  name: string;
-  gender: string;
-  age: string;
-  accent: string;
-  description: string;
-}
-
 const NOVELTY_VOICE_BLOCKLIST =
-  /\b(cartoon|goblin|monster|alien|robot|santa|elf|pirate\s+parody|meme|squeaky|silly|clown|baby|toddler|asmr\s+whisper|zombie|villain\s+laugh|chipmunk)\b/i;
+  /\b(cartoon|goblin|monster|alien|robot|santa|elf|pirate\s+parody|meme|squeaky|silly|clown|baby|toddler|asmr\s+whisper|zombie|villain\s+laugh|chipmunk|teacher\s+for\s+kids|ancient\s+vampire|ancient\s+wizard|wildlife\s+narrator|adam\s+noir|imaginary\s+character|sleep\s+story|affirmation|meditation\s+guide|ad\s+jingle|promo\s+hype|tiktok|shorts)\b/i;
 
 export async function matchAndAuditElevenLabsVoices(
   gAI: GoogleGenAI | null,
   characters: Record<string, Character>,
-  context: { title: string; author: string; culture: string },
+  context: {
+    novelId?: string;
+    title: string;
+    author: string;
+    culture: string;
+    s3Client?: S3Client | null;
+    bucket?: string;
+  },
 ): Promise<{
   assignedCount: number;
   auditSummary: string;
@@ -729,7 +1074,7 @@ export async function matchAndAuditElevenLabsVoices(
     british: "british",
     american: "american",
     irish: "irish",
-    russian: "british",
+    russian: "russian",
     french: "french",
     german: "german",
     spanish: "spanish",
@@ -739,117 +1084,232 @@ export async function matchAndAuditElevenLabsVoices(
   };
   const preferredAccent = accentMap[context.culture.toLowerCase()] || "british";
 
-  const fetchSharedVoices = async (
-    gender: "male" | "female",
-    accent?: string,
-  ): Promise<SharedVoiceCandidate[]> => {
+  // 1. Harvest account voices + multi-age public Voice Library slices WITHOUT restrictive category filters
+  const poolMap = new Map<string, ElevenLabsLibraryVoice>();
+  try {
+    const accRes = await fetch("https://api.elevenlabs.io/v1/voices", {
+      signal: AbortSignal.timeout(8000),
+      headers: { "xi-api-key": apiKey },
+    });
+    if (accRes.ok) {
+      const accData = (await accRes.json()) as { voices?: ElevenLabsLibraryVoice[] };
+      for (const v of accData.voices || []) {
+        if (
+          v?.voice_id &&
+          VALID_ELEVENLABS_VOICE_ID_RE.test(v.voice_id) &&
+          !NOVELTY_VOICE_BLOCKLIST.test(`${v.name || ""} ${v.description || ""}`)
+        ) {
+          poolMap.set(v.voice_id, v);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal; public Voice Library slices below will populate the pool
+  }
+
+  const fetchSharedSlice = async (query: {
+    gender: "male" | "female";
+    accent?: string;
+    age?: "young" | "middle_aged" | "old";
+    search?: string;
+    pageSize?: number;
+  }): Promise<ElevenLabsLibraryVoice[]> => {
     try {
       const params = new URLSearchParams({
-        page_size: "24",
-        gender,
+        page_size: String(query.pageSize || 40),
+        gender: query.gender,
         language: "en",
-        category: "professional",
-        use_cases: "narrative_story",
       });
-      if (accent) params.set("accent", accent);
+      if (query.accent) params.set("accent", query.accent);
+      if (query.age) params.set("age", query.age);
+      if (query.search) params.set("search", query.search);
       const res = await fetch(`https://api.elevenlabs.io/v1/shared-voices?${params.toString()}`, {
+        signal: AbortSignal.timeout(10_000),
         headers: { "xi-api-key": apiKey },
       });
       if (!res.ok) return [];
       const data = (await res.json()) as { voices?: any[] };
       return (Array.isArray(data?.voices) ? data.voices : [])
-        .filter((v) => typeof v?.voice_id === "string" && v.voice_id.length >= 12)
-        .map((v) => ({
-          voice_id: String(v.voice_id),
-          name: String(v.name || "Voice").trim(),
-          gender: String(v.gender || gender).toLowerCase(),
-          age: String(v.age || "middle_aged").toLowerCase(),
-          accent: String(v.accent || accent || "neutral").toLowerCase(),
-          description: String(v.description || "").trim().slice(0, 140),
-        }))
-        .filter((v) => !NOVELTY_VOICE_BLOCKLIST.test(`${v.name} ${v.description}`));
+        .filter((v) => typeof v?.voice_id === "string" && VALID_ELEVENLABS_VOICE_ID_RE.test(v.voice_id))
+        .filter((v) => !NOVELTY_VOICE_BLOCKLIST.test(`${v.name || ""} ${v.description || ""}`));
     } catch {
       return [];
     }
   };
 
-  let [maleVoices, femaleVoices] = await Promise.all([
-    fetchSharedVoices("male", preferredAccent),
-    fetchSharedVoices("female", preferredAccent),
-  ]);
+  const slices: Array<{
+    gender: "male" | "female";
+    accent?: string;
+    age?: "young" | "middle_aged" | "old";
+    search?: string;
+  }> = [
+    { gender: "male", accent: preferredAccent, age: "young" },
+    { gender: "male", accent: preferredAccent, age: "middle_aged" },
+    { gender: "male", accent: preferredAccent, age: "old" },
+    { gender: "female", accent: preferredAccent, age: "young" },
+    { gender: "female", accent: preferredAccent, age: "middle_aged" },
+    { gender: "female", accent: preferredAccent, age: "old" },
+    { gender: "male", search: "narrator audiobook" },
+    { gender: "female", search: "narrator audiobook" },
+  ];
+  if (preferredAccent !== "british") {
+    slices.push({ gender: "male", accent: "british" }, { gender: "female", accent: "british" });
+  }
+  if (preferredAccent !== "american") {
+    slices.push({ gender: "male", accent: "american" }, { gender: "female", accent: "american" });
+  }
 
-  // Fallback to general narrative voices if accent pool is sparse
-  if (maleVoices.length < 4) {
-    const extra = await fetchSharedVoices("male");
-    const seen = new Set(maleVoices.map((v) => v.voice_id));
-    for (const v of extra) {
-      if (!seen.has(v.voice_id)) maleVoices.push(v);
+  for (let i = 0; i < slices.length; i += 4) {
+    const batchResults = await Promise.all(slices.slice(i, i + 4).map((s) => fetchSharedSlice(s)));
+    for (const list of batchResults) {
+      for (const v of list) {
+        if (v.voice_id && !poolMap.has(v.voice_id)) {
+          poolMap.set(v.voice_id, v);
+        }
+      }
     }
   }
-  if (femaleVoices.length < 4) {
-    const extra = await fetchSharedVoices("female");
-    const seen = new Set(femaleVoices.map((v) => v.voice_id));
-    for (const v of extra) {
-      if (!seen.has(v.voice_id)) femaleVoices.push(v);
-    }
-  }
 
-  const allCandidates = [...maleVoices, ...femaleVoices];
-  if (allCandidates.length === 0) {
+  const libraryVoices = Array.from(poolMap.values());
+  if (libraryVoices.length === 0) {
     return {
       assignedCount: 0,
       auditSummary: "ElevenLabs Voice Library returned no eligible literary narrative voices.",
     };
   }
 
-  const candidateById = new Map(allCandidates.map((v) => [v.voice_id, v]));
-  let usageMetadata: any;
-  let auditSummary = `Matched literary narrative voices (${preferredAccent} accent preference).`;
+  // 2. Load S3 global voice registry for cross-novel diversity & preserving existing valid IDs
+  const globalUsageCounts = new Map<string, number>();
+  const existingAssignments: Record<string, string> = {};
+  for (const [charId, charObj] of Object.entries(characters)) {
+    if (typeof charObj?.voiceId === "string" && VALID_ELEVENLABS_VOICE_ID_RE.test(charObj.voiceId)) {
+      existingAssignments[charId] = charObj.voiceId;
+    }
+  }
 
-  // Run Gemini quality casting + audit pass to match age, gender, temperament & avoid novelty picks
+  if (context.s3Client && context.bucket) {
+    try {
+      const resp = await context.s3Client.send(
+        new GetObjectCommand({ Bucket: context.bucket, Key: VOICE_REGISTRY_S3_KEY }),
+      );
+      if (resp.Body) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of resp.Body as AsyncIterable<Uint8Array | string>) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+        }
+        const registry = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+          string,
+          Record<string, any>
+        >;
+        if (registry && typeof registry === "object" && !Array.isArray(registry)) {
+          for (const [otherId, bookMap] of Object.entries(registry)) {
+            if (!bookMap || typeof bookMap !== "object") continue;
+            if (context.novelId && otherId === context.novelId) {
+              for (const [cid, entry] of Object.entries(bookMap)) {
+                const vid = typeof entry === "string" ? entry : entry?.voiceId;
+                if (typeof vid === "string" && VALID_ELEVENLABS_VOICE_ID_RE.test(vid)) {
+                  existingAssignments[cid] = vid;
+                }
+              }
+              continue;
+            }
+            for (const entry of Object.values(bookMap)) {
+              const vid = typeof entry === "string" ? entry : entry?.voiceId;
+              if (typeof vid === "string" && VALID_ELEVENLABS_VOICE_ID_RE.test(vid)) {
+                globalUsageCounts.set(vid, (globalUsageCounts.get(vid) || 0) + 1);
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal if registry hasn't been initialized yet
+    }
+  }
+
+  // 3. Run deterministic literary voiceMatcher baseline (includes DEFAULT_NARRATOR_VOICE + cross-novel diversity)
+  const matched = assignBestElevenLabsVoicesForNovel({
+    novelId: context.novelId || "imported-book",
+    metadata: {
+      id: context.novelId || "imported-book",
+      title: context.title,
+      author: context.author,
+    },
+    characters,
+    existingAssignments,
+    libraryVoices,
+    includeNarrator: true,
+    globalUsageCounts,
+  });
+
+  const voiceById = new Map<string, ElevenLabsLibraryVoice>(
+    libraryVoices.map((v) => [v.voice_id, v]),
+  );
+  for (const [charId, charObj] of Object.entries(characters)) {
+    const vid = matched.assignments[charId];
+    if (vid) {
+      const vObj = voiceById.get(vid);
+      charObj.voiceId = vid;
+      charObj.voiceName =
+        vObj?.name ||
+        (charId === "narrator" && vid === DEFAULT_NARRATOR_VOICE.voiceId
+          ? DEFAULT_NARRATOR_VOICE.voiceName
+          : charObj.voiceName || "ElevenLabs Voice");
+      charObj.voiceProvider = "ElevenLabs";
+    }
+  }
+
+  let usageMetadata: any;
+  let auditSummary = `Matched ${Object.keys(matched.assignments).length} literary voices via Voice Library (${libraryVoices.length} candidates, ${preferredAccent} preference, cross-novel diversity enforced).`;
+
+  // 4. Optional Gemini Cast Quality Audit pass — inspects matched picks and replaces any tone/age/novelty mismatch
   if (gAI) {
     try {
-      const charBriefs = Object.values(characters).map((c) => ({
+      const usedVoiceIds = new Set(
+        Object.values(characters)
+          .map((c) => c.voiceId)
+          .filter((id): id is string => Boolean(id)),
+      );
+      const currentCast = Object.values(characters).map((c) => ({
         id: c.id,
         name: c.name,
         gender: c.gender || "male",
         isMain: Boolean(c.isMain),
-        description: (c.description || "").slice(0, 180),
-        personality: (c.personality || "").slice(0, 140),
+        description: (c.description || "").slice(0, 160),
+        assignedVoiceId: c.voiceId || "",
+        assignedVoiceName: c.voiceName || "",
       }));
 
-      const voiceCatalog = allCandidates.slice(0, 32).map((v) => ({
-        voiceId: v.voice_id,
-        name: v.name,
-        gender: v.gender,
-        age: v.age,
-        accent: v.accent,
-        description: v.description,
-      }));
+      // Offer top unused candidates (balanced male/female across ages) for targeted replacements only
+      const unusedCandidates = libraryVoices
+        .filter((v) => !usedVoiceIds.has(v.voice_id))
+        .slice(0, 48)
+        .map((v) => ({
+          voiceId: v.voice_id,
+          name: v.name,
+          gender: String(v.gender || v.labels?.gender || "").toLowerCase(),
+          age: String(v.age || v.labels?.age || "middle_aged").toLowerCase(),
+          accent: String(v.accent || v.labels?.accent || "neutral").toLowerCase(),
+          description: String(v.description || "").trim().slice(0, 120),
+        }));
 
       const resp = await gAI.models.generateContent({
         model: "gemini-4-hydrogen",
-        contents: `You are casting audiobook voices for "${context.title}" by ${context.author} (cultural accent preference: ${preferredAccent}).
-Match EVERY character below to the single best voiceId from the provided ElevenLabs Voice Library candidates.
-RULES:
-1. Strictly match gender (male -> male voice, female -> female voice).
-2. Strictly match age cues ("young", "middle_aged", "old") and emotional register.
-3. Reject any novelty, comedic gimmick, trailer-announcer, or harsh/unnatural voice for serious literary prose.
-4. Assign distinct voices to all main characters (avoid reusing the same voiceId across main characters).
-5. Give the narrator a warm, steady, authoritative literary storyteller voice.
+        contents: `Audit the assigned ElevenLabs voices for "${context.title}" by ${context.author} (accent preference: ${preferredAccent}).
+Keep strong existing assignments (especially narrator "${DEFAULT_NARRATOR_VOICE.voiceName}" unless unsuitable). ONLY propose a replacement in "replacements" if an assigned voice has a novelty/gimmick name (e.g. cartoon, vampire, wizard, kids teacher, sleep/ASMR, ad promo), wrong gender, or clear age mismatch (e.g. old voice on young character). Every replacement voiceId MUST come from "Available Replacement Voices" and MUST be unique across the cast.
 
-Characters:
-${JSON.stringify(charBriefs)}
+Current Cast Assignments:
+${JSON.stringify(currentCast)}
 
-Available Voices:
-${JSON.stringify(voiceCatalog)}`,
+Available Replacement Voices:
+${JSON.stringify(unusedCandidates)}`,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              assignments: {
+              replacements: {
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
@@ -862,58 +1322,63 @@ ${JSON.stringify(voiceCatalog)}`,
               },
               auditNote: { type: Type.STRING },
             },
-            required: ["assignments", "auditNote"],
+            required: ["replacements", "auditNote"],
           },
         },
       });
 
       usageMetadata = resp.usageMetadata;
       const parsed = JSON.parse(resp.text || "{}");
-      if (Array.isArray(parsed.assignments)) {
-        for (const item of parsed.assignments) {
+      let replacedCount = 0;
+      if (Array.isArray(parsed.replacements)) {
+        for (const item of parsed.replacements) {
           const cid = String(item?.characterId || "").trim();
           const vid = String(item?.voiceId || "").trim();
-          const candidate = candidateById.get(vid);
-          if (characters[cid] && candidate) {
+          const candidate = voiceById.get(vid);
+          if (
+            characters[cid] &&
+            candidate &&
+            !usedVoiceIds.has(vid) &&
+            !NOVELTY_VOICE_BLOCKLIST.test(`${candidate.name} ${candidate.description || ""}`)
+          ) {
+            if (characters[cid].voiceId) usedVoiceIds.delete(characters[cid].voiceId!);
             characters[cid].voiceId = candidate.voice_id;
             characters[cid].voiceName = candidate.name;
             characters[cid].voiceProvider = "ElevenLabs";
+            usedVoiceIds.add(candidate.voice_id);
+            replacedCount += 1;
           }
         }
       }
       if (typeof parsed.auditNote === "string" && parsed.auditNote.trim()) {
-        auditSummary = parsed.auditNote.trim().slice(0, 260);
+        auditSummary = `${parsed.auditNote.trim().slice(0, 220)}${replacedCount > 0 ? ` (${replacedCount} audited replacement${replacedCount === 1 ? "" : "s"}).` : ""}`;
       }
     } catch {
-      auditSummary = "Assigned deterministic literary voices (LLM voice audit skipped).";
+      // Keep deterministic voiceMatcher assignments cleanly
     }
   }
 
-  // Deterministic fill for any character not yet assigned
-  let maleIdx = 0;
-  let femaleIdx = 0;
+  // 5. Final deduplication guarantee (zero duplicate voiceIds within the novel when pool permits)
+  const seenInBook = new Set<string>();
   let assignedCount = 0;
   for (const char of Object.values(characters)) {
-    if (!char.voiceId) {
-      const pool =
-        char.gender === "female"
-          ? femaleVoices.length > 0
-            ? femaleVoices
-            : maleVoices
-          : maleVoices.length > 0
-            ? maleVoices
-            : femaleVoices;
-      if (pool.length > 0) {
-        const picked =
-          char.gender === "female"
-            ? pool[femaleIdx++ % pool.length]
-            : pool[maleIdx++ % pool.length];
-        char.voiceId = picked.voice_id;
-        char.voiceName = picked.name;
+    if (char.voiceId && seenInBook.has(char.voiceId)) {
+      const genderWanted = char.gender === "female" ? "female" : "male";
+      const fresh = libraryVoices.find(
+        (v) =>
+          !seenInBook.has(v.voice_id) &&
+          String(v.gender || v.labels?.gender || "").toLowerCase() === genderWanted,
+      );
+      if (fresh) {
+        char.voiceId = fresh.voice_id;
+        char.voiceName = fresh.name;
         char.voiceProvider = "ElevenLabs";
       }
     }
-    if (char.voiceId) assignedCount += 1;
+    if (char.voiceId) {
+      seenInBook.add(char.voiceId);
+      assignedCount += 1;
+    }
   }
 
   return { assignedCount, auditSummary, usageMetadata };

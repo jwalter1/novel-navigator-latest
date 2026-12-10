@@ -4,7 +4,7 @@ import { getAssignmentsKey } from '../lib/resolutionUtils';
 export interface VoiceAssignment {
   voiceId?: string; // ElevenLabs Voice ID
   voiceName?: string; // Human-readable ElevenLabs voice name (especially for Voice Library voices)
-  voiceProvider?: string; // eg ElevenLabs, Puck, etc.
+  voiceProvider?: string; // ElevenLabs
   tone?: string;
   updatedAt?: string;
 }

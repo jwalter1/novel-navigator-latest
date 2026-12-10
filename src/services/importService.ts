@@ -255,6 +255,77 @@ export interface AdaptationResearchResult {
   wikipediaUrl: string | null;
 }
 
+export interface ReimportPreservationOptions {
+  preserveCover: boolean;
+  preserveThematicBackgrounds: boolean;
+  preserveSpritesAndCharacterIds: boolean;
+  preserveVoices: boolean;
+  preserveMetadata: boolean;
+  cleanStaleAudio: boolean;
+  cleanStaleSceneBackgrounds: boolean;
+  useAdaptiveSourceParser: boolean;
+}
+
+export const DEFAULT_REIMPORT_PRESERVATION_OPTIONS: ReimportPreservationOptions = {
+  preserveCover: true,
+  preserveThematicBackgrounds: true,
+  preserveSpritesAndCharacterIds: true,
+  preserveVoices: true,
+  preserveMetadata: true,
+  cleanStaleAudio: true,
+  cleanStaleSceneBackgrounds: true,
+  useAdaptiveSourceParser: true,
+};
+
+export interface SourceParseReport {
+  method: "heuristic" | "adaptive_llm";
+  roundsUsed: number;
+  maxRounds: number;
+  passed: boolean;
+  score: number;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface ReimportSnapshotSummary {
+  capturedAt: string;
+  novelId: string;
+  existsInCatalog: boolean;
+  characterCount: number;
+  metadataAudit: {
+    invalidGenres: string[];
+    hasStylePrompt: boolean;
+    hasHideChapterNumbering: boolean;
+    hasShortOverview: boolean;
+    canPreserveDirectly: boolean;
+  };
+  cover: {
+    exists: boolean;
+    key: string | null;
+    bytes: number;
+    thumbnailExists: boolean;
+    thumbnailBytes: number;
+  };
+  themes: {
+    bespokeThemeKeys: string[];
+    coverFallbackThemeKeys: string[];
+    s3FallbackPlateCount: number;
+  };
+  characterAudit: {
+    totalCharacters: number;
+    validVoiceCharacterIds: string[];
+    invalidOrMissingVoiceIds: string[];
+    sparseProfileIds: string[];
+    spriteCharacterIds: string[];
+    orphanSpriteIds: string[];
+  };
+  staleAssets: {
+    sceneBackgroundCount: number;
+    audioCount: number;
+    assignmentFiles: string[];
+  };
+}
+
 export interface AnalyzeBookRequest {
   sourceUrl?: string;
   rawText?: string;
@@ -268,6 +339,9 @@ export interface AnalyzeBookRequest {
   adaptationChapters?: number;
   cleaningOptions?: Partial<SourceCleaningOptions>;
   recleanToken?: string;
+  useAdaptiveSourceParser?: boolean;
+  reimportReason?: string | null;
+  reimportOptions?: Partial<ReimportPreservationOptions>;
   options?: Partial<ImportPipelineOptions>;
 }
 
@@ -277,7 +351,12 @@ export interface AnalyzeBookResponse {
   estimate: ImportCostEstimate;
   cleaningReport: SourceCleaningReport | null;
   cleaningOptions: SourceCleaningOptions | null;
+  sourceParseReport: SourceParseReport | null;
   capabilities: ImportCapabilities;
+  limits?: {
+    maxSourceParseRetries: number;
+    maxChapterValidationRetries: number;
+  };
 }
 
 export interface ValidationIssue {
@@ -448,7 +527,30 @@ export async function analyzeBookForImport(
     estimate: data.estimate,
     cleaningReport: data.cleaningReport || null,
     cleaningOptions: data.cleaningOptions || null,
+    sourceParseReport: data.sourceParseReport || null,
     capabilities: data.capabilities,
+    limits: data.limits || undefined,
+  };
+}
+
+export async function fetchReimportSnapshot(novelId: string): Promise<{
+  snapshot: ReimportSnapshotSummary;
+  limits: {
+    maxSourceParseRetries: number;
+    maxChapterValidationRetries: number;
+  };
+}> {
+  const res = await fetch(`/api/import/reimport-snapshot/${encodeURIComponent(novelId)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.snapshot) {
+    throw new Error(data?.error || "Failed to inspect existing S3 assets for reimport");
+  }
+  return {
+    snapshot: data.snapshot as ReimportSnapshotSummary,
+    limits: data.limits || {
+      maxSourceParseRetries: 2,
+      maxChapterValidationRetries: 2,
+    },
   };
 }
 
@@ -465,6 +567,7 @@ export async function startBookImportJob(payload: {
   goodreadsUrl?: string;
   shortOverview?: string;
   isReimport?: boolean;
+  reimportOptions?: Partial<ReimportPreservationOptions>;
   options: ImportPipelineOptions;
 }): Promise<ClientImportJobSnapshot> {
   const res = await fetch("/api/import/jobs", {

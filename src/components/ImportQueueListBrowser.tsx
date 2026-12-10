@@ -32,6 +32,10 @@ import {
   resolveGreatestBooksListEntries,
   UnifiedListBook,
 } from '../data/greatestBooksLists';
+import {
+  ensureAuxiliaryCatalogLoaded,
+  subscribeCatalogHydration,
+} from '../lib/catalogDataLoader';
 
 interface ImportQueueListBrowserProps {
   novels: NovelMetadata[];
@@ -421,10 +425,21 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [isAddingSelected, setIsAddingSelected] = useState<boolean>(false);
+  const [catalogVersion, setCatalogVersion] = useState<number>(0);
+
+  useEffect(() => {
+    const unsub = subscribeCatalogHydration(() => {
+      setCatalogVersion((v) => v + 1);
+    });
+    void ensureAuxiliaryCatalogLoaded().catch(() => {});
+    return unsub;
+  }, []);
 
   const listDirectory = useMemo(
     () => buildGreatestBooksListDirectory(novels, queueItems),
-    [novels, queueItems],
+    // catalogVersion re-runs directory construction once auxiliary lists hydrate from S3
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [novels, queueItems, catalogVersion],
   );
 
   const selectedListEntry = useMemo(

@@ -30,6 +30,10 @@ import {
   ImportQueueItem,
   subscribeToImportQueue,
 } from "../services/importQueueService";
+import {
+  ensureAuxiliaryCatalogLoaded,
+  subscribeCatalogHydration,
+} from "../lib/catalogDataLoader";
 
 const INITIAL_UNIMPORTED_VISIBLE = 4;
 const UNIMPORTED_LOAD_STEP = 4;
@@ -48,11 +52,20 @@ function normalizeBookDedupeKey(title: string, author: string): string {
   return `${normTitle}::${normAuthor}`;
 }
 
+export interface SemanticRelatedCandidate {
+  novelId: string;
+  profileSimilarity: number | null;
+  proseSimilarity: number | null;
+  combinedSimilarity: number;
+}
+
 export interface RelatedNovelMatch {
   novel: NovelMetadata;
   score: number;
   reason: string;
 }
+
+const semanticRelatedCache = new Map<string, SemanticRelatedCandidate[]>();
 
 const STOPWORDS = new Set([
   "about",
@@ -171,6 +184,7 @@ export function getRelatedNovels(
   current: NovelMetadata,
   allNovels: NovelMetadata[],
   limit: number = 8,
+  semanticCandidates?: SemanticRelatedCandidate[],
 ): RelatedNovelMatch[] {
   const currentAuthors = new Set(normalizeAuthors(current.author || ""));
   const currentGenres = toStringList(current.genre);
@@ -180,6 +194,19 @@ export function getRelatedNovels(
   const currentYear = parseNumericYear(current.year);
   const currentKeywords = extractKeywords(current);
   const currentSeries = getSeriesPrefix(current.id);
+
+  const hasSemantic = Boolean(semanticCandidates && semanticCandidates.length > 0);
+  const semanticMap = new Map<string, { cand: SemanticRelatedCandidate; rank: number }>();
+  let minCombined = 1;
+  let maxCombined = 0;
+  if (hasSemantic && semanticCandidates) {
+    semanticCandidates.forEach((cand, idx) => {
+      semanticMap.set(cand.novelId, { cand, rank: idx });
+      if (cand.combinedSimilarity < minCombined) minCombined = cand.combinedSimilarity;
+      if (cand.combinedSimilarity > maxCombined) maxCombined = cand.combinedSimilarity;
+    });
+  }
+  const simSpan = Math.max(0.04, maxCombined - minCombined);
 
   const scored: RelatedNovelMatch[] = [];
 
@@ -193,14 +220,14 @@ export function getRelatedNovels(
     const candAuthors = normalizeAuthors(candidate.author || "");
     const sameAuthor = candAuthors.some((a) => currentAuthors.has(a));
     if (sameAuthor) {
-      score += 50;
+      score += hasSemantic ? 24 : 50;
     }
 
     // 2. Series match
     const candSeries = getSeriesPrefix(candidate.id);
     const sameSeries = Boolean(currentSeries && candSeries === currentSeries);
     if (sameSeries) {
-      score += 22;
+      score += hasSemantic ? 28 : 22;
     }
 
     // 3. Genre overlap
@@ -209,8 +236,11 @@ export function getRelatedNovels(
       currentGenreSet.has(g.toLowerCase()),
     );
     if (sharedGenres.length > 0) {
-      score += sharedGenres.length * 18;
+      score += hasSemantic
+        ? Math.min(12, sharedGenres.length * 6)
+        : sharedGenres.length * 18;
       if (
+        !hasSemantic &&
         currentGenres[0] &&
         candGenres[0] &&
         currentGenres[0].toLowerCase() === candGenres[0].toLowerCase()
@@ -225,15 +255,17 @@ export function getRelatedNovels(
       currentMoodSet.has(m.toLowerCase()),
     );
     if (sharedMoods.length > 0) {
-      score += sharedMoods.length * 10;
+      score += hasSemantic
+        ? Math.min(8, sharedMoods.length * 4)
+        : sharedMoods.length * 10;
     }
 
     // 5. Historical era proximity
     const candYear = parseNumericYear(candidate.year);
     if (currentYear !== null && candYear !== null) {
       const diff = Math.abs(currentYear - candYear);
-      if (diff <= 25) score += 6;
-      else if (diff <= 75) score += 3;
+      if (diff <= 25) score += hasSemantic ? 3 : 6;
+      else if (diff <= 75) score += hasSemantic ? 1.5 : 3;
     }
 
     // 6. Thematic keyword overlap (title + description)
@@ -245,7 +277,51 @@ export function getRelatedNovels(
       }
     }
     if (keywordHits > 0) {
-      score += Math.min(12, keywordHits * 3);
+      score += hasSemantic
+        ? Math.min(6, keywordHits * 2)
+        : Math.min(12, keywordHits * 3);
+    }
+
+    // 7. Two-part semantic embedding match (book-profile vector + passage centroid vector)
+    const semEntry = semanticMap.get(candidate.id);
+    let isStrongSemantic = false;
+    let semanticReason: string | null = null;
+    if (semEntry) {
+      const { cand, rank } = semEntry;
+      const normalizedRel = Math.max(0, Math.min(1, (cand.combinedSimilarity - minCombined) / simSpan));
+      const rankBoost = Math.max(0, 14 - rank * 0.6);
+      const profilePts =
+        cand.profileSimilarity !== null
+          ? Math.max(0, (cand.profileSimilarity - 0.5) / 0.45) * 46
+          : 0;
+      const prosePts =
+        cand.proseSimilarity !== null
+          ? Math.max(0, (cand.proseSimilarity - 0.5) / 0.45) * 30
+          : 0;
+      const semanticPts =
+        cand.profileSimilarity !== null && cand.proseSimilarity !== null
+          ? profilePts + prosePts + normalizedRel * 16 + rankBoost
+          : (profilePts || prosePts) * 1.45 + normalizedRel * 16 + rankBoost;
+      score += semanticPts;
+
+      if (rank < 16 || normalizedRel >= 0.35) {
+        isStrongSemantic = true;
+        const pSim = cand.profileSimilarity ?? 0;
+        const sSim = cand.proseSimilarity ?? 0;
+        if (cand.profileSimilarity !== null && cand.proseSimilarity !== null) {
+          if (pSim >= 0.72 && sSim >= 0.78) {
+            semanticReason = "Themes & Style";
+          } else if (sSim - pSim >= 0.08) {
+            semanticReason = "Similar Prose & Tone";
+          } else {
+            semanticReason = "Thematic Match";
+          }
+        } else if (cand.profileSimilarity !== null) {
+          semanticReason = "Thematic Match";
+        } else {
+          semanticReason = "Similar Prose & Tone";
+        }
+      }
     }
 
     // Small rating tiebreaker
@@ -254,10 +330,12 @@ export function getRelatedNovels(
     }
 
     let reason = candGenres[0] || candMoods[0] || "Recommended";
-    if (sameAuthor) {
-      reason = "Same Author";
-    } else if (sameSeries) {
+    if (sameSeries) {
       reason = "Same Series";
+    } else if (sameAuthor) {
+      reason = "Same Author";
+    } else if (isStrongSemantic && semanticReason) {
+      reason = semanticReason;
     } else if (sharedGenres.length > 0) {
       reason = sharedGenres.slice(0, 2).join(" · ");
     } else if (sharedMoods.length > 0) {
@@ -348,9 +426,43 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     });
   }, []);
 
+  const [semanticCandidates, setSemanticCandidates] = useState<
+    SemanticRelatedCandidate[] | undefined
+  >(() => semanticRelatedCache.get(currentMetadata.id));
+
+  useEffect(() => {
+    const cached = semanticRelatedCache.get(currentMetadata.id);
+    setSemanticCandidates(cached);
+    if (cached) return;
+
+    const controller = new AbortController();
+    const targetId = currentMetadata.id;
+
+    fetch(
+      resolveBackendUrl(`/api/related-novels/${encodeURIComponent(targetId)}?limit=30`),
+      { signal: controller.signal },
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { matches?: SemanticRelatedCandidate[] } | null) => {
+        if (controller.signal.aborted) return;
+        const matches = Array.isArray(data?.matches) ? data.matches : [];
+        if (matches.length > 0) {
+          semanticRelatedCache.set(targetId, matches);
+          setSemanticCandidates(matches);
+        }
+      })
+      .catch(() => {
+        // Silently keep metadata-based recommendations when offline or unindexed
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [currentMetadata.id]);
+
   const relatedMatches = useMemo(
-    () => getRelatedNovels(currentMetadata, allNovels, 12),
-    [currentMetadata, allNovels],
+    () => getRelatedNovels(currentMetadata, allNovels, 12, semanticCandidates),
+    [currentMetadata, allNovels, semanticCandidates],
   );
 
   useEffect(() => {
@@ -387,6 +499,16 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     [queueItems],
   );
 
+  const [catalogVersion, setCatalogVersion] = useState(0);
+
+  useEffect(() => {
+    const unsub = subscribeCatalogHydration(() => {
+      setCatalogVersion((v) => v + 1);
+    });
+    void ensureAuxiliaryCatalogLoaded().catch(() => {});
+    return unsub;
+  }, []);
+
   const curatedUnimportedMatches = useMemo(
     () =>
       getUnimportedRelatedBooks(
@@ -395,7 +517,9 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         Number.POSITIVE_INFINITY,
         importedQueueItems,
       ),
-    [currentMetadata, allNovels, importedQueueItems],
+    // catalogVersion re-evaluates curated unimported recommendations after auxiliary catalog hydrates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentMetadata, allNovels, importedQueueItems, catalogVersion],
   );
 
   const unimportedMatches = useMemo(() => {

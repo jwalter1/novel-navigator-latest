@@ -43,6 +43,7 @@ import {
 } from "../src/lib/importCostEstimator.ts";
 import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
 import { isSqlConfigured } from "../src/db/index.ts";
+import { refreshSearchVocabularyForNovel } from "../src/db/bootstrapSearchSchema.ts";
 import {
   deleteBookFromSearchDb,
   indexBookCharactersIntoSearchDb,
@@ -50,8 +51,10 @@ import {
   type SearchIndexChapterInput,
 } from "../src/db/librarySearch.ts";
 import { runPassageEmbeddingBackfill } from "../src/db/semanticSearch.ts";
+import { generateTwoPartBookEmbeddings } from "../src/db/bookRecommendations.ts";
 import { requireAdminMiddleware } from "./authAndQuota.ts";
 import {
+  checkLiveImportPrereqs,
   type CoverCriticResult,
   critiqueCoverWithVision,
   detectRecommendedBookMode,
@@ -73,6 +76,24 @@ import {
   type SourceCleaningOptions,
   type SourceCleaningReport,
 } from "./sourceDiscoveryAndCleaning.ts";
+import {
+  loadCatalogBundleFromS3,
+  updateThematicBackgroundsInS3Catalog,
+  writeCatalogBundleToS3,
+  type CatalogStoreDeps,
+  type CoreCatalogBundlePayload,
+} from "./catalogStore.ts";
+import {
+  captureReimportSnapshot,
+  cleanStaleReimportAssets,
+  isValidElevenLabsVoiceId,
+  MAX_SOURCE_PARSE_ROUNDS,
+  normalizeReimportPreservationOptions,
+  parseSourceWithAdaptiveValidation,
+  type AdaptiveSourceParseResult,
+  type ReimportPreservationOptions,
+  type ReimportSnapshot,
+} from "./reimportHarness.ts";
 
 const AUDITED_GENRES = [
   "Literary Fiction",
@@ -145,6 +166,7 @@ export interface BookImportPipelineDeps {
   invalidateS3CoverCache: (keyOrPrefix: string) => void;
   setCachedS3Cover: (key: string, buffer: Buffer, contentType: string) => unknown;
   invalidateNovelAssetsBundleCache?: (novelIdOrKey?: string) => void;
+  catalogDeps?: CatalogStoreDeps;
 }
 
 interface RawSplitChapter {
@@ -165,6 +187,16 @@ interface CachedAnalysisEntry {
   adaptationSynopsis?: string;
   chapters: RawSplitChapter[];
   metrics: AnalyzedBookMetrics;
+  sourceParsingNotes?: string;
+  sourceParseReport?: {
+    method: "heuristic" | "adaptive_llm";
+    roundsUsed: number;
+    maxRounds: number;
+    passed: boolean;
+    score: number;
+    errors: string[];
+    warnings: string[];
+  };
 }
 
 export type ImportJobStatus =
@@ -309,6 +341,13 @@ interface ScratchPlanState {
   coverCritic: CoverCriticResult | null;
   voicesAssigned: number;
   voiceAuditSummary: string | null;
+
+  // Dedicated Reimport Harness preservation state
+  reimportOptions?: ReimportPreservationOptions;
+  preservedBespokeThemeKeys?: string[];
+  preservedCoverImage?: string;
+  preservedSpriteIds?: string[];
+  sourceParsingNotes?: string;
 }
 
 interface ScratchSourcePayload {
@@ -440,7 +479,20 @@ export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
-export async function fetchSafePublicBookBuffer(
+function resolveGutenbergMirrorFallbackUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!/(^|\.)gutenberg\.org$/i.test(parsed.hostname)) return null;
+    const idMatch = parsed.pathname.match(/\/(?:cache\/epub|ebooks|files)\/(\d+)/i);
+    if (!idMatch) return null;
+    const pgId = idMatch[1];
+    return `https://gutenberg.pglaf.org/cache/epub/${pgId}/pg${pgId}.txt`;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchSafePublicBookBufferOnce(
   rawUrl: string,
   maxRedirects = 3,
 ): Promise<{ buffer: Buffer; contentType: string; finalUrl: string }> {
@@ -499,6 +551,25 @@ export async function fetchSafePublicBookBuffer(
   throw new Error("Too many redirects while fetching source URL.");
 }
 
+export async function fetchSafePublicBookBuffer(
+  rawUrl: string,
+  maxRedirects = 3,
+): Promise<{ buffer: Buffer; contentType: string; finalUrl: string }> {
+  try {
+    return await fetchSafePublicBookBufferOnce(rawUrl, maxRedirects);
+  } catch (err: any) {
+    const msg = String(err?.message || "");
+    const mirrorUrl = resolveGutenbergMirrorFallbackUrl(rawUrl);
+    const shouldRetryMirror =
+      Boolean(mirrorUrl) &&
+      (/HTTP 5\d\d/i.test(msg) || /abort|timeout|fetch failed|network|ECONN|ETIMEDOUT/i.test(msg));
+    if (mirrorUrl && shouldRetryMirror) {
+      return await fetchSafePublicBookBufferOnce(mirrorUrl, maxRedirects);
+    }
+    throw err;
+  }
+}
+
 // ============================================================================
 // Text Extraction (Plain Text, HTML, EPUB) & Gutenberg Cleaning
 // ============================================================================
@@ -529,10 +600,16 @@ function htmlToPlainText(html: string): string {
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<head[\s\S]*?<\/head>/gi, " ")
+    // Strip Standard Ebooks / EPUB3 inline footnote reference links before tag removal
+    .replace(
+      /<a\b[^>]*(?:epub:type=["']noteref["']|role=["']doc-noteref["']|class=["'][^"']*noteref[^"']*["'])[^>]*>[\s\S]*?<\/a>/gi,
+      "",
+    )
     .replace(/<(?:h[1-6]|p|div|section|article|blockquote|li|tr|br)\b[^>]*>/gi, "\n\n")
     .replace(/<\/(?:h[1-6]|p|div|section|article|blockquote|li|tr)>/gi, "\n\n")
     .replace(/<[^>]+>/g, "");
   return decodeHtmlEntities(withoutNoise)
+    .replace(/\u200a/g, " ")
     .replace(/\r\n/g, "\n")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -659,10 +736,13 @@ function cleanNumeralFreeHeading(rawHeading: string, fallbackIndex: number): str
   return literaryMovements[fallbackIndex % literaryMovements.length];
 }
 
-function splitBookTextIntoChapters(cleanText: string): RawSplitChapter[] {
+function splitBookTextIntoChaptersWithMeta(cleanText: string): {
+  chapters: RawSplitChapter[];
+  usedSyntheticChunking: boolean;
+} {
   const lines = cleanText.split("\n");
   const headingPattern =
-    /^\s*(?:CHAPTER|Chapter|BOOK|Book|PART|Part|ACT|Act|CANTO|Canto|LETTER|Letter|STAVE|Stave|SECTION|Section)\s+(?:[IVXLCDM]+|\d+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty|First|Second|Third|Fourth|Fifth)\b[^\n]{0,90}$/;
+    /^\s*(?:CHAPTER|Chapter|CHAP\.?|Chap\.?|BOOK|Book|PART|Part|ACT|Act|CANTO|Canto|LETTER|Letter|STAVE|Stave|SECTION|Section)\s+(?:[IVXLCDM]+|\d+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty|First|Second|Third|Fourth|Fifth)(?:\[\d+\])?\b[^\n]{0,90}$/;
 
   const headingIndices: Array<{ lineIdx: number; rawTitle: string }> = [];
   for (let i = 0; i < lines.length; i++) {
@@ -715,7 +795,7 @@ function splitBookTextIntoChapters(cleanText: string): RawSplitChapter[] {
       });
     }
     if (chapters.length >= 2) {
-      return chapters;
+      return { chapters, usedSyntheticChunking: false };
     }
   }
 
@@ -752,7 +832,11 @@ function splitBookTextIntoChapters(cleanText: string): RawSplitChapter[] {
   }
   flush();
 
-  return fallbackChapters;
+  return { chapters: fallbackChapters, usedSyntheticChunking: true };
+}
+
+function splitBookTextIntoChapters(cleanText: string): RawSplitChapter[] {
+  return splitBookTextIntoChaptersWithMeta(cleanText).chapters;
 }
 
 function pruneAnalysisCache() {
@@ -1205,7 +1289,7 @@ function defaultReimportQueueState(): ReimportQueueState {
 }
 
 async function loadReimportQueueStateFromS3(
-  deps: BookImportPipelineDeps,
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   forceRefresh = false,
 ): Promise<ReimportQueueState> {
   if (!forceRefresh && reimportQueueCache && reimportQueueCache.expiresAt > Date.now()) {
@@ -1249,7 +1333,7 @@ async function loadReimportQueueStateFromS3(
 }
 
 async function saveReimportQueueStateToS3(
-  deps: BookImportPipelineDeps,
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   state: ReimportQueueState,
 ): Promise<ReimportQueueState> {
   const next: ReimportQueueState = {
@@ -1353,8 +1437,8 @@ export async function getArchivedBookIdsSet(
   }
 }
 
-async function markReimportCompletedInS3(
-  deps: BookImportPipelineDeps,
+export async function markReimportCompletedInS3(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   novelId: string,
 ): Promise<void> {
   if (!SAFE_NOVEL_ID_RE.test(novelId)) return;
@@ -1682,7 +1766,7 @@ function countRuntimeDialogs(chapters: Chapter[], hideChapterNumbering?: boolean
       }
     }
   }
-  const bookPages = Math.max(1, Math.round(totalWords / 275));
+  const bookPages = Math.max(1, Math.round(totalWords / 250));
   const structureHash = computeNovelStructureHash(prepared);
   return { dialogCount, bookPages, structureHash };
 }
@@ -1805,18 +1889,20 @@ async function generateOneStructuredChapter(params: {
     // PASS 1: Chapter Scene Blueprint (plans 5–7 distinct, non-repetitive dramatic scenes + continuity beat)
     const blueprintPrompt = `Plan Chapter ${chapterId} of ${plan.totalChapters} for a MAXIMALLY EXPANDED, ORIGINAL, DISCLOSED editorial visual-novel adaptation inspired by "${plan.title}" by ${plan.author} (${plan.year}).
 
-CRITICAL COPYRIGHT & STRUCTURE RULES:
+CRITICAL COPYRIGHT, SAFETY & STRUCTURE RULES:
 1. NEVER quote or reproduce verbatim prose, catchphrases, or dialogue from any copyrighted edition. Design fresh, original dramatized scenes that explore the story's dramatic arc, atmosphere, relationships, and themes.
-2. Provide a vivid, numeral-free thematic chapterTitle (ZERO digits, NO "Chapter", NO Roman numerals, NO standalone uppercase "I").
-3. Design ${targetScenes} distinct, escalating scenes (strictly between ${minScenes} and ${maxScenes} scenes). Each scene MUST advance the plot, deepen character conflict, or reveal new emotional/thematic stakes in a distinct setting or moment — ZERO filler or repetitive recaps.
-4. Every scene title must be specific, vivid, and numeral-free (never generic placeholders like "Opening Passage" or "Continuation").
-5. Pick featuredCharacters strictly from [${charListText}].
-6. Write a concise 2-sentence "continuitySummary" capturing concrete plot developments, emotional shifts, and unresolved threads at the end of this chapter so subsequent chapters maintain seamless continuity.
+2. CONTENT SAFETY & LITERARY RESTRAINT: Treat difficult adult themes (violence, trauma, systemic injustice, grief) with dignified, non-graphic literary restraint; NEVER depict sexual exploitation or abuse of minors.
+3. Provide a vivid, numeral-free thematic chapterTitle (ZERO digits, NO "Chapter", NO Roman numerals, NO standalone uppercase "I").
+4. Design ${targetScenes} distinct, escalating scenes (strictly between ${minScenes} and ${maxScenes} scenes). Each scene MUST advance the plot, deepen character conflict, or reveal new emotional/thematic stakes in a distinct setting or moment — ZERO filler or repetitive recaps.
+5. Every scene title must be specific, vivid, and numeral-free (never generic placeholders like "Opening Passage" or "Continuation"), and include a short semantic snake_case "background" key (e.g., "farmhouse_porch", "harbor_dusk") matching the setting.
+6. Pick featuredCharacters strictly from [${charListText}].
+7. Write a concise 2-sentence "continuitySummary" capturing concrete plot developments, emotional shifts, and unresolved threads at the end of this chapter so subsequent chapters maintain seamless continuity.
 
 ${currentBeat ? `Assigned Movement Beat for Chapter ${chapterId}:\nTitle Hint: ${currentBeat.title}\nDramatic Focus: ${currentBeat.focus}` : `Working Movement Title: ${rawChapter.title}`}
 ${prevBeat ? `Preceding Movement (${chapterId - 1}): ${prevBeat.title} — ${prevBeat.focus}` : ""}
 ${nextBeat ? `Upcoming Movement (${chapterId + 1}): ${nextBeat.title} — ${nextBeat.focus}` : ""}
 ${priorContinuityText ? `\nRolling Story Continuity So Far:\n${priorContinuityText}` : ""}
+${plan.preservedBespokeThemeKeys && plan.preservedBespokeThemeKeys.length > 0 ? `\nPRESERVED BESPOKE BACKGROUND KEYS (strongly prefer reusing the best-matching key from this list for each scene's "background" so existing S3 illustrations stay linked): [${plan.preservedBespokeThemeKeys.join(", ")}]` : ""}
 ${synopsisFull ? `\nFull Adaptation Reference Brief:\n${synopsisFull.slice(0, 10_000)}` : ""}
 ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}`;
 
@@ -1838,12 +1924,13 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
                   type: Type.OBJECT,
                   properties: {
                     title: { type: Type.STRING },
+                    background: { type: Type.STRING },
                     backgroundDescription: { type: Type.STRING },
                     precedence: { type: Type.STRING },
                     featuredCharacters: { type: Type.ARRAY, items: { type: Type.STRING } },
                     beatGoal: { type: Type.STRING },
                   },
-                  required: ["title", "backgroundDescription", "precedence", "beatGoal"],
+                  required: ["title", "background", "backgroundDescription", "precedence", "beatGoal"],
                 },
               },
             },
@@ -1861,8 +1948,18 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
       refinedChapterTitle = cleanNumeralFreeHeading(currentBeat.title, chapterIndex);
     }
 
+    const sanitizeBackgroundKey = (rawBg: unknown): string => {
+      const cleaned = String(rawBg || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 48);
+      return cleaned && /^[a-z0-9_]+$/.test(cleaned) ? cleaned : "default";
+    };
+
     const rawScenePlans: Array<{
       title: string;
+      background: string;
       backgroundDescription: string;
       precedence: string;
       featuredCharacters: string[];
@@ -1871,6 +1968,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
       .slice(0, maxScenes)
       .map((sp: any, sIdx: number) => ({
         title: cleanNumeralFreeHeading(String(sp?.title || `Movement Scene`), sIdx),
+        background: sanitizeBackgroundKey(sp?.background),
         backgroundDescription: String(sp?.backgroundDescription || plan.stylePrompt || "").trim(),
         precedence: String(sp?.precedence || "").trim(),
         featuredCharacters: Array.isArray(sp?.featuredCharacters)
@@ -1884,6 +1982,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
       const idxPad = rawScenePlans.length;
       rawScenePlans.push({
         title: cleanNumeralFreeHeading(`${refinedChapterTitle} Turning Point`, idxPad),
+        background: "default",
         backgroundDescription: plan.stylePrompt || "Evocative classic literary setting in dramatic chiaroscuro lighting.",
         precedence: `Key dramatic confrontation advancing ${refinedChapterTitle}.`,
         featuredCharacters: Object.keys(characters).slice(0, 4),
@@ -1903,12 +2002,13 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
 
       const draftPrompt = `Draft scenes ${sStart + 1}–${sStart + pair.length} (of ${rawScenePlans.length}) for Chapter ${chapterId} ("${refinedChapterTitle}") of "${plan.title}" by ${plan.author} (${plan.year}) — a MAXIMALLY EXPANDED, ORIGINAL visual-novel Editorial Adaptation.
 
-COPYRIGHT & LITERARY CRAFT RULES:
+COPYRIGHT, SAFETY & LITERARY CRAFT RULES:
 1. NEVER quote or reproduce verbatim sentences or dialogue from any copyrighted edition. Write 100% fresh, richly atmospheric narration and psychologically textured dialogue that honors the work's themes, historical world, and character arcs.
-2. ${isOpeningPair ? 'CRITICAL: The VERY FIRST dialogue line of Scene 1 MUST be spoken by "narrator" and MUST begin with "Editorial Note: This is an original visual-novel adaptation..." explaining that it is a newly written editorial dramatization rather than the copyrighted source text.' : "Begin seamlessly from the preceding scene's dramatic momentum without repeating exposition."}
-3. For EACH scene in the blueprint below, write ${ADAPTATION_BOUNDS.minDialogsPerScene} to ${ADAPTATION_BOUNDS.maxDialogsPerScene} vivid dialogue and narration entries (strictly <= 20 entries per scene). Make each entry substantive (35–85 words) with concrete sensory detail, distinct character voice, subtext, and emotional progression.
-4. Balance rich "narrator" atmosphere/interiority with sharp multi-character spoken exchanges. Use ONLY characterIds from [${charListText}].
-5. Keep scene titles numeral-free, concrete, and evocative (ZERO digits, NO Roman numerals, NO standalone "I").
+2. CONTENT SAFETY: Handle painful or adult themes with dignified, non-graphic literary restraint; NEVER depict sexual exploitation or abuse of minors.
+3. ${isOpeningPair ? 'CRITICAL: The VERY FIRST dialogue line of Scene 1 MUST be spoken by "narrator" and MUST begin with "Editorial Note: This is an original visual-novel adaptation..." explaining that it is a newly written editorial dramatization rather than the copyrighted source text.' : "Begin seamlessly from the preceding scene's dramatic momentum without repeating exposition."}
+4. For EACH scene in the blueprint below, write ${ADAPTATION_BOUNDS.minDialogsPerScene} to ${ADAPTATION_BOUNDS.maxDialogsPerScene} vivid dialogue and narration entries (strictly <= 20 entries per scene). Make each entry substantive (35–85 words) with concrete sensory detail, distinct character voice, subtext, and emotional progression.
+5. Balance rich "narrator" atmosphere/interiority with sharp multi-character spoken exchanges. Use ONLY characterIds from [${charListText}].
+6. Keep scene titles numeral-free, concrete, and evocative (ZERO digits, NO Roman numerals, NO standalone "I"), and preserve each scene's semantic snake_case "background" key.
 
 ${rollingSceneHandOff ? `Immediate Prior Moment:\n${rollingSceneHandOff}` : ""}
 
@@ -1933,6 +2033,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
                     type: Type.OBJECT,
                     properties: {
                       title: { type: Type.STRING },
+                      background: { type: Type.STRING },
                       backgroundDescription: { type: Type.STRING },
                       precedence: { type: Type.STRING },
                       dialogue: { type: Type.ARRAY, items: dialogueItemSchema(false) },
@@ -1978,7 +2079,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
               String(sc?.title || bp?.title || "Dramatic Movement"),
               collectedScenes.length,
             ),
-            background: "default",
+            background: sanitizeBackgroundKey(sc?.background || bp?.background),
             backgroundDescription: String(
               sc?.backgroundDescription || bp?.backgroundDescription || plan.stylePrompt || "",
             ).trim(),
@@ -2038,6 +2139,8 @@ STRICT RULES:
 4. Assign spoken dialogue to the matching characterId strictly from [${charListText}]. Assign all narration, action, stage directions, and unnamed speakers to "narrator".
 5. Keep each entry concise (~60–100 words max); split long paragraphs across consecutive "narrator" entries without dropping any words.
 ${verseRule}
+${plan.preservedBespokeThemeKeys && plan.preservedBespokeThemeKeys.length > 0 ? `7. REIMPORT BACKGROUND REUSE: Prefer reusing the best-matching existing bespoke snake_case "background" key from [${plan.preservedBespokeThemeKeys.join(", ")}] whenever the setting fits so existing S3 thematic plates stay connected. Only introduce a new snake_case key for a genuinely new setting.` : ""}
+${plan.sourceParsingNotes ? `\nSOURCE FORMATTING NOTES:\n${plan.sourceParsingNotes}` : ""}
 ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}
 
 Working chapter title: ${rawChapter.title} (part ${cIdx + 1} of ${chunks.length})
@@ -2056,6 +2159,7 @@ ${chunk}`,
                     type: Type.OBJECT,
                     properties: {
                       title: { type: Type.STRING },
+                      background: { type: Type.STRING },
                       backgroundDescription: { type: Type.STRING },
                       precedence: { type: Type.STRING },
                       dialogue: { type: Type.ARRAY, items: dialogueItemSchema(isVerse) },
@@ -2109,10 +2213,15 @@ ${chunk}`,
           .filter(Boolean);
 
         if (dialogue.length > 0) {
+          const cleanBg = String(sc?.background || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "_")
+            .replace(/^_+|_+$/g, "")
+            .slice(0, 48);
           collectedScenes.push({
             id: `ch${chapterId}-s${collectedScenes.length}`,
             title: cleanNumeralFreeHeading(String(sc?.title || "Scene"), collectedScenes.length),
-            background: "default",
+            background: cleanBg && /^[a-z0-9_]+$/.test(cleanBg) ? cleanBg : "default",
             backgroundDescription: String(sc?.backgroundDescription || plan.stylePrompt || "").trim(),
             precedence: String(sc?.precedence || "").trim(),
             dialogue,
@@ -2158,10 +2267,10 @@ async function generateAndCritiqueDraftCover(params: {
   const buildCoverPrompt = (stricterAttempt: boolean): string => {
     const extraGuidance = customPromptNote ? ` Additional art direction: ${customPromptNote}.` : "";
     const strictNote = stricterAttempt
-      ? " CRITICAL: Paint artwork ALL THE WAY TO ALL FOUR EDGES with ZERO white/cream frame or border, spell the title and author with 100% letter-by-letter accuracy, and include ZERO watermarks or stray text."
+      ? " CRITICAL: Fill 100% of the 3:4 rectangular frame cleanly edge-to-edge with ZERO white/cream margins, ZERO physical canvas edge, ZERO borders, ZERO picture frame, spell the title and author with 100% letter-by-letter accuracy, and include ZERO artist signatures, watermarks, or stray text."
       : "";
     return sanitizeVisualPrompt(
-      `Full-bleed classic literary book cover oil painting illustration for "${plan.title}" by ${plan.author}. ${plan.stylePrompt || "Atmospheric painterly period artwork"}. Integrate the exact title "${plan.title}" and author "${plan.author}" cleanly in refined classic serif book-cover typography. Edge-to-edge full bleed artwork, zero white margins, zero physical book mockups, zero watermarks.${extraGuidance}${strictNote}`,
+      `Full-bleed digital literary book cover illustration for "${plan.title}" by ${plan.author}. ${plan.stylePrompt || "Atmospheric painterly period literary artwork"}. Integrate the exact title "${plan.title}" and author "${plan.author}" cleanly in refined classic serif book-cover typography. Filling 100% of the 3:4 rectangular frame cleanly edge-to-edge with zero white margins, zero physical canvas edge, zero borders, zero picture frame, zero physical book mockups, and zero artist signatures or watermarks.${extraGuidance}${strictNote}`,
     );
   };
 
@@ -2196,11 +2305,13 @@ async function generateAndCritiqueDraftCover(params: {
     hasWhiteBorder: false,
     hasGarbledText: false,
     hasWatermark: false,
+    hasCornerSignature: false,
     actionTaken: "skipped",
     feedback: "Vision critic disabled; optimized generated cover directly.",
   };
 
   let shouldShaveBorder = false;
+  let shouldCropSignature = false;
 
   if (plan.options.runCoverCritic) {
     criticResult = await critiqueCoverWithVision(
@@ -2235,7 +2346,20 @@ async function generateAndCritiqueDraftCover(params: {
         if (secondCritic.hasWhiteBorder) {
           shouldShaveBorder = true;
         }
+        if (secondCritic.hasCornerSignature) {
+          shouldCropSignature = true;
+        }
       }
+    } else if (criticResult.hasCornerSignature) {
+      shouldCropSignature = true;
+      if (criticResult.hasWhiteBorder) {
+        shouldShaveBorder = true;
+      }
+      criticResult.actionTaken = "cropped_signature";
+      appendPlanLog(
+        plan,
+        `Cover vision critic detected corner artist signature; cropping bottom/side edge cleanly via ImageMagick without regenerating.`,
+      );
     } else if (criticResult.hasWhiteBorder) {
       shouldShaveBorder = true;
       criticResult.actionTaken = "shaved_border";
@@ -2250,6 +2374,7 @@ async function generateAndCritiqueDraftCover(params: {
 
   const optimized = await optimizeCoverWithImageMagick(generated.buffer, {
     shaveBorder: shouldShaveBorder,
+    cropCornerSignature: shouldCropSignature,
   });
 
   await s3Client.send(
@@ -2281,6 +2406,7 @@ async function generateAndCritiqueDraftCover(params: {
     hasWhiteBorder: criticResult.hasWhiteBorder,
     hasGarbledText: criticResult.hasGarbledText,
     hasWatermark: criticResult.hasWatermark,
+    hasCornerSignature: criticResult.hasCornerSignature,
     actionTaken: criticResult.actionTaken,
     feedback: criticResult.feedback,
   };
@@ -2474,10 +2600,35 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
                 rawText.slice(endOffset),
               ].join("\n\n[...]\n\n");
 
+      const reimportSnapshot = plan.isReimport
+        ? await s3ReadGzipJson<ReimportSnapshot>(
+            s3Client,
+            bucket,
+            scratchKey(jobId, "reimport-snapshot.json.gz"),
+          )
+        : null;
+      const preserveCharIds = Boolean(
+        plan.isReimport &&
+          reimportSnapshot &&
+          (plan.reimportOptions?.preserveSpritesAndCharacterIds !== false ||
+            plan.reimportOptions?.preserveVoices !== false) &&
+          Object.keys(reimportSnapshot.characters || {}).length > 0,
+      );
+      const preservedRosterPrompt = preserveCharIds && reimportSnapshot
+        ? `\nPRESERVED EXISTING CAST ROSTER (CRITICAL — reuse these EXACT canonical "id" values for every matching character so existing S3 character sprites & ElevenLabs voices stay linked; enrich any sparse descriptions/personalities/relationships/significance and add newly discovered speaking characters as needed):\n${Object.values(reimportSnapshot.characters)
+            .filter((c) => c.id !== "narrator")
+            .map((c) => {
+              const hasSprite = reimportSnapshot.characterAudit.spriteCharacterIds.includes(c.id);
+              const hasVoice = reimportSnapshot.characterAudit.validVoiceCharacterIds.includes(c.id);
+              return `- ${c.id}: "${c.name}" (${c.gender || "unspecified"}${hasSprite ? ", has S3 sprite" : ""}${hasVoice ? ", has ElevenLabs voice" : ""})`;
+            })
+            .join("\n")}\n`
+        : "";
+
       const charResp = await callGeminiWithRetry(() =>
         gAI.models.generateContent({
           model: "gemini-4-hydrogen",
-          contents: `Identify the main and recurring speaking characters in "${plan.title}" by ${plan.author} and return a Dramatis Personae JSON array (up to 18 characters).
+          contents: `Identify the main and recurring speaking characters in "${plan.title}" by ${plan.author} and return a Dramatis Personae JSON array (up to 22 characters).
 For each character provide:
 - id: lowercase snake_case slug (e.g. "captain_ahab")
 - name: canonical display name
@@ -2487,7 +2638,7 @@ For each character provide:
 - personality: 1-2 sentences on temperament and vocal presence
 - relationships: 1-2 sentences naming ties to other characters
 - significance: 1-2 sentences on thematic importance
-
+${preservedRosterPrompt}
 ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary knowledge of this work."}`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -2524,15 +2675,36 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
       recordGeminiUsageOnPlan(plan, charResp.usageMetadata);
 
       const parsedChars = JSON.parse(charResp.text || "[]");
+      const existingNarrator = preserveCharIds ? reimportSnapshot?.characters?.narrator : undefined;
+      const keepValidVoice = (existing?: Character): Partial<Character> => {
+        if (
+          plan.isReimport &&
+          plan.reimportOptions?.preserveVoices !== false &&
+          existing &&
+          isValidElevenLabsVoiceId(existing.voiceId) &&
+          existing.voiceProvider === "ElevenLabs"
+        ) {
+          return {
+            voiceId: existing.voiceId,
+            voiceName: existing.voiceName,
+            voiceProvider: "ElevenLabs",
+          };
+        }
+        return {};
+      };
+
       const characters: Record<string, Character> = {
         narrator: {
           id: "narrator",
-          name: "Narrator",
-          color: "#8b7355",
-          gender: "male",
-          description: `The literary narrator of ${plan.title}, guiding the reader through scene, atmosphere, and inner thought.`,
-          personality: "Measured, articulate, and evocative.",
+          name: existingNarrator?.name || "Narrator",
+          color: existingNarrator?.color || "#8b7355",
+          gender: existingNarrator?.gender || "male",
+          description:
+            existingNarrator?.description ||
+            `The literary narrator of ${plan.title}, guiding the reader through scene, atmosphere, and inner thought.`,
+          personality: existingNarrator?.personality || "Measured, articulate, and evocative.",
           isMain: false,
+          ...keepValidVoice(existingNarrator),
         },
       };
 
@@ -2543,19 +2715,48 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
             .replace(/[^a-z0-9_]+/g, "_")
             .replace(/^_+|_+$/g, "");
           if (!cleanId || cleanId === "narrator") return;
+          const existing = preserveCharIds ? reimportSnapshot?.characters?.[cleanId] : undefined;
           characters[cleanId] = {
             id: cleanId,
-            name: String(rawChar?.name || cleanId).trim().slice(0, 120),
-            color: CHARACTER_PALETTE[idx % CHARACTER_PALETTE.length],
+            name: String(rawChar?.name || existing?.name || cleanId).trim().slice(0, 120),
+            color: existing?.color || CHARACTER_PALETTE[idx % CHARACTER_PALETTE.length],
             gender: rawChar?.gender === "female" ? "female" : "male",
-            isMain: Boolean(rawChar?.isMain),
-            description: String(rawChar?.description || "").trim().slice(0, 600),
-            personality: String(rawChar?.personality || "").trim().slice(0, 600),
-            relationships: String(rawChar?.relationships || "").trim().slice(0, 600),
-            significance: String(rawChar?.significance || "").trim().slice(0, 600),
+            isMain: Boolean(rawChar?.isMain ?? existing?.isMain),
+            description: String(rawChar?.description || existing?.description || "").trim().slice(0, 600),
+            personality: String(rawChar?.personality || existing?.personality || "").trim().slice(0, 600),
+            relationships: String(rawChar?.relationships || existing?.relationships || "").trim().slice(0, 600),
+            significance: String(rawChar?.significance || existing?.significance || "").trim().slice(0, 600),
+            ...(existing?.visualDescription ? { visualDescription: existing.visualDescription } : {}),
+            ...keepValidVoice(existing),
           };
         });
       }
+
+      // Guarantee every sprite-linked existing character remains in the roster when preserving sprites/IDs
+      if (preserveCharIds && reimportSnapshot && plan.reimportOptions?.preserveSpritesAndCharacterIds !== false) {
+        let preservedExtraCount = 0;
+        for (const spriteCharId of reimportSnapshot.characterAudit.spriteCharacterIds) {
+          const existing = reimportSnapshot.characters[spriteCharId];
+          if (existing && !characters[spriteCharId]) {
+            characters[spriteCharId] = {
+              ...existing,
+              id: spriteCharId,
+              ...keepValidVoice(existing),
+            };
+            preservedExtraCount += 1;
+          }
+        }
+        if (preservedExtraCount > 0) {
+          appendPlanLog(
+            plan,
+            `Retained ${preservedExtraCount} additional sprite-linked character(s) from existing cast.`,
+          );
+        }
+      }
+
+      const preservedVoiceCount = Object.values(characters).filter((c) =>
+        isValidElevenLabsVoiceId(c.voiceId),
+      ).length;
 
       await s3WriteJson(
         s3Client,
@@ -2570,7 +2771,7 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
       plan.progressPercent = 18;
       appendPlanLog(
         plan,
-        `Staged ${Object.keys(characters).length - 1} characters + narrator to S3 scratch.`,
+        `Staged ${Object.keys(characters).length - 1} characters + narrator to S3 scratch${preservedVoiceCount > 0 ? ` (${preservedVoiceCount} existing ElevenLabs voices preserved)` : ""}.`,
       );
       await saveScratchPlan(s3Client, bucket, plan);
       return {
@@ -2770,21 +2971,24 @@ ${summaryInput}`,
             {
               id: ch.id,
               title: ch.title,
-              scenes: [
-                {
-                  id: `ch${ch.id}-s0`,
-                  title: cleanNumeralFreeHeading(
-                    String(parsedAb?.title || fallbackScene?.title || ch.title),
-                    idx,
-                  ),
-                  background: "default",
-                  backgroundDescription: String(
-                    parsedAb?.backgroundDescription || fallbackScene?.backgroundDescription || "",
-                  ).trim(),
-                  precedence: String(parsedAb?.precedence || fallbackScene?.precedence || "").trim(),
-                  dialogue: finalAbDialogue,
-                },
-              ],
+              scenes: enforceSceneSizeCap(
+                [
+                  {
+                    id: `ch${ch.id}-s0`,
+                    title: cleanNumeralFreeHeading(
+                      String(parsedAb?.title || fallbackScene?.title || ch.title),
+                      idx,
+                    ),
+                    background: fallbackScene?.background || "default",
+                    backgroundDescription: String(
+                      parsedAb?.backgroundDescription || fallbackScene?.backgroundDescription || "",
+                    ).trim(),
+                    precedence: String(parsedAb?.precedence || fallbackScene?.precedence || "").trim(),
+                    dialogue: finalAbDialogue,
+                  },
+                ],
+                ch.id,
+              ),
             },
           ])[0];
 
@@ -2853,6 +3057,47 @@ ${summaryInput}`,
         }
       }
 
+      // Deterministically sanitize abridged chapters (Editorial Note on Ch 1 + <=20 dialogue cap)
+      if (abridgedChapters.length > 0) {
+        let abridgedSanitized = false;
+        for (let abIdx = 0; abIdx < abridgedChapters.length; abIdx++) {
+          const abCh = abridgedChapters[abIdx];
+          let changed = false;
+          if (
+            plan.options.bookMode === "editorial_adaptation" &&
+            abCh.id === 1 &&
+            abCh.scenes.length > 0
+          ) {
+            const firstAb = abCh.scenes[0].dialogue[0];
+            if (!firstAb || !/Editorial Note:/i.test(firstAb.text)) {
+              abCh.scenes[0].dialogue.unshift({
+                characterId: "narrator",
+                text: `Editorial Note: This is an original abridged visual-novel adaptation inspired by "${plan.title}" by ${plan.author}. Because the original edition remains under copyright, all narration and dialogue here are newly written to honor its story and themes without reproducing the source text.`,
+              });
+              changed = true;
+            }
+          }
+          if (abCh.scenes.some((sc) => (sc.dialogue?.length || 0) > 20)) {
+            abCh.scenes = enforceSceneSizeCap(abCh.scenes, abCh.id);
+            changed = true;
+          }
+          if (changed) {
+            abridgedChapters[abIdx] = paginateChapters([abCh])[0];
+            await s3WriteJson(
+              s3Client,
+              bucket,
+              scratchKey(jobId, `abridged/${chapterFileName(abCh.id)}`),
+              abridgedChapters[abIdx],
+              plan,
+            );
+            abridgedSanitized = true;
+          }
+        }
+        if (abridgedSanitized) {
+          appendPlanLog(plan, "Auto-sanitized abridged chapters for Editorial Note and scene dialog cap.");
+        }
+      }
+
       // If we have queued repairs in the current round, repair up to REPAIR_BATCH_SIZE chapters now
       if (plan.pendingRepairQueue.length > 0) {
         const batchChapterIds = plan.pendingRepairQueue.splice(0, REPAIR_BATCH_SIZE);
@@ -2862,6 +3107,9 @@ ${summaryInput}`,
           chapters,
           abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
           rawChapters: source.chapters.slice(0, plan.totalChapters),
+          shortOverview: plan.shortOverview,
+          genre: plan.genre,
+          greatestBooksScore: plan.greatestBooksScore,
           previousRepairedChapterIds: plan.repairedChapterIds,
           repairRoundsUsed: plan.repairRoundsUsed,
         });
@@ -2923,6 +3171,9 @@ ${summaryInput}`,
         chapters,
         abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
         rawChapters: source.chapters.slice(0, plan.totalChapters),
+        shortOverview: plan.shortOverview,
+        genre: plan.genre,
+        greatestBooksScore: plan.greatestBooksScore,
         previousRepairedChapterIds: plan.repairedChapterIds,
         repairRoundsUsed: plan.repairRoundsUsed,
       });
@@ -3014,9 +3265,12 @@ ${summaryInput}`,
       );
       if (characters) {
         const voiceRes = await matchAndAuditElevenLabsVoices(gAI, characters, {
+          novelId: plan.novelId,
           title: plan.title,
           author: plan.author,
           culture: plan.culture || "british",
+          s3Client,
+          bucket,
         });
         recordGeminiUsageOnPlan(plan, voiceRes.usageMetadata);
         plan.voicesAssigned = voiceRes.assignedCount;
@@ -3146,7 +3400,10 @@ async function publishScratchJobAtomically(
   const s3Keys: string[] = [];
 
   // 1. Promote Cover + Thumbnail from S3 Scratch -> Production S3 + Cover LRU Warm
-  let coverImage = plan.isReimport && !plan.options.generateCover ? `/images/covers/${plan.novelId}.jpg` : "";
+  let coverImage =
+    plan.isReimport && !plan.options.generateCover
+      ? plan.preservedCoverImage || `/images/covers/${plan.novelId}.jpg`
+      : "";
   let coverGenerated = false;
   if (plan.hasCoverDraft) {
     const [fullCover, thumbCover] = await Promise.all([
@@ -3319,12 +3576,24 @@ async function publishScratchJobAtomically(
     available: true,
   };
 
+  const themeBgSet = new Set<string>();
+  for (const ch of [...unabridgedChapters, ...abridgedPayload]) {
+    for (const sc of ch.scenes || []) {
+      const bg = String(sc.background || "").trim();
+      if (bg && bg !== "default") {
+        themeBgSet.add(bg);
+      }
+    }
+  }
+  const themeBackgroundKeys = Array.from(themeBgSet).sort();
+
   const catalogRecord: ImportedCatalogRecord = {
     id: plan.novelId,
     metadata,
     ...(plan.shortOverview ? { shortOverview: plan.shortOverview } : {}),
     pageCounts,
     dataVersion,
+    ...(themeBackgroundKeys.length > 0 ? { themeBackgroundKeys } : {}),
     ...(typeof plan.greatestBooksScore === "number" &&
     plan.greatestBooksScore >= 1 &&
     plan.greatestBooksScore <= 100
@@ -3353,6 +3622,90 @@ async function publishScratchJobAtomically(
     plan,
     `Published version "${dataVersion}" to S3 production & refreshed dynamic catalog manifest.`,
   );
+
+  // 4b. Dedicated Reimport Harness Finalization: update S3 core & themes catalog bundles
+  // (preserving bespoke S3 thematic plates & curated scores) and selectively clean ONLY stale assets.
+  if (plan.isReimport) {
+    const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
+      getS3Client: deps.getS3Client,
+      getS3Bucket: deps.getS3Bucket,
+    };
+    try {
+      const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
+      const nextNovels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
+      const existingIdx = nextNovels.findIndex((item) => item.id === plan.novelId);
+      if (existingIdx >= 0) {
+        nextNovels[existingIdx] = {
+          ...nextNovels[existingIdx],
+          ...metadata,
+          id: plan.novelId,
+        };
+      } else {
+        nextNovels.push(metadata);
+      }
+      const nextCore: CoreCatalogBundlePayload = {
+        ...coreEntry.payload,
+        version: nowIso,
+        novelsMetadata: nextNovels,
+        novelPageCounts: {
+          ...coreEntry.payload.novelPageCounts,
+          [plan.novelId]: pageCounts,
+        },
+        novelShortOverviews: {
+          ...coreEntry.payload.novelShortOverviews,
+          ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
+        },
+      };
+      await writeCatalogBundleToS3("core", nextCore, effectiveCatalogDeps);
+
+      // Preserve every existing bespoke S3 thematic plate; map only brand-new scene keys to coverImage
+      const themesEntry = await loadCatalogBundleFromS3("themes", effectiveCatalogDeps, true);
+      const existingThemeMap = themesEntry.payload.novelThemes[plan.novelId] || {};
+      const themePatch: Record<string, string> = {};
+      const fallbackCover = coverImage || `/images/covers/${plan.novelId}.jpg`;
+      for (const bgKey of themeBackgroundKeys) {
+        if (!existingThemeMap[bgKey]) {
+          themePatch[bgKey] = fallbackCover;
+        }
+      }
+      if (!existingThemeMap.default) {
+        themePatch.default = fallbackCover;
+      }
+      if (Object.keys(themePatch).length > 0) {
+        await updateThematicBackgroundsInS3Catalog(plan.novelId, themePatch, effectiveCatalogDeps);
+      }
+      appendPlanLog(
+        plan,
+        `Updated S3 core & thematic catalog bundles (preserved existing bespoke plates; added ${Object.keys(themePatch).length} new fallback key(s)).`,
+      );
+    } catch (catErr: any) {
+      appendPlanLog(
+        plan,
+        `S3 catalog bundle sync warning: ${catErr?.message || "non-fatal"}`,
+      );
+    }
+
+    try {
+      const reimportOpts = normalizeReimportPreservationOptions(plan.reimportOptions);
+      const cleanRes = await cleanStaleReimportAssets({
+        s3Client,
+        bucket,
+        novelId: plan.novelId,
+        cleanAudio: reimportOpts.cleanStaleAudio,
+        cleanSceneBackgrounds: reimportOpts.cleanStaleSceneBackgrounds,
+      });
+      deps.invalidateNovelAssetsBundleCache?.(plan.novelId);
+      appendPlanLog(
+        plan,
+        `Selective reimport cleanup: removed ${cleanRes.deletedAudioCount} stale audio & ${cleanRes.deletedSceneBackgroundCount} stale scene bg file(s); preserved cover, bespoke thematic plates, sprites & ${cleanRes.preservedVoiceAssignmentCount} voice assignment(s).`,
+      );
+    } catch (cleanErr: any) {
+      appendPlanLog(
+        plan,
+        `Selective reimport cleanup warning: ${cleanErr?.message || "non-fatal"}`,
+      );
+    }
+  }
 
   // 5. Cloud SQL Unified Search & Optional Semantic Embeddings
   let searchIndexed = false;
@@ -3388,6 +3741,18 @@ async function publishScratchJobAtomically(
         characters,
       });
       await indexBookCharactersIntoSearchDb(plan.novelId, characters);
+      try {
+        const vocabRes = await refreshSearchVocabularyForNovel(plan.novelId);
+        appendPlanLog(
+          plan,
+          `Merged ${vocabRes.wordsMerged} spelling vocabulary terms for "${plan.novelId}".`,
+        );
+      } catch (vocabErr: any) {
+        appendPlanLog(
+          plan,
+          `Vocabulary refresh skipped: ${vocabErr?.message || "non-fatal"}`,
+        );
+      }
       searchIndexed = true;
       appendPlanLog(
         plan,
@@ -3397,13 +3762,40 @@ async function publishScratchJobAtomically(
       if (plan.options.generateEmbeddings) {
         const embedSnap = await runPassageEmbeddingBackfill({
           novelIds: [plan.novelId],
-          batchSize: 50,
-          concurrency: 3,
+          batchSize: 100,
+          concurrency: 4,
+          deferHnswIndex: false,
         });
         embeddingsGenerated = embedSnap.passagesEmbedded || 0;
         plan.actualUsage.embeddingTokens += Math.ceil(effectiveWordCount * 1.35);
         plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
         appendPlanLog(plan, `Generated semantic embeddings for ${embeddingsGenerated} passages.`);
+
+        try {
+          await generateTwoPartBookEmbeddings({
+            novelIds: [plan.novelId],
+            force: true,
+            metadataOverrides: {
+              [plan.novelId]: {
+                title: plan.title,
+                author: plan.author,
+                year: plan.year || "Classic",
+                genre: plan.genre,
+                mood: plan.mood,
+                description: plan.description,
+              },
+            },
+          });
+          appendPlanLog(
+            plan,
+            `Generated two-part book embeddings (passage centroid + profile vector) for related-book recommendations.`,
+          );
+        } catch (bookEmbErr: any) {
+          appendPlanLog(
+            plan,
+            `Book-level recommendation embedding warning: ${bookEmbErr?.message || "non-fatal"}`,
+          );
+        }
       }
     } catch (idxErr: any) {
       appendPlanLog(
@@ -3894,8 +4286,30 @@ export function registerBookImportRoutes(
     }
   });
 
+  // Admin: Live Import Preflight Verification (mirrors check_import_prereqs.ts)
+  app.get("/api/import/prereqs", requireAdminMiddleware, async (_req: Request, res: Response) => {
+    try {
+      const result = await checkLiveImportPrereqs({
+        s3Client: deps.getS3Client(),
+        bucket: deps.getS3Bucket(),
+      });
+      return res.status(result.ready ? 200 : 503).json({
+        success: result.ready,
+        ok: result.ready,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        ok: false,
+        ready: false,
+        errors: [err?.message || "Failed to verify live import prerequisites."],
+      });
+    }
+  });
+
   // Admin: Multi-Archive Public-Domain Source Discovery
-  // (Standard Ebooks, Project Gutenberg, Wikisource, Internet Archive, optional Gemini Web Search)
+  // (Project Gutenberg, Wikisource, Internet Archive, Standard Ebooks, optional Gemini Web Search)
   app.get("/api/import/search-sources", requireAdminMiddleware, async (req: Request, res: Response) => {
     try {
       const q = String(req.query.q || "").trim();
@@ -4015,6 +4429,8 @@ export function registerBookImportRoutes(
       let cleaningReport: SourceCleaningReport | null = null;
       let chapters: RawSplitChapter[] = [];
       let headerHints: { title?: string; author?: string } = {};
+      let sourceParsingNotes = "";
+      let sourceParseReport: CachedAnalysisEntry["sourceParseReport"] = undefined;
 
       if (adaptationMode === true) {
         sourceKind = "adaptation";
@@ -4142,7 +4558,40 @@ export function registerBookImportRoutes(
               "Cleaned book text is too short (fewer than 300 characters). Try relaxing your Start/End markers or disabling Front/Back Matter stripping.",
           });
         }
-        chapters = splitBookTextIntoChapters(cleanText);
+        const splitMeta = splitBookTextIntoChaptersWithMeta(cleanText);
+        chapters = splitMeta.chapters;
+
+        const useAdaptiveParser =
+          req.body?.useAdaptiveSourceParser !== false &&
+          req.body?.reimportOptions?.useAdaptiveSourceParser !== false;
+        const adaptiveResult: AdaptiveSourceParseResult = await parseSourceWithAdaptiveValidation({
+          gAI: deps.getGenAI(),
+          title:
+            (typeof titleHint === "string" && titleHint.trim()) ||
+            headerHints.title ||
+            "Untitled Work",
+          author:
+            (typeof authorHint === "string" && authorHint.trim()) ||
+            headerHints.author ||
+            "Unknown Author",
+          sourceText: cleanText,
+          heuristicChapters: chapters,
+          usedSyntheticChunking: splitMeta.usedSyntheticChunking,
+          reimportReason: typeof req.body?.reimportReason === "string" ? req.body.reimportReason : null,
+          useAdaptiveSourceParser: useAdaptiveParser,
+        });
+        chapters = adaptiveResult.chapters;
+        cleanText = adaptiveResult.cleanedBodyText;
+        sourceParsingNotes = adaptiveResult.parsingNotes;
+        sourceParseReport = {
+          method: adaptiveResult.method,
+          roundsUsed: adaptiveResult.roundsUsed,
+          maxRounds: adaptiveResult.maxRounds,
+          passed: adaptiveResult.validation.passed,
+          score: adaptiveResult.validation.score,
+          errors: adaptiveResult.validation.errors,
+          warnings: adaptiveResult.validation.warnings,
+        };
       }
 
       const title =
@@ -4215,7 +4664,7 @@ export function registerBookImportRoutes(
                 chapters.length * 6,
                 Math.round(wordCount / 65) + chapters.length,
               ),
-        estimatedBookPages: Math.max(1, Math.round(wordCount / 275)),
+        estimatedBookPages: Math.max(1, Math.round(wordCount / 250)),
         estimatedUnabridgedMinutes: Math.max(5, Math.round(wordCount / 225)),
         estimatedAbridgedMinutes: Math.max(
           5,
@@ -4259,6 +4708,8 @@ export function registerBookImportRoutes(
         adaptationSynopsis: sourceKind === "adaptation" ? cleanText : undefined,
         chapters,
         metrics,
+        sourceParsingNotes,
+        sourceParseReport,
       });
 
       return res.json({
@@ -4268,11 +4719,16 @@ export function registerBookImportRoutes(
         estimate,
         cleaningReport,
         cleaningOptions: sourceKind === "adaptation" ? null : normalizedCleaningOptions,
+        sourceParseReport,
         capabilities: {
           s3Ready: Boolean(deps.getS3Client() && deps.getS3Bucket()),
           geminiReady: Boolean(deps.getGenAI()),
           sqlReady: isSqlConfigured(),
           elevenLabsReady: Boolean((process.env.ELEVENLABS_API_KEY || "").trim()),
+        },
+        limits: {
+          maxSourceParseRetries: MAX_SOURCE_PARSE_ROUNDS,
+          maxChapterValidationRetries: MAX_REPAIR_ROUNDS,
         },
       });
     } catch (err: any) {
@@ -4283,7 +4739,53 @@ export function registerBookImportRoutes(
     }
   });
 
-  // Admin: Create a durable S3-backed resumable import job (staged in import-scratch/<jobId>/)
+  // Admin: Capture read-only Reimport Preservation Snapshot before starting a reimport
+  app.get(
+    "/api/import/reimport-snapshot/:novelId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const novelId = slugifyBookId(String(req.params.novelId || ""));
+        if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+          return res.status(400).json({ success: false, error: "Invalid novelId." });
+        }
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        if (!s3Client || !bucket) {
+          return res.status(503).json({
+            success: false,
+            error: "AWS S3 is not configured on the server.",
+          });
+        }
+        const snapshot = await captureReimportSnapshot({
+          novelId,
+          s3Client,
+          bucket,
+          catalogDeps: deps.catalogDeps,
+        });
+        return res.json({
+          success: true,
+          snapshot: {
+            ...snapshot,
+            // Omit full character bio payloads from summary GET to keep response snappy
+            characterCount: Object.keys(snapshot.characters).length,
+            characters: undefined,
+          },
+          limits: {
+            maxSourceParseRetries: MAX_SOURCE_PARSE_ROUNDS,
+            maxChapterValidationRetries: MAX_REPAIR_ROUNDS,
+          },
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to capture reimport preservation snapshot.",
+        });
+      }
+    },
+  );
+
+  // Admin: Create a durable S3-backed resumable import or asset-preserving reimport job
   app.post("/api/import/jobs", requireAdminMiddleware, async (req: Request, res: Response) => {
     try {
       const s3Client = deps.getS3Client();
@@ -4308,6 +4810,7 @@ export function registerBookImportRoutes(
         goodreadsUrl,
         shortOverview,
         isReimport,
+        reimportOptions: rawReimportOptions,
         options,
       } = req.body || {};
 
@@ -4332,11 +4835,35 @@ export function registerBookImportRoutes(
         });
       }
 
+      const reimportMode = Boolean(isReimport);
+      const reimportOptions = reimportMode
+        ? normalizeReimportPreservationOptions(rawReimportOptions)
+        : undefined;
+
+      // Dedicated Reimport Harness: capture a live S3 preservation snapshot BEFORE touching anything!
+      // Existing cover, bespoke S3 thematic plates, character sprites, voices, and curated metadata
+      // stay intact until atomic publish (where only stale audio & scene overrides are selectively cleaned).
+      let reimportSnapshot: ReimportSnapshot | null = null;
+      if (reimportMode) {
+        reimportSnapshot = await captureReimportSnapshot({
+          novelId,
+          s3Client,
+          bucket,
+          catalogDeps: deps.catalogDeps,
+        });
+      }
+
+      const preserveExistingCover = Boolean(
+        reimportMode &&
+          reimportOptions?.preserveCover &&
+          reimportSnapshot?.cover.exists,
+      );
+
       const normalizedOptions: ImportPipelineOptions = {
         bookMode: normalizeBookMode(options?.bookMode, entry.metrics.detectedBookMode),
         includeAbridged: options?.includeAbridged !== false,
-        generateCover: options?.generateCover !== false,
-        runCoverCritic: options?.runCoverCritic !== false,
+        generateCover: preserveExistingCover ? false : options?.generateCover !== false,
+        runCoverCritic: preserveExistingCover ? false : options?.runCoverCritic !== false,
         autoAssignVoices: options?.autoAssignVoices !== false,
         runValidationHarness: options?.runValidationHarness !== false,
         pauseForReview: options?.pauseForReview !== false,
@@ -4355,61 +4882,102 @@ export function registerBookImportRoutes(
 
       const estimate = estimateImportCost(entry.metrics, normalizedOptions);
       const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
-      const finalTitle = (typeof title === "string" && title.trim()) || entry.metrics.title;
-      const finalAuthor = (typeof author === "string" && author.trim()) || entry.metrics.author;
-      const reimportMode = Boolean(isReimport);
-
-      // When reimporting an existing book, clean out all existing production data, stale assignments/audio,
-      // voice registry entries, search index rows, stale scratch jobs, and caches BEFORE importing again.
-      let cleanSummary: CleanBookResult | null = null;
-      if (reimportMode) {
-        cleanSummary = await cleanExistingBookAssets(deps, novelId, {
-          cleanCover: normalizedOptions.generateCover,
-          cleanAssignmentsAndAudio: true,
-          cleanSearchDb: true,
-          excludeScratchJobId: jobId,
-        });
-      }
+      const existingMeta =
+        reimportMode && reimportOptions?.preserveMetadata ? reimportSnapshot?.metadata || null : null;
+      const finalTitle =
+        (typeof title === "string" && title.trim()) ||
+        existingMeta?.title ||
+        entry.metrics.title;
+      const finalAuthor =
+        (typeof author === "string" && author.trim()) ||
+        existingMeta?.author ||
+        entry.metrics.author;
 
       const parsedBookScore =
         typeof greatestBooksScore === "number" && greatestBooksScore >= 1 && greatestBooksScore <= 100
           ? Math.round(greatestBooksScore)
-          : entry.metrics.suggestedGreatestBooksScore ?? null;
+          : reimportSnapshot?.greatestBooksScore ??
+            entry.metrics.suggestedGreatestBooksScore ??
+            null;
       const parsedAuthorScore =
         typeof greatestAuthorScore === "number" &&
         greatestAuthorScore >= 1 &&
         greatestAuthorScore <= 100
           ? Math.round(greatestAuthorScore)
-          : entry.metrics.suggestedGreatestAuthorScore ?? null;
+          : reimportSnapshot?.greatestAuthorScore ??
+            entry.metrics.suggestedGreatestAuthorScore ??
+            null;
       const parsedGrRating =
         typeof goodreadsRating === "number" && goodreadsRating >= 0 && goodreadsRating <= 5
           ? Number(goodreadsRating.toFixed(2))
-          : null;
+          : typeof existingMeta?.goodreadsRating === "number"
+            ? existingMeta.goodreadsRating
+            : null;
       const cleanGrUrl =
         typeof goodreadsUrl === "string" && /^https?:\/\//i.test(goodreadsUrl.trim())
           ? goodreadsUrl.trim().slice(0, 400)
-          : "";
+          : existingMeta?.goodreadsUrl || "";
 
       const preservedPremise = resolvePreservedBookPremise({
         novelId,
         title: finalTitle,
         author: finalAuthor,
-        candidatePremise: typeof shortOverview === "string" ? shortOverview : undefined,
+        candidatePremise:
+          (typeof shortOverview === "string" && shortOverview.trim()) ||
+          reimportSnapshot?.shortOverview ||
+          undefined,
       });
+
+      const canSkipMetadataStage = Boolean(
+        reimportMode &&
+          reimportOptions?.preserveMetadata &&
+          reimportSnapshot?.metadataAudit.canPreserveDirectly &&
+          existingMeta,
+      );
+      const preservedGenres = existingMeta
+        ? (Array.isArray(existingMeta.genre)
+            ? existingMeta.genre
+            : existingMeta.genre
+              ? [existingMeta.genre]
+              : []
+          ).filter((g) => (AUDITED_GENRES as readonly string[]).includes(g))
+        : [];
+      const preservedMoods = existingMeta && Array.isArray(existingMeta.mood)
+        ? existingMeta.mood.slice(0, 4)
+        : [];
 
       const plan: ScratchPlanState = {
         version: 2,
         jobId,
         novelId,
         ...(reimportMode ? { isReimport: true } : {}),
-        sourceUrl: entry.metrics.sourceUrl,
+        ...(reimportOptions ? { reimportOptions } : {}),
+        ...(reimportMode &&
+        reimportOptions?.preserveThematicBackgrounds &&
+        reimportSnapshot &&
+        reimportSnapshot.themes.bespokeThemeKeys.length > 0
+          ? { preservedBespokeThemeKeys: reimportSnapshot.themes.bespokeThemeKeys }
+          : {}),
+        ...(preserveExistingCover && existingMeta?.coverImage
+          ? { preservedCoverImage: existingMeta.coverImage }
+          : {}),
+        ...(reimportMode &&
+        reimportOptions?.preserveSpritesAndCharacterIds &&
+        reimportSnapshot &&
+        reimportSnapshot.characterAudit.spriteCharacterIds.length > 0
+          ? { preservedSpriteIds: reimportSnapshot.characterAudit.spriteCharacterIds }
+          : {}),
+        ...(entry.sourceParsingNotes ? { sourceParsingNotes: entry.sourceParsingNotes } : {}),
+        sourceUrl: entry.metrics.sourceUrl || existingMeta?.homepage,
         importedByUid: req.authUser?.uid,
         status: "running",
-        stage: "metadata",
+        stage: canSkipMetadataStage ? "characters" : "metadata",
         stageLabel: reimportMode
-          ? "Cleaned existing book data — starting fresh metadata extraction"
+          ? canSkipMetadataStage
+            ? "Preserved existing metadata — merging & enriching cast"
+            : "Snapshot captured — updating metadata while preserving existing assets"
           : "Staged in S3 scratch — starting metadata extraction",
-        progressPercent: 2,
+        progressPercent: canSkipMetadataStage ? 12 : 2,
         startedAt: Date.now(),
         updatedAt: Date.now(),
         finishedAt: null,
@@ -4430,14 +4998,18 @@ export function registerBookImportRoutes(
         error: null,
         title: finalTitle,
         author: finalAuthor,
-        year: (typeof year === "string" && year.trim()) || entry.metrics.year || "",
-        description: "",
+        year:
+          (typeof year === "string" && year.trim()) ||
+          existingMeta?.year ||
+          entry.metrics.year ||
+          "",
+        description: existingMeta?.description || "",
         shortOverview: preservedPremise.premise,
-        stylePrompt: "",
-        accentColor: "#5c4d3c",
+        stylePrompt: existingMeta?.stylePrompt || "",
+        accentColor: existingMeta?.accentColor || "#5c4d3c",
         culture: (typeof culture === "string" && culture.trim().toLowerCase()) || "british",
-        genre: [],
-        mood: [],
+        genre: preservedGenres,
+        mood: preservedMoods,
         greatestBooksScore: parsedBookScore,
         greatestAuthorScore: parsedAuthorScore,
         goodreadsRating: parsedGrRating,
@@ -4457,10 +5029,24 @@ export function registerBookImportRoutes(
         voiceAuditSummary: null,
       };
 
-      if (cleanSummary) {
+      if (reimportMode && reimportSnapshot) {
+        await s3WriteGzipJson(
+          s3Client,
+          bucket,
+          scratchKey(jobId, "reimport-snapshot.json.gz"),
+          reimportSnapshot,
+          plan,
+        );
         appendPlanLog(
           plan,
-          `Reimport clean-out complete for "${novelId}": removed ${cleanSummary.deletedS3Count} S3 objects (datasets, assignments, audio/fallbacks${normalizedOptions.generateCover ? ", covers" : ""}), ${cleanSummary.deletedScratchJobs} stale scratch jobs${cleanSummary.voiceRegistryCleaned ? ", voice registry entry" : ""}${cleanSummary.searchIndexCleaned ? ", search index rows" : ""}, and server LRU caches.`,
+          `Reimport Harness snapshot captured for "${novelId}": cover=${reimportSnapshot.cover.exists ? (preserveExistingCover ? "KEEP" : "REGENERATE") : "MISSING"}, bespokePlates=${reimportSnapshot.themes.bespokeThemeKeys.length} (${reimportOptions?.preserveThematicBackgrounds ? "KEEP & REUSE" : "REPLACE"}), sprites=${reimportSnapshot.characterAudit.spriteCharacterIds.length} (${reimportOptions?.preserveSpritesAndCharacterIds ? "KEEP IDs" : "FRESH"}), validVoices=${reimportSnapshot.characterAudit.validVoiceCharacterIds.length} (${reimportOptions?.preserveVoices ? "KEEP" : "REASSIGN"}), metadata=${canSkipMetadataStage ? "PRESERVED (skipped LLM call)" : "UPDATING"}.`,
+        );
+      }
+
+      if (entry.sourceParseReport) {
+        appendPlanLog(
+          plan,
+          `Source parser [${entry.sourceParseReport.method}]: ${targetChapters.length} chapters, validation=${entry.sourceParseReport.passed ? "PASSED" : "WARNINGS"} (score ${entry.sourceParseReport.score}/100, retries ${entry.sourceParseReport.roundsUsed}/${entry.sourceParseReport.maxRounds}).`,
         );
       }
 

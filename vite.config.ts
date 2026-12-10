@@ -167,6 +167,22 @@ export default defineConfig(({mode}) => {
             {
               urlPattern: ({url}) =>
                 url.origin === self.location.origin &&
+                url.pathname.startsWith('/api/catalog/'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'catalog-api-data-cache-v1',
+                expiration: {
+                  maxEntries: 16,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: ({url}) =>
+                url.origin === self.location.origin &&
                 url.pathname.startsWith('/data/novels/'),
               handler: 'StaleWhileRevalidate',
               options: {
@@ -201,14 +217,6 @@ export default defineConfig(({mode}) => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (
-              id.includes('/src/data/novels/metadata') ||
-              id.includes('/src/data/novelPageCounts') ||
-              id.includes('/src/data/greatestBooksScores') ||
-              id.includes('/src/data/greatestAuthorsScores')
-            ) {
-              return 'data-catalog-metadata';
-            }
             if (!id.includes('node_modules')) return;
             if (
               id.includes('/node_modules/react/') ||

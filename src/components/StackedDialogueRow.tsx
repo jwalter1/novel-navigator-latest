@@ -62,6 +62,7 @@ export interface StackedRowHandlers {
   onPortraitHover: (payload: {
     speaker: Character;
     mood: CharacterMoodBadgeInfo | null;
+    spriteUrl: string;
     rect: { left: number; top: number; right: number; bottom: number };
   }) => void;
   onPortraitLeave: (speakerId: string) => void;
@@ -519,6 +520,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   handlersRef.current?.onPortraitHover({
                     speaker,
                     mood,
+                    spriteUrl,
                     rect: {
                       left: rect.left,
                       top: rect.top,
@@ -535,6 +537,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   handlersRef.current?.onPortraitHover({
                     speaker,
                     mood,
+                    spriteUrl,
                     rect: {
                       left: rect.left,
                       top: rect.top,

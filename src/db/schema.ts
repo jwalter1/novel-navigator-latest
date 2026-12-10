@@ -42,6 +42,8 @@ export const indexedBooks = pgTable(
     wordCount: integer('word_count').notNull().default(0),
     sourceKey: text('source_key').notNull().default(''),
     indexedAt: timestamp('indexed_at').defaultNow().notNull(),
+    passageCentroid: halfvec768('passage_centroid'),
+    profileEmbedding: halfvec768('profile_embedding'),
   },
   (table) => [index('indexed_books_author_idx').on(table.author)],
 );

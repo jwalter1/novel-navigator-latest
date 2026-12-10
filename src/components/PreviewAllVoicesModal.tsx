@@ -4,7 +4,6 @@ import { Check, Loader2, Pin, Play, Search, Square, Tag, Volume2, X } from "luci
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  GOOGLE_FALLBACK_VOICES,
   VoiceName,
   generateSpeechDetailed,
   playAudio,
@@ -39,74 +38,10 @@ interface PreviewAllVoicesModalProps {
   onAssignVoice?: (voiceProvider: VoiceName, voiceId?: string) => void;
 }
 
-interface BuiltInVoiceProfile {
-  name: VoiceName;
-  register: string;
-  tone: string;
-  description: string;
-}
-
-const BUILTIN_VOICE_PROFILES: BuiltInVoiceProfile[] = [
-  {
-    name: "Puck",
-    register: "Tenor",
-    tone: "Playful · Agile",
-    description: "Bright, spirited delivery suited to witty or youthful characters.",
-  },
-  {
-    name: "Charon",
-    register: "Baritone",
-    tone: "Measured · Deep",
-    description: "Steady, authoritative cadence suited to seasoned or solemn roles.",
-  },
-  {
-    name: "Kore",
-    register: "Alto",
-    tone: "Warm · Clear",
-    description: "Balanced and expressive voice suited to poised lead characters.",
-  },
-  {
-    name: "Fenrir",
-    register: "Bass",
-    tone: "Gravelly · Commanding",
-    description: "Low, intense timbre suited to stern leaders and antagonists.",
-  },
-  {
-    name: "Zephyr",
-    register: "Soprano",
-    tone: "Calm · Airy",
-    description: "Soft, unhurried tone suited to reflective passages and gentle roles.",
-  },
-  {
-    name: "Algieba",
-    register: "Mid-range",
-    tone: "Crisp · Narrative",
-    description: "Clear diction and even pacing ideal for long-form narration.",
-  },
-  {
-    name: "Algenib",
-    register: "Low Baritone",
-    tone: "Resonant · Dramatic",
-    description: "Textured, theatrical voice with strong dramatic presence.",
-  },
-  {
-    name: "Dipper",
-    register: "Mid-range",
-    tone: "Grounded · Conversational",
-    description: "Natural, approachable delivery suited to everyday dialogue.",
-  },
-  {
-    name: "ElevenLabs",
-    register: "Studio Default",
-    tone: "Expressive · Character",
-    description: "Uses the default ElevenLabs studio character voice profile.",
-  },
-];
-
 const DEFAULT_AUDITION_LINE =
   "In the quiet of the evening, every voice carries its own story.";
 
-type VoiceFilterTab = "all" | "pinned" | "builtin" | "elevenlabs";
+type VoiceFilterTab = "all" | "pinned" | "elevenlabs";
 
 interface AuditionVoiceItem {
   key: string;
@@ -196,27 +131,6 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
   }, [isOpen]);
 
   const allVoiceItems = useMemo<AuditionVoiceItem[]>(() => {
-    const profileMap = new Map(
-      BUILTIN_VOICE_PROFILES.map((profile) => [profile.name, profile]),
-    );
-
-    const builtinItems: AuditionVoiceItem[] = GOOGLE_FALLBACK_VOICES.map((voiceName) => {
-      const profile = profileMap.get(voiceName);
-      const register = profile?.register || "Character";
-      const tone = profile?.tone || "Fallback";
-      const description =
-        profile?.description || `Fallback Google ${voiceName} character voice.`;
-      return {
-        key: `builtin:${voiceName}`,
-        kind: "builtin",
-        name: voiceName,
-        voiceProvider: voiceName,
-        metadataLine: `${tone} · ${register} · Google Fallback`,
-        description,
-        searchText: `${voiceName} ${tone} ${register} google fallback ${description}`.toLowerCase(),
-      };
-    });
-
     const studioMap = new Map<string, AuditionVoiceItem>();
 
     elevenLabsVoices.forEach((voice) => {
@@ -295,27 +209,25 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
     });
 
     if (studioItems.length === 0) {
-      const elProfile = profileMap.get("ElevenLabs");
       studioItems.push({
         key: "builtin:ElevenLabs",
         kind: "builtin",
         name: "ElevenLabs",
         voiceProvider: "ElevenLabs",
-        metadataLine: `${elProfile?.tone || "Expressive · Character"} · ${elProfile?.register || "Studio Default"}`,
+        metadataLine: "Expressive · Character · Studio Default",
         description:
-          elProfile?.description ||
           "Uses the default ElevenLabs studio character voice profile.",
-        searchText: `elevenlabs studio character default ${elProfile?.description || ""}`.toLowerCase(),
+        searchText:
+          "elevenlabs studio character default uses the default elevenlabs studio character voice profile.",
       });
     }
 
-    return [...studioItems, ...builtinItems];
+    return studioItems;
   }, [elevenLabsVoices, pinnedVoices, voiceTagsMap]);
 
   const filteredVoices = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return allVoiceItems.filter((item) => {
-      if (activeFilter === "builtin" && item.kind !== "builtin") return false;
       if (activeFilter === "elevenlabs" && item.kind !== "elevenlabs") return false;
       if (
         activeFilter === "pinned" &&
@@ -641,10 +553,6 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                             ]
                           : []),
                         { id: "all", label: `All (${allVoiceItems.length})` },
-                        {
-                          id: "builtin",
-                          label: `Google Fallback (${GOOGLE_FALLBACK_VOICES.length})`,
-                        },
                       ] as const
                     ).map((tab) => (
                       <button

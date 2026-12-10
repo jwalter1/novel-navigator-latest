@@ -14,6 +14,7 @@ import {
   ListPlus,
   Loader2,
   LogIn,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -32,6 +33,7 @@ import {
   archiveImportQueueItem,
   canArchiveImportQueueItem,
   canDeleteImportQueueItem,
+  canModifyImportQueueItem,
   compareImportQueueItems,
   deleteImportQueueItem,
   findDuplicateQueueItem,
@@ -43,6 +45,7 @@ import {
   sanitizeSafeHttpUrl,
   subscribeToImportQueue,
   syncImportQueueFromCloud,
+  togglePinImportQueueItem,
   unarchiveImportQueueItem,
 } from '../services/importQueueService';
 import {
@@ -79,6 +82,10 @@ import {
   deduplicateBookCandidates,
   extractAuthorSurname,
 } from '../lib/bookSearchDedupe';
+import {
+  ensureAuxiliaryCatalogLoaded,
+  subscribeCatalogHydration,
+} from '../lib/catalogDataLoader';
 
 const LazyBookImporterTab = React.lazy(() =>
   import('./BookImporterTab').then((m) => ({ default: m.BookImporterTab })),
@@ -196,6 +203,8 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       .catch(() => {});
   };
 
+  const [catalogHydrationTick, setCatalogHydrationTick] = useState(0);
+
   useEffect(() => {
     const refresh = () => {
       setItems(getImportQueueItems());
@@ -203,11 +212,33 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     };
     refresh();
     const unsub = subscribeToImportQueue(refresh);
+    const unsubCatalog = subscribeCatalogHydration(() => {
+      setCatalogHydrationTick((n) => n + 1);
+      if (REIMPORT_CANDIDATE_SEEDS.length > 0) {
+        setReimportItems((prev) =>
+          prev.length > 0
+            ? prev
+            : REIMPORT_CANDIDATE_SEEDS.map((s) => ({
+                novelId: s.novelId,
+                severity: s.severity,
+                category: s.category,
+                reason: s.reason,
+                recommendedBookMode: s.recommendedBookMode,
+                isCustom: false,
+                reimportedAt: null,
+              })),
+        );
+      }
+    });
     if (isOpen) {
+      void ensureAuxiliaryCatalogLoaded().catch(() => {});
       void syncImportQueueFromCloud({ force: true });
       refreshReimportQueue(false);
     }
-    return unsub;
+    return () => {
+      unsub();
+      unsubCatalog();
+    };
   }, [isOpen]);
 
   useEffect(() => {
@@ -402,6 +433,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
   const counts = useMemo(() => {
     let queued = 0;
+    let pinned = 0;
     let imported = 0;
     let archived = 0;
     for (const entry of itemsWithMatch) {
@@ -411,10 +443,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
         imported += 1;
       } else {
         queued += 1;
+        if (entry.item.pinned) pinned += 1;
       }
     }
     const reimport = reimportEntries.filter((e) => !e.entry.reimportedAt).length;
-    return { queued, reimport, imported, archived };
+    return { queued, pinned, reimport, imported, archived };
   }, [itemsWithMatch, reimportEntries]);
 
   useEffect(() => {
@@ -447,13 +480,16 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
           aMatchedNovelId: a.matchedNovel?.id,
           bMatchedNovelId: b.matchedNovel?.id,
           deferHugoNebulaToBottom: activeTab !== 'imported',
+          respectPinned: activeTab !== 'imported',
         }),
       );
   }, [itemsWithMatch, activeTab, showArchivedImported, searchQuery]);
 
   const nextGreatestCandidates = useMemo(
     () => getNextGreatestBooksCandidates(catalogNovels, items, 20),
-    [catalogNovels, items],
+    // catalogHydrationTick refreshes curated suggestions after auxiliary catalog hydrates
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [catalogNovels, items, catalogHydrationTick],
   );
 
   // Unified zero-input + live-search candidates for the Add Book picker
@@ -519,7 +555,8 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     }
 
     return deduplicateBookCandidates(combinedRaw, { query: q });
-  }, [addSearchQuery, nextGreatestCandidates.nextBatch, remoteBookResults]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addSearchQuery, nextGreatestCandidates.nextBatch, remoteBookResults, catalogHydrationTick]);
 
   const handleAddNextGreatestBatch = async () => {
     setFeedbackError(null);
@@ -711,6 +748,29 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       );
     } finally {
       setAddingCandidateKey(null);
+    }
+  };
+
+  const handleTogglePin = async (item: ImportQueueItem) => {
+    setFeedbackError(null);
+    setBusyItemId(item.id);
+    try {
+      const updated = await togglePinImportQueueItem(item.id);
+      if (updated) {
+        setFeedbackNotice(
+          updated.pinned
+            ? `Pinned "${item.title}" to the beginning of the queue.`
+            : `Unpinned "${item.title}".`,
+        );
+        if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 4000);
+      }
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error ? err.message : 'Unable to update pin state.',
+      );
+    } finally {
+      setBusyItemId(null);
     }
   };
 
@@ -947,7 +1007,10 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   </h2>
                 </div>
                 <p className={cn('text-xs mt-1.5 tabular-nums', mutedText)}>
-                  {counts.queued} queued · {counts.reimport} to reimport · {counts.imported} imported
+                  {counts.queued} queued
+                  {counts.pinned > 0 ? ` (${counts.pinned} pinned)` : ''}
+                  {' · '}
+                  {counts.reimport} to reimport · {counts.imported} imported
                 </p>
               </div>
 
@@ -1841,8 +1904,10 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       author: item.author,
                     });
                     const safeHref = sanitizeSafeHttpUrl(item.sourceUrl);
+                    const canModify = canModifyImportQueueItem(item, user);
                     const canDelete = canDeleteImportQueueItem(item, user);
                     const canArchive = canArchiveImportQueueItem(item, user);
+                    const isPinned = Boolean(item.pinned && !isImported && !isArchived);
                     const isBusy = busyItemId === item.id;
                     const isConfirmingDelete = confirmDeleteId === item.id;
                     const isPendingReimport = Boolean(
@@ -1884,6 +1949,19 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
                             {/* Clean unboxed inline metadata separated by interpuncts */}
                             <p className={cn('text-xs mt-0.5 leading-relaxed tabular-nums', mutedText)}>
+                              {isPinned && (
+                                <>
+                                  <span
+                                    className={cn(
+                                      'font-semibold',
+                                      isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                                    )}
+                                  >
+                                    Pinned
+                                  </span>
+                                  {' · '}
+                                </>
+                              )}
                               <span className={isDarkMode ? 'text-[#d5ccc0]' : 'text-[#363029]'}>
                                 {item.author}
                               </span>
@@ -1977,6 +2055,42 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                 <span>Open in Library</span>
                                 <ArrowUpRight className="w-3 h-3" />
                               </Button>
+                            )}
+
+                            {!isImported && !isArchived && canModify && (
+                              <button
+                                type="button"
+                                onClick={() => void handleTogglePin(item)}
+                                disabled={isBusy}
+                                aria-pressed={isPinned}
+                                title={
+                                  isPinned
+                                    ? 'Pinned to beginning of queue — click to unpin'
+                                    : 'Pin to beginning of queue'
+                                }
+                                aria-label={
+                                  isPinned
+                                    ? `Unpin ${item.title} from top of queue`
+                                    : `Pin ${item.title} to beginning of queue`
+                                }
+                                className={cn(
+                                  'p-1.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-40',
+                                  isPinned
+                                    ? isDarkMode
+                                      ? 'bg-amber-500/15 border-amber-500/45 text-amber-300 hover:bg-amber-500/25'
+                                      : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                                    : isDarkMode
+                                      ? 'border-transparent text-[#9c9284] hover:text-amber-300 hover:bg-white/5'
+                                      : 'border-transparent text-[#665e53] hover:text-amber-800 hover:bg-black/5',
+                                )}
+                              >
+                                <Pin
+                                  className={cn(
+                                    'w-3.5 h-3.5',
+                                    isPinned && 'fill-current',
+                                  )}
+                                />
+                              </button>
                             )}
 
                             {!isImported && !isArchived && isAdmin && (

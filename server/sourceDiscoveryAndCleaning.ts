@@ -126,7 +126,7 @@ async function searchStandardEbooks(query: string): Promise<DiscoveredBookSource
 
       const parts = slugPath.replace(/^\/ebooks\//, "").split("/");
       const slugDownloadName = parts.join("_");
-      const epubUrl = `https://standardebooks.org${slugPath}/downloads/${slugDownloadName}.epub`;
+      const epubUrl = `https://standardebooks.org${slugPath}/downloads/${slugDownloadName}.epub?source=download`;
 
       const fallbackTitle = parts[1]
         ? parts[1].replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
@@ -452,8 +452,9 @@ export async function searchMultiArchiveSources(params: {
     web = await searchPublicDomainViaGeminiWebSearch(params.gAI, q);
   }
 
-  // Order by cleanest quality first: Standard Ebooks -> Project Gutenberg -> Wikisource -> Internet Archive -> Web
-  const combined = [...standard, ...gutenberg, ...wikisource, ...archive, ...web];
+  // Strictly follow import-book source format priority:
+  // Raw plain-text (.txt, Project Gutenberg) FIRST -> HTML/Wikisource -> Internet Archive -> EPUB (Standard Ebooks) LAST -> Web
+  const combined = [...gutenberg, ...wikisource, ...archive, ...standard, ...web];
 
   return {
     results: combined,
@@ -598,17 +599,26 @@ export function deepCleanBookSource(
   let runningHeadersRemoved = 0;
 
   if (options.scrubOcrArtifacts) {
-    // 1. Remove [Illustration: ...], [Pg 123], [Footnote ...], {123} scan artifacts
-    const tagMatches = text.match(/\[(?:Illustration|Frontispiece|Plate|Pg\.?|Page|Footnote|Transcriber'?s?\s+Note)[^\]]{0,220}\]/gi);
+    // 1. Remove single- or multi-line [Illustration: ...], [Pg 123], [Footnote ...], ASCII tables
+    const tagMatches = text.match(/\[(?:Illustration|Frontispiece|Plate|Pg\.?|Page|Footnote|Transcriber'?s?\s+Note)[\s\S]{0,360}?\]/gi);
     if (tagMatches) illustrationTagsRemoved += tagMatches.length;
     text = text.replace(
-      /\[(?:Illustration|Frontispiece|Plate|Pg\.?|Page|Footnote|Transcriber'?s?\s+Note)[^\]]{0,220}\]/gi,
+      /\[(?:Illustration|Frontispiece|Plate|Pg\.?|Page|Footnote|Transcriber'?s?\s+Note)[\s\S]{0,360}?\]/gi,
       "",
     );
+    // Strip ASCII divider tables (+---+---+)
+    text = text.replace(/^\s*\+(?:[-=]+\+)+\s*$/gm, "");
+    // Strip indented editorial footnote blocks ("    [12] ...") and inline numeric footnote markers [12]
+    text = text.replace(/^(?: {4,}|\t)\[\d{1,3}\][^\n]*(?:\n(?: {4,}|\t)[^\n]+)*/gm, "");
+    text = text.replace(/(?<=\S)\[\d{1,3}\](?=[.,;:!?\s)"'’”]|$)/g, "");
+    // Clean Gutenberg _italics_ underscores and _(stage)_ markers without corrupting snake_case
+    text = text.replace(/_(\([^)\n]{1,90}\))_/g, "$1");
+    text = text.replace(/(^|[\s([{"'“‘])_([^_\n]{1,240})_(?=[\s)\]}.,;:!?"'”’]|$)/gm, "$1$2");
 
-    // 2. Normalize common OCR ligatures & control characters
+    // 2. Normalize common OCR ligatures, hair spaces & control characters
     const ligatureBefore = text;
     text = text
+      .replace(/\u200a/g, " ")
       .replace(/\uFB01/g, "fi")
       .replace(/\uFB02/g, "fl")
       .replace(/\uFB00/g, "ff")
@@ -616,6 +626,13 @@ export function deepCleanBookSource(
       .replace(/\uFB04/g, "ffl")
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "");
     if (text !== ligatureBefore) ocrFixesApplied += 1;
+
+    // 2b. Normalize 18th-century letterspaced headers & salutations ("C H A P.  I", "M r.", "S I R,")
+    text = text
+      .replace(/^\s*C\s+H\s+A\s+P\.?\s+/gm, "CHAP. ")
+      .replace(/\bM\s+r\.\s+/g, "Mr. ")
+      .replace(/\bM\s+r\s+s\.\s+/g, "Mrs. ")
+      .replace(/\bS\s+I\s+R([.,;!?])/g, "SIR$1");
 
     // 3. Rejoin OCR hyphenated line wraps (e.g. "extraor-\ndinary" -> "extraordinary")
     const hyphenMatches = text.match(/([A-Za-z]{2,})-\n([a-z]{2,})/g);
@@ -710,7 +727,7 @@ export function deepCleanBookSource(
       appliedEndMarker = marker;
     }
   } else if (options.stripFrontBackMatter && text.length > 8000) {
-    // Auto-trim back matter (Indexes, Publisher catalogues, Glossaries, Transcriber notes) in last 18%
+    // Auto-trim back matter (trailing indented CONTENTS, Indexes, Publisher catalogues, Glossaries, Transcriber notes) in last 18%
     const tailStart = Math.floor(text.length * 0.82);
     const tail = text.slice(tailStart);
     const tailLines = tail.split("\n");
@@ -719,8 +736,8 @@ export function deepCleanBookSource(
 
     for (let i = 0; i < tailLines.length; i++) {
       const trimmed = tailLines[i].trim();
-      if (BACK_MATTER_HEADING_RE.test(trimmed)) {
-        // Keep "THE END" only if nothing major follows; cut right before colophon/notes/glossary/index
+      if (BACK_MATTER_HEADING_RE.test(trimmed) || /^CONTENTS\s*$/i.test(trimmed)) {
+        // Keep "THE END" only if nothing major follows; cut right before colophon/notes/glossary/index/trailing TOC
         cutOffsetInTail = tailOffset;
         break;
       }

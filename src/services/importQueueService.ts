@@ -22,8 +22,25 @@ import { lookupGreatestBooksEntry } from '../data/greatestBooksScores';
 import { NOVELS_METADATA } from '../data/novels/metadata';
 import { REMOVED_IMPORT_QUEUE_IDS } from '../data/curatedImportQueueSeed';
 import { HUGO_NEBULA_AND_REQUESTED_ADDITIONS } from '../data/requestedImportQueueAdditions';
+import { ensureAuxiliaryCatalogLoaded } from '../lib/catalogDataLoader';
+import { normalizeBookComparisonKey } from '../lib/bookComparisonKey';
+import {
+  cleanImportQueueNote,
+  isMeaningfulImportQueueNote,
+} from '../data/novelShortOverviews';
 
-const PERMANENTLY_REMOVED_IDS = new Set<string>(REMOVED_IMPORT_QUEUE_IDS);
+export { normalizeBookComparisonKey };
+
+let permanentlyRemovedIdsCache: Set<string> = new Set(REMOVED_IMPORT_QUEUE_IDS);
+let permanentlyRemovedIdsLength = REMOVED_IMPORT_QUEUE_IDS.length;
+
+function isPermanentlyRemovedId(id: string): boolean {
+  if (permanentlyRemovedIdsLength !== REMOVED_IMPORT_QUEUE_IDS.length) {
+    permanentlyRemovedIdsCache = new Set<string>(REMOVED_IMPORT_QUEUE_IDS);
+    permanentlyRemovedIdsLength = REMOVED_IMPORT_QUEUE_IDS.length;
+  }
+  return permanentlyRemovedIdsCache.has(id);
+}
 const inFlightCloudDeletes = new Set<string>();
 
 const CURATED_IMPORT_QUEUE_SEED_VERSION = 'top20_2026_12_v1';
@@ -43,6 +60,8 @@ export interface ImportQueueItem {
   notes?: string;
   createdByUid: string;
   importedNovelId?: string;
+  pinned?: boolean;
+  pinnedAt?: number;
   createdAt: number;
   updatedAt: number;
   /** True only for items added while signed out and not yet pushed to Firestore. Stripped before any cloud write. */
@@ -59,6 +78,8 @@ export interface ImportQueueInput {
   sourceUrl?: string;
   notes?: string;
   importedNovelId?: string;
+  pinned?: boolean;
+  pinnedAt?: number;
 }
 
 export interface ImportQueueUpdatePatch {
@@ -71,6 +92,8 @@ export interface ImportQueueUpdatePatch {
   sourceUrl?: string;
   notes?: string;
   importedNovelId?: string;
+  pinned?: boolean;
+  pinnedAt?: number;
 }
 
 const STORAGE_KEY = 'visual_library_import_queue_v1';
@@ -354,6 +377,14 @@ function sanitizeImportQueueItem(
   if (sourceUrl) item.sourceUrl = sourceUrl;
   if (notes) item.notes = notes;
   if (importedNovelId) item.importedNovelId = importedNovelId;
+  if (raw.pinned === true) {
+    item.pinned = true;
+    const rawPinnedAt = Number(raw.pinnedAt);
+    item.pinnedAt =
+      Number.isFinite(rawPinnedAt) && rawPinnedAt > 0
+        ? Math.floor(rawPinnedAt)
+        : updatedAt;
+  }
   if (options?.forceLocalOnly ?? Boolean(raw.localOnly)) {
     item.localOnly = true;
   }
@@ -367,10 +398,10 @@ function sanitizeImportQueueItem(
 function toFirestorePayload(
   item: ImportQueueItem,
   createdByUid: string,
-): Record<string, string | number> {
+): Record<string, string | number | boolean> {
   const safeCreatedAt = Math.max(1, Math.floor(item.createdAt));
   const safeUpdatedAt = Math.max(safeCreatedAt, Math.floor(item.updatedAt));
-  const payload: Record<string, string | number> = {
+  const payload: Record<string, string | number | boolean> = {
     id: item.id.slice(0, 128),
     title: item.title.trim().slice(0, 240),
     author: item.author.trim().slice(0, 180),
@@ -397,6 +428,14 @@ function toFirestorePayload(
   if (item.importedNovelId && ID_REGEX.test(item.importedNovelId)) {
     payload.importedNovelId = item.importedNovelId.slice(0, 128);
   }
+  if (item.pinned === true) {
+    payload.pinned = true;
+    const safePinnedAt = Number(item.pinnedAt);
+    payload.pinnedAt =
+      Number.isFinite(safePinnedAt) && safePinnedAt > 0
+        ? Math.floor(safePinnedAt)
+        : safeUpdatedAt;
+  }
 
   return payload;
 }
@@ -417,15 +456,20 @@ const STATUS_RANK: Record<ImportQueueStatus, number> = {
 const HUGO_NEBULA_AWARD_REGEX = /\b(hugo|nebula)\s+award/i;
 
 let cachedHugoNebulaTitleKeys: Set<string> | null = null;
+let cachedHugoNebulaSourceLength = -1;
 
 function getHugoNebulaTitleKeys(): Set<string> {
-  if (!cachedHugoNebulaTitleKeys) {
+  if (
+    !cachedHugoNebulaTitleKeys ||
+    cachedHugoNebulaSourceLength !== HUGO_NEBULA_AND_REQUESTED_ADDITIONS.length
+  ) {
     cachedHugoNebulaTitleKeys = new Set<string>(
       HUGO_NEBULA_AND_REQUESTED_ADDITIONS
         .filter((entry) => HUGO_NEBULA_AWARD_REGEX.test(entry.notes || ''))
         .map((entry) => normalizeBookComparisonKey(entry.title))
         .filter(Boolean),
     );
+    cachedHugoNebulaSourceLength = HUGO_NEBULA_AND_REQUESTED_ADDITIONS.length;
   }
   return cachedHugoNebulaTitleKeys;
 }
@@ -469,6 +513,8 @@ export interface QueueSortableBook {
   notes?: string;
   priority: ImportQueuePriority;
   importedNovelId?: string;
+  pinned?: boolean;
+  pinnedAt?: number;
   createdAt: number;
 }
 
@@ -479,8 +525,22 @@ export function compareImportQueueItems(
     aMatchedNovelId?: string;
     bMatchedNovelId?: string;
     deferHugoNebulaToBottom?: boolean;
+    respectPinned?: boolean;
   },
 ): number {
+  const respectPinned = options?.respectPinned ?? true;
+  if (respectPinned) {
+    const aPinned = Boolean(a.pinned);
+    const bPinned = Boolean(b.pinned);
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+    if (aPinned && bPinned) {
+      const pinnedDiff = (b.pinnedAt || 0) - (a.pinnedAt || 0);
+      if (pinnedDiff !== 0) return pinnedDiff;
+    }
+  }
+
   const deferHugoNebula = options?.deferHugoNebulaToBottom ?? true;
 
   if (deferHugoNebula) {
@@ -535,6 +595,7 @@ export function sortImportQueueItems(items: ImportQueueItem[]): ImportQueueItem[
     if (statusDiff !== 0) return statusDiff;
     return compareImportQueueItems(a, b, {
       deferHugoNebulaToBottom: a.status !== 'imported',
+      respectPinned: a.status !== 'imported' && a.status !== 'archived',
     });
   });
 }
@@ -549,7 +610,7 @@ function readLocalItems(): ImportQueueItem[] {
     const map = new Map<string, ImportQueueItem>();
     for (const entry of parsed) {
       const clean = sanitizeImportQueueItem(entry);
-      if (!clean || deleted.has(clean.id) || PERMANENTLY_REMOVED_IDS.has(clean.id)) continue;
+      if (!clean || deleted.has(clean.id) || isPermanentlyRemovedId(clean.id)) continue;
       map.set(clean.id, clean);
     }
     return sortImportQueueItems(Array.from(map.values())).slice(0, MAX_STORED_ITEMS);
@@ -604,6 +665,7 @@ async function applyCuratedSeedBatchIfNeeded(
   options?: { cloudHasItems?: boolean },
 ): Promise<{ items: ImportQueueItem[]; addedAny: boolean }> {
   const needsInitialSeed = !hasAppliedCuratedSeed();
+  await ensureAuxiliaryCatalogLoaded().catch(() => {});
   const {
     CURATED_IMPORT_QUEUE_SEED,
     REQUESTED_IMPORT_QUEUE_ADDITIONS,
@@ -662,7 +724,7 @@ async function applyCuratedSeedBatchIfNeeded(
       const entry = entries[i];
       if (
         deleted.has(entry.id) ||
-        PERMANENTLY_REMOVED_IDS.has(entry.id) ||
+        isPermanentlyRemovedId(entry.id) ||
         deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)) ||
         existingIds.has(entry.id)
       ) {
@@ -758,7 +820,7 @@ function reconcileDeletedCloudItems(cloudItems: ImportQueueItem[]): void {
   const deleted = getDeletedIds();
   const toPurge = cloudItems.filter(
     (item) =>
-      (deleted.has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) &&
+      (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) &&
       !inFlightCloudDeletes.has(item.id) &&
       canDeleteImportQueueItem(item, user),
   );
@@ -784,12 +846,12 @@ function mergeCloudAndLocalItems(
   const merged = new Map<string, ImportQueueItem>();
 
   for (const item of cloudItems) {
-    if (deleted.has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) continue;
+    if (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) continue;
     merged.set(item.id, { ...item, localOnly: false });
   }
 
   for (const item of localItems) {
-    if (deleted.has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) continue;
+    if (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) continue;
     const existing = merged.get(item.id);
     if (!existing) {
       // Keep unsynced local-only entries so guests don't lose work,
@@ -909,7 +971,7 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
         .filter(
           (item) =>
             !liveDeleted.has(item.id) &&
-            !PERMANENTLY_REMOVED_IDS.has(item.id) &&
+            !isPermanentlyRemovedId(item.id) &&
             !liveDeletedBooks.has(makeDeletedBookKey(item.title, item.author)),
         );
       if (chunk.length === 0) continue;
@@ -934,7 +996,7 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
         for (let i = 0; i < chunk.length; i++) {
           const item = chunk[i];
           const promoted = promotedChunk[i];
-          if (getDeletedIds().has(item.id) || PERMANENTLY_REMOVED_IDS.has(item.id)) continue;
+          if (getDeletedIds().has(item.id) || isPermanentlyRemovedId(item.id)) continue;
           try {
             const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
             if (ok) {
@@ -953,7 +1015,7 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
     if (changed) {
       const finalDeleted = getDeletedIds();
       writeLocalItems(
-        next.filter((item) => !finalDeleted.has(item.id) && !PERMANENTLY_REMOVED_IDS.has(item.id)),
+        next.filter((item) => !finalDeleted.has(item.id) && !isPermanentlyRemovedId(item.id)),
       );
       notifyQueueChange();
     }
@@ -1182,6 +1244,8 @@ export async function addImportQueueItem(
       sourceUrl: input.sourceUrl,
       notes: input.notes,
       importedNovelId: input.importedNovelId,
+      pinned: input.pinned === true ? true : undefined,
+      pinnedAt: input.pinned === true ? (input.pinnedAt ?? now) : undefined,
       createdByUid: canWriteCloud && user ? user.uid : 'local',
       createdAt: now,
       updatedAt: now,
@@ -1356,6 +1420,21 @@ export async function updateImportQueueItem(
   }
 
   const now = Math.max(existing.createdAt, Date.now());
+  const nextStatus = patch.status !== undefined ? patch.status : existing.status;
+  const isTerminalStatus = nextStatus === 'imported' || nextStatus === 'archived';
+  const nextPinned = isTerminalStatus
+    ? false
+    : patch.pinned !== undefined
+      ? patch.pinned
+      : Boolean(existing.pinned);
+  const nextPinnedAt = nextPinned
+    ? patch.pinnedAt !== undefined
+      ? patch.pinnedAt
+      : patch.pinned === true
+        ? now
+        : (existing.pinnedAt ?? now)
+    : undefined;
+
   const nextRaw = {
     ...existing,
     title: patch.title !== undefined ? patch.title : existing.title,
@@ -1363,13 +1442,15 @@ export async function updateImportQueueItem(
     year: patch.year !== undefined ? patch.year : existing.year,
     genre: patch.genre !== undefined ? patch.genre : existing.genre,
     priority: patch.priority !== undefined ? patch.priority : existing.priority,
-    status: patch.status !== undefined ? patch.status : existing.status,
+    status: nextStatus,
     sourceUrl: patch.sourceUrl !== undefined ? patch.sourceUrl : existing.sourceUrl,
     notes: patch.notes !== undefined ? patch.notes : existing.notes,
     importedNovelId:
       patch.importedNovelId !== undefined
         ? patch.importedNovelId
         : existing.importedNovelId,
+    pinned: nextPinned || undefined,
+    pinnedAt: nextPinnedAt,
     updatedAt: now,
   };
 
@@ -1410,6 +1491,16 @@ export async function updateImportQueueItem(
 
   await pushItemToFirestore(sanitized, OperationType.UPDATE);
   return sanitized;
+}
+
+export async function togglePinImportQueueItem(id: string): Promise<ImportQueueItem | null> {
+  const existing = readLocalItems().find((item) => item.id === id);
+  if (!existing) return null;
+  const nextPinned = !existing.pinned;
+  return updateImportQueueItem(id, {
+    pinned: nextPinned,
+    pinnedAt: nextPinned ? Date.now() : undefined,
+  });
 }
 
 export async function archiveImportQueueItem(id: string): Promise<ImportQueueItem | null> {
@@ -1486,7 +1577,6 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
 }
 
 const BOOK_KEY_CACHE_LIMIT = 8000;
-const normalizedBookKeyCache = new Map<string, string>();
 const primaryBookTitleCache = new Map<string, string>();
 
 interface ParsedAuthorInfo {
@@ -1500,25 +1590,6 @@ interface ParsedAuthorInfo {
 }
 
 const parsedAuthorCache = new Map<string, ParsedAuthorInfo>();
-
-export function normalizeBookComparisonKey(value: string): string {
-  const cached = normalizedBookKeyCache.get(value);
-  if (cached !== undefined) return cached;
-  const result = value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/&/g, ' and ')
-    .replace(/^(the|a|an)\s+/i, '')
-    .replace(/['’`]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-  if (normalizedBookKeyCache.size >= BOOK_KEY_CACHE_LIMIT) {
-    normalizedBookKeyCache.clear();
-  }
-  normalizedBookKeyCache.set(value, result);
-  return result;
-}
 
 const AUTHOR_PARTICLES = new Set([
   'von',
@@ -2051,3 +2122,68 @@ export function buildImportSkillPrompt(
   }
   return extras.length > 0 ? `${parts.join(' ')}\n${extras.join('\n')}` : parts.join(' ');
 }
+
+const AUTHOR_CACHE_STORAGE_KEY = 'author_bibliographies_cache_v2';
+
+/**
+ * Builds a map of novel.id -> exact description note from the user's Import Queue
+ * and cached Import Queue "By Author" bibliographies.
+ */
+export function buildImportQueueNotesByNovelId(
+  novels: NovelMetadata[],
+  queueItems: ImportQueueItem[],
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (novels.length === 0) return result;
+
+  const novelById = new Map<string, NovelMetadata>();
+  for (const n of novels) novelById.set(n.id, n);
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const raw = window.localStorage.getItem(AUTHOR_CACHE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          for (const entry of Object.values(parsed as Record<string, any>)) {
+            if (
+              !entry ||
+              typeof entry !== 'object' ||
+              typeof entry.canonicalAuthor !== 'string' ||
+              !Array.isArray(entry.works)
+            ) {
+              continue;
+            }
+            const canonicalAuthor = entry.canonicalAuthor.trim();
+            for (const work of entry.works) {
+              if (!work || typeof work !== 'object') continue;
+              const title = typeof work.title === 'string' ? work.title.trim() : '';
+              const notes = typeof work.notes === 'string' ? cleanImportQueueNote(work.notes) : '';
+              if (!title || !isMeaningfulImportQueueNote(notes)) continue;
+              const matched = findMatchingLibraryNovel(title, canonicalAuthor, novels);
+              if (matched && !result[matched.id]) {
+                result[matched.id] = notes;
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage read / JSON errors
+    }
+  }
+
+  for (const item of queueItems) {
+    const cleaned = cleanImportQueueNote(item.notes);
+    if (!isMeaningfulImportQueueNote(cleaned)) continue;
+    const matched =
+      (item.importedNovelId ? novelById.get(item.importedNovelId) ?? null : null) ??
+      findMatchingLibraryNovel(item.title, item.author, novels);
+    if (matched && matched.id !== 'hugo-and-nebula-masters') {
+      result[matched.id] = cleaned;
+    }
+  }
+
+  return result;
+}
+

@@ -20,7 +20,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  GOOGLE_FALLBACK_VOICES,
   VoiceName,
   clearVoiceConfigCache,
   generateSpeechDetailed,
@@ -117,7 +116,6 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
   const [isVoiceSearchView, setIsVoiceSearchView] = useState(false);
   const [assigningVoiceId, setAssigningVoiceId] = useState<string | null>(null);
   const [selectedTagFilter, setSelectedTagFilter] = useState<string | null>(null);
-  const [showGoogleFallbackVoices, setShowGoogleFallbackVoices] = useState(false);
 
   const { pinnedVoices, pinnedVoiceIdSet, togglePinVoice } =
     usePinnedElevenLabsVoices();
@@ -627,13 +625,11 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                       ? "Search the ElevenLabs Voice Library using this character's description."
                       : selectedLibraryVoice
                         ? `Assigned: ${selectedLibraryVoice.name} (${selectedLibraryVoice.category || "ElevenLabs"})`
-                        : effectiveProvider !== "ElevenLabs"
-                          ? `Provider: ${effectiveProvider}`
-                          : currentVoiceId
-                            ? character.voiceName && character.voiceId === currentVoiceId
-                              ? `Assigned: ${character.voiceName} (Voice Library)`
-                              : `Voice Library ID: ${currentVoiceId}`
-                            : `Default ID: ${defaultVoiceId || "None"}`}
+                        : currentVoiceId
+                          ? character.voiceName && character.voiceId === currentVoiceId
+                            ? `Assigned: ${character.voiceName} (Voice Library)`
+                            : `Voice Library ID: ${currentVoiceId}`
+                          : `Default ID: ${defaultVoiceId || "None"}`}
                 </p>
               </div>
             </div>
@@ -714,22 +710,34 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
             /* Custom Voice Design View */
             <>
               <div className="flex-1 overflow-y-auto p-6 space-y-5 custom-scrollbar">
-                {userSubscription &&
-                  (userSubscription.tier === "free" ||
-                    userSubscription.tier === "starter") && (
-                    <div
-                      className={cn(
-                        "p-3 text-xs border",
-                        isDarkMode
-                          ? "bg-[#2b2215] border-[#594423] text-[#f0d095]"
-                          : "bg-amber-50 border-amber-200 text-amber-900",
-                      )}
-                    >
-                      Note: Your ElevenLabs plan ({userSubscription.tier}) may
-                      not support Voice Design generation via API (Creator plan
-                      is typically required).
+                {userSubscription && (
+                  <div
+                    className={cn(
+                      "p-3 text-xs border rounded space-y-1.5",
+                      isDarkMode
+                        ? "bg-[#2b2215] border-[#594423] text-[#f0d095]"
+                        : "bg-amber-50 border-amber-200 text-amber-900",
+                    )}
+                  >
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>ElevenLabs Plan: {userSubscription.tier?.toUpperCase()}</span>
+                      <span>
+                        {userSubscription.character_count?.toLocaleString()} / {userSubscription.character_limit?.toLocaleString()} chars used
+                        {" "}(<strong className="underline">{Math.max(0, (userSubscription.character_limit || 0) - (userSubscription.character_count || 0)).toLocaleString()} remaining</strong>)
+                      </span>
                     </div>
-                  )}
+                    {userSubscription.next_character_count_reset_unix && (
+                      <div className="text-[11px] opacity-85">
+                        Quota resets on: {new Date(userSubscription.next_character_count_reset_unix * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      </div>
+                    )}
+                    {userSubscription.tier === "free" && (
+                      <div className="text-[11px] opacity-80 pt-0.5">
+                        Note: Free plan may not support Voice Design generation via API (Creator plan is typically required).
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <div className="flex items-center justify-between mb-2">
@@ -1406,114 +1414,6 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                       </div>
                     )}
                   </div>
-                </div>
-
-                {/* Google Fallback Voices (Backgrounded Disclosure) */}
-                <div
-                  className={cn(
-                    "border transition-colors",
-                    borderClass,
-                    subSurfaceClass,
-                  )}
-                >
-                  <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setShowGoogleFallbackVoices((prev) => !prev)
-                      }
-                      aria-expanded={showGoogleFallbackVoices}
-                      className={cn(
-                        "flex items-center gap-2 text-left cursor-pointer min-w-0",
-                        mutedTextClass,
-                        isDarkMode
-                          ? "hover:text-[#ece6dd]"
-                          : "hover:text-[#2c241a]",
-                      )}
-                    >
-                      <ChevronDown
-                        className={cn(
-                          "w-3.5 h-3.5 shrink-0 transition-transform",
-                          !showGoogleFallbackVoices && "-rotate-90",
-                        )}
-                      />
-                      <span className="text-[10px] uppercase font-bold tracking-widest">
-                        Google Fallback Voices ({GOOGLE_FALLBACK_VOICES.length})
-                      </span>
-                      {effectiveProvider !== "ElevenLabs" && (
-                        <span
-                          className={cn(
-                            "text-[10px] px-1.5 py-0.5 border font-sans",
-                            isDarkMode
-                              ? "border-amber-700/60 bg-amber-950/40 text-amber-300"
-                              : "border-amber-300 bg-amber-50 text-amber-800",
-                          )}
-                        >
-                          Active: {effectiveProvider}
-                        </span>
-                      )}
-                    </button>
-
-                    {effectiveProvider !== "ElevenLabs" ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          onUpdateVoiceProvider(character.id, "ElevenLabs")
-                        }
-                        className={cn(
-                          "h-7 px-2.5 rounded-none text-[10px] uppercase tracking-wider cursor-pointer",
-                          subtleOutlineBtnClass,
-                        )}
-                      >
-                        Switch to ElevenLabs
-                      </Button>
-                    ) : (
-                      <span className={cn("text-[10px]", mutedTextClass)}>
-                        Using ElevenLabs
-                      </span>
-                    )}
-                  </div>
-
-                  {showGoogleFallbackVoices && (
-                    <div
-                      className={cn(
-                        "px-3.5 pb-3.5 pt-2 border-t space-y-2.5",
-                        borderClass,
-                      )}
-                    >
-                      <p className={cn("text-[11px]", mutedTextClass)}>
-                        Optional secondary Google voices used only if selected instead of ElevenLabs.
-                      </p>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {GOOGLE_FALLBACK_VOICES.map((voiceName) => {
-                          const isSelected = effectiveProvider === voiceName;
-                          return (
-                            <Button
-                              key={voiceName}
-                              type="button"
-                              size="sm"
-                              variant={isSelected ? "default" : "outline"}
-                              onClick={() =>
-                                onUpdateVoiceProvider(character.id, voiceName)
-                              }
-                              className={cn(
-                                "h-8 rounded-none text-[11px] px-2 cursor-pointer transition-colors",
-                                isSelected
-                                  ? isDarkMode
-                                    ? "bg-[#8b7355] hover:bg-[#776145] text-white border-[#8b7355]"
-                                    : "bg-[#1a1a1a] hover:bg-[#333333] text-white border-[#1a1a1a]"
-                                  : subtleOutlineBtnClass,
-                              )}
-                            >
-                              {voiceName}
-                            </Button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
                 </div>
               </div>
 

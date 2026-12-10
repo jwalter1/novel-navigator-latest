@@ -325,6 +325,18 @@ export async function apiFetch(
       try {
         const cdnResponse = await fetchCdnWith304Recovery();
         markCdnFetchCorsResult(true);
+        if (/\.(?:pcm|mp3|wav|ogg|m4a)(?:\?|$)/i.test(effectiveCdnUrl)) {
+          const cleanUrl = effectiveCdnUrl.split("?")[0];
+          if (cdnResponse.ok) {
+            const bytes = Number(cdnResponse.headers.get("content-length") || 0);
+            const sizeSuffix = bytes > 0 ? ` (${Math.max(1, Math.round(bytes / 1024))} KB)` : "";
+            console.log(`[CDN] Loaded audio from CloudFront: ${cleanUrl}${sizeSuffix}`);
+          } else if (cdnResponse.status === 403 || cdnResponse.status === 404) {
+            console.log(
+              `[CDN] Audio cache miss (HTTP ${cdnResponse.status}, not yet generated): ${cleanUrl}`,
+            );
+          }
+        }
         // For /images/covers/* paths, Express has a .jpg -> .png S3 fallback; fall through on 403/404.
         const isCoverFallbackPath =
           rawUrl.includes("/images/covers/") &&

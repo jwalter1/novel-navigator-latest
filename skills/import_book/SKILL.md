@@ -49,14 +49,14 @@ Every imported book must conform to these core application patterns so reading, 
    - **All covers, thumbnails, and scene backgrounds live in AWS S3** (`covers/<book-id>.jpg`, `covers/thumbs/<book-id>.jpg`, `backgrounds/fallbacks/<book-id>/<key>.jpg`) so deployment bundles stay lean. Stage covers locally in `static-media/images/covers/` during import, validate, then sync and remove local copies via `sync_static_assets.ts --clean`.
    - During import (Step 3), generate **only the book's cover art (1 `generate_image` call, `AspectRatio: "3:4"`)** for every imported book. Note: the 99 bundled Hugo/Nebula winners in `hugo-and-nebula-masters` are auto-recognized in `findMatchingLibraryNovel` (`src/services/importQueueService.ts`). Do **not** generate thematic background plates during import.
    - **Never use cross-book fallback URLs**: map every named `scene.background` key and `default` to that book's own `coverImage` (`'/images/covers/<book-id>.jpg'`) so `skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py` tracks them cleanly for a dedicated `generate-thematic-backgrounds` pass.
-   - **Active Gemini Models in App Runtime (`server.ts` / `src/services/`)**: `gemini-4-hydrogen` (basic text/prompting), `gemini-4-neon` (complex reasoning), `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite — general image/cover generation), `gemini-nano-banana-3` (high-quality 1K–4K image generation), `gemini-3.8-flash-lite-tts` (fallback Gemini TTS), and `gemini-omni-1.2-flash` (`v1beta` cover animation). Never reference deprecated `gemini-2.0-*`, `gemini-2.5-flash-image`, or `gemini-3.1-flash-image`.
+   - **Active Gemini Models in App Runtime (`server.ts` / `src/services/`)**: `gemini-4-hydrogen` (basic text/prompting), `gemini-4-neon` (complex reasoning), `gemini-3.1-flash-lite-image` (Nano Banana 2 Lite — general image/cover generation), `gemini-nano-banana-3` (high-quality 1K–4K image generation), and `gemini-omni-1.2-flash` (`v1beta` cover animation). Never reference deprecated `gemini-2.0-*`, `gemini-2.5-flash-image`, or `gemini-3.1-flash-image`.
 5. **Catalog Hygiene & Production Serving Invariants**:
    - Audited 25-genre taxonomy with **zero singleton genres**.
    - Numeral-free, concrete thematic chapter and scene titles (`hideChapterNumbering: true`).
    - Production builds must keep `dist/` included in the deployable container (never add `dist/` to `.dockerignore`); `server.ts` enforces strict MIME handling (404 on missing `/assets/*` or `.js`/`.css`/`.wasm`, `no-cache` on `index.html`/`sw.js`), matched by Workbox `navigateFallbackDenylist` in `vite.config.ts` and `vite:preloadError` recovery in `src/main.tsx`.
-6. **Cloud SQL Unified Library Search Index (`indexed_books`, `book_sections`, `book_passages`, `book_characters`)**:
-   - The top unified search bar (`GET /api/library-search`) queries Cloud SQL PostgreSQL across chapters, scenes, full text (`text` + `modernText` + semantic `gemini-embedding-2` vectors), and character profiles (`name`, `description`, `personality`, `relationships`, `significance`), alongside live client-side search of books, highlights, bookmarks, and AI Companion chats.
-   - After S3 sync, run `npx tsx skills/import_book/scripts/index_book_search.ts <book-id>` so newly imported books immediately appear across character, chapter, scene, full-text, and semantic search.
+6. **Neon PostgreSQL Unified Library Search & Semantic Recommendations (`indexed_books`, `book_sections`, `book_passages`, `book_characters`, `search_vocabulary`)**:
+   - The top unified search bar (`GET /api/library-search`) queries Neon PostgreSQL (with Cloud SQL fallback) across chapters, scenes, full text (`text` + `modernText` + semantic `gemini-embedding-2` vectors), character profiles (`name`, `description`, `personality`, `relationships`, `significance`), and spelling vocabulary (`search_vocabulary`), while related-book recommendations (`GET /api/related-novels/:novelId`) blend two-part book embeddings (`passage_centroid` + `profile_embedding`) with metadata signals.
+   - After S3 sync, run `npx tsx skills/import_book/scripts/index_book_search.ts <book-id>` so newly imported books immediately appear across character, chapter, scene, full-text, spelling, semantic search, and semantic related-book recommendations (the script automatically falls back to `/tmp/novel-navigator-import-ipc.sock` when secrets are only present in the running dev server).
 
 ## 0. Mandatory Preflight Gate (Live ElevenLabs + S3 Required) & Queue Selection
 
@@ -243,7 +243,7 @@ This records `abridgedHash` and `unabridgedHash` structure checksums used to aut
 
 ## 9. Validate, Sync to AWS S3, Index Search & Build
 
-Run the project validator script, offload the staged `.json.gz` files + cover + thumbnail to AWS S3 (removing local copies after verifying live S3 fallback), index the book into Cloud SQL unified search (chapters, scenes, full text, character profiles, and semantic embeddings), and run standard build/lint checks before finishing:
+Run the project validator script, offload the staged `.json.gz` files + cover + thumbnail to AWS S3 (removing local copies after verifying live S3 fallback), index the book into Neon PostgreSQL unified search (chapters, scenes, full text, character profiles, spelling vocabulary, passage embeddings, and two-part book recommendation vectors), and run standard build/lint checks before finishing:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
@@ -270,7 +270,7 @@ npm run build
 
 `sync_static_assets.ts --clean` calls `POST /internal/s3/sync-static-assets` (`{"scope":"all"}`) on `/tmp/novel-navigator-import-ipc.sock` to upload `novel-data/<book-id>/*.json.gz`, `covers/<book-id>.jpg`, `covers/thumbs/<book-id>.jpg`, and any staged `ambient-audio/*`, deletes the local copies, and verifies HTTP `200` responses from `http://127.0.0.1:3000` S3 fallback so the deployable app stays well under the 250 MB limit.
 
-`index_book_search.ts <book-id>` reads the fresh `NOVELS_METADATA` and S3/local book JSON, indexes `indexed_books`, `book_sections` (chapters & scenes), `book_passages` (full text + `modernText`), and `book_characters` (character profiles) into Cloud SQL, and generates semantic passage embeddings (`gemini-embedding-2`) for the imported book (pass `--skip-embeddings` only if temporarily without a Gemini API key).
+`index_book_search.ts <book-id>` reads the fresh `NOVELS_METADATA` and S3/local book JSON (automatically routing via `/tmp/novel-navigator-import-ipc.sock` when run from an AI Studio shell), indexes `indexed_books`, `book_sections` (chapters & scenes), `book_passages` (full text + `modernText`), and `book_characters` (character profiles) into Neon PostgreSQL, incrementally refreshes `search_vocabulary`, generates semantic passage embeddings (`gemini-embedding-2`), and computes the two-part book recommendation vectors (`passage_centroid` + `profile_embedding`; pass `--skip-embeddings` only if temporarily without a Gemini API key).
 
 --------------------------------------------------------------------------------
 

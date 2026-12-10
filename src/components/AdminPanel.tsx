@@ -113,6 +113,8 @@ import {
 } from "../lib/backgroundPromptUtils";
 import { CachedAsset } from "./CachedAsset";
 import { NOVEL_THEMES } from "../data/thematicBackgrounds";
+import { loadNovelThemes } from "../lib/thematicBackgroundsLoader";
+import { subscribeCatalogHydration } from "../lib/catalogDataLoader";
 import { NOVELS_METADATA } from "../data/bookData";
 import { getNovelData } from "../data/bookData";
 import { User } from "../firebase";
@@ -1283,10 +1285,21 @@ export function AdminPanel({
     }
   }, [novelId, assetFilter, getAllNovelAssets]);
 
+  const [themesHydrationVersion, setThemesHydrationVersion] = useState(0);
+
+  useEffect(() => {
+    const unsub = subscribeCatalogHydration(() => {
+      setThemesHydrationVersion((v) => v + 1);
+    });
+    void loadNovelThemes().catch(() => {});
+    return unsub;
+  }, []);
+
   const themeFallbackKeys = useMemo(() => {
     const theme = NOVEL_THEMES[novelId];
     return theme ? Object.keys(theme) : ["default"];
-  }, [novelId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [novelId, themesHydrationVersion]);
 
   const fetchFallbackGenerationCount = useCallback(async () => {
     const reqId = ++fallbackCountReqRef.current;
@@ -7198,6 +7211,29 @@ export function AdminPanel({
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 custom-scrollbar bg-white dark:bg-[#191613]">
+                {userSubscription && (
+                  <div
+                    className={cn(
+                      "p-3 text-xs border rounded space-y-1.5",
+                      isDarkMode
+                        ? "bg-[#2b2215] border-[#594423] text-[#f0d095]"
+                        : "bg-amber-50 border-amber-200 text-amber-900",
+                    )}
+                  >
+                    <div className="flex items-center justify-between font-semibold">
+                      <span>ElevenLabs Plan: {userSubscription.tier?.toUpperCase()}</span>
+                      <span>
+                        {userSubscription.character_count?.toLocaleString()} / {userSubscription.character_limit?.toLocaleString()} chars used
+                        {" "}(<strong className="underline">{Math.max(0, (userSubscription.character_limit || 0) - (userSubscription.character_count || 0)).toLocaleString()} remaining</strong>)
+                      </span>
+                    </div>
+                    {userSubscription.next_character_count_reset_unix && (
+                      <div className="text-[11px] opacity-85">
+                        Quota resets on: {new Date(userSubscription.next_character_count_reset_unix * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-4">
                   <div>
                     <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-2">
