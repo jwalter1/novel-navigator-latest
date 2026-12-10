@@ -11,7 +11,8 @@ description: >
   generate-thematic-backgrounds), thematic background
   cover-fallback wiring, curated book premises (NOVEL_SHORT_OVERVIEWS), genre
   taxonomy compliance, exact page count calculation, Greatest Books of All Time
-  scoring, and automated validation.
+  scoring, Cloud SQL unified search & character profile indexing, and automated
+  validation.
 ---
 
 # Project Skill: Importing a Book
@@ -53,6 +54,9 @@ Every imported book must conform to these core application patterns so reading, 
    - Audited 25-genre taxonomy with **zero singleton genres**.
    - Numeral-free, concrete thematic chapter and scene titles (`hideChapterNumbering: true`).
    - Production builds must keep `dist/` included in the deployable container (never add `dist/` to `.dockerignore`); `server.ts` enforces strict MIME handling (404 on missing `/assets/*` or `.js`/`.css`/`.wasm`, `no-cache` on `index.html`/`sw.js`), matched by Workbox `navigateFallbackDenylist` in `vite.config.ts` and `vite:preloadError` recovery in `src/main.tsx`.
+6. **Cloud SQL Unified Library Search Index (`indexed_books`, `book_sections`, `book_passages`, `book_characters`)**:
+   - The top unified search bar (`GET /api/library-search`) queries Cloud SQL PostgreSQL across chapters, scenes, full text (`text` + `modernText` + semantic `gemini-embedding-2` vectors), and character profiles (`name`, `description`, `personality`, `relationships`, `significance`), alongside live client-side search of books, highlights, bookmarks, and AI Companion chats.
+   - After S3 sync, run `npx tsx skills/import_book/scripts/index_book_search.ts <book-id>` so newly imported books immediately appear across character, chapter, scene, full-text, and semantic search.
 
 ## 0. Mandatory Preflight Gate (Live ElevenLabs + S3 Required) & Queue Selection
 
@@ -90,9 +94,13 @@ Before importing text, verify the book's publication status:
    - Strip Project Gutenberg header/footer boilerplate (`*** START OF ... ***` / `*** END OF ... ***`) and unwrap hard-wrapped line breaks within paragraphs, while preserving **100% of the verbatim prose** in the **Unabridged** edition—only split into chapters, scenes, and speaker/narrator turns without omitting paragraphs.
 2. **User-Supplied Text / EPUB**:
    - Parse local `.txt` (or HTML) first when provided, falling back to `.epub` files last, into the exact same verbatim structure.
-3. **Copyrighted Works** (post-1930 works without user-supplied text):
-   - **Never** fabricate verbatim quotes or claim an original adaptation is verbatim text.
-   - Clearly inform the user if they ask for verbatim copyrighted text, or create an original visual-novel adaptation with explicit disclosure when appropriate.
+3. **Copyrighted Works — Maximally Expanded Editorial Adaptation** (post-1930 works without user-supplied text):
+   - **Strict Copyright Boundary**: **Never** quote, copy, or paraphrase verbatim copyrighted prose, catchphrases, or dialogue, and never claim an adaptation is verbatim text. Every sentence must be newly authored transformative visual-novel dramatization with an explicit `Editorial Note:` as **line 1 of Chapter 1, Scene 1 in BOTH `unabridged.json.gz` and `abridged.json.gz`**, plus clear disclosure in `metadata.ts`.
+   - **Maximally Expanded Within Bounds Target (`ADAPTATION_BOUNDS`)**:
+     - **Chapters**: **12–24 chapters** (**default 18** for full-length novels, up to **24** for sprawling epics; **6–10** only for compact novellas/essays).
+     - **Cast Depth**: **10–18 distinct characters** (plus `'narrator'`) capturing central leads, antagonists, foils, mentors, and key supporting roles with clear age/vocal cues.
+     - **Two-Stage Multi-Scene Depth**: **5–7 distinct scenes per chapter** × **12–18 substantive dialogue/narration lines per scene** (strictly `<= 20` lines/scene; ~35–85 words per line, totaling ~2,400–3,800 words/chapter or ~45k–85k words across 18–24 chapters) — drafted sequentially with a **rolling continuity ledger** so character arcs, promises, revelations, and motifs carry seamlessly across chapters without repetition.
+     - **Distinct Abridged Edition**: Condense into a genuinely concise highlights edition (~12–18% of unabridged length, 1 tight 6–12 line highlight scene per chapter) — **never** duplicate unabridged into abridged.
 4. **Content Safety Guardrail**:
    - Never author dramatized visual-novel scenes or illustrations depicting sexual exploitation or abuse of minors (e.g., *Lolita*). `next_queued_book.ts` skips such ineligible titles automatically and reports the skipped count so queue runs advance safely to the next eligible classic.
 
@@ -106,7 +114,7 @@ Create three compact JSON files (compress with `gzip -9` after voice assignment 
 - Include `'narrator'` plus every speaking/featured character.
 - **Strict Type Rule**: `gender` must ONLY be `'male'` or `'female'` (or omitted)—never `'neutral'` (`Character['gender']` in `src/types.ts`). (For ethereal/non-human spirits such as Ariel, omit `gender` rather than inventing invalid strings.)
 - Include `id`, `name`, `color`, `description`, `personality`, `relationships`, `significance`, and `isMain: true` on primary cast members.
-- Write rich, accurate `description` and `personality` fields (lead sentence describes the character themselves rather than an older/younger relative)—`src/lib/voiceMatcher.ts` uses these fields to match age, accent, and vocal archetype. When describing youth, prefer `"young"` or `"teenage"` (hyphens act as `\b` regex boundaries, so phrases like `"nineteen-year-old"` can falsely match `old` in naive word-boundary checks; `voiceMatcher.ts` strips `*-year-old`, but clean descriptors keep matching exact).
+- Write rich, accurate `description`, `personality`, `relationships`, and `significance` fields (lead sentence of `description` describes the character themselves rather than an older/younger relative)—`src/lib/voiceMatcher.ts` uses these fields to match age, accent, and vocal archetype, **and** `index_book_search.ts` indexes all four fields into Cloud SQL `book_characters` for global character profile search. When describing youth, prefer `"young"` or `"teenage"` (hyphens act as `\b` regex boundaries, so phrases like `"nineteen-year-old"` can falsely match `old` in naive word-boundary checks; `voiceMatcher.ts` strips `*-year-old`, but clean descriptors keep matching exact).
 - Populate real ElevenLabs `voiceId`, `voiceName`, and `voiceProvider: "ElevenLabs"` via Step 6 (`assign_voices.ts`)—do **not** leave `voiceId` blank or use legacy placeholders.
 
 ### B. `unabridged.json` (`Chapter[]`) and `abridged.json` (`Chapter[]`)
@@ -233,13 +241,14 @@ This records `abridgedHash` and `unabridgedHash` structure checksums used to aut
 
 --------------------------------------------------------------------------------
 
-## 9. Validate, Sync to AWS S3 & Build
+## 9. Validate, Sync to AWS S3, Index Search & Build
 
-Run the project validator script, offload the staged `.json.gz` files + cover + thumbnail to AWS S3 (removing local copies after verifying live S3 fallback), and run standard build/lint checks before finishing:
+Run the project validator script, offload the staged `.json.gz` files + cover + thumbnail to AWS S3 (removing local copies after verifying live S3 fallback), index the book into Cloud SQL unified search (chapters, scenes, full text, character profiles, and semantic embeddings), and run standard build/lint checks before finishing:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
 npx tsx skills/import_book/scripts/sync_static_assets.ts --clean
+npx tsx skills/import_book/scripts/index_book_search.ts <book-id>
 npm run lint
 npm run build
 ```
@@ -261,6 +270,8 @@ npm run build
 
 `sync_static_assets.ts --clean` calls `POST /internal/s3/sync-static-assets` (`{"scope":"all"}`) on `/tmp/novel-navigator-import-ipc.sock` to upload `novel-data/<book-id>/*.json.gz`, `covers/<book-id>.jpg`, `covers/thumbs/<book-id>.jpg`, and any staged `ambient-audio/*`, deletes the local copies, and verifies HTTP `200` responses from `http://127.0.0.1:3000` S3 fallback so the deployable app stays well under the 250 MB limit.
 
+`index_book_search.ts <book-id>` reads the fresh `NOVELS_METADATA` and S3/local book JSON, indexes `indexed_books`, `book_sections` (chapters & scenes), `book_passages` (full text + `modernText`), and `book_characters` (character profiles) into Cloud SQL, and generates semantic passage embeddings (`gemini-embedding-2`) for the imported book (pass `--skip-embeddings` only if temporarily without a Gemini API key).
+
 --------------------------------------------------------------------------------
 
 ## Learnings & Import Pitfalls
@@ -268,7 +279,7 @@ npm run build
 - **Full-Bleed Edge-to-Edge Cover Generation**: Phrases like `"oil painting"` alone often cause image generators to render a physical stretched canvas edge resting on a white wall or table margin. Always specify `"Full-bleed digital literary illustration filling 100% of the 3:4 rectangular frame cleanly edge-to-edge with zero white margins, zero physical canvas edge, zero borders, and zero picture frame"`—and visually inspect the result (re-generating an edge-to-edge crop/extension pass via `ImagePaths` if any canvas border appears) before resizing and saving into `static-media/images/covers/<book-id>.jpg`. Remove only the temporary generated cover image from `src/assets/images/`.
 - **Hyphenated Age Keywords in `voiceMatcher.ts`**: Because `\b` treats `-` as a word boundary, lead-sentence descriptors like `"nineteen-year-old"` matched `\bold\b` before young-age cues were evaluated. `inferCharacterAge()` now strips `*-year-old` / `* years old` phrases, and `characters.json` should prefer unambiguous words (`"young"`, `"teenage"`, `"elderly"`) in the opening sentence.
 - **Non-Human / Anthropomorphic Literary Casts (`voiceMatcher.ts`)**: For classic fable or dialogue characters that happen to be animals (e.g., *Gödel, Escher, Bach*'s Tortoise, Crab, Anteater, Sloth), describe them using clear human-toned literary/scholarly descriptors (`"elderly gentleman scholar"`, `"contemplative naturalist"`, `"melodious contrapuntal sage"`) with `'male'`/`'female'` genders where appropriate—avoiding cartoonish squeaky-creature voice selection—and audit the chosen names emitted by `assign_voices.ts`.
-- **Post-1930 Copyrighted Nonfiction, Anthologies & Dialogue-Driven Works**: When importing copyrighted post-1930 works (e.g., *Ficciones*, *Incomplete Nature*, *Gödel, Escher, Bach*) without user-supplied source text, never fabricate verbatim prose: craft an **original dramatized visual-novel adaptation** with an explicit `Editorial Note` as the very first `'narrator'` line in **both** `unabridged.json` and `abridged.json`, plus clear disclosure in `metadata.ts`. For dialogue-heavy or conceptual works, alternate recurring dialogue scenes with analytical seminar scenes, and avoid bare uppercase `"I"` or philosophical acronyms like `"Chapter I"` inside `chapter.title` / `scene.title` (since `NUMERAL_PATTERN` `\bI\b` rejects standalone uppercase `"I"`—phrase `"I"` concepts as `"Conscious Selfhood"` or `"First-Person Loop"`).
+- **Post-1930 Copyrighted Nonfiction, Anthologies & Maximally Expanded Editorial Adaptations**: When importing copyrighted post-1930 works (e.g., *Ficciones*, *Incomplete Nature*, *Gödel, Escher, Bach*, modern novels) without user-supplied source text, never quote or reproduce verbatim copyrighted prose: craft a **Maximally Expanded original dramatized visual-novel adaptation** (`ADAPTATION_BOUNDS`: default **18 chapters**, range **6–24**; **5–7 scenes/chapter** × **12–18 lines/scene**; **10–18 characters**; rolling chapter continuity) with an explicit `Editorial Note:` as the very first `'narrator'` line in **both** `unabridged.json` and `abridged.json`, a genuinely distinct condensed abridged edition (~12–18% length), plus clear disclosure in `metadata.ts`. For dialogue-heavy or conceptual works, alternate recurring dialogue scenes with analytical seminar scenes, and avoid bare uppercase `"I"` or philosophical acronyms like `"Chapter I"` inside `chapter.title` / `scene.title` (since `NUMERAL_PATTERN` `\bI\b` rejects standalone uppercase `"I"`—phrase `"I"` concepts as `"Conscious Selfhood"` or `"First-Person Loop"`).
 - **Cross-Novel Voice Diversity for Same-Author Collections**: S3 `metadata/all_voice_assignments.json` isolates assignments per `[bookId][charId]`, and `assign_voices.ts` penalizes voices already overused across other books (`globalUsageCounts`), so assigning role-specific IDs per work naturally selects fresh voices across collections by the same author.
 - **Verify Live Dev Server Before Step 6**: `assign_voices.ts` queries `/api/tts/elevenlabs/voices`, `/api/tts/elevenlabs/search-library`, and `/api/s3/put-object-post` on `http://127.0.0.1:3000`. Confirm port 3000 responds (`200`) before executing Step 6.
 - **Source Priority & Gutenberg `.txt` Parsing Pitfalls**: Always try raw UTF-8 `.txt` sources first—starting with Project Gutenberg (`/cache/epub/<ID>/pg<ID>.txt`, falling back to official Gutenberg mirrors such as `gutenberg.pglaf.org` if `www.gutenberg.org` returns HTTP `503`)—to avoid HTML/XHTML markup noise and EPUB packaging quirks. For prose, strip Gutenberg header/footer banners, join single line wraps inside paragraphs (splitting on blank lines `\n\s*\n`), strip `[Illustration: ...]` blocks and ASCII tables (`+---+`), remove inline `[N]` footnote markers alongside indented multi-paragraph editorial footnote blocks (`    [N] ...`), and strip `_italics_` underscores cleanly. Fall back to HTML (Gutenberg HTML, MIT Shakespeare, online chapters) next—especially for plays/verse or heavily footnoted editions where semantic tags simplify speaker/aside extraction—and try `.epub` downloads **only as a last resort** (when falling back to Standard Ebooks EPUBs, append `?source=download` so the URL serves the ZIP archive instead of an HTML page, strip `<a epub:type="noteref">` / `role="doc-noteref"` tags before `.itertext()`, and strip `\ufeff` / `\u200a`).

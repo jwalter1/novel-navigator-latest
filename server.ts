@@ -37,6 +37,31 @@ import {
 import { renderPrivacyPolicyHtml } from "./server/privacyPolicyHtml.ts";
 import { renderSupportPageHtml } from "./server/supportPageHtml.ts";
 import { renderMarketingPageHtml } from "./server/marketingPageHtml.ts";
+import { closeSqlPool, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
+import {
+  getSearchIndexStatus,
+  searchLibraryPassages,
+  warmLibrarySearchPool,
+} from "./src/db/librarySearch.ts";
+import {
+  getReindexJobSnapshot,
+  runCatalogReindex,
+} from "./src/db/catalogIndexer.ts";
+import {
+  getEmbeddingJobSnapshot,
+  requestStopEmbeddingJob,
+  runPassageEmbeddingBackfill,
+} from "./src/db/semanticSearch.ts";
+import {
+  requireAdminSqlAuth,
+  type AuthRequest,
+} from "./src/middleware/auth.ts";
+import { getOrCreateUser } from "./src/db/users.ts";
+import {
+  fetchSafePublicBookBuffer,
+  getArchivedBookIdsSet,
+  registerBookImportRoutes,
+} from "./server/bookImportPipeline.ts";
 
 // Load environment variables
 config(); // Load .env
@@ -569,6 +594,21 @@ function setCachedS3NovelData(key: string, gzBuffer: Buffer): S3NovelCacheEntry 
   return entry;
 }
 
+function invalidateS3NovelDataCache(keyOrPrefix: string): void {
+  for (const k of Array.from(s3NovelDataCache.keys())) {
+    if (k === keyOrPrefix || k.startsWith(keyOrPrefix)) {
+      const entry = s3NovelDataCache.get(k);
+      if (entry) {
+        s3NovelDataCacheBytes = Math.max(
+          0,
+          s3NovelDataCacheBytes - entry.gzBuffer.length,
+        );
+      }
+      s3NovelDataCache.delete(k);
+    }
+  }
+}
+
 // In-memory LRU cache for S3-backed ambient audio files (/audio/*)
 const S3_AUDIO_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 const S3_AUDIO_CACHE_TTL_MS = 60 * 60_000;
@@ -613,6 +653,114 @@ function setCachedS3Audio(key: string, buffer: Buffer, contentType: string): S3C
     }
   }
   return entry;
+}
+
+// In-memory short-TTL cache for bundled per-novel asset metadata (/api/novels/:novelId/assets-bundle)
+const NOVEL_ASSETS_BUNDLE_CACHE_TTL_MS = 60_000;
+const NOVEL_ASSETS_BUNDLE_CACHE_MAX_ENTRIES = 120;
+interface NovelAssetsBundleCacheEntry {
+  jsonBuffer: Buffer;
+  etag: string;
+  expiresAt: number;
+}
+const novelAssetsBundleCache = new Map<string, NovelAssetsBundleCacheEntry>();
+
+function extractNovelIdFromS3Key(keyOrNovelId?: string | null): string | null {
+  if (!keyOrNovelId || typeof keyOrNovelId !== "string") return null;
+  const trimmed = keyOrNovelId.trim();
+  if (!trimmed) return null;
+  const novelMatch = trimmed.match(/^novels\/([a-z0-9-]+)(?:\/|$)/i);
+  if (novelMatch) return novelMatch[1];
+  const fallbackMatch = trimmed.match(/^backgrounds\/fallbacks\/([a-z0-9-]+)(?:\/|$)/i);
+  if (fallbackMatch) return fallbackMatch[1];
+  if (/^[a-z0-9-]{1,96}$/i.test(trimmed)) return trimmed;
+  return null;
+}
+
+function getCachedNovelAssetsBundle(novelId: string): NovelAssetsBundleCacheEntry | null {
+  const entry = novelAssetsBundleCache.get(novelId);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    novelAssetsBundleCache.delete(novelId);
+    return null;
+  }
+  novelAssetsBundleCache.delete(novelId);
+  novelAssetsBundleCache.set(novelId, entry);
+  return entry;
+}
+
+function setCachedNovelAssetsBundle(
+  novelId: string,
+  payload: unknown,
+): NovelAssetsBundleCacheEntry {
+  const jsonBuffer = Buffer.from(JSON.stringify(payload), "utf8");
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  const entry: NovelAssetsBundleCacheEntry = {
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + NOVEL_ASSETS_BUNDLE_CACHE_TTL_MS,
+  };
+  novelAssetsBundleCache.delete(novelId);
+  novelAssetsBundleCache.set(novelId, entry);
+  while (novelAssetsBundleCache.size > NOVEL_ASSETS_BUNDLE_CACHE_MAX_ENTRIES) {
+    const oldestKey = novelAssetsBundleCache.keys().next().value;
+    if (!oldestKey) break;
+    novelAssetsBundleCache.delete(oldestKey);
+  }
+  return entry;
+}
+
+function invalidateNovelAssetsBundleCache(novelIdOrKey?: string): void {
+  if (!novelIdOrKey) {
+    novelAssetsBundleCache.clear();
+    return;
+  }
+  const novelId = extractNovelIdFromS3Key(novelIdOrKey);
+  if (novelId) {
+    novelAssetsBundleCache.delete(novelId);
+  }
+}
+
+function isValidS3Key(key: string): boolean {
+  if (!key || key.length > 1024) return false;
+  if (key.startsWith("/") || key.includes("..") || key.includes("\\")) return false;
+  if (/[\r\n\0]/.test(key)) return false;
+  return true;
+}
+
+function getS3ObjectCacheControl(keyStr: string, hasVersionParam: boolean): string {
+  const lower = keyStr.toLowerCase();
+  // Mutable JSON configs (assignments, history, vocabulary, metadata) must never be cached as immutable.
+  if (lower.endsWith(".json")) {
+    return "public, max-age=30, stale-while-revalidate=300";
+  }
+  // Versioned requests (?v= or ?t=) and immutable/content-addressed binary assets can be cached long-term.
+  if (
+    hasVersionParam ||
+    lower.endsWith(".json.gz") ||
+    lower.startsWith("covers/") ||
+    lower.startsWith("audio/") ||
+    lower.startsWith("tts/") ||
+    lower.startsWith("backgrounds/fallbacks/") ||
+    lower.startsWith("videos/")
+  ) {
+    return "public, max-age=31536000, immutable";
+  }
+  // Overwriteable binary media without an explicit version query param (e.g., regenerated sprites/backgrounds).
+  return "public, max-age=3600, stale-while-revalidate=86400";
+}
+
+function filterNonHistoryRecordServer(
+  record?: Record<string, string>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (!record || typeof record !== "object") return result;
+  for (const [k, v] of Object.entries(record)) {
+    if (typeof v === "string" && !v.includes("_hist_")) {
+      result[k] = v;
+    }
+  }
+  return result;
 }
 
 async function startServer() {
@@ -829,6 +977,333 @@ async function startServer() {
       }
     }
     return res.status(404).json({ error: "Novel data not found" });
+  });
+
+  // Bundled novel text + characters payload: combines characters.json + (abridged|unabridged).json in 1 round trip
+  app.get("/api/novels/:novelId/data-bundle", async (req, res) => {
+    const novelId = String(req.params.novelId || "").trim();
+    if (!/^[a-z0-9-]{1,96}$/i.test(novelId)) {
+      return res.status(400).json({ error: "Invalid novelId" });
+    }
+    const rawVersion = typeof req.query.version === "string" ? req.query.version.trim() : "unabridged";
+    if (rawVersion !== "unabridged" && rawVersion !== "abridged") {
+      return res.status(400).json({ error: "Invalid version parameter" });
+    }
+    const forceRefresh = req.query.refresh === "1";
+    const hasVersionTag = Boolean(req.query.v);
+    const cacheControlHeader = hasVersionTag
+      ? "public, max-age=31536000, immutable"
+      : "public, max-age=86400, stale-while-revalidate=604800";
+    const bundleCacheKey = `novel-data/${novelId}/__bundle__${rawVersion}.json.gz`;
+
+    const sendBundleEntry = (entry: S3NovelCacheEntry) => {
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+      res.removeHeader("Surrogate-Control");
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", cacheControlHeader);
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("ETag", entry.etag);
+      if (!forceRefresh && req.headers["if-none-match"] === entry.etag) {
+        return res.status(304).end();
+      }
+      const acceptEncoding = String(req.headers["accept-encoding"] || "");
+      if (acceptEncoding.includes("gzip")) {
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Content-Length", String(entry.gzBuffer.length));
+        return res.status(200).send(entry.gzBuffer);
+      }
+      try {
+        const plain = zlib.gunzipSync(entry.gzBuffer);
+        res.setHeader("Content-Length", String(plain.length));
+        return res.status(200).send(plain);
+      } catch (err) {
+        console.error(`[NovelDataBundle] Gunzip error for ${novelId}/${rawVersion}:`, err);
+        return res.status(500).json({ error: "Failed to decompress novel data bundle" });
+      }
+    };
+
+    if (!forceRefresh) {
+      const cachedBundle = getCachedS3NovelData(bundleCacheKey);
+      if (cachedBundle) {
+        return sendBundleEntry(cachedBundle);
+      }
+    }
+
+    const novelsRoot = path.resolve(process.cwd(), "data", "novels");
+    const novelBaseDir = path.resolve(novelsRoot, novelId);
+    if (!novelBaseDir.startsWith(novelsRoot + path.sep)) {
+      return res.status(400).json({ error: "Invalid novel path" });
+    }
+
+    const loadNovelJsonFile = async (fileName: string): Promise<any | null> => {
+      const rawPath = path.resolve(novelBaseDir, fileName);
+      const gzPath = `${rawPath}.gz`;
+      if (!rawPath.startsWith(novelBaseDir + path.sep)) {
+        return null;
+      }
+      if (fs.existsSync(rawPath)) {
+        try {
+          return JSON.parse(await fs.promises.readFile(rawPath, "utf8"));
+        } catch (err) {
+          console.warn(`[NovelDataBundle] Failed parsing local ${novelId}/${fileName}:`, err);
+          return null;
+        }
+      }
+      if (fs.existsSync(gzPath)) {
+        try {
+          const gz = await fs.promises.readFile(gzPath);
+          return JSON.parse(zlib.gunzipSync(gz).toString("utf8"));
+        } catch (err) {
+          console.warn(`[NovelDataBundle] Failed parsing local gz ${novelId}/${fileName}:`, err);
+          return null;
+        }
+      }
+
+      const client = getS3Client();
+      const bucket = process.env.AWS_S3_BUCKET_NAME;
+      if (!client || !bucket) return null;
+
+      const s3Key = `novel-data/${novelId}/${fileName}.gz`;
+      if (!forceRefresh) {
+        const cachedPart = getCachedS3NovelData(s3Key);
+        if (cachedPart) {
+          try {
+            return JSON.parse(zlib.gunzipSync(cachedPart.gzBuffer).toString("utf8"));
+          } catch {
+            // Fall through to S3 refetch if cached entry is corrupt
+          }
+        }
+      }
+      try {
+        const response = await withS3GetSlot(() =>
+          sendS3WithRetry(() =>
+            client.send(new GetObjectCommand({ Bucket: bucket, Key: s3Key })),
+          ),
+        );
+        if (!response.Body) return null;
+        const chunks: Buffer[] = [];
+        for await (const chunk of response.Body as any) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+        }
+        const gzBuf = Buffer.concat(chunks);
+        setCachedS3NovelData(s3Key, gzBuf);
+        return JSON.parse(zlib.gunzipSync(gzBuf).toString("utf8"));
+      } catch (err: any) {
+        if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+          console.warn(`[NovelDataBundle] S3 read failed for ${s3Key}:`, err?.message || err);
+        }
+        return null;
+      }
+    };
+
+    try {
+      const [charactersData, primaryChapters] = await Promise.all([
+        loadNovelJsonFile("characters.json"),
+        loadNovelJsonFile(`${rawVersion}.json`),
+      ]);
+
+      let chaptersData = primaryChapters;
+      let resolvedVersion: "abridged" | "unabridged" = rawVersion;
+      if (!chaptersData && rawVersion === "abridged") {
+        chaptersData = await loadNovelJsonFile("unabridged.json");
+        resolvedVersion = "unabridged";
+      }
+
+      if (!chaptersData) {
+        return res.status(404).json({ error: "Novel data not found" });
+      }
+
+      const payload = {
+        novelId,
+        version: resolvedVersion,
+        characters:
+          charactersData && typeof charactersData === "object"
+            ? charactersData
+            : {},
+        chapters: Array.isArray(chaptersData) ? chaptersData : [],
+      };
+      const gzBuf = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 6 });
+      const entry = setCachedS3NovelData(bundleCacheKey, gzBuf);
+      return sendBundleEntry(entry);
+    } catch (err: any) {
+      console.error(`[NovelDataBundle] Failed for ${novelId}/${rawVersion}:`, err);
+      return res.status(500).json({ error: "Failed to build novel data bundle" });
+    }
+  });
+
+  // Bundled per-novel S3 asset metadata: combines assignments.json + novels/:id/ list + backgrounds/fallbacks/:id/ list in 1 round trip
+  app.get("/api/novels/:novelId/assets-bundle", async (req, res) => {
+    const novelId = String(req.params.novelId || "").trim();
+    if (!/^[a-z0-9-]{1,96}$/i.test(novelId)) {
+      return res.status(400).json({ error: "Invalid novelId" });
+    }
+    const forceRefresh = req.query.refresh === "1";
+
+    if (!forceRefresh) {
+      const cached = getCachedNovelAssetsBundle(novelId);
+      if (cached) {
+        res.removeHeader("Pragma");
+        res.removeHeader("Expires");
+        res.removeHeader("Surrogate-Control");
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+        res.setHeader("ETag", cached.etag);
+        if (req.headers["if-none-match"] === cached.etag) {
+          return res.status(304).end();
+        }
+        return res.status(200).send(cached.jsonBuffer);
+      }
+    }
+
+    const client = getS3Client();
+    const bucket = process.env.AWS_S3_BUCKET_NAME;
+    if (!client || !bucket) {
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+      res.removeHeader("Surrogate-Control");
+      res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+      return res.status(200).json({
+        success: true,
+        novelId,
+        rawAssignments: null,
+        assignmentSprites: {},
+        voiceIdOverrides: {},
+        s3Items: [],
+        s3Sprites: {},
+        hadTransientError: false,
+      });
+    }
+
+    let hadTransientError = false;
+
+    const readAssignmentsJson = async (): Promise<Record<string, any> | null> => {
+      try {
+        const response = await withS3GetSlot(() =>
+          sendS3WithRetry(() =>
+            client.send(
+              new GetObjectCommand({
+                Bucket: bucket,
+                Key: `novels/${novelId}/assignments.json`,
+              }),
+            ),
+          ),
+        );
+        if (!response.Body) return null;
+        const chunks: Buffer[] = [];
+        for await (const chunk of response.Body as any) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+        }
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        return parsed && parsed.novelId === novelId ? parsed : null;
+      } catch (err: any) {
+        if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+          return null;
+        }
+        hadTransientError = true;
+        console.warn(`[AssetsBundle] assignments.json read failed for ${novelId}:`, err?.message || err);
+        return null;
+      }
+    };
+
+    const listPrefixItems = async (prefix: string): Promise<{ key: string; url: string; lastModified: string | null; size: number }[]> => {
+      try {
+        const allItems: { key: string; url: string; lastModified: string | null; size: number }[] = [];
+        let isTruncated = true;
+        let continuationToken: string | undefined = undefined;
+        while (isTruncated) {
+          const response: any = await withS3GetSlot(() =>
+            sendS3WithRetry(() =>
+              client.send(
+                new ListObjectsV2Command({
+                  Bucket: bucket,
+                  Prefix: prefix,
+                  ContinuationToken: continuationToken,
+                }),
+              ),
+            ),
+          );
+          const items =
+            response.Contents?.filter((item: any) => typeof item?.Key === "string").map((item: any) => ({
+              key: item.Key as string,
+              url: `/api/s3/get?key=${encodeURIComponent(item.Key as string)}`,
+              lastModified: item.LastModified ? item.LastModified.toISOString() : null,
+              size: item.Size ?? 0,
+            })) || [];
+          allItems.push(...items);
+          isTruncated = Boolean(response.IsTruncated);
+          continuationToken = response.NextContinuationToken;
+        }
+        return allItems;
+      } catch (err: any) {
+        hadTransientError = true;
+        console.warn(`[AssetsBundle] list failed for ${prefix}:`, err?.message || err);
+        return [];
+      }
+    };
+
+    const [rawAssignments, novelItems, fallbackItems] = await Promise.all([
+      readAssignmentsJson(),
+      listPrefixItems(`novels/${novelId}/`),
+      listPrefixItems(`backgrounds/fallbacks/${novelId}/`),
+    ]);
+
+    const assignmentSprites = rawAssignments?.sprites
+      ? filterNonHistoryRecordServer(rawAssignments.sprites)
+      : {};
+    const voiceIdOverrides: Record<string, string> = {};
+    if (rawAssignments?.voices && typeof rawAssignments.voices === "object") {
+      for (const [charId, cfg] of Object.entries(rawAssignments.voices as Record<string, any>)) {
+        if (cfg && typeof cfg.voiceId === "string" && cfg.voiceId) {
+          voiceIdOverrides[charId] = cfg.voiceId;
+        }
+      }
+    }
+
+    const filteredItems = [...novelItems, ...fallbackItems].filter(
+      (item) => typeof item.key === "string" && !item.key.includes("_hist_"),
+    );
+
+    const s3Sprites: Record<string, string> = {};
+    for (const item of filteredItems) {
+      if (item.key.includes("/sprites/") && item.key.endsWith(".png")) {
+        const filename = item.key.split("/").pop();
+        if (filename) {
+          const charId = filename.replace(".png", "");
+          s3Sprites[charId] = item.url;
+        }
+      }
+    }
+
+    const payload = {
+      success: true,
+      novelId,
+      rawAssignments,
+      assignmentSprites,
+      voiceIdOverrides,
+      s3Items: filteredItems,
+      s3Sprites,
+      hadTransientError,
+    };
+
+    res.removeHeader("Pragma");
+    res.removeHeader("Expires");
+    res.removeHeader("Surrogate-Control");
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+
+    if (hadTransientError) {
+      // Do not cache partial error states in RAM or browser cache
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(200).json(payload);
+    }
+
+    const entry = setCachedNovelAssetsBundle(novelId, payload);
+    res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    res.setHeader("ETag", entry.etag);
+    if (!forceRefresh && req.headers["if-none-match"] === entry.etag) {
+      return res.status(304).end();
+    }
+    return res.status(200).send(entry.jsonBuffer);
   });
 
   // Serve static images and ambient audio directly from static-media/ (avoiding dist duplication)
@@ -1096,7 +1571,6 @@ async function startServer() {
   app.post("/api/s3/copy", requireAdminMiddleware);
   app.post("/api/s3/clear-novel", requireAdminMiddleware);
   app.post("/api/s3/clear-all", requireAdminMiddleware);
-  app.post("/api/s3/migrate-local", requireAdminMiddleware);
   app.post("/api/tts/elevenlabs/generate-voice-preview", requireAdminMiddleware);
   app.post("/api/tts/elevenlabs/create-voice-from-preview", requireAdminMiddleware);
   app.post("/api/tts/elevenlabs/search-library", requireAdminMiddleware);
@@ -1485,9 +1959,11 @@ async function startServer() {
         Key: key as string,
         Body: buffer,
         ContentType: (contentType as string) || 'application/json',
+        CacheControl: 'no-cache',
       });
 
       await client.send(command);
+      invalidateNovelAssetsBundleCache(key as string);
       const proxyUrl = `/api/s3/get?key=${encodeURIComponent(key as string)}`;
       res.json({ success: true, url: proxyUrl });
     } catch (error) {
@@ -1513,11 +1989,15 @@ async function startServer() {
         Key: key,
         Body: buffer,
         ContentType: contentType || 'application/octet-stream',
+        CacheControl: getS3ObjectCacheControl(String(key || ''), false),
       });
 
       await client.send(command);
       if (typeof key === 'string' && key.startsWith('covers/')) {
         invalidateS3CoverCache(key);
+      }
+      if (typeof key === 'string') {
+        invalidateNovelAssetsBundleCache(key);
       }
       const proxyUrl = `/api/s3/get?key=${encodeURIComponent(key)}`;
       res.json({ success: true, url: proxyUrl });
@@ -2197,6 +2677,7 @@ async function startServer() {
           Key: s3Key,
           Body: videoBuffer,
           ContentType: videoMimeType,
+          CacheControl: "public, max-age=31536000, immutable",
         }),
       );
 
@@ -2333,6 +2814,7 @@ async function startServer() {
         Bucket: bucket, Key: assignmentsKey, Body: buffer, ContentType: 'application/json', CacheControl: 'no-cache'
       }));
 
+      invalidateNovelAssetsBundleCache(String(novelId));
       res.json({ success: true });
     } catch (error) {
       console.error("Server reindex failed:", error);
@@ -2364,6 +2846,7 @@ async function startServer() {
       });
 
       await client.send(command);
+      invalidateNovelAssetsBundleCache(String(key));
       res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
     } catch (error) {
       console.error("S3 Upload JSON failed:", error);
@@ -2376,6 +2859,11 @@ async function startServer() {
     if (!key) return res.status(400).json({ error: "Missing key" });
 
     const keyStr = String(key);
+    if (!isValidS3Key(keyStr)) {
+      return res.status(400).json({ error: "Invalid key" });
+    }
+    const hasVersionParam = Boolean(req.query.v || req.query.t);
+    const cacheControlHeader = getS3ObjectCacheControl(keyStr, hasVersionParam);
     const cacheableCover = !req.headers.range && isCacheableS3CoverKey(keyStr);
 
     if (cacheableCover) {
@@ -2388,7 +2876,7 @@ async function startServer() {
         res.setHeader('Content-Length', String(cached.buffer.length));
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('ETag', cached.etag);
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Cache-Control', cacheControlHeader);
         if (req.headers['if-none-match'] === cached.etag) {
           return res.status(304).end();
         }
@@ -2411,6 +2899,8 @@ async function startServer() {
 
       if (req.headers.range) {
         commandArgs.Range = req.headers.range;
+      } else if (!cacheableCover && typeof req.headers['if-none-match'] === 'string' && req.headers['if-none-match'].trim()) {
+        commandArgs.IfNoneMatch = req.headers['if-none-match'].trim();
       }
 
       const command = new GetObjectCommand(commandArgs);
@@ -2432,7 +2922,7 @@ async function startServer() {
         res.setHeader('Content-Length', String(entry.buffer.length));
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('ETag', entry.etag);
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Cache-Control', cacheControlHeader);
         if (req.headers['if-none-match'] === entry.etag) {
           return res.status(304).end();
         }
@@ -2452,10 +2942,11 @@ async function startServer() {
       else res.setHeader('Accept-Ranges', 'bytes'); // Explicitly tell browser we accept ranges if S3 didn't
 
       if (response.ContentLength !== undefined) res.setHeader('Content-Length', response.ContentLength);
+      if (response.ETag) res.setHeader('ETag', response.ETag);
       res.removeHeader('Pragma');
       res.removeHeader('Expires');
       res.removeHeader('Surrogate-Control');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Cache-Control', cacheControlHeader);
       
       if (response.Body) {
         // Stream the body to the response
@@ -2471,45 +2962,17 @@ async function startServer() {
         res.status(404).json({ error: "Object body is empty" });
       }
     } catch (error: any) {
-      if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
-        // Graceful fallback: legacy backgrounds/fallbacks/*.png URLs transparently serve converted progressive .jpg
-        if (/^backgrounds\/fallbacks\/.+\.png$/i.test(keyStr)) {
-          const jpgKey = keyStr.replace(/\.png$/i, '.jpg');
-          try {
-            const fallbackArgs: any = { Bucket: bucket, Key: jpgKey };
-            if (req.headers.range) fallbackArgs.Range = req.headers.range;
-            const fallbackRes = await withS3GetSlot(() =>
-              sendS3WithRetry(() => client.send(new GetObjectCommand(fallbackArgs))),
-            );
-            if (req.headers.range && fallbackRes.$metadata?.httpStatusCode === 206) {
-              res.status(206);
-            } else {
-              res.status(200);
-            }
-            res.setHeader('Content-Type', fallbackRes.ContentType || 'image/jpeg');
-            if (fallbackRes.ContentRange) res.setHeader('Content-Range', fallbackRes.ContentRange);
-            res.setHeader('Accept-Ranges', fallbackRes.AcceptRanges || 'bytes');
-            if (fallbackRes.ContentLength !== undefined) {
-              res.setHeader('Content-Length', fallbackRes.ContentLength);
-            }
-            res.removeHeader('Pragma');
-            res.removeHeader('Expires');
-            res.removeHeader('Surrogate-Control');
-            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            if (fallbackRes.Body) {
-              const stream = fallbackRes.Body as any;
-              stream.on('error', (err: any) => {
-                if (!res.headersSent) {
-                  res.status(isTransientS3NetworkError(err) ? 503 : 400).json({ error: 'S3 Get stream failed' });
-                }
-              });
-              stream.pipe(res);
-              return;
-            }
-          } catch {
-            // Fall through to 404 below
-          }
+      if (error.$metadata?.httpStatusCode === 304 || error.name === 'NotModified') {
+        res.removeHeader('Pragma');
+        res.removeHeader('Expires');
+        res.removeHeader('Surrogate-Control');
+        res.setHeader('Cache-Control', cacheControlHeader);
+        if (typeof req.headers['if-none-match'] === 'string') {
+          res.setHeader('ETag', req.headers['if-none-match']);
         }
+        return res.status(304).end();
+      }
+      if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
         // Quiet 404s
         return res.status(404).json({ error: "Object not found" });
       }
@@ -2527,6 +2990,12 @@ async function startServer() {
     const { key } = req.query;
     if (!key) return res.status(400).json({ error: "Missing key" });
 
+    const keyStr = String(key);
+    if (!isValidS3Key(keyStr)) {
+      return res.status(400).json({ error: "Invalid key" });
+    }
+    const cacheControlHeader = getS3ObjectCacheControl(keyStr, Boolean(req.query.v || req.query.t));
+
     const client = getS3Client();
     const bucket = process.env.AWS_S3_BUCKET_NAME;
 
@@ -2537,7 +3006,7 @@ async function startServer() {
     try {
       const command = new GetObjectCommand({
         Bucket: bucket,
-        Key: key as string,
+        Key: keyStr,
       });
 
       const response = await withS3GetSlot(() => sendS3WithRetry(() => client.send(command)));
@@ -2556,7 +3025,8 @@ async function startServer() {
       res.removeHeader('Pragma');
       res.removeHeader('Expires');
       res.removeHeader('Surrogate-Control');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      if (response.ETag) res.setHeader('ETag', response.ETag);
+      res.setHeader('Cache-Control', cacheControlHeader);
       res.json({ 
         success: true, 
         base64, 
@@ -2597,6 +3067,9 @@ async function startServer() {
       if (typeof key === 'string' && key.startsWith('covers/')) {
         invalidateS3CoverCache(key);
       }
+      if (typeof key === 'string') {
+        invalidateNovelAssetsBundleCache(key);
+      }
       res.json({ success: true, message: `Deleted ${key}` });
     } catch (error: any) {
       console.error("S3 Delete failed:", error);
@@ -2626,6 +3099,7 @@ async function startServer() {
       });
 
       await client.send(command);
+      invalidateNovelAssetsBundleCache(String(destinationKey));
       res.json({ success: true, message: `Copied ${sourceKey} to ${destinationKey}` });
     } catch (error: any) {
       console.error("S3 Copy failed:", error);
@@ -2688,6 +3162,7 @@ async function startServer() {
         }
       }
 
+      invalidateNovelAssetsBundleCache(String(novelId));
       res.json({ success: true, message: `Cleared ${totalDeleted} objects for novel ${novelId} from S3.` });
     } catch (error) {
       console.error("S3 Clear Novel failed:", error);
@@ -2750,6 +3225,7 @@ async function startServer() {
         }
       }
 
+      invalidateNovelAssetsBundleCache();
       res.json({ success: true, message: `Cleared ${totalDeletedCount} objects from S3.` });
     } catch (error) {
       console.error("S3 Clear All failed:", error);
@@ -3293,7 +3769,19 @@ Return the single most likely correctly spelled book title (just the title, no e
     }
   });
 
-  // Book Import Proxy
+  // Register dynamic S3 catalog manifest + full in-app book import pipeline with cost estimation
+  registerBookImportRoutes(app, {
+    getGenAI,
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    invalidateS3NovelDataCache,
+    setCachedS3NovelData,
+    invalidateS3CoverCache,
+    setCachedS3Cover,
+    invalidateNovelAssetsBundleCache,
+  });
+
+  // Book Import Proxy (SSRF-validated)
   app.get("/api/import/fetch", async (req, res) => {
     const { url } = req.query;
     if (!url || typeof url !== 'string') {
@@ -3301,11 +3789,8 @@ Return the single most likely correctly spelled book title (just the title, no e
     }
 
     try {
-      const response = await fetch(url);
-      if (!response.ok) {
-        throw new Error(`Failed to fetch book source: ${response.statusText}`);
-      }
-      const text = await response.text();
+      const fetched = await fetchSafePublicBookBuffer(url);
+      const text = fetched.buffer.toString("utf8");
       res.json({ success: true, text });
     } catch (error: any) {
       console.error("Book fetch failed:", error);
@@ -3560,109 +4045,6 @@ Return the single most likely correctly spelled book title (just the title, no e
     if (ext === ".webp") return "image/webp";
     return "image/png";
   };
-
-  const migrateLocalBackgroundsToS3 = async (
-    client: S3Client,
-    bucket: string,
-    force = false,
-  ): Promise<{ uploaded: number; skipped: number; total: number }> => {
-    const dir = path.join(staticMediaDir, "images", "backgrounds");
-    const files = walkLocalBackgroundFiles(dir);
-    if (files.length === 0) {
-      return { uploaded: 0, skipped: 0, total: 0 };
-    }
-
-    const existingKeys = new Set<string>();
-    if (!force) {
-      let continuationToken: string | undefined;
-      do {
-        const listRes = await sendS3WithRetry(() =>
-          client.send(
-            new ListObjectsV2Command({
-              Bucket: bucket,
-              Prefix: "backgrounds/fallbacks/",
-              ContinuationToken: continuationToken,
-            }),
-          ),
-        );
-        for (const item of listRes.Contents || []) {
-          if (item.Key) existingKeys.add(item.Key);
-        }
-        continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
-      } while (continuationToken);
-    }
-
-    let uploaded = 0;
-    let skipped = 0;
-    let cursor = 0;
-    const CONCURRENCY = 6;
-
-    const worker = async () => {
-      while (cursor < files.length) {
-        const filePath = files[cursor++];
-        const relPath = path.relative(dir, filePath).split(path.sep).join("/");
-        const key = relPath.includes("/")
-          ? `backgrounds/fallbacks/${relPath}`
-          : `backgrounds/${relPath}`;
-
-        if (!force && existingKeys.has(key)) {
-          skipped++;
-          continue;
-        }
-
-        const fileContent = fs.readFileSync(filePath);
-        await sendS3WithRetry(() =>
-          client.send(
-            new PutObjectCommand({
-              Bucket: bucket,
-              Key: key,
-              Body: fileContent,
-              ContentType: getImageMimeType(filePath),
-              CacheControl: "public, max-age=31536000, immutable",
-            }),
-          ),
-        );
-        uploaded++;
-      }
-    };
-
-    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, files.length) }, () => worker()));
-    if (uploaded > 0) {
-      console.log(
-        `[S3 Background Sync] Uploaded ${uploaded} scene backgrounds to S3 (${skipped} already present, ${files.length} total).`,
-      );
-    }
-    return { uploaded, skipped, total: files.length };
-  };
-
-  // Migrate local backgrounds to S3
-  app.post("/api/s3/migrate-local", async (req, res) => {
-    const client = getS3Client();
-    const bucket = process.env.AWS_S3_BUCKET_NAME;
-
-    if (!client || !bucket) {
-      return res.status(400).json({ error: "S3 service not configured" });
-    }
-
-    try {
-      const force = Boolean(req.body?.force);
-      const { uploaded, skipped, total } = await migrateLocalBackgroundsToS3(
-        client,
-        bucket,
-        force,
-      );
-      res.json({
-        success: true,
-        message: `Migrated ${uploaded} local backgrounds to S3 (${skipped} already in S3).`,
-        count: uploaded,
-        skipped,
-        total,
-      });
-    } catch (error) {
-      console.error("Migration failed:", error);
-      res.status(400).json({ error: "Local migration failed" });
-    }
-  });
 
   // Companion Insights Route
   app.post("/api/companion", async (req, res) => {
@@ -5452,6 +5834,243 @@ Rules:
     }
   });
 
+  // Library-wide PostgreSQL full-text search: explicit user-triggered warm-up ping
+  app.post("/api/library-search/warm", async (_req, res) => {
+    if (!isSqlConfigured()) {
+      return res.status(503).json({ error: "Library search is not available." });
+    }
+    try {
+      await warmLibrarySearchPool();
+      return res.json({ ok: true });
+    } catch {
+      return res.status(503).json({ error: "Search service is waking up. Please retry shortly." });
+    }
+  });
+
+  // Library-wide PostgreSQL full-text search across all indexed books
+  app.get("/api/library-search", async (req, res) => {
+    if (!isSqlConfigured()) {
+      return res.status(503).json({ error: "Library search is not available." });
+    }
+
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (q.length < 2) {
+      return res.status(400).json({ error: "Please enter at least 2 characters to search." });
+    }
+    if (q.length > 200) {
+      return res.status(400).json({ error: "Search query must be 200 characters or fewer." });
+    }
+
+    const novelId =
+      typeof req.query.novelId === "string" && req.query.novelId.trim()
+        ? req.query.novelId.trim()
+        : undefined;
+    if (novelId && !/^[a-z0-9-]+$/i.test(novelId)) {
+      return res.status(400).json({ error: "Invalid book filter." });
+    }
+
+    const author =
+      typeof req.query.author === "string" && req.query.author.trim()
+        ? req.query.author.trim().slice(0, 120)
+        : undefined;
+
+    const rawScope = typeof req.query.scope === "string" ? req.query.scope.trim().toLowerCase() : "all";
+    const scope =
+      rawScope === "characters" ||
+      rawScope === "chapters" ||
+      rawScope === "scenes" ||
+      rawScope === "text"
+        ? rawScope
+        : "all";
+
+    const rawMode = typeof req.query.mode === "string" ? req.query.mode.trim().toLowerCase() : "keyword";
+    const mode = rawMode === "hybrid" || rawMode === "semantic" ? "hybrid" : "keyword";
+    const skipAutoCorrect = req.query.exact === "1" || req.query.exact === "true";
+
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 24;
+    const rawOffset = typeof req.query.offset === "string" ? Number(req.query.offset) : 0;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 50) : 24;
+    const offset = Number.isFinite(rawOffset) ? Math.max(Math.trunc(rawOffset), 0) : 0;
+
+    try {
+      const archivedSet = await getArchivedBookIdsSet({
+        getS3Client,
+        getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+      });
+      if (novelId && archivedSet.has(novelId)) {
+        res.setHeader("Cache-Control", "private, max-age=30");
+        return res.json({
+          query: q,
+          effectiveQuery: q,
+          mode,
+          scope,
+          didYouMean: null,
+          autoCorrectedFrom: null,
+          expandedTerms: [],
+          semanticUsed: false,
+          characters: [],
+          totalCharacters: 0,
+          hasMoreCharacters: false,
+          chapters: [],
+          totalChapters: 0,
+          hasMoreChapters: false,
+          scenes: [],
+          totalScenes: 0,
+          hasMoreScenes: false,
+          matches: [],
+          totalMatches: 0,
+          totalCapped: false,
+          hasMore: false,
+          limit,
+          offset,
+          indexedBookCount: 0,
+          durationMs: 0,
+        });
+      }
+      const result = await searchLibraryPassages({
+        query: q,
+        mode,
+        scope,
+        novelId,
+        author,
+        limit,
+        offset,
+        skipAutoCorrect,
+      });
+      if (archivedSet.size > 0) {
+        const filteredChars = result.characters.filter((c) => !archivedSet.has(c.novelId));
+        const filteredChapters = result.chapters.filter((c) => !archivedSet.has(c.novelId));
+        const filteredScenes = result.scenes.filter((s) => !archivedSet.has(s.novelId));
+        const filteredMatches = result.matches.filter((m) => !archivedSet.has(m.novelId));
+        const removedChars = result.characters.length - filteredChars.length;
+        const removedChapters = result.chapters.length - filteredChapters.length;
+        const removedScenes = result.scenes.length - filteredScenes.length;
+        const removedMatches = result.matches.length - filteredMatches.length;
+        result.characters = filteredChars;
+        result.totalCharacters = Math.max(filteredChars.length, result.totalCharacters - removedChars);
+        result.chapters = filteredChapters;
+        result.totalChapters = Math.max(filteredChapters.length, result.totalChapters - removedChapters);
+        result.scenes = filteredScenes;
+        result.totalScenes = Math.max(filteredScenes.length, result.totalScenes - removedScenes);
+        result.matches = filteredMatches;
+        result.totalMatches = Math.max(filteredMatches.length, result.totalMatches - removedMatches);
+      }
+      res.setHeader("Cache-Control", "private, max-age=30");
+      return res.json(result);
+    } catch (err) {
+      if (isTooManyConnectionsError(err)) {
+        return res
+          .status(503)
+          .json({ error: "Search service is busy right now. Please try again in a few seconds." });
+      }
+      return res.status(500).json({ error: "Search failed. Please try again." });
+    }
+  });
+
+  // Admin: inspect library full-text search index coverage & background job progress
+  app.get(
+    "/api/admin/search-index/status",
+    requireAdminSqlAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        if (req.user) {
+          await getOrCreateUser(req.user.uid, req.user.email || "");
+        }
+        const status = await getSearchIndexStatus();
+        return res.json({
+          status,
+          job: getReindexJobSnapshot(),
+          embeddingJob: getEmbeddingJobSnapshot(),
+        });
+      } catch {
+        return res.status(500).json({ error: "Failed to load search index status." });
+      }
+    },
+  );
+
+  // Admin: start or stop resumable full passage-level semantic embedding backfill
+  app.post(
+    "/api/admin/search-index/embed",
+    requireAdminSqlAuth,
+    async (req: AuthRequest, res) => {
+      if (!isSqlConfigured()) {
+        return res.status(503).json({ error: "Search database is not configured." });
+      }
+      try {
+        if (req.user) {
+          await getOrCreateUser(req.user.uid, req.user.email || "");
+        }
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const action = (body as { action?: unknown }).action;
+        if (action === "stop") {
+          requestStopEmbeddingJob();
+          return res.json({ stopping: true, embeddingJob: getEmbeddingJobSnapshot() });
+        }
+
+        const rawIds = (body as { novelIds?: unknown }).novelIds;
+        let novelIds: string[] | undefined;
+        if (Array.isArray(rawIds)) {
+          novelIds = rawIds
+            .filter((v): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v))
+            .slice(0, 600);
+        }
+        const rawMaxBooks = Number((body as { maxBooks?: unknown }).maxBooks);
+        const maxBooks = Number.isFinite(rawMaxBooks) && rawMaxBooks > 0 ? Math.min(rawMaxBooks, 600) : 600;
+
+        const currentJob = getEmbeddingJobSnapshot();
+        if (!currentJob.running) {
+          void runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize: 50 }).catch((err) => {
+            console.error("[Embeddings] Background backfill failed:", err);
+          });
+        }
+        return res.status(202).json({
+          started: !currentJob.running,
+          embeddingJob: getEmbeddingJobSnapshot(),
+        });
+      } catch {
+        return res.status(500).json({ error: "Failed to start semantic embedding backfill." });
+      }
+    },
+  );
+
+  // Admin: trigger background indexing of missing or specified books into Cloud SQL
+  app.post(
+    "/api/admin/search-index/reindex",
+    requireAdminSqlAuth,
+    async (req: AuthRequest, res) => {
+      if (!isSqlConfigured()) {
+        return res.status(503).json({ error: "Search database is not configured." });
+      }
+      try {
+        if (req.user) {
+          await getOrCreateUser(req.user.uid, req.user.email || "");
+        }
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const force = Boolean((body as { force?: unknown }).force);
+        const rawIds = (body as { novelIds?: unknown }).novelIds;
+        let novelIds: string[] | undefined;
+        if (Array.isArray(rawIds)) {
+          novelIds = rawIds
+            .filter((v): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v))
+            .slice(0, 600);
+        }
+
+        const currentJob = getReindexJobSnapshot();
+        if (!currentJob.running) {
+          void runCatalogReindex({ novelIds, force, concurrency: 3 }).catch((err) => {
+            console.error("[SearchIndex] Background reindex failed:", err);
+          });
+        }
+        return res.status(202).json({
+          started: !currentJob.running,
+          job: getReindexJobSnapshot(),
+        });
+      } catch {
+        return res.status(500).json({ error: "Failed to start search reindex." });
+      }
+    },
+  );
+
   // Catch-all for API routes to prevent falling through to Vite/SPA
   app.use("/api", (req, res) => {
     console.warn(`API route not found: ${req.method} ${req.originalUrl}`);
@@ -5493,9 +6112,43 @@ Rules:
     }
   }
 
+  const shutdownHooks: Array<() => Promise<void> | void> = [];
+  let isShuttingDown = false;
+  const runGracefulShutdown = async (signal: NodeJS.Signals) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 2500);
+    forceExitTimer.unref();
+    try {
+      await Promise.allSettled([
+        ...shutdownHooks.map((hook) => Promise.resolve().then(() => hook())),
+        closeSqlPool(),
+      ]);
+    } catch (err) {
+      console.warn(`[Server] Shutdown cleanup warning (${signal}):`, err);
+    } finally {
+      clearTimeout(forceExitTimer);
+      process.exit(0);
+    }
+  };
+  process.once("SIGINT", () => {
+    void runGracefulShutdown("SIGINT");
+  });
+  process.once("SIGTERM", () => {
+    void runGracefulShutdown("SIGTERM");
+  });
+
   if (createViteServer) {
     const isHmrDisabled = process.env.DISABLE_HMR === "true";
     const httpServer = http.createServer(app);
+    shutdownHooks.push(
+      () =>
+        new Promise<void>((resolve) => {
+          httpServer.close(() => resolve());
+        }),
+    );
 
     if (isHmrDisabled) {
       app.get("/@vite/client", (_req, res) => {
@@ -5599,13 +6252,6 @@ self.addEventListener("activate", (event) => {
     httpServer.requestTimeout = 360_000;
     httpServer.listen(PORT, "0.0.0.0", () => {
       console.log(`Server running on http://0.0.0.0:${PORT}`);
-      const syncClient = getS3Client();
-      const syncBucket = process.env.AWS_S3_BUCKET_NAME;
-      if (syncClient && syncBucket) {
-        void migrateLocalBackgroundsToS3(syncClient, syncBucket).catch((err) => {
-          console.warn("[S3 Background Sync] Startup sync failed:", err?.message || err);
-        });
-      }
     });
 
     // Dev-only local Unix domain socket (chmod 0600, unreachable over TCP/network)
@@ -5624,6 +6270,91 @@ self.addEventListener("activate", (event) => {
     const internalImportApp = express();
     internalImportApp.use(express.json({ limit: "15mb" }));
     internalImportApp.post("/internal/tts/elevenlabs/search-library", handleElevenLabsSearchLibrary);
+    internalImportApp.post("/internal/gemini/generate-json", async (req, res) => {
+      try {
+        const gAI = getGenAI();
+        if (!gAI) {
+          return res.status(503).json({ error: "GEMINI_API_KEY not configured on dev server" });
+        }
+        const { model, prompt, responseSchema, temperature } = req.body || {};
+        if (!prompt || typeof prompt !== "string") {
+          return res.status(400).json({ error: "prompt is required" });
+        }
+        const resp = await gAI.models.generateContent({
+          model: typeof model === "string" && model.trim() ? model.trim() : "gemini-4-hydrogen",
+          contents: prompt,
+          config: {
+            temperature: typeof temperature === "number" ? temperature : 0.4,
+            responseMimeType: "application/json",
+            ...(responseSchema ? { responseSchema } : {}),
+          },
+        });
+        return res.json({ text: resp.text || "{}" });
+      } catch (err: any) {
+        return res.status(500).json({ error: err?.message || String(err) });
+      }
+    });
+    internalImportApp.get("/internal/search-index/status", async (_req, res) => {
+      try {
+        const status = await getSearchIndexStatus();
+        res.json({
+          status,
+          job: getReindexJobSnapshot(),
+          embeddingJob: getEmbeddingJobSnapshot(),
+        });
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || "Failed to load status" });
+      }
+    });
+    internalImportApp.post("/internal/search-index/reindex", async (req, res) => {
+      try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        const force = Boolean(body.force);
+        const novelIds = Array.isArray(body.novelIds)
+          ? body.novelIds.filter((v: unknown): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v))
+          : undefined;
+        if (body.await === true) {
+          const snapshot = await runCatalogReindex({ novelIds, force, concurrency: 3 });
+          return res.json({ started: false, completed: true, job: snapshot });
+        }
+        const current = getReindexJobSnapshot();
+        if (!current.running) {
+          void runCatalogReindex({ novelIds, force, concurrency: 3 }).catch((err) => {
+            console.error("[Import IPC] Search reindex failed:", err);
+          });
+        }
+        return res.status(202).json({ started: !current.running, job: getReindexJobSnapshot() });
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || String(err) });
+      }
+    });
+    internalImportApp.post("/internal/search-index/embed", async (req, res) => {
+      try {
+        const body = req.body && typeof req.body === "object" ? req.body : {};
+        if (body.action === "stop") {
+          requestStopEmbeddingJob();
+          return res.json({ stopping: true, embeddingJob: getEmbeddingJobSnapshot() });
+        }
+        const novelIds = Array.isArray(body.novelIds)
+          ? body.novelIds.filter((v: unknown): v is string => typeof v === "string" && /^[a-z0-9-]+$/i.test(v))
+          : undefined;
+        const maxBooks = Number.isFinite(Number(body.maxBooks)) && Number(body.maxBooks) > 0 ? Number(body.maxBooks) : 600;
+        const batchSize = Number.isFinite(Number(body.batchSize)) && Number(body.batchSize) >= 5 ? Number(body.batchSize) : 50;
+        if (body.await === true) {
+          const snapshot = await runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize });
+          return res.json({ started: false, completed: true, embeddingJob: snapshot });
+        }
+        const current = getEmbeddingJobSnapshot();
+        if (!current.running) {
+          void runPassageEmbeddingBackfill({ novelIds, maxBooks, batchSize }).catch((err) => {
+            console.error("[Import IPC] Embedding backfill failed:", err);
+          });
+        }
+        return res.status(202).json({ started: !current.running, embeddingJob: getEmbeddingJobSnapshot() });
+      } catch (err: any) {
+        res.status(500).json({ error: err?.message || String(err) });
+      }
+    });
     internalImportApp.post("/internal/s3/voice-registry", async (req, res) => {
       const client = getS3Client();
       const bucket = process.env.AWS_S3_BUCKET_NAME;
@@ -5898,8 +6629,10 @@ self.addEventListener("activate", (event) => {
         // Ignore cleanup errors
       }
     };
-    process.once("SIGINT", cleanupIpcSocket);
-    process.once("SIGTERM", cleanupIpcSocket);
+    shutdownHooks.push(() => {
+      ipcServer.close();
+      cleanupIpcSocket();
+    });
   } else {
     const distPath = fs.existsSync(path.join(process.cwd(), 'dist'))
       ? path.join(process.cwd(), 'dist')
@@ -6060,6 +6793,12 @@ self.addEventListener("activate", (event) => {
       });
     });
     prodServer.requestTimeout = 360_000;
+    shutdownHooks.push(
+      () =>
+        new Promise<void>((resolve) => {
+          prodServer.close(() => resolve());
+        }),
+    );
   }
 }
 

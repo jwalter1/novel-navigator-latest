@@ -28,7 +28,7 @@ const inFlightCloudDeletes = new Set<string>();
 
 const CURATED_IMPORT_QUEUE_SEED_VERSION = 'top20_2026_12_v1';
 
-export type ImportQueueStatus = 'queued' | 'in_progress' | 'imported';
+export type ImportQueueStatus = 'queued' | 'in_progress' | 'imported' | 'archived';
 export type ImportQueuePriority = 'high' | 'normal' | 'low';
 
 export interface ImportQueueItem {
@@ -143,7 +143,17 @@ export function canModifyImportQueueItem(
   if (item.localOnly) return true;
   if (!user || !user.emailVerified) return false;
   if (isAdminUser(user)) return true;
-  return item.createdByUid === user.uid && item.status !== 'imported';
+  return item.createdByUid === user.uid && item.status !== 'imported' && item.status !== 'archived';
+}
+
+export function canArchiveImportQueueItem(
+  item: ImportQueueItem,
+  user: User | null | undefined,
+): boolean {
+  if (item.localOnly) return true;
+  if (!user || !user.emailVerified) return false;
+  if (isAdminUser(user)) return true;
+  return item.createdByUid === user.uid;
 }
 
 export function canDeleteImportQueueItem(
@@ -277,7 +287,7 @@ function sanitizePriority(raw: unknown): ImportQueuePriority {
 }
 
 function sanitizeStatus(raw: unknown): ImportQueueStatus {
-  if (raw === 'in_progress' || raw === 'imported' || raw === 'queued') return raw;
+  if (raw === 'in_progress' || raw === 'imported' || raw === 'queued' || raw === 'archived') return raw;
   return 'queued';
 }
 
@@ -401,6 +411,7 @@ const STATUS_RANK: Record<ImportQueueStatus, number> = {
   in_progress: 0,
   queued: 1,
   imported: 2,
+  archived: 3,
 };
 
 const HUGO_NEBULA_AWARD_REGEX = /\b(hugo|nebula)\s+award/i;
@@ -969,7 +980,7 @@ export function startImportQueueRealtimeListener(): () => void {
   cloudListenerActive = true;
   const queueQuery = query(
     collection(db, 'importQueue'),
-    where('status', 'in', ['queued', 'in_progress', 'imported']),
+    where('status', 'in', ['queued', 'in_progress', 'imported', 'archived']),
     limit(CLOUD_QUERY_LIMIT),
   );
 
@@ -1066,7 +1077,7 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
     try {
       const queueQuery = query(
         collection(db, 'importQueue'),
-        where('status', 'in', ['queued', 'in_progress', 'imported']),
+        where('status', 'in', ['queued', 'in_progress', 'imported', 'archived']),
         limit(CLOUD_QUERY_LIMIT),
       );
       let snapshot;
@@ -1332,7 +1343,15 @@ export async function updateImportQueueItem(
   if (!existing) return null;
 
   const user = getEffectiveUser();
-  if (!existing.localOnly && !canModifyImportQueueItem(existing, user)) {
+  const patchKeys = Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined);
+  const isArchiveToggleOnly =
+    patchKeys.length === 1 &&
+    patchKeys[0] === 'status' &&
+    (patch.status === 'archived' || patch.status === 'imported');
+  const canUpdate = isArchiveToggleOnly
+    ? canArchiveImportQueueItem(existing, user)
+    : canModifyImportQueueItem(existing, user);
+  if (!existing.localOnly && !canUpdate) {
     throw new Error('You do not have permission to edit this queued book.');
   }
 
@@ -1391,6 +1410,14 @@ export async function updateImportQueueItem(
 
   await pushItemToFirestore(sanitized, OperationType.UPDATE);
   return sanitized;
+}
+
+export async function archiveImportQueueItem(id: string): Promise<ImportQueueItem | null> {
+  return updateImportQueueItem(id, { status: 'archived' });
+}
+
+export async function unarchiveImportQueueItem(id: string): Promise<ImportQueueItem | null> {
+  return updateImportQueueItem(id, { status: 'imported' });
 }
 
 export async function deleteImportQueueItem(id: string): Promise<void> {

@@ -65,6 +65,7 @@ export interface NovelMetadata {
   mood?: string | string[];
   allowedVersions?: BookVersion[];
   hideChapterNumbering?: boolean;
+  hasModernEnglish?: boolean;
   importedAt?: string;
   videoIntro?: string;
   available?: boolean;

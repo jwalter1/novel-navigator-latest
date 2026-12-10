@@ -464,6 +464,7 @@ export function buildAuthorDirectory(
   for (const item of queueItems) {
     const isImported =
       item.status === 'imported' ||
+      item.status === 'archived' ||
       Boolean(findMatchingLibraryNovel(item.title, item.author, novels));
     const entry = ensureAuthor(item.author);
     if (entry && !isImported) {
@@ -641,7 +642,7 @@ export function buildUnifiedAuthorWorks(params: {
       findDuplicateQueueItem(title, candidate.author || cleanAuthor, queueItems);
 
     const status: AuthorWorkStatus =
-      novelMatch || queueMatch?.status === 'imported'
+      novelMatch || queueMatch?.status === 'imported' || queueMatch?.status === 'archived'
         ? 'imported'
         : queueMatch
           ? 'queued'

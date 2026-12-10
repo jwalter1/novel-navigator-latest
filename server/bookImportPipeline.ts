@@ -1,0 +1,4875 @@
+import crypto from "crypto";
+import dns from "dns";
+import net from "net";
+import zlib from "zlib";
+import type { Express, Request, Response } from "express";
+import {
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import JSZip from "jszip";
+import type { Chapter, Character, NovelMetadata, Scene } from "../src/types.ts";
+import type { NovelPageCountInfo } from "../src/data/novelPageCounts.ts";
+import type { ImportedCatalogRecord } from "../src/lib/dynamicCatalog.ts";
+import {
+  REIMPORT_CANDIDATE_SEEDS,
+  type ReimportCandidateSeed,
+  type ReimportSeverity,
+} from "../src/data/reimportQueueSeed.ts";
+import {
+  computeNovelStructureHash,
+  prepareRuntimeChapters,
+} from "../src/lib/progressChecksums.ts";
+import { paginateChapters } from "../src/services/paginationService.ts";
+import { enrichNovelCharacters } from "../src/lib/characterEnrichment.ts";
+import {
+  type ActualUsageTracker,
+  ADAPTATION_BOUNDS,
+  type AnalyzedBookMetrics,
+  computeActualUsageUsd,
+  estimateImportCost,
+  type ImportBookMode,
+  type ImportCostEstimate,
+  type ImportPipelineOptions,
+} from "../src/lib/importCostEstimator.ts";
+import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
+import { isSqlConfigured } from "../src/db/index.ts";
+import {
+  deleteBookFromSearchDb,
+  indexBookCharactersIntoSearchDb,
+  indexBookIntoSearchDb,
+  type SearchIndexChapterInput,
+} from "../src/db/librarySearch.ts";
+import { runPassageEmbeddingBackfill } from "../src/db/semanticSearch.ts";
+import { requireAdminMiddleware } from "./authAndQuota.ts";
+import {
+  type CoverCriticResult,
+  critiqueCoverWithVision,
+  detectRecommendedBookMode,
+  type ImportValidationReport,
+  lookupSuggestedCatalogScores,
+  matchAndAuditElevenLabsVoices,
+  optimizeCoverWithImageMagick,
+  screenBookContentSafety,
+  syncVoiceAssignmentsToS3Registry,
+  validateBookDraft,
+  VOICE_REGISTRY_S3_KEY,
+} from "./importHarness.ts";
+import {
+  deepCleanBookSource,
+  fetchWikisourceFullText,
+  researchAdaptationMaterial,
+  searchMultiArchiveSources,
+  type SourceCleaningOptions,
+  type SourceCleaningReport,
+} from "./sourceDiscoveryAndCleaning.ts";
+
+const AUDITED_GENRES = [
+  "Literary Fiction",
+  "Philosophical Fiction",
+  "Drama",
+  "Philosophy",
+  "Satire",
+  "Modernist",
+  "Tragedy",
+  "Romance",
+  "Coming-of-Age",
+  "Russian Literature",
+  "Adventure",
+  "Nonfiction",
+  "Epic",
+  "Psychological Fiction",
+  "Religious",
+  "Dystopian",
+  "Mystery",
+  "Fantasy",
+  "Historical Fiction",
+  "Science Fiction",
+  "Expressionist",
+  "Folklore",
+  "Political Science",
+  "Mythology",
+  "Gothic Fiction",
+] as const;
+
+const CHARACTER_PALETTE = [
+  "#c27d38",
+  "#4a7c8f",
+  "#9b4d5a",
+  "#5c7a52",
+  "#7b5ea7",
+  "#b85d3b",
+  "#3d6b7d",
+  "#8c6d3f",
+  "#6e4e7a",
+  "#4b7a6b",
+  "#a64b63",
+  "#5a6d8c",
+];
+
+const MAX_SOURCE_BYTES = 6 * 1024 * 1024;
+const MAX_CHAPTER_CHUNK_CHARS = 18_000;
+const ANALYSIS_CACHE_TTL_MS = 30 * 60_000;
+const ANALYSIS_CACHE_MAX_ENTRIES = 6;
+const CATALOG_MANIFEST_S3_KEY = "metadata/imported_catalog_manifest.json";
+const CATALOG_MANIFEST_TTL_MS = 5 * 60_000;
+const REIMPORT_QUEUE_S3_KEY = "metadata/reimport_queue.json";
+const REIMPORT_QUEUE_TTL_MS = 60_000;
+const ARCHIVED_BOOKS_S3_KEY = "metadata/archived_books.json";
+const ARCHIVED_BOOKS_TTL_MS = 60_000;
+const SCRATCH_PREFIX = "import-scratch";
+const UNABRIDGED_BATCH_SIZE = 2;
+const ABRIDGED_BATCH_SIZE = 3;
+const REPAIR_BATCH_SIZE = 2;
+const MAX_REPAIR_ROUNDS = 2;
+
+const SAFE_JOB_ID_RE = /^imp_[a-z0-9_]{6,48}$/;
+const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{1,80}$/;
+
+export interface BookImportPipelineDeps {
+  getGenAI: () => GoogleGenAI | null;
+  getS3Client: () => S3Client | null;
+  getS3Bucket: () => string | undefined;
+  invalidateS3NovelDataCache: (keyOrPrefix: string) => void;
+  setCachedS3NovelData: (key: string, gzBuffer: Buffer) => unknown;
+  invalidateS3CoverCache: (keyOrPrefix: string) => void;
+  setCachedS3Cover: (key: string, buffer: Buffer, contentType: string) => unknown;
+  invalidateNovelAssetsBundleCache?: (novelIdOrKey?: string) => void;
+}
+
+interface RawSplitChapter {
+  index: number;
+  title: string;
+  text: string;
+  wordCount: number;
+  charCount: number;
+}
+
+interface CachedAnalysisEntry {
+  token: string;
+  createdAt: number;
+  rawText: string;
+  uncleanedRawText?: string;
+  sourceUrl?: string;
+  headerHints?: { title?: string; author?: string };
+  adaptationSynopsis?: string;
+  chapters: RawSplitChapter[];
+  metrics: AnalyzedBookMetrics;
+}
+
+export type ImportJobStatus =
+  | "queued"
+  | "running"
+  | "awaiting_review"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ImportReviewCharacterSummary {
+  id: string;
+  name: string;
+  gender: "male" | "female";
+  isMain: boolean;
+  voiceId?: string;
+  voiceName?: string;
+}
+
+export interface ImportReviewDraft {
+  title: string;
+  author: string;
+  year: string;
+  description: string;
+  shortOverview: string;
+  stylePrompt: string;
+  accentColor: string;
+  culture: string;
+  genre: string[];
+  mood: string[];
+  greatestBooksScore: number | null;
+  greatestAuthorScore: number | null;
+  goodreadsRating: number | null;
+  goodreadsUrl: string;
+  hasCoverDraft: boolean;
+  coverRevision: number;
+  coverCritic: CoverCriticResult | null;
+  voiceAuditSummary: string | null;
+  validationReport: ImportValidationReport | null;
+  characters: ImportReviewCharacterSummary[];
+  chapterTitles: string[];
+}
+
+export interface ImportJobSnapshot {
+  jobId: string;
+  novelId: string;
+  isReimport?: boolean;
+  title: string;
+  author: string;
+  status: ImportJobStatus;
+  stage: string;
+  stageLabel: string;
+  progressPercent: number;
+  completedChapters: number;
+  abridgedCompletedChapters: number;
+  totalChapters: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  hasScratchCheckpoint: boolean;
+  options: ImportPipelineOptions;
+  estimate: ImportCostEstimate;
+  actualUsage: ActualUsageTracker;
+  actualCostUsd: number;
+  logs: string[];
+  error: string | null;
+  reviewDraft: ImportReviewDraft | null;
+  result: {
+    record: ImportedCatalogRecord;
+    s3Keys: string[];
+    coverGenerated: boolean;
+    voicesAssigned: number;
+    voiceRegistrySynced: boolean;
+    searchIndexed: boolean;
+    embeddingsGenerated: number;
+  } | null;
+}
+
+interface ScratchPlanState {
+  version: number;
+  jobId: string;
+  novelId: string;
+  isReimport?: boolean;
+  sourceUrl?: string;
+  importedByUid?: string;
+  status: ImportJobStatus;
+  stage:
+    | "metadata"
+    | "characters"
+    | "unabridged"
+    | "abridged"
+    | "validate"
+    | "cover"
+    | "voices"
+    | "awaiting_review"
+    | "publishing"
+    | "completed"
+    | "failed"
+    | "cancelled";
+  stageLabel: string;
+  progressPercent: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  options: ImportPipelineOptions;
+  estimate: ImportCostEstimate;
+  actualUsage: ActualUsageTracker;
+  actualCostUsd: number;
+  logs: string[];
+  error: string | null;
+
+  // Draft metadata (editable in Pre-Publish Review Gate)
+  title: string;
+  author: string;
+  year: string;
+  description: string;
+  shortOverview: string;
+  stylePrompt: string;
+  accentColor: string;
+  culture: string;
+  genre: string[];
+  mood: string[];
+  greatestBooksScore: number | null;
+  greatestAuthorScore: number | null;
+  goodreadsRating: number | null;
+  goodreadsUrl: string;
+
+  // Chapter & checkpoint progress
+  totalChapters: number;
+  completedChapterIndices: number[];
+  abridgedCompletedIndices: number[];
+  chapterTitles: Record<number, string>;
+  adaptationContinuity?: Record<number, string>;
+
+  // Harness / Cover / Voice QA telemetry
+  validationReport: ImportValidationReport | null;
+  repairedChapterIds: number[];
+  repairRoundsUsed: number;
+  pendingRepairQueue: number[];
+  hasCoverDraft: boolean;
+  coverRevision: number;
+  coverCritic: CoverCriticResult | null;
+  voicesAssigned: number;
+  voiceAuditSummary: string | null;
+}
+
+interface ScratchSourcePayload {
+  rawText: string;
+  adaptationSynopsis?: string;
+  chapters: RawSplitChapter[];
+}
+
+interface CatalogManifestPayload {
+  version: number;
+  updatedAt: string;
+  records: ImportedCatalogRecord[];
+}
+
+interface CatalogManifestCache {
+  payload: CatalogManifestPayload;
+  jsonBuffer: Buffer;
+  etag: string;
+  expiresAt: number;
+}
+
+interface ReimportQueueCustomEntry {
+  novelId: string;
+  severity: ReimportSeverity;
+  category: ReimportCandidateSeed["category"] | "Manual Reimport";
+  reason: string;
+  recommendedBookMode?: ImportBookMode;
+  addedAt: string;
+}
+
+interface ReimportQueueState {
+  version: number;
+  updatedAt: string;
+  customItems: ReimportQueueCustomEntry[];
+  dismissedIds: string[];
+  completedIds: Record<string, string>;
+}
+
+interface ArchivedBooksState {
+  version: 1;
+  updatedAt: string;
+  archivedIds: string[];
+  archivedAt: Record<string, string>;
+}
+
+const analysisCache = new Map<string, CachedAnalysisEntry>();
+const recentCompletedJobs = new Map<string, ImportJobSnapshot>();
+const activeStepLocks = new Set<string>();
+let catalogManifestCache: CatalogManifestCache | null = null;
+let reimportQueueCache: { state: ReimportQueueState; expiresAt: number } | null = null;
+let archivedBooksCache: { state: ArchivedBooksState; expiresAt: number } | null = null;
+
+// ============================================================================
+// SSRF-Hardened External Book Fetcher
+// ============================================================================
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, "");
+  if (net.isIPv4(clean)) {
+    const parts = clean.split(".").map((p) => Number.parseInt(p, 10));
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(clean)) {
+    const lower = clean.toLowerCase();
+    if (
+      lower === "::1" ||
+      lower === "::" ||
+      lower.startsWith("fc") ||
+      lower.startsWith("fd") ||
+      lower.startsWith("fe80:") ||
+      lower.startsWith("ff")
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+export async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error("Invalid URL format.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// and https:// URLs are permitted.");
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    !hostname ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname.endsWith(".local") ||
+    hostname.endsWith(".internal")
+  ) {
+    throw new Error("Local or internal hostnames are not permitted.");
+  }
+  if (net.isIP(hostname)) {
+    if (isPrivateOrBlockedIp(hostname)) {
+      throw new Error("Private or link-local IP addresses are not permitted.");
+    }
+    return parsed;
+  }
+
+  let resolved: dns.LookupAddress[];
+  try {
+    resolved = await dns.promises.lookup(hostname, { all: true });
+  } catch {
+    throw new Error(`Could not resolve host "${hostname}".`);
+  }
+  if (!resolved || resolved.length === 0) {
+    throw new Error(`Host "${hostname}" did not resolve to any address.`);
+  }
+  for (const addr of resolved) {
+    if (isPrivateOrBlockedIp(addr.address)) {
+      throw new Error("Destination resolves to a private or restricted network address.");
+    }
+  }
+  return parsed;
+}
+
+export async function fetchSafePublicBookBuffer(
+  rawUrl: string,
+  maxRedirects = 3,
+): Promise<{ buffer: Buffer; contentType: string; finalUrl: string }> {
+  let currentUrl = rawUrl.trim();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safeUrl = await assertSafePublicUrl(currentUrl);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25_000);
+    let response: globalThis.Response;
+    try {
+      response = await fetch(safeUrl.toString(), {
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": "VisualLibraryBookImporter/1.0 (+public-domain-fetcher)",
+          Accept: "text/plain, text/html, application/epub+zip, */*;q=0.8",
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) {
+        throw new Error(`Redirect (${response.status}) missing Location header.`);
+      }
+      currentUrl = new URL(location, safeUrl).toString();
+      continue;
+    }
+
+    if (!response.ok) {
+      throw new Error(`Source returned HTTP ${response.status} (${response.statusText || "Error"}).`);
+    }
+
+    const contentLength = Number(response.headers.get("content-length") || "0");
+    if (contentLength > MAX_SOURCE_BYTES) {
+      throw new Error(
+        `Source file exceeds ${(MAX_SOURCE_BYTES / (1024 * 1024)).toFixed(0)} MB limit.`,
+      );
+    }
+
+    const arrayBuf = await response.arrayBuffer();
+    if (arrayBuf.byteLength > MAX_SOURCE_BYTES) {
+      throw new Error(
+        `Source file exceeds ${(MAX_SOURCE_BYTES / (1024 * 1024)).toFixed(0)} MB limit.`,
+      );
+    }
+
+    return {
+      buffer: Buffer.from(arrayBuf),
+      contentType: (response.headers.get("content-type") || "").toLowerCase(),
+      finalUrl: safeUrl.toString(),
+    };
+  }
+  throw new Error("Too many redirects while fetching source URL.");
+}
+
+// ============================================================================
+// Text Extraction (Plain Text, HTML, EPUB) & Gutenberg Cleaning
+// ============================================================================
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&hellip;/gi, "…")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&lsquo;|&rsquo;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    });
+}
+
+function htmlToPlainText(html: string): string {
+  const withoutNoise = html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<head[\s\S]*?<\/head>/gi, " ")
+    .replace(/<(?:h[1-6]|p|div|section|article|blockquote|li|tr|br)\b[^>]*>/gi, "\n\n")
+    .replace(/<\/(?:h[1-6]|p|div|section|article|blockquote|li|tr)>/gi, "\n\n")
+    .replace(/<[^>]+>/g, "");
+  return decodeHtmlEntities(withoutNoise)
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function epubBufferToPlainText(buffer: Buffer): Promise<string> {
+  const zip = await JSZip.loadAsync(buffer);
+  const allEntries = Object.keys(zip.files).filter((name) => !zip.files[name].dir);
+
+  let orderedHtmlPaths: string[] = [];
+  const opfPath = allEntries.find((name) => /\.opf$/i.test(name));
+  if (opfPath) {
+    const opfXml = await zip.files[opfPath].async("string");
+    const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/") + 1) : "";
+    const manifestMap = new Map<string, string>();
+    const itemRegex = /<item\b[^>]*>/gi;
+    let itemMatch: RegExpExecArray | null;
+    while ((itemMatch = itemRegex.exec(opfXml)) !== null) {
+      const tag = itemMatch[0];
+      const idMatch = tag.match(/\bid\s*=\s*["']([^"']+)["']/i);
+      const hrefMatch = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+      if (idMatch && hrefMatch) {
+        manifestMap.set(idMatch[1], decodeURIComponent(hrefMatch[1]));
+      }
+    }
+    const spineRegex = /<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["'][^>]*>/gi;
+    let spineMatch: RegExpExecArray | null;
+    while ((spineMatch = spineRegex.exec(opfXml)) !== null) {
+      const relHref = manifestMap.get(spineMatch[1]);
+      if (!relHref) continue;
+      const fullPath = `${opfDir}${relHref}`.replace(/^\//, "");
+      if (zip.files[fullPath] && /\.(?:xhtml|html|htm)$/i.test(fullPath)) {
+        orderedHtmlPaths.push(fullPath);
+      }
+    }
+  }
+
+  if (orderedHtmlPaths.length === 0) {
+    orderedHtmlPaths = allEntries
+      .filter((name) => /\.(?:xhtml|html|htm)$/i.test(name))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }
+
+  const sections: string[] = [];
+  for (const entryPath of orderedHtmlPaths) {
+    const rawHtml = await zip.files[entryPath].async("string");
+    const plain = htmlToPlainText(rawHtml);
+    if (plain.length >= 60) {
+      sections.push(plain);
+    }
+  }
+  return sections.join("\n\n");
+}
+
+function stripGutenbergBoilerplate(raw: string): string {
+  let text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const startMatch = text.match(/\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\n]*\*\*\*/i);
+  if (startMatch && startMatch.index !== undefined) {
+    text = text.slice(startMatch.index + startMatch[0].length);
+  }
+  const endMatch = text.match(/\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[^\n]*\*\*\*/i);
+  if (endMatch && endMatch.index !== undefined) {
+    text = text.slice(0, endMatch.index);
+  }
+  return text.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function extractGutenbergHeaderHints(raw: string): {
+  title?: string;
+  author?: string;
+} {
+  const header = raw.slice(0, 3500);
+  const titleMatch = header.match(/^Title:\s*(.+)$/im);
+  const authorMatch = header.match(/^Author:\s*(.+)$/im);
+  return {
+    title: titleMatch?.[1]?.trim(),
+    author: authorMatch?.[1]?.trim(),
+  };
+}
+
+function countWords(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return trimmed.split(/\s+/).length;
+}
+
+export function slugifyBookId(input: string): string {
+  const base = input
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+  return base || `book-${Date.now().toString(36)}`;
+}
+
+function cleanNumeralFreeHeading(rawHeading: string, fallbackIndex: number): string {
+  const cleaned = rawHeading
+    .replace(/^(?:chapter|book|part|act|canto|section|letter|stave)\s+(?:[ivxlcdm]+|\d+|[a-z-]+)\s*[:.\-—–]?\s*/i, "")
+    .replace(/\b(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)\b/g, "")
+    .replace(/\d+/g, "")
+    .replace(/^[:.\-—–\s]+|[:.\-—–\s]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length >= 3 && !/^[ivxlcdm.\s-]+$/i.test(cleaned)) {
+    return cleaned.slice(0, 120);
+  }
+  const literaryMovements = [
+    "Opening Threshold",
+    "Gathering Currents",
+    "Unspoken Reckoning",
+    "Changing Winds",
+    "Crossroads of Fate",
+    "Shadows Lengthen",
+    "Hidden Counsel",
+    "Turning Point",
+    "Deepening Storm",
+    "Distant Horizon",
+    "Quiet Resolve",
+    "Final Reckoning",
+  ];
+  return literaryMovements[fallbackIndex % literaryMovements.length];
+}
+
+function splitBookTextIntoChapters(cleanText: string): RawSplitChapter[] {
+  const lines = cleanText.split("\n");
+  const headingPattern =
+    /^\s*(?:CHAPTER|Chapter|BOOK|Book|PART|Part|ACT|Act|CANTO|Canto|LETTER|Letter|STAVE|Stave|SECTION|Section)\s+(?:[IVXLCDM]+|\d+|One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve|Thirteen|Fourteen|Fifteen|Sixteen|Seventeen|Eighteen|Nineteen|Twenty|First|Second|Third|Fourth|Fifth)\b[^\n]{0,90}$/;
+
+  const headingIndices: Array<{ lineIdx: number; rawTitle: string }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.length > 110) continue;
+    if (headingPattern.test(line)) {
+      const nextLine = (lines[i + 1] || "").trim();
+      const subtitle =
+        nextLine &&
+        nextLine.length <= 90 &&
+        !headingPattern.test(nextLine) &&
+        !/[.!?]$/.test(nextLine)
+          ? nextLine
+          : "";
+      headingIndices.push({
+        lineIdx: i,
+        rawTitle: subtitle ? `${line}: ${subtitle}` : line,
+      });
+    }
+  }
+
+  const realHeadings: Array<{ lineIdx: number; rawTitle: string }> = [];
+  for (let i = 0; i < headingIndices.length; i++) {
+    const cur = headingIndices[i];
+    const nextLineIdx =
+      i + 1 < headingIndices.length ? headingIndices[i + 1].lineIdx : lines.length;
+    const bodyText = lines
+      .slice(cur.lineIdx + 1, nextLineIdx)
+      .join("\n")
+      .trim();
+    if (bodyText.length >= 350) {
+      realHeadings.push(cur);
+    }
+  }
+
+  if (realHeadings.length >= 2) {
+    const chapters: RawSplitChapter[] = [];
+    for (let i = 0; i < realHeadings.length; i++) {
+      const start = realHeadings[i].lineIdx;
+      const end =
+        i + 1 < realHeadings.length ? realHeadings[i + 1].lineIdx : lines.length;
+      const chunkText = lines.slice(start, end).join("\n").trim();
+      if (chunkText.length < 120) continue;
+      chapters.push({
+        index: chapters.length + 1,
+        title: cleanNumeralFreeHeading(realHeadings[i].rawTitle, chapters.length),
+        text: chunkText,
+        wordCount: countWords(chunkText),
+        charCount: chunkText.length,
+      });
+    }
+    if (chapters.length >= 2) {
+      return chapters;
+    }
+  }
+
+  const paragraphs = cleanText
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const targetChars = 24_000;
+  const fallbackChapters: RawSplitChapter[] = [];
+  let buffer: string[] = [];
+  let currentChars = 0;
+
+  const flush = () => {
+    if (buffer.length === 0) return;
+    const text = buffer.join("\n\n").trim();
+    if (!text) return;
+    fallbackChapters.push({
+      index: fallbackChapters.length + 1,
+      title: cleanNumeralFreeHeading("", fallbackChapters.length),
+      text,
+      wordCount: countWords(text),
+      charCount: text.length,
+    });
+    buffer = [];
+    currentChars = 0;
+  };
+
+  for (const para of paragraphs) {
+    if (currentChars > 0 && currentChars + para.length > targetChars) {
+      flush();
+    }
+    buffer.push(para);
+    currentChars += para.length + 2;
+  }
+  flush();
+
+  return fallbackChapters;
+}
+
+function pruneAnalysisCache() {
+  const now = Date.now();
+  for (const [key, entry] of analysisCache.entries()) {
+    if (now - entry.createdAt > ANALYSIS_CACHE_TTL_MS) {
+      analysisCache.delete(key);
+    }
+  }
+  while (analysisCache.size > ANALYSIS_CACHE_MAX_ENTRIES) {
+    const oldest = analysisCache.keys().next().value;
+    if (!oldest) break;
+    analysisCache.delete(oldest);
+  }
+}
+
+function formatReadingEstimate(words: number): string {
+  const minutes = Math.max(5, Math.round(words / 225));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.round((minutes / 60) * 2) / 2;
+  return hours === 1 ? "1 hour" : `${hours} hours`;
+}
+
+function normalizeBookMode(raw: unknown, fallback: ImportBookMode = "public_domain_prose"): ImportBookMode {
+  if (raw === "public_domain_prose" || raw === "early_modern_verse" || raw === "editorial_adaptation") {
+    return raw;
+  }
+  return fallback;
+}
+
+// ============================================================================
+// Durable S3 Scratch Space Helpers (import-scratch/<jobId>/*)
+// ============================================================================
+
+function scratchKey(jobId: string, relPath: string): string {
+  if (!SAFE_JOB_ID_RE.test(jobId)) {
+    throw new Error("Invalid import jobId.");
+  }
+  return `${SCRATCH_PREFIX}/${jobId}/${relPath}`;
+}
+
+function chapterFileName(indexOneBased: number): string {
+  return `ch-${String(indexOneBased).padStart(4, "0")}.json`;
+}
+
+async function s3ReadBuffer(
+  client: S3Client,
+  bucket: string,
+  key: string,
+): Promise<Buffer | null> {
+  try {
+    const resp = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+    if (!resp.Body) return null;
+    const chunks: Buffer[] = [];
+    for await (const chunk of resp.Body as AsyncIterable<Uint8Array | string>) {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  } catch (err: any) {
+    if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function s3ReadJson<T>(
+  client: S3Client,
+  bucket: string,
+  key: string,
+): Promise<T | null> {
+  const buf = await s3ReadBuffer(client, bucket, key);
+  if (!buf) return null;
+  return JSON.parse(buf.toString("utf8")) as T;
+}
+
+async function s3WriteJson(
+  client: S3Client,
+  bucket: string,
+  key: string,
+  data: unknown,
+  plan?: ScratchPlanState,
+): Promise<number> {
+  const body = Buffer.from(JSON.stringify(data), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: body,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  if (plan) {
+    plan.actualUsage.s3PutCount += 1;
+    plan.actualUsage.s3BytesUploaded += body.length;
+    plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+  }
+  return body.length;
+}
+
+async function s3WriteGzipJson(
+  client: S3Client,
+  bucket: string,
+  key: string,
+  data: unknown,
+  plan?: ScratchPlanState,
+): Promise<number> {
+  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(data), "utf8"), { level: 6 });
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: gz,
+      ContentType: "application/gzip",
+      CacheControl: "no-cache",
+    }),
+  );
+  if (plan) {
+    plan.actualUsage.s3PutCount += 1;
+    plan.actualUsage.s3BytesUploaded += gz.length;
+    plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+  }
+  return gz.length;
+}
+
+async function s3ReadGzipJson<T>(
+  client: S3Client,
+  bucket: string,
+  key: string,
+): Promise<T | null> {
+  const gz = await s3ReadBuffer(client, bucket, key);
+  if (!gz) return null;
+  const plain = zlib.gunzipSync(gz).toString("utf8");
+  return JSON.parse(plain) as T;
+}
+
+async function saveScratchPlan(
+  client: S3Client,
+  bucket: string,
+  plan: ScratchPlanState,
+): Promise<void> {
+  plan.updatedAt = Date.now();
+  plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+  await s3WriteJson(client, bucket, scratchKey(plan.jobId, "plan.json"), plan);
+}
+
+async function loadScratchPlan(
+  client: S3Client,
+  bucket: string,
+  jobId: string,
+): Promise<ScratchPlanState | null> {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  return s3ReadJson<ScratchPlanState>(client, bucket, scratchKey(jobId, "plan.json"));
+}
+
+async function deleteScratchFolder(
+  client: S3Client,
+  bucket: string,
+  jobId: string,
+): Promise<number> {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return 0;
+  let continuationToken: string | undefined;
+  let deleted = 0;
+  do {
+    const listRes = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: `${SCRATCH_PREFIX}/${jobId}/`,
+        ContinuationToken: continuationToken,
+      }),
+    );
+    const keys = (listRes.Contents || [])
+      .map((c) => c.Key)
+      .filter((k): k is string => Boolean(k));
+    await Promise.all(
+      keys.map((key) =>
+        client
+          .send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
+          .then(() => {
+            deleted += 1;
+          })
+          .catch(() => {}),
+      ),
+    );
+    continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return deleted;
+}
+
+async function listScratchPlansFromS3(
+  client: S3Client,
+  bucket: string,
+): Promise<ScratchPlanState[]> {
+  try {
+    const listRes = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: `${SCRATCH_PREFIX}/`,
+        Delimiter: "/",
+      }),
+    );
+    const prefixes = (listRes.CommonPrefixes || [])
+      .map((p) => p.Prefix || "")
+      .filter(Boolean)
+      .slice(0, 25);
+
+    const plans = await Promise.all(
+      prefixes.map(async (prefix) => {
+        const jobId = prefix.replace(`${SCRATCH_PREFIX}/`, "").replace(/\/$/, "");
+        if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+        return loadScratchPlan(client, bucket, jobId).catch(() => null);
+      }),
+    );
+    return plans.filter((p): p is ScratchPlanState => Boolean(p));
+  } catch {
+    return [];
+  }
+}
+
+async function buildSnapshotFromPlan(
+  client: S3Client | null,
+  bucket: string | undefined,
+  plan: ScratchPlanState,
+  includeCharactersForReview = false,
+): Promise<ImportJobSnapshot> {
+  let charSummaries: ImportReviewCharacterSummary[] = [];
+  if (
+    includeCharactersForReview &&
+    client &&
+    bucket &&
+    (plan.status === "awaiting_review" ||
+      plan.stage === "awaiting_review" ||
+      plan.stage === "voices" ||
+      plan.stage === "cover")
+  ) {
+    const chars = await s3ReadJson<Record<string, Character>>(
+      client,
+      bucket,
+      scratchKey(plan.jobId, "characters.json"),
+    ).catch(() => null);
+    if (chars) {
+      charSummaries = (Object.values(chars) as Character[]).map((c) => ({
+        id: c.id,
+        name: c.name,
+        gender: c.gender === "female" ? "female" : "male",
+        isMain: Boolean(c.isMain),
+        voiceId: c.voiceId,
+        voiceName: c.voiceName,
+      }));
+    }
+  }
+
+  const orderedChapterTitles: string[] = [];
+  for (let i = 1; i <= plan.totalChapters; i++) {
+    if (plan.chapterTitles[i]) orderedChapterTitles.push(plan.chapterTitles[i]);
+  }
+
+  const reviewDraft: ImportReviewDraft | null =
+    plan.status === "awaiting_review" || plan.stage === "awaiting_review" || includeCharactersForReview
+      ? {
+          title: plan.title,
+          author: plan.author,
+          year: plan.year,
+          description: plan.description,
+          shortOverview: plan.shortOverview,
+          stylePrompt: plan.stylePrompt,
+          accentColor: plan.accentColor,
+          culture: plan.culture,
+          genre: plan.genre,
+          mood: plan.mood,
+          greatestBooksScore: plan.greatestBooksScore,
+          greatestAuthorScore: plan.greatestAuthorScore,
+          goodreadsRating: plan.goodreadsRating,
+          goodreadsUrl: plan.goodreadsUrl,
+          hasCoverDraft: plan.hasCoverDraft,
+          coverRevision: plan.coverRevision,
+          coverCritic: plan.coverCritic,
+          voiceAuditSummary: plan.voiceAuditSummary,
+          validationReport: plan.validationReport,
+          characters: charSummaries,
+          chapterTitles: orderedChapterTitles,
+        }
+      : null;
+
+  return {
+    jobId: plan.jobId,
+    novelId: plan.novelId,
+    ...(plan.isReimport ? { isReimport: true } : {}),
+    title: plan.title,
+    author: plan.author,
+    status: plan.status,
+    stage: plan.stage,
+    stageLabel: plan.stageLabel,
+    progressPercent: plan.progressPercent,
+    completedChapters: plan.completedChapterIndices.length,
+    abridgedCompletedChapters: plan.abridgedCompletedIndices.length,
+    totalChapters: plan.totalChapters,
+    startedAt: plan.startedAt,
+    updatedAt: plan.updatedAt,
+    finishedAt: plan.finishedAt,
+    hasScratchCheckpoint: true,
+    options: plan.options,
+    estimate: plan.estimate,
+    actualUsage: plan.actualUsage,
+    actualCostUsd: plan.actualCostUsd,
+    logs: plan.logs,
+    error: plan.error,
+    reviewDraft,
+    result: null,
+  };
+}
+
+// ============================================================================
+// Server-Side Cached S3 Catalog Manifest (Instant Landing Load + ETag)
+// ============================================================================
+
+async function loadCatalogManifestFromS3(
+  deps: BookImportPipelineDeps,
+  forceRefresh = false,
+): Promise<CatalogManifestCache> {
+  if (!forceRefresh && catalogManifestCache && catalogManifestCache.expiresAt > Date.now()) {
+    return catalogManifestCache;
+  }
+
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  let payload: CatalogManifestPayload = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    records: [],
+  };
+
+  if (client && bucket) {
+    try {
+      const parsed = await s3ReadJson<CatalogManifestPayload>(
+        client,
+        bucket,
+        CATALOG_MANIFEST_S3_KEY,
+      );
+      if (parsed && Array.isArray(parsed.records)) {
+        payload = {
+          version: typeof parsed.version === "number" ? parsed.version : 1,
+          updatedAt:
+            typeof parsed.updatedAt === "string"
+              ? parsed.updatedAt
+              : new Date().toISOString(),
+          records: parsed.records,
+        };
+      }
+    } catch (err: any) {
+      console.warn("[CatalogManifest] Failed to read S3 manifest:", err?.message || err);
+    }
+  }
+
+  const jsonBuffer = Buffer.from(JSON.stringify(payload), "utf8");
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  catalogManifestCache = {
+    payload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+  return catalogManifestCache;
+}
+
+async function upsertCatalogManifestRecord(
+  deps: BookImportPipelineDeps,
+  record: ImportedCatalogRecord,
+): Promise<boolean> {
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!client || !bucket) return false;
+
+  const current = await loadCatalogManifestFromS3(deps, true);
+  const filtered = current.payload.records.filter((r) => r.id !== record.id);
+  const nextRecords = [record, ...filtered];
+  const nextPayload: CatalogManifestPayload = {
+    version: current.payload.version + 1,
+    updatedAt: new Date().toISOString(),
+    records: nextRecords,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: CATALOG_MANIFEST_S3_KEY,
+      Body: jsonBuffer,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  catalogManifestCache = {
+    payload: nextPayload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+  return true;
+}
+
+async function removeCatalogManifestRecord(
+  deps: BookImportPipelineDeps,
+  novelId: string,
+): Promise<boolean> {
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!client || !bucket) return false;
+
+  const current = await loadCatalogManifestFromS3(deps, true);
+  const nextRecords = current.payload.records.filter((r) => r.id !== novelId);
+  const nextPayload: CatalogManifestPayload = {
+    version: current.payload.version + 1,
+    updatedAt: new Date().toISOString(),
+    records: nextRecords,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: CATALOG_MANIFEST_S3_KEY,
+      Body: jsonBuffer,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  catalogManifestCache = {
+    payload: nextPayload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+  return true;
+}
+
+// ============================================================================
+// S3-Backed Reimport Queue State & Comprehensive Clean-Out Helper
+// ============================================================================
+
+function defaultReimportQueueState(): ReimportQueueState {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    customItems: [],
+    dismissedIds: [],
+    completedIds: {},
+  };
+}
+
+async function loadReimportQueueStateFromS3(
+  deps: BookImportPipelineDeps,
+  forceRefresh = false,
+): Promise<ReimportQueueState> {
+  if (!forceRefresh && reimportQueueCache && reimportQueueCache.expiresAt > Date.now()) {
+    return reimportQueueCache.state;
+  }
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  let state = defaultReimportQueueState();
+  if (client && bucket) {
+    const parsed = await s3ReadJson<Partial<ReimportQueueState>>(
+      client,
+      bucket,
+      REIMPORT_QUEUE_S3_KEY,
+    );
+    if (parsed && typeof parsed === "object") {
+      state = {
+        version: 1,
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
+        customItems: Array.isArray(parsed.customItems)
+          ? parsed.customItems.filter(
+              (item): item is ReimportQueueCustomEntry =>
+                Boolean(item && typeof item.novelId === "string" && SAFE_NOVEL_ID_RE.test(item.novelId)),
+            )
+          : [],
+        dismissedIds: Array.isArray(parsed.dismissedIds)
+          ? parsed.dismissedIds.filter((id): id is string => typeof id === "string" && SAFE_NOVEL_ID_RE.test(id))
+          : [],
+        completedIds:
+          parsed.completedIds && typeof parsed.completedIds === "object" && !Array.isArray(parsed.completedIds)
+            ? Object.fromEntries(
+                Object.entries(parsed.completedIds).filter(
+                  ([k, v]) => SAFE_NOVEL_ID_RE.test(k) && typeof v === "string",
+                ),
+              )
+            : {},
+      };
+    }
+  }
+  reimportQueueCache = { state, expiresAt: Date.now() + REIMPORT_QUEUE_TTL_MS };
+  return state;
+}
+
+async function saveReimportQueueStateToS3(
+  deps: BookImportPipelineDeps,
+  state: ReimportQueueState,
+): Promise<ReimportQueueState> {
+  const next: ReimportQueueState = {
+    ...state,
+    version: 1,
+    updatedAt: new Date().toISOString(),
+  };
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (client && bucket) {
+    await s3WriteJson(client, bucket, REIMPORT_QUEUE_S3_KEY, next);
+  }
+  reimportQueueCache = { state: next, expiresAt: Date.now() + REIMPORT_QUEUE_TTL_MS };
+  return next;
+}
+
+function defaultArchivedBooksState(): ArchivedBooksState {
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    archivedIds: [],
+    archivedAt: {},
+  };
+}
+
+async function loadArchivedBooksStateFromS3(
+  s3Deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  forceRefresh = false,
+): Promise<ArchivedBooksState> {
+  if (!forceRefresh && archivedBooksCache && archivedBooksCache.expiresAt > Date.now()) {
+    return archivedBooksCache.state;
+  }
+  const client = s3Deps.getS3Client();
+  const bucket = s3Deps.getS3Bucket();
+  let state = defaultArchivedBooksState();
+  if (client && bucket) {
+    const parsed = await s3ReadJson<Partial<ArchivedBooksState>>(
+      client,
+      bucket,
+      ARCHIVED_BOOKS_S3_KEY,
+    );
+    if (parsed && typeof parsed === "object") {
+      const archivedIds = Array.isArray(parsed.archivedIds)
+        ? Array.from(
+            new Set(
+              parsed.archivedIds.filter(
+                (id): id is string => typeof id === "string" && SAFE_NOVEL_ID_RE.test(id),
+              ),
+            ),
+          )
+        : [];
+      const archivedAt =
+        parsed.archivedAt && typeof parsed.archivedAt === "object" && !Array.isArray(parsed.archivedAt)
+          ? Object.fromEntries(
+              Object.entries(parsed.archivedAt).filter(
+                ([k, v]) => SAFE_NOVEL_ID_RE.test(k) && typeof v === "string",
+              ),
+            )
+          : {};
+      state = {
+        version: 1,
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
+        archivedIds,
+        archivedAt,
+      };
+    }
+  }
+  archivedBooksCache = { state, expiresAt: Date.now() + ARCHIVED_BOOKS_TTL_MS };
+  return state;
+}
+
+async function saveArchivedBooksStateToS3(
+  s3Deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  state: ArchivedBooksState,
+): Promise<ArchivedBooksState> {
+  const next: ArchivedBooksState = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    archivedIds: Array.from(
+      new Set(state.archivedIds.filter((id) => SAFE_NOVEL_ID_RE.test(id))),
+    ),
+    archivedAt: state.archivedAt,
+  };
+  const client = s3Deps.getS3Client();
+  const bucket = s3Deps.getS3Bucket();
+  if (client && bucket) {
+    await s3WriteJson(client, bucket, ARCHIVED_BOOKS_S3_KEY, next);
+  }
+  archivedBooksCache = { state: next, expiresAt: Date.now() + ARCHIVED_BOOKS_TTL_MS };
+  return next;
+}
+
+export async function getArchivedBookIdsSet(
+  s3Deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+): Promise<Set<string>> {
+  try {
+    const state = await loadArchivedBooksStateFromS3(s3Deps, false);
+    return new Set(state.archivedIds);
+  } catch {
+    return new Set();
+  }
+}
+
+async function markReimportCompletedInS3(
+  deps: BookImportPipelineDeps,
+  novelId: string,
+): Promise<void> {
+  if (!SAFE_NOVEL_ID_RE.test(novelId)) return;
+  try {
+    const state = await loadReimportQueueStateFromS3(deps, true);
+    const next: ReimportQueueState = {
+      ...state,
+      customItems: state.customItems.filter((item) => item.novelId !== novelId),
+      dismissedIds: state.dismissedIds.filter((id) => id !== novelId),
+      completedIds: {
+        ...state.completedIds,
+        [novelId]: new Date().toISOString(),
+      },
+    };
+    await saveReimportQueueStateToS3(deps, next);
+  } catch (err: any) {
+    console.warn(`[ReimportQueue] Failed to mark "${novelId}" as completed:`, err?.message || err);
+  }
+}
+
+async function deleteAllS3KeysUnderPrefix(
+  s3Client: S3Client,
+  bucket: string,
+  prefix: string,
+): Promise<string[]> {
+  const deleted: string[] = [];
+  let continuationToken: string | undefined;
+  do {
+    const listRes = await s3Client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: prefix,
+        ContinuationToken: continuationToken,
+      }),
+    );
+    const keys = (listRes.Contents || [])
+      .map((obj) => obj.Key)
+      .filter((k): k is string => Boolean(k));
+    for (let i = 0; i < keys.length; i += 1000) {
+      const batch = keys.slice(i, i + 1000);
+      if (batch.length === 0) continue;
+      await s3Client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: {
+            Objects: batch.map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        }),
+      );
+      deleted.push(...batch);
+    }
+    continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+  } while (continuationToken);
+  return deleted;
+}
+
+export interface CleanBookResult {
+  novelId: string;
+  deletedS3Count: number;
+  deletedS3KeysSample: string[];
+  deletedScratchJobs: number;
+  voiceRegistryCleaned: boolean;
+  searchIndexCleaned: boolean;
+  manifestCleaned: boolean;
+}
+
+async function cleanExistingBookAssets(
+  deps: BookImportPipelineDeps,
+  novelId: string,
+  options?: {
+    cleanCover?: boolean;
+    cleanAssignmentsAndAudio?: boolean;
+    cleanSearchDb?: boolean;
+    excludeScratchJobId?: string;
+  },
+): Promise<CleanBookResult> {
+  const cleanCover = options?.cleanCover !== false;
+  const cleanAssignmentsAndAudio = options?.cleanAssignmentsAndAudio !== false;
+  const cleanSearchDb = options?.cleanSearchDb !== false;
+
+  const s3Client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  const deletedKeys: string[] = [];
+  let deletedScratchJobs = 0;
+  let voiceRegistryCleaned = false;
+  let searchIndexCleaned = false;
+  let manifestCleaned = false;
+
+  if (s3Client && bucket) {
+    // 1. Delete old novel datasets (novel-data/<novelId>/*)
+    deletedKeys.push(
+      ...(await deleteAllS3KeysUnderPrefix(s3Client, bucket, `novel-data/${novelId}/`)),
+    );
+
+    // 2. Delete stale scene assignments, audio caches, sprites, and fallback images
+    if (cleanAssignmentsAndAudio) {
+      deletedKeys.push(
+        ...(await deleteAllS3KeysUnderPrefix(s3Client, bucket, `novels/${novelId}/`)),
+      );
+      deletedKeys.push(
+        ...(await deleteAllS3KeysUnderPrefix(
+          s3Client,
+          bucket,
+          `backgrounds/fallbacks/${novelId}/`,
+        )),
+      );
+    }
+
+    // 3. Delete old cover art & thumbnails when regenerating covers (or deleting book)
+    if (cleanCover) {
+      const coverKeys = [
+        `covers/${novelId}.jpg`,
+        `covers/${novelId}.png`,
+        `covers/thumbs/${novelId}.jpg`,
+      ];
+      for (const key of coverKeys) {
+        try {
+          await s3Client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+          deletedKeys.push(key);
+        } catch {
+          // Ignore missing keys
+        }
+      }
+    }
+
+    // 4. Clean stale S3 scratch workspaces for the same novelId
+    try {
+      const existingScratchPlans = await listScratchPlansFromS3(s3Client, bucket);
+      for (const oldPlan of existingScratchPlans) {
+        if (
+          oldPlan.novelId === novelId &&
+          oldPlan.jobId !== options?.excludeScratchJobId
+        ) {
+          await deleteScratchFolder(s3Client, bucket, oldPlan.jobId);
+          recentCompletedJobs.delete(oldPlan.jobId);
+          deletedScratchJobs += 1;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // 5. Remove stale voice assignments for novelId from metadata/all_voice_assignments.json
+    try {
+      const registry = await s3ReadJson<Record<string, unknown>>(
+        s3Client,
+        bucket,
+        VOICE_REGISTRY_S3_KEY,
+      );
+      if (
+        registry &&
+        typeof registry === "object" &&
+        !Array.isArray(registry) &&
+        Object.prototype.hasOwnProperty.call(registry, novelId)
+      ) {
+        delete registry[novelId];
+        await s3Client.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: VOICE_REGISTRY_S3_KEY,
+            Body: Buffer.from(JSON.stringify(registry, null, 2), "utf8"),
+            ContentType: "application/json; charset=utf-8",
+            CacheControl: "no-cache",
+          }),
+        );
+        voiceRegistryCleaned = true;
+      }
+    } catch (err: any) {
+      console.warn(`[ReimportClean] Could not clean voice registry for "${novelId}":`, err?.message || err);
+    }
+
+    // 6. Remove old dynamic catalog manifest entry
+    try {
+      await removeCatalogManifestRecord(deps, novelId);
+      manifestCleaned = true;
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  // 7. Delete old Cloud SQL unified search index rows (passages, sections, characters, book)
+  if (cleanSearchDb && isSqlConfigured()) {
+    const res = await deleteBookFromSearchDb(novelId);
+    searchIndexCleaned = res.deleted;
+  }
+
+  // 8. Invalidate server-side S3 LRU caches
+  deps.invalidateS3NovelDataCache(`novel-data/${novelId}/`);
+  deps.invalidateNovelAssetsBundleCache?.(novelId);
+  if (cleanCover) {
+    deps.invalidateS3CoverCache(`covers/${novelId}`);
+    deps.invalidateS3CoverCache(`covers/thumbs/${novelId}`);
+  }
+
+  return {
+    novelId,
+    deletedS3Count: deletedKeys.length,
+    deletedS3KeysSample: deletedKeys.slice(0, 12),
+    deletedScratchJobs,
+    voiceRegistryCleaned,
+    searchIndexCleaned,
+    manifestCleaned,
+  };
+}
+
+// ============================================================================
+// Gemini Helpers & Chapter Structuring / Repair / Cover Helpers
+// ============================================================================
+
+function recordGeminiUsageOnPlan(plan: ScratchPlanState, usageMetadata: any): void {
+  if (!usageMetadata) return;
+  if (typeof usageMetadata.promptTokenCount === "number") {
+    plan.actualUsage.textInputTokens += usageMetadata.promptTokenCount;
+  }
+  if (typeof usageMetadata.candidatesTokenCount === "number") {
+    plan.actualUsage.textOutputTokens += usageMetadata.candidatesTokenCount;
+  }
+  if (typeof usageMetadata.thoughtsTokenCount === "number") {
+    plan.actualUsage.textThinkingTokens += usageMetadata.thoughtsTokenCount;
+  }
+  plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+}
+
+async function callGeminiWithRetry<T>(
+  operation: () => Promise<T>,
+  maxAttempts = 3,
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await operation();
+    } catch (err: any) {
+      lastErr = err;
+      const status = Number(err?.status || err?.code || 0);
+      const retriable =
+        status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 0;
+      if (!retriable || attempt >= maxAttempts) {
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, attempt * 1500));
+    }
+  }
+  throw lastErr;
+}
+
+function appendPlanLog(plan: ScratchPlanState, message: string): void {
+  const ts = new Date().toLocaleTimeString("en-US", { hour12: false });
+  plan.logs.push(`[${ts}] ${message}`);
+  if (plan.logs.length > 140) {
+    plan.logs.splice(0, plan.logs.length - 140);
+  }
+  plan.updatedAt = Date.now();
+}
+
+function splitChapterIntoChunks(text: string, maxChars = MAX_CHAPTER_CHUNK_CHARS): string[] {
+  if (text.length <= maxChars) return [text];
+  const paragraphs = text.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
+  const chunks: string[] = [];
+  let buf: string[] = [];
+  let len = 0;
+  for (const para of paragraphs) {
+    if (len > 0 && len + para.length > maxChars) {
+      chunks.push(buf.join("\n\n"));
+      buf = [];
+      len = 0;
+    }
+    if (para.length > maxChars) {
+      for (let i = 0; i < para.length; i += maxChars) {
+        chunks.push(para.slice(i, i + maxChars));
+      }
+    } else {
+      buf.push(para);
+      len += para.length + 2;
+    }
+  }
+  if (buf.length > 0) chunks.push(buf.join("\n\n"));
+  return chunks;
+}
+
+function enforceSceneSizeCap(scenes: Scene[], chapterId: number): Scene[] {
+  const result: Scene[] = [];
+  for (const scene of scenes) {
+    const dialogue = Array.isArray(scene.dialogue)
+      ? scene.dialogue.filter((d) => d && typeof d.text === "string" && d.text.trim().length > 0)
+      : [];
+    if (dialogue.length === 0) continue;
+
+    if (dialogue.length <= 20) {
+      result.push({
+        ...scene,
+        id: `ch${chapterId}-s${result.length}`,
+        background: scene.background || "default",
+        dialogue,
+      });
+    } else {
+      for (let i = 0; i < dialogue.length; i += 16) {
+        const slice = dialogue.slice(i, i + 16);
+        result.push({
+          ...scene,
+          id: `ch${chapterId}-s${result.length}`,
+          title: i === 0 ? scene.title : `${scene.title} — Deepening`,
+          background: scene.background || "default",
+          dialogue: slice,
+        });
+      }
+    }
+  }
+  return result;
+}
+
+function countRuntimeDialogs(chapters: Chapter[], hideChapterNumbering?: boolean): {
+  dialogCount: number;
+  bookPages: number;
+  structureHash: string;
+} {
+  const prepared = prepareRuntimeChapters(chapters, hideChapterNumbering);
+  let dialogCount = 0;
+  let totalWords = 0;
+  for (const ch of prepared) {
+    for (const sc of ch.scenes || []) {
+      for (const line of sc.dialogue || []) {
+        dialogCount += 1;
+        totalWords += countWords(line.text || "");
+      }
+    }
+  }
+  const bookPages = Math.max(1, Math.round(totalWords / 275));
+  const structureHash = computeNovelStructureHash(prepared);
+  return { dialogCount, bookPages, structureHash };
+}
+
+function resolveNextStageAfter(
+  current: ScratchPlanState["stage"],
+  options: ImportPipelineOptions,
+): ScratchPlanState["stage"] {
+  const pipelineOrder: Array<{ stage: ScratchPlanState["stage"]; enabled: boolean }> = [
+    { stage: "metadata", enabled: true },
+    { stage: "characters", enabled: true },
+    { stage: "unabridged", enabled: true },
+    { stage: "abridged", enabled: options.includeAbridged },
+    { stage: "validate", enabled: options.runValidationHarness },
+    { stage: "cover", enabled: options.generateCover },
+    { stage: "voices", enabled: options.autoAssignVoices },
+    { stage: options.pauseForReview ? "awaiting_review" : "publishing", enabled: true },
+  ];
+  const idx = pipelineOrder.findIndex((p) => p.stage === current);
+  for (let i = idx + 1; i < pipelineOrder.length; i++) {
+    if (pipelineOrder[i].enabled) {
+      return pipelineOrder[i].stage;
+    }
+  }
+  return options.pauseForReview ? "awaiting_review" : "publishing";
+}
+
+function dialogueItemSchema(includeModernText: boolean) {
+  return {
+    type: Type.OBJECT,
+    properties: {
+      characterId: { type: Type.STRING },
+      text: { type: Type.STRING },
+      ...(includeModernText ? { modernText: { type: Type.STRING } } : {}),
+      emotion: { type: Type.STRING },
+    },
+    required: includeModernText ? ["characterId", "text", "modernText"] : ["characterId", "text"],
+  };
+}
+
+function parseAdaptationOutlineFromSynopsis(
+  synopsis: string,
+): Array<{ title: string; focus: string }> {
+  if (!synopsis || !synopsis.trim()) return [];
+  const results: Array<{ title: string; focus: string }> = [];
+  const lines = synopsis.split(/\r?\n/);
+  let inChapterArc = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^Chapter Arc:/i.test(line)) {
+      inChapterArc = true;
+      continue;
+    }
+    if (inChapterArc && /^[A-Z][A-Za-z\s&]+:$/.test(line)) {
+      break;
+    }
+    const match = line.match(/^\d+\.\s+(.+?)\s+[—–-]\s+(.+)$/);
+    if (match && (inChapterArc || results.length > 0)) {
+      results.push({
+        title: match[1].trim(),
+        focus: match[2].trim(),
+      });
+    } else if (inChapterArc && /^\d+\.\s+(.+)$/.test(line)) {
+      const m2 = line.match(/^\d+\.\s+(.+)$/);
+      if (m2) {
+        results.push({
+          title: m2[1].trim(),
+          focus: "",
+        });
+      }
+    }
+  }
+  return results;
+}
+
+async function generateOneStructuredChapter(params: {
+  gAI: GoogleGenAI;
+  plan: ScratchPlanState;
+  characters: Record<string, Character>;
+  rawChapter: RawSplitChapter;
+  chapterIndex: number;
+  adaptationSynopsis?: string;
+  repairFeedback?: string;
+}): Promise<Chapter> {
+  const { gAI, plan, characters, rawChapter, chapterIndex, adaptationSynopsis, repairFeedback } = params;
+  const chapterId = chapterIndex + 1;
+  const mode = plan.options.bookMode;
+  const isVerse = mode === "early_modern_verse";
+  const isAdaptation = mode === "editorial_adaptation";
+  const charListText = Object.values(characters)
+    .map((c) => `${c.id}: ${c.name}`)
+    .join(", ");
+
+  const collectedScenes: Scene[] = [];
+  let refinedChapterTitle = rawChapter.title;
+
+  if (isAdaptation) {
+    const synopsisFull = String(adaptationSynopsis || "").slice(0, ADAPTATION_BOUNDS.maxSynopsisChars);
+    const parsedBeats = parseAdaptationOutlineFromSynopsis(synopsisFull);
+    const currentBeat = parsedBeats[chapterIndex];
+    const prevBeat = chapterIndex > 0 ? parsedBeats[chapterIndex - 1] : undefined;
+    const nextBeat = chapterIndex + 1 < parsedBeats.length ? parsedBeats[chapterIndex + 1] : undefined;
+
+    const priorContinuityEntries = Object.entries(plan.adaptationContinuity || {})
+      .map(([k, v]) => [Number(k), v] as const)
+      .filter(([num, text]) => Number.isFinite(num) && num < chapterId && Boolean(text?.trim()))
+      .sort((a, b) => a[0] - b[0]);
+    const priorContinuityText =
+      priorContinuityEntries.length > 0
+        ? priorContinuityEntries
+            .slice(-10)
+            .map(([num, text]) => `Movement ${num} (${plan.chapterTitles[num] || "Prior"}): ${text}`)
+            .join("\n")
+        : "";
+
+    const targetScenes = ADAPTATION_BOUNDS.targetScenesPerChapter;
+    const minScenes = ADAPTATION_BOUNDS.minScenesPerChapter;
+    const maxScenes = ADAPTATION_BOUNDS.maxScenesPerChapter;
+
+    // PASS 1: Chapter Scene Blueprint (plans 5–7 distinct, non-repetitive dramatic scenes + continuity beat)
+    const blueprintPrompt = `Plan Chapter ${chapterId} of ${plan.totalChapters} for a MAXIMALLY EXPANDED, ORIGINAL, DISCLOSED editorial visual-novel adaptation inspired by "${plan.title}" by ${plan.author} (${plan.year}).
+
+CRITICAL COPYRIGHT & STRUCTURE RULES:
+1. NEVER quote or reproduce verbatim prose, catchphrases, or dialogue from any copyrighted edition. Design fresh, original dramatized scenes that explore the story's dramatic arc, atmosphere, relationships, and themes.
+2. Provide a vivid, numeral-free thematic chapterTitle (ZERO digits, NO "Chapter", NO Roman numerals, NO standalone uppercase "I").
+3. Design ${targetScenes} distinct, escalating scenes (strictly between ${minScenes} and ${maxScenes} scenes). Each scene MUST advance the plot, deepen character conflict, or reveal new emotional/thematic stakes in a distinct setting or moment — ZERO filler or repetitive recaps.
+4. Every scene title must be specific, vivid, and numeral-free (never generic placeholders like "Opening Passage" or "Continuation").
+5. Pick featuredCharacters strictly from [${charListText}].
+6. Write a concise 2-sentence "continuitySummary" capturing concrete plot developments, emotional shifts, and unresolved threads at the end of this chapter so subsequent chapters maintain seamless continuity.
+
+${currentBeat ? `Assigned Movement Beat for Chapter ${chapterId}:\nTitle Hint: ${currentBeat.title}\nDramatic Focus: ${currentBeat.focus}` : `Working Movement Title: ${rawChapter.title}`}
+${prevBeat ? `Preceding Movement (${chapterId - 1}): ${prevBeat.title} — ${prevBeat.focus}` : ""}
+${nextBeat ? `Upcoming Movement (${chapterId + 1}): ${nextBeat.title} — ${nextBeat.focus}` : ""}
+${priorContinuityText ? `\nRolling Story Continuity So Far:\n${priorContinuityText}` : ""}
+${synopsisFull ? `\nFull Adaptation Reference Brief:\n${synopsisFull.slice(0, 10_000)}` : ""}
+${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}`;
+
+    const blueprintResp = await callGeminiWithRetry(() =>
+      gAI.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: blueprintPrompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              chapterTitle: { type: Type.STRING },
+              continuitySummary: { type: Type.STRING },
+              scenes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    backgroundDescription: { type: Type.STRING },
+                    precedence: { type: Type.STRING },
+                    featuredCharacters: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    beatGoal: { type: Type.STRING },
+                  },
+                  required: ["title", "backgroundDescription", "precedence", "beatGoal"],
+                },
+              },
+            },
+            required: ["chapterTitle", "continuitySummary", "scenes"],
+          },
+        },
+      }),
+    );
+    recordGeminiUsageOnPlan(plan, blueprintResp.usageMetadata);
+    const blueprint = JSON.parse(blueprintResp.text || "{}");
+
+    if (typeof blueprint.chapterTitle === "string" && blueprint.chapterTitle.trim().length >= 3) {
+      refinedChapterTitle = cleanNumeralFreeHeading(blueprint.chapterTitle, chapterIndex);
+    } else if (currentBeat?.title) {
+      refinedChapterTitle = cleanNumeralFreeHeading(currentBeat.title, chapterIndex);
+    }
+
+    const rawScenePlans: Array<{
+      title: string;
+      backgroundDescription: string;
+      precedence: string;
+      featuredCharacters: string[];
+      beatGoal: string;
+    }> = (Array.isArray(blueprint.scenes) ? blueprint.scenes : [])
+      .slice(0, maxScenes)
+      .map((sp: any, sIdx: number) => ({
+        title: cleanNumeralFreeHeading(String(sp?.title || `Movement Scene`), sIdx),
+        backgroundDescription: String(sp?.backgroundDescription || plan.stylePrompt || "").trim(),
+        precedence: String(sp?.precedence || "").trim(),
+        featuredCharacters: Array.isArray(sp?.featuredCharacters)
+          ? sp.featuredCharacters.map((c: unknown) => String(c || "").trim()).filter(Boolean)
+          : [],
+        beatGoal: String(sp?.beatGoal || "").trim(),
+      }));
+
+    // Ensure at least minScenes blueprints exist even if the model returned fewer
+    while (rawScenePlans.length < minScenes) {
+      const idxPad = rawScenePlans.length;
+      rawScenePlans.push({
+        title: cleanNumeralFreeHeading(`${refinedChapterTitle} Turning Point`, idxPad),
+        backgroundDescription: plan.stylePrompt || "Evocative classic literary setting in dramatic chiaroscuro lighting.",
+        precedence: `Key dramatic confrontation advancing ${refinedChapterTitle}.`,
+        featuredCharacters: Object.keys(characters).slice(0, 4),
+        beatGoal: "Deepen the chapter's central conflict with vivid sensory narration and original character dialogue.",
+      });
+    }
+
+    // PASS 2: Draft scenes in sequential pairs (2 scenes per Gemini call) for full novelistic richness without token truncation
+    const SCENE_PAIR_SIZE = 2;
+    let rollingSceneHandOff = priorContinuityText
+      ? priorContinuityText.split("\n").slice(-2).join(" ")
+      : "";
+
+    for (let sStart = 0; sStart < rawScenePlans.length; sStart += SCENE_PAIR_SIZE) {
+      const pair = rawScenePlans.slice(sStart, sStart + SCENE_PAIR_SIZE);
+      const isOpeningPair = chapterId === 1 && sStart === 0;
+
+      const draftPrompt = `Draft scenes ${sStart + 1}–${sStart + pair.length} (of ${rawScenePlans.length}) for Chapter ${chapterId} ("${refinedChapterTitle}") of "${plan.title}" by ${plan.author} (${plan.year}) — a MAXIMALLY EXPANDED, ORIGINAL visual-novel Editorial Adaptation.
+
+COPYRIGHT & LITERARY CRAFT RULES:
+1. NEVER quote or reproduce verbatim sentences or dialogue from any copyrighted edition. Write 100% fresh, richly atmospheric narration and psychologically textured dialogue that honors the work's themes, historical world, and character arcs.
+2. ${isOpeningPair ? 'CRITICAL: The VERY FIRST dialogue line of Scene 1 MUST be spoken by "narrator" and MUST begin with "Editorial Note: This is an original visual-novel adaptation..." explaining that it is a newly written editorial dramatization rather than the copyrighted source text.' : "Begin seamlessly from the preceding scene's dramatic momentum without repeating exposition."}
+3. For EACH scene in the blueprint below, write ${ADAPTATION_BOUNDS.minDialogsPerScene} to ${ADAPTATION_BOUNDS.maxDialogsPerScene} vivid dialogue and narration entries (strictly <= 20 entries per scene). Make each entry substantive (35–85 words) with concrete sensory detail, distinct character voice, subtext, and emotional progression.
+4. Balance rich "narrator" atmosphere/interiority with sharp multi-character spoken exchanges. Use ONLY characterIds from [${charListText}].
+5. Keep scene titles numeral-free, concrete, and evocative (ZERO digits, NO Roman numerals, NO standalone "I").
+
+${rollingSceneHandOff ? `Immediate Prior Moment:\n${rollingSceneHandOff}` : ""}
+
+Scene Blueprints to Draft:
+${JSON.stringify(pair, null, 2)}
+
+${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}`;
+
+      const draftResp = await callGeminiWithRetry(() =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: draftPrompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                scenes: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      backgroundDescription: { type: Type.STRING },
+                      precedence: { type: Type.STRING },
+                      dialogue: { type: Type.ARRAY, items: dialogueItemSchema(false) },
+                    },
+                    required: ["title", "backgroundDescription", "precedence", "dialogue"],
+                  },
+                },
+              },
+              required: ["scenes"],
+            },
+          },
+        }),
+      );
+      recordGeminiUsageOnPlan(plan, draftResp.usageMetadata);
+      const parsedPair = JSON.parse(draftResp.text || "{}");
+      const draftedScenes = Array.isArray(parsedPair.scenes) ? parsedPair.scenes : [];
+
+      for (let pIdx = 0; pIdx < draftedScenes.length; pIdx++) {
+        const sc = draftedScenes[pIdx];
+        const bp = pair[pIdx];
+        const dialogue = (Array.isArray(sc?.dialogue) ? sc.dialogue : [])
+          .map((line: any) => {
+            const rawId = String(line?.characterId || "narrator")
+              .toLowerCase()
+              .replace(/[^a-z0-9_]+/g, "_")
+              .replace(/^_+|_+$/g, "");
+            const safeCharId = characters[rawId] ? rawId : "narrator";
+            const text = String(line?.text || "").trim();
+            if (!text) return null;
+            return {
+              characterId: safeCharId,
+              text,
+              ...(typeof line?.emotion === "string" && line.emotion.trim()
+                ? { emotion: line.emotion.trim() }
+                : {}),
+            };
+          })
+          .filter(Boolean);
+        if (dialogue.length > 0) {
+          collectedScenes.push({
+            id: `ch${chapterId}-s${collectedScenes.length}`,
+            title: cleanNumeralFreeHeading(
+              String(sc?.title || bp?.title || "Dramatic Movement"),
+              collectedScenes.length,
+            ),
+            background: "default",
+            backgroundDescription: String(
+              sc?.backgroundDescription || bp?.backgroundDescription || plan.stylePrompt || "",
+            ).trim(),
+            precedence: String(sc?.precedence || bp?.precedence || "").trim(),
+            dialogue,
+          });
+        }
+      }
+
+      const lastScene = collectedScenes[collectedScenes.length - 1];
+      if (lastScene && lastScene.dialogue.length > 0) {
+        const closingLines = lastScene.dialogue
+          .slice(-2)
+          .map((d) => `${d.characterId || "narrator"}: ${d.text.slice(0, 140)}`)
+          .join(" ");
+        rollingSceneHandOff = `[End of "${lastScene.title}"] ${closingLines}`;
+      }
+    }
+
+    // Record rolling continuity summary for subsequent chapters
+    plan.adaptationContinuity = plan.adaptationContinuity || {};
+    const bpSummary =
+      typeof blueprint.continuitySummary === "string" && blueprint.continuitySummary.trim()
+        ? blueprint.continuitySummary.trim().slice(0, 420)
+        : collectedScenes
+            .map((s) => s.title)
+            .slice(0, 5)
+            .join(" → ");
+    plan.adaptationContinuity[chapterId] = bpSummary;
+
+    // Guarantee Editorial Note on Chapter 1, Scene 1, Line 1
+    if (chapterId === 1 && collectedScenes.length > 0) {
+      const firstLine = collectedScenes[0].dialogue[0];
+      if (!firstLine || !/Editorial Note:/i.test(firstLine.text)) {
+        collectedScenes[0].dialogue.unshift({
+          characterId: "narrator",
+          text: `Editorial Note: This is an original visual-novel adaptation inspired by "${plan.title}" by ${plan.author}. Because the original edition remains under copyright, all narration and dialogue here are newly written to honor its story and themes without reproducing the source text.`,
+        });
+      }
+    }
+  } else {
+    const chunks = splitChapterIntoChunks(rawChapter.text, MAX_CHAPTER_CHUNK_CHARS);
+    for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+      const chunk = chunks[cIdx];
+      const verseRule = isVerse
+        ? `6. EARLY-MODERN VERSE MODE: Preserve 100% of the original Early Modern English text in "text" AND provide a clear, faithful, natural Modern English translation in "modernText" on EVERY SINGLE dialogue entry — INCLUDING narrator lines and stage directions (never leave modernText empty).`
+        : `6. Provide a vivid visual backgroundDescription and concise precedence summary for each scene.`;
+
+      const chResp = await callGeminiWithRetry(() =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `Convert this literary chapter excerpt from "${plan.title}" into visual-novel scenes JSON.
+STRICT RULES:
+1. Preserve 100% of the verbatim prose/verse without summarizing, rewriting, or omitting sentences.
+2. Provide a vivid, numeral-free thematic chapterTitle (ZERO digits, NO "Chapter One", NO Roman numerals) and specific evocative scene titles (never generic placeholders like "Opening Passage" or "Continuation").
+3. Break into scenes by location or dramatic shift; each scene MUST have 6 to 18 dialogue/narration entries (strictly <= 20).
+4. Assign spoken dialogue to the matching characterId strictly from [${charListText}]. Assign all narration, action, stage directions, and unnamed speakers to "narrator".
+5. Keep each entry concise (~60–100 words max); split long paragraphs across consecutive "narrator" entries without dropping any words.
+${verseRule}
+${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}
+
+Working chapter title: ${rawChapter.title} (part ${cIdx + 1} of ${chunks.length})
+Text:
+${chunk}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                chapterTitle: { type: Type.STRING },
+                scenes: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      backgroundDescription: { type: Type.STRING },
+                      precedence: { type: Type.STRING },
+                      dialogue: { type: Type.ARRAY, items: dialogueItemSchema(isVerse) },
+                    },
+                    required: ["title", "backgroundDescription", "dialogue"],
+                  },
+                },
+              },
+              required: ["scenes"],
+            },
+          },
+        }),
+      );
+      recordGeminiUsageOnPlan(plan, chResp.usageMetadata);
+
+      const parsed = JSON.parse(chResp.text || "{}");
+      if (
+        cIdx === 0 &&
+        typeof parsed.chapterTitle === "string" &&
+        parsed.chapterTitle.trim().length >= 3
+      ) {
+        refinedChapterTitle = cleanNumeralFreeHeading(parsed.chapterTitle, chapterIndex);
+      }
+
+      const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes : [];
+      for (const sc of rawScenes) {
+        const dialogue = (Array.isArray(sc?.dialogue) ? sc.dialogue : [])
+          .map((line: any) => {
+            const rawId = String(line?.characterId || "narrator")
+              .toLowerCase()
+              .replace(/[^a-z0-9_]+/g, "_")
+              .replace(/^_+|_+$/g, "");
+            const safeCharId = characters[rawId] ? rawId : "narrator";
+            const text = String(line?.text || "").trim();
+            if (!text) return null;
+            const modernText =
+              typeof line?.modernText === "string" && line.modernText.trim()
+                ? line.modernText.trim()
+                : isVerse
+                  ? text
+                  : undefined;
+            return {
+              characterId: safeCharId,
+              text,
+              ...(modernText ? { modernText } : {}),
+              ...(typeof line?.emotion === "string" && line.emotion.trim()
+                ? { emotion: line.emotion.trim() }
+                : {}),
+            };
+          })
+          .filter(Boolean);
+
+        if (dialogue.length > 0) {
+          collectedScenes.push({
+            id: `ch${chapterId}-s${collectedScenes.length}`,
+            title: cleanNumeralFreeHeading(String(sc?.title || "Scene"), collectedScenes.length),
+            background: "default",
+            backgroundDescription: String(sc?.backgroundDescription || plan.stylePrompt || "").trim(),
+            precedence: String(sc?.precedence || "").trim(),
+            dialogue,
+          });
+        }
+      }
+    }
+  }
+
+  const cappedScenes = enforceSceneSizeCap(collectedScenes, chapterId);
+  const fallbackScene: Scene = {
+    id: `ch${chapterId}-s0`,
+    title: refinedChapterTitle,
+    background: "default",
+    backgroundDescription: plan.stylePrompt || "",
+    dialogue: [
+      {
+        characterId: "narrator",
+        text: (rawChapter.text || plan.description || plan.title).slice(0, 1200),
+        ...(isVerse ? { modernText: (rawChapter.text || plan.title).slice(0, 1200) } : {}),
+      },
+    ],
+  };
+
+  return paginateChapters([
+    {
+      id: chapterId,
+      title: refinedChapterTitle,
+      scenes: cappedScenes.length > 0 ? cappedScenes : [fallbackScene],
+    },
+  ])[0];
+}
+
+async function generateAndCritiqueDraftCover(params: {
+  gAI: GoogleGenAI;
+  s3Client: S3Client;
+  bucket: string;
+  plan: ScratchPlanState;
+  customPromptNote?: string;
+}): Promise<CoverCriticResult> {
+  const { gAI, s3Client, bucket, plan, customPromptNote } = params;
+
+  const buildCoverPrompt = (stricterAttempt: boolean): string => {
+    const extraGuidance = customPromptNote ? ` Additional art direction: ${customPromptNote}.` : "";
+    const strictNote = stricterAttempt
+      ? " CRITICAL: Paint artwork ALL THE WAY TO ALL FOUR EDGES with ZERO white/cream frame or border, spell the title and author with 100% letter-by-letter accuracy, and include ZERO watermarks or stray text."
+      : "";
+    return sanitizeVisualPrompt(
+      `Full-bleed classic literary book cover oil painting illustration for "${plan.title}" by ${plan.author}. ${plan.stylePrompt || "Atmospheric painterly period artwork"}. Integrate the exact title "${plan.title}" and author "${plan.author}" cleanly in refined classic serif book-cover typography. Edge-to-edge full bleed artwork, zero white margins, zero physical book mockups, zero watermarks.${extraGuidance}${strictNote}`,
+    );
+  };
+
+  const invokeCoverModel = async (prompt: string): Promise<{ buffer: Buffer; mimeType: string } | null> => {
+    const imgResp = await callGeminiWithRetry(() =>
+      gAI.models.generateContent({
+        model: "gemini-3.1-flash-lite-image",
+        contents: prompt,
+        config: {
+          imageConfig: { aspectRatio: "3:4" },
+        },
+      }),
+    );
+    const parts = imgResp.candidates?.[0]?.content?.parts || [];
+    const inlineImage = parts.find((p: any) => p?.inlineData?.data)?.inlineData;
+    if (!inlineImage?.data) return null;
+    plan.actualUsage.imageCount += 1;
+    plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+    return {
+      buffer: Buffer.from(inlineImage.data, "base64"),
+      mimeType: inlineImage.mimeType || "image/jpeg",
+    };
+  };
+
+  let generated = await invokeCoverModel(buildCoverPrompt(false));
+  if (!generated) {
+    throw new Error("Cover image model returned no image data.");
+  }
+
+  let criticResult: CoverCriticResult = {
+    passed: true,
+    hasWhiteBorder: false,
+    hasGarbledText: false,
+    hasWatermark: false,
+    actionTaken: "skipped",
+    feedback: "Vision critic disabled; optimized generated cover directly.",
+  };
+
+  let shouldShaveBorder = false;
+
+  if (plan.options.runCoverCritic) {
+    criticResult = await critiqueCoverWithVision(
+      gAI,
+      generated.buffer,
+      generated.mimeType,
+      plan.title,
+      plan.author,
+    );
+    recordGeminiUsageOnPlan(plan, criticResult.usageMetadata);
+
+    if (criticResult.hasGarbledText || criticResult.hasWatermark) {
+      appendPlanLog(
+        plan,
+        `Cover vision critic flagged defect (${criticResult.feedback}); regenerating once...`,
+      );
+      const retryGen = await invokeCoverModel(buildCoverPrompt(true));
+      if (retryGen) {
+        generated = retryGen;
+        const secondCritic = await critiqueCoverWithVision(
+          gAI,
+          generated.buffer,
+          generated.mimeType,
+          plan.title,
+          plan.author,
+        );
+        recordGeminiUsageOnPlan(plan, secondCritic.usageMetadata);
+        criticResult = {
+          ...secondCritic,
+          actionTaken: "regenerated",
+        };
+        if (secondCritic.hasWhiteBorder) {
+          shouldShaveBorder = true;
+        }
+      }
+    } else if (criticResult.hasWhiteBorder) {
+      shouldShaveBorder = true;
+      criticResult.actionTaken = "shaved_border";
+      appendPlanLog(
+        plan,
+        `Cover vision critic detected thin edge margin; auto-shaving border via ImageMagick.`,
+      );
+    } else {
+      criticResult.actionTaken = "approved";
+    }
+  }
+
+  const optimized = await optimizeCoverWithImageMagick(generated.buffer, {
+    shaveBorder: shouldShaveBorder,
+  });
+
+  await s3Client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: scratchKey(plan.jobId, "cover-draft.jpg"),
+      Body: optimized.fullBuffer,
+      ContentType: optimized.contentType,
+      CacheControl: "no-cache",
+    }),
+  );
+  await s3Client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: scratchKey(plan.jobId, "cover-draft-thumb.jpg"),
+      Body: optimized.thumbBuffer,
+      ContentType: optimized.contentType,
+      CacheControl: "no-cache",
+    }),
+  );
+
+  plan.actualUsage.s3PutCount += 2;
+  plan.actualUsage.s3BytesUploaded += optimized.fullBuffer.length + optimized.thumbBuffer.length;
+  plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+  plan.hasCoverDraft = true;
+  plan.coverRevision += 1;
+  plan.coverCritic = {
+    passed: criticResult.passed,
+    hasWhiteBorder: criticResult.hasWhiteBorder,
+    hasGarbledText: criticResult.hasGarbledText,
+    hasWatermark: criticResult.hasWatermark,
+    actionTaken: criticResult.actionTaken,
+    feedback: criticResult.feedback,
+  };
+
+  appendPlanLog(
+    plan,
+    `Cover draft v${plan.coverRevision} staged (${Math.round(optimized.fullBuffer.length / 1024)} KB full, ${Math.round(optimized.thumbBuffer.length / 1024)} KB thumb${optimized.optimizedByImageMagick ? ", ImageMagick progressive JPEG" : ""}).`,
+  );
+
+  return plan.coverCritic;
+}
+
+// ============================================================================
+// Resumable Single-Step Executor (Bounded ~5–25s per HTTP request)
+// ============================================================================
+
+async function executeOneImportStep(
+  deps: BookImportPipelineDeps,
+  jobId: string,
+): Promise<{ job: ImportJobSnapshot; hasMoreSteps: boolean }> {
+  const gAI = deps.getGenAI();
+  const s3Client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+
+  if (!s3Client || !bucket) {
+    throw new Error("AWS S3 is not configured on the server.");
+  }
+  if (!gAI) {
+    throw new Error("GEMINI_API_KEY is not configured on the server.");
+  }
+
+  const plan = await loadScratchPlan(s3Client, bucket, jobId);
+  if (!plan) {
+    const completed = recentCompletedJobs.get(jobId);
+    if (completed) {
+      return { job: completed, hasMoreSteps: false };
+    }
+    throw new Error("Import job not found in S3 scratch storage.");
+  }
+
+  if (plan.status === "completed" || plan.status === "awaiting_review") {
+    const snap = await buildSnapshotFromPlan(
+      s3Client,
+      bucket,
+      plan,
+      plan.status === "awaiting_review",
+    );
+    return { job: snap, hasMoreSteps: false };
+  }
+
+  // Resume from failed or paused/cancelled state cleanly using S3 scratch checkpoints
+  if (plan.status === "failed" || plan.status === "cancelled") {
+    plan.status = "running";
+    plan.error = null;
+    appendPlanLog(plan, `Resuming import from stage "${plan.stage}" using S3 scratch checkpoints.`);
+  } else {
+    plan.status = "running";
+  }
+
+  try {
+    // ------------------------------------------------------------------
+    // STAGE 1: Metadata, Genres, Moods, Style Prompt, Short Overview
+    // ------------------------------------------------------------------
+    if (plan.stage === "metadata") {
+      plan.stageLabel = "Extracting literary metadata & overview";
+      plan.progressPercent = 6;
+
+      const source = await s3ReadGzipJson<ScratchSourcePayload>(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "source.json.gz"),
+      );
+      const metaSample = (source?.rawText || source?.adaptationSynopsis || "").slice(0, 7500);
+
+      const metaResp = await callGeminiWithRetry(() =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `Produce rich literary catalog metadata as JSON for this book.
+Known hints: Title="${plan.title}", Author="${plan.author}", Year="${plan.year || ""}", Mode="${plan.options.bookMode}".
+Rules:
+- genre MUST contain 1 to 3 values strictly chosen from: ${AUDITED_GENRES.join(", ")}.
+- mood should contain 3 to 4 evocative one-word literary moods (e.g. Atmospheric, Melancholic, Witty, Suspenseful).
+- shortOverview MUST be a crisp 10–15 word standalone premise with NO character names, NO author name, and NO edition boilerplate.
+- stylePrompt should describe the visual art style, historical period, lighting, and painterly aesthetic for book illustrations.
+- accentColor must be a rich dark-friendly hex color (e.g. "#3d5a73").
+- culture must be one of: british, american, russian, french, german, spanish, irish, indian, classical, european.
+${plan.options.bookMode === "editorial_adaptation" ? "- description should note that this edition is a visual-novel adaptation." : ""}
+
+${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowledge of this work."}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                title: { type: Type.STRING },
+                author: { type: Type.STRING },
+                year: { type: Type.STRING },
+                description: { type: Type.STRING },
+                shortOverview: { type: Type.STRING },
+                stylePrompt: { type: Type.STRING },
+                accentColor: { type: Type.STRING },
+                culture: { type: Type.STRING },
+                genre: { type: Type.ARRAY, items: { type: Type.STRING } },
+                mood: { type: Type.ARRAY, items: { type: Type.STRING } },
+              },
+              required: [
+                "title",
+                "author",
+                "year",
+                "description",
+                "shortOverview",
+                "stylePrompt",
+                "accentColor",
+                "genre",
+                "mood",
+              ],
+            },
+          },
+        }),
+      );
+      recordGeminiUsageOnPlan(plan, metaResp.usageMetadata);
+      const metaJson = JSON.parse(metaResp.text || "{}");
+
+      const validGenres = (Array.isArray(metaJson.genre) ? metaJson.genre : [])
+        .filter(
+          (g: unknown): g is string =>
+            typeof g === "string" && (AUDITED_GENRES as readonly string[]).includes(g),
+        )
+        .slice(0, 3);
+      if (validGenres.length === 0) validGenres.push("Literary Fiction");
+
+      plan.title = (plan.title || metaJson.title || "Untitled Work").trim();
+      plan.author = (plan.author || metaJson.author || "Unknown Author").trim();
+      plan.year = (plan.year || metaJson.year || "Classic").trim();
+      plan.description = String(metaJson.description || metaJson.shortOverview || "").trim().slice(0, 1800);
+      plan.shortOverview = String(metaJson.shortOverview || "").trim().slice(0, 280);
+      plan.stylePrompt = String(metaJson.stylePrompt || "").trim().slice(0, 800);
+      plan.accentColor =
+        typeof metaJson.accentColor === "string" && /^#[0-9a-f]{6}$/i.test(metaJson.accentColor.trim())
+          ? metaJson.accentColor.trim()
+          : "#5c4d3c";
+      if (!plan.culture && typeof metaJson.culture === "string" && metaJson.culture.trim()) {
+        plan.culture = metaJson.culture.trim().toLowerCase();
+      }
+      plan.genre = validGenres;
+      plan.mood = (Array.isArray(metaJson.mood) ? metaJson.mood : ["Atmospheric", "Literary"])
+        .filter((m: unknown): m is string => typeof m === "string")
+        .slice(0, 4);
+
+      plan.stage = resolveNextStageAfter("metadata", plan.options);
+      plan.stageLabel = "Extracting Dramatis Personae";
+      plan.progressPercent = 12;
+      appendPlanLog(
+        plan,
+        `Metadata staged: "${plan.title}" by ${plan.author} (${plan.year}) [${plan.genre.join(", ")}]`,
+      );
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 2: Dramatis Personae (Character Extraction)
+    // ------------------------------------------------------------------
+    if (plan.stage === "characters") {
+      plan.stageLabel = "Extracting Dramatis Personae";
+      const source = await s3ReadGzipJson<ScratchSourcePayload>(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "source.json.gz"),
+      );
+      const rawText = source?.rawText || "";
+      const thirdLen = Math.min(11_000, Math.floor(rawText.length / 3));
+      const midOffset = Math.max(0, Math.floor(rawText.length * 0.45));
+      const endOffset = Math.max(0, rawText.length - thirdLen);
+      const charExcerpt =
+        rawText.length === 0
+          ? source?.adaptationSynopsis || ""
+          : rawText.length <= 34_000
+            ? rawText
+            : [
+                rawText.slice(0, thirdLen),
+                rawText.slice(midOffset, midOffset + thirdLen),
+                rawText.slice(endOffset),
+              ].join("\n\n[...]\n\n");
+
+      const charResp = await callGeminiWithRetry(() =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `Identify the main and recurring speaking characters in "${plan.title}" by ${plan.author} and return a Dramatis Personae JSON array (up to 18 characters).
+For each character provide:
+- id: lowercase snake_case slug (e.g. "captain_ahab")
+- name: canonical display name
+- gender: "male" or "female"
+- isMain: true for top 4-6 central characters, false for supporting
+- description: 1-2 sentence literary introduction including clear age cue ("young", "middle-aged", or "elderly")
+- personality: 1-2 sentences on temperament and vocal presence
+- relationships: 1-2 sentences naming ties to other characters
+- significance: 1-2 sentences on thematic importance
+
+${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary knowledge of this work."}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  id: { type: Type.STRING },
+                  name: { type: Type.STRING },
+                  gender: { type: Type.STRING, enum: ["male", "female"] },
+                  isMain: { type: Type.BOOLEAN },
+                  description: { type: Type.STRING },
+                  personality: { type: Type.STRING },
+                  relationships: { type: Type.STRING },
+                  significance: { type: Type.STRING },
+                },
+                required: [
+                  "id",
+                  "name",
+                  "gender",
+                  "isMain",
+                  "description",
+                  "personality",
+                  "relationships",
+                  "significance",
+                ],
+              },
+            },
+          },
+        }),
+      );
+      recordGeminiUsageOnPlan(plan, charResp.usageMetadata);
+
+      const parsedChars = JSON.parse(charResp.text || "[]");
+      const characters: Record<string, Character> = {
+        narrator: {
+          id: "narrator",
+          name: "Narrator",
+          color: "#8b7355",
+          gender: "male",
+          description: `The literary narrator of ${plan.title}, guiding the reader through scene, atmosphere, and inner thought.`,
+          personality: "Measured, articulate, and evocative.",
+          isMain: false,
+        },
+      };
+
+      if (Array.isArray(parsedChars)) {
+        parsedChars.forEach((rawChar: any, idx: number) => {
+          const cleanId = String(rawChar?.id || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9_]+/g, "_")
+            .replace(/^_+|_+$/g, "");
+          if (!cleanId || cleanId === "narrator") return;
+          characters[cleanId] = {
+            id: cleanId,
+            name: String(rawChar?.name || cleanId).trim().slice(0, 120),
+            color: CHARACTER_PALETTE[idx % CHARACTER_PALETTE.length],
+            gender: rawChar?.gender === "female" ? "female" : "male",
+            isMain: Boolean(rawChar?.isMain),
+            description: String(rawChar?.description || "").trim().slice(0, 600),
+            personality: String(rawChar?.personality || "").trim().slice(0, 600),
+            relationships: String(rawChar?.relationships || "").trim().slice(0, 600),
+            significance: String(rawChar?.significance || "").trim().slice(0, 600),
+          };
+        });
+      }
+
+      await s3WriteJson(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "characters.json"),
+        characters,
+        plan,
+      );
+
+      plan.stage = resolveNextStageAfter("characters", plan.options);
+      plan.stageLabel = `Structuring chapters (0/${plan.totalChapters})`;
+      plan.progressPercent = 18;
+      appendPlanLog(
+        plan,
+        `Staged ${Object.keys(characters).length - 1} characters + narrator to S3 scratch.`,
+      );
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 3: Unabridged / Verse / Adaptation Chapters (2 per step, checkpointed)
+    // ------------------------------------------------------------------
+    if (plan.stage === "unabridged") {
+      const [source, characters] = await Promise.all([
+        s3ReadGzipJson<ScratchSourcePayload>(s3Client, bucket, scratchKey(jobId, "source.json.gz")),
+        s3ReadJson<Record<string, Character>>(s3Client, bucket, scratchKey(jobId, "characters.json")),
+      ]);
+      if (!source || !characters) {
+        throw new Error("Missing source or character scratch data in S3.");
+      }
+
+      const doneSet = new Set(plan.completedChapterIndices);
+      const pendingIndices: number[] = [];
+      for (let i = 0; i < plan.totalChapters; i++) {
+        if (!doneSet.has(i)) pendingIndices.push(i);
+      }
+
+      // Run editorial_adaptation 1 chapter per step so rolling continuity flows seamlessly from chapter N -> N+1
+      const effectiveBatchSize =
+        plan.options.bookMode === "editorial_adaptation" ? 1 : UNABRIDGED_BATCH_SIZE;
+      const batch = pendingIndices.slice(0, effectiveBatchSize);
+      if (batch.length > 0) {
+        await Promise.all(
+          batch.map(async (idx) => {
+            const rawChapter = source.chapters[idx] || {
+              index: idx + 1,
+              title: cleanNumeralFreeHeading("", idx),
+              text: "",
+              wordCount: 0,
+              charCount: 0,
+            };
+            const chapter = await generateOneStructuredChapter({
+              gAI,
+              plan,
+              characters,
+              rawChapter,
+              chapterIndex: idx,
+              adaptationSynopsis: source.adaptationSynopsis,
+            });
+            await s3WriteJson(
+              s3Client,
+              bucket,
+              scratchKey(jobId, `chapters/${chapterFileName(idx + 1)}`),
+              chapter,
+              plan,
+            );
+            doneSet.add(idx);
+            plan.chapterTitles[idx + 1] = chapter.title;
+            appendPlanLog(
+              plan,
+              `Checkpointed chapter ${idx + 1}/${plan.totalChapters}: "${chapter.title}" (${chapter.scenes.length} scenes)`,
+            );
+          }),
+        );
+      }
+
+      plan.completedChapterIndices = Array.from(doneSet).sort((a, b) => a - b);
+      const pct = 18 + Math.round((plan.completedChapterIndices.length / Math.max(1, plan.totalChapters)) * 46);
+      plan.progressPercent = Math.min(64, pct);
+
+      if (plan.completedChapterIndices.length >= plan.totalChapters) {
+        plan.stage = resolveNextStageAfter("unabridged", plan.options);
+        plan.stageLabel =
+          plan.stage === "abridged"
+            ? "Condensing abridged highlights edition"
+            : plan.stage === "validate"
+              ? "Running validation & auto-repair harness"
+              : "Advancing to finishing stages";
+      } else {
+        plan.stageLabel = `Structuring chapters (${plan.completedChapterIndices.length}/${plan.totalChapters})`;
+      }
+
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 4: Optional Abridged Edition (3 chapters per step, checkpointed)
+    // ------------------------------------------------------------------
+    if (plan.stage === "abridged") {
+      const characters = await s3ReadJson<Record<string, Character>>(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "characters.json"),
+      );
+      if (!characters) throw new Error("Missing characters scratch file.");
+
+      const charListText = Object.values(characters)
+        .map((c) => `${c.id}: ${c.name}`)
+        .join(", ");
+      const isVerse = plan.options.bookMode === "early_modern_verse";
+
+      const doneSet = new Set(plan.abridgedCompletedIndices);
+      const pendingIndices: number[] = [];
+      for (let i = 0; i < plan.totalChapters; i++) {
+        if (!doneSet.has(i)) pendingIndices.push(i);
+      }
+      const batch = pendingIndices.slice(0, ABRIDGED_BATCH_SIZE);
+
+      await Promise.all(
+        batch.map(async (idx) => {
+          const ch = await s3ReadJson<Chapter>(
+            s3Client,
+            bucket,
+            scratchKey(jobId, `chapters/${chapterFileName(idx + 1)}`),
+          );
+          if (!ch) return;
+
+          const summaryInput = ch.scenes
+            .map(
+              (s) =>
+                `[${s.title}]\n` +
+                s.dialogue
+                  .slice(0, 14)
+                  .map((d) => `${d.characterId || "narrator"}: ${d.text}`)
+                  .join("\n"),
+            )
+            .join("\n\n")
+            .slice(0, 16_000);
+
+          const abResp = await callGeminiWithRetry(() =>
+            gAI.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: `Condense this chapter from "${plan.title}" into 1 concise visual-novel highlight scene (6 to 12 dialogue/narration entries) preserving iconic lines and tone.
+Allowed characterIds: [${charListText}].
+Scene title MUST be vivid and numeral-free.
+${isVerse ? 'Include "modernText" on every entry (including narrator).' : ""}
+Chapter Title: ${ch.title}
+Content:
+${summaryInput}`,
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    backgroundDescription: { type: Type.STRING },
+                    precedence: { type: Type.STRING },
+                    dialogue: { type: Type.ARRAY, items: dialogueItemSchema(isVerse) },
+                  },
+                  required: ["title", "backgroundDescription", "dialogue"],
+                },
+              },
+            }),
+          );
+          recordGeminiUsageOnPlan(plan, abResp.usageMetadata);
+          const parsedAb = JSON.parse(abResp.text || "{}");
+          const abDialogue = (Array.isArray(parsedAb?.dialogue) ? parsedAb.dialogue : [])
+            .map((d: any) => {
+              const cid = String(d?.characterId || "narrator").toLowerCase();
+              const text = String(d?.text || "").trim();
+              if (!text) return null;
+              const modernText =
+                typeof d?.modernText === "string" && d.modernText.trim()
+                  ? d.modernText.trim()
+                  : isVerse
+                    ? text
+                    : undefined;
+              return {
+                characterId: characters[cid] ? cid : "narrator",
+                text,
+                ...(modernText ? { modernText } : {}),
+              };
+            })
+            .filter(Boolean);
+
+          const fallbackScene = ch.scenes[0];
+          const isAdaptationMode = plan.options.bookMode === "editorial_adaptation";
+          const finalAbDialogue =
+            abDialogue.length > 0
+              ? abDialogue
+              : (fallbackScene?.dialogue || []).slice(0, 6);
+          if (isAdaptationMode && ch.id === 1) {
+            const firstAb = finalAbDialogue[0];
+            if (!firstAb || !/Editorial Note:/i.test(firstAb.text)) {
+              finalAbDialogue.unshift({
+                characterId: "narrator",
+                text: `Editorial Note: This is an original abridged visual-novel adaptation inspired by "${plan.title}" by ${plan.author}. Because the original edition remains under copyright, all narration and dialogue here are newly written to honor its story and themes without reproducing the source text.`,
+              });
+            }
+          }
+
+          const abridgedCh = paginateChapters([
+            {
+              id: ch.id,
+              title: ch.title,
+              scenes: [
+                {
+                  id: `ch${ch.id}-s0`,
+                  title: cleanNumeralFreeHeading(
+                    String(parsedAb?.title || fallbackScene?.title || ch.title),
+                    idx,
+                  ),
+                  background: "default",
+                  backgroundDescription: String(
+                    parsedAb?.backgroundDescription || fallbackScene?.backgroundDescription || "",
+                  ).trim(),
+                  precedence: String(parsedAb?.precedence || fallbackScene?.precedence || "").trim(),
+                  dialogue: finalAbDialogue,
+                },
+              ],
+            },
+          ])[0];
+
+          await s3WriteJson(
+            s3Client,
+            bucket,
+            scratchKey(jobId, `abridged/${chapterFileName(idx + 1)}`),
+            abridgedCh,
+            plan,
+          );
+          doneSet.add(idx);
+        }),
+      );
+
+      plan.abridgedCompletedIndices = Array.from(doneSet).sort((a, b) => a - b);
+      plan.progressPercent =
+        64 + Math.round((plan.abridgedCompletedIndices.length / Math.max(1, plan.totalChapters)) * 10);
+
+      if (plan.abridgedCompletedIndices.length >= plan.totalChapters) {
+        appendPlanLog(plan, `Staged ${plan.abridgedCompletedIndices.length} abridged highlight chapters.`);
+        plan.stage = resolveNextStageAfter("abridged", plan.options);
+        plan.stageLabel =
+          plan.stage === "validate"
+            ? "Running validation & auto-repair harness"
+            : "Advancing to cover & voice stages";
+      } else {
+        plan.stageLabel = `Condensing abridged highlights (${plan.abridgedCompletedIndices.length}/${plan.totalChapters})`;
+      }
+
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 5: Validation Harness & Targeted Auto-Repair (up to 2 rounds)
+    // ------------------------------------------------------------------
+    if (plan.stage === "validate") {
+      plan.stageLabel = "Validating chapter integrity & auto-repairing issues";
+      plan.progressPercent = 76;
+
+      const [source, characters] = await Promise.all([
+        s3ReadGzipJson<ScratchSourcePayload>(s3Client, bucket, scratchKey(jobId, "source.json.gz")),
+        s3ReadJson<Record<string, Character>>(s3Client, bucket, scratchKey(jobId, "characters.json")),
+      ]);
+      if (!source || !characters) throw new Error("Missing scratch files for validation.");
+
+      const chapters: Chapter[] = [];
+      const abridgedChapters: Chapter[] = [];
+      for (let i = 1; i <= plan.totalChapters; i++) {
+        const ch = await s3ReadJson<Chapter>(
+          s3Client,
+          bucket,
+          scratchKey(jobId, `chapters/${chapterFileName(i)}`),
+        );
+        if (ch) chapters.push(ch);
+        if (plan.options.includeAbridged) {
+          const abCh = await s3ReadJson<Chapter>(
+            s3Client,
+            bucket,
+            scratchKey(jobId, `abridged/${chapterFileName(i)}`),
+          );
+          if (abCh) abridgedChapters.push(abCh);
+        }
+      }
+
+      // If we have queued repairs in the current round, repair up to REPAIR_BATCH_SIZE chapters now
+      if (plan.pendingRepairQueue.length > 0) {
+        const batchChapterIds = plan.pendingRepairQueue.splice(0, REPAIR_BATCH_SIZE);
+        const currentReport = validateBookDraft({
+          bookMode: plan.options.bookMode,
+          characters,
+          chapters,
+          abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
+          rawChapters: source.chapters.slice(0, plan.totalChapters),
+          previousRepairedChapterIds: plan.repairedChapterIds,
+          repairRoundsUsed: plan.repairRoundsUsed,
+        });
+
+        await Promise.all(
+          batchChapterIds.map(async (chapterId) => {
+            const idx = chapterId - 1;
+            const rawChapter = source.chapters[idx];
+            if (!rawChapter) return;
+            const chIssues = currentReport.issues
+              .filter((iss) => iss.chapterId === chapterId && iss.severity === "error")
+              .map((iss) => `- [${iss.code}] ${iss.message}`)
+              .join("\n");
+
+            const repaired = await generateOneStructuredChapter({
+              gAI,
+              plan,
+              characters,
+              rawChapter,
+              chapterIndex: idx,
+              adaptationSynopsis: source.adaptationSynopsis,
+              repairFeedback:
+                chIssues ||
+                (plan.options.bookMode === "editorial_adaptation"
+                  ? `Produce ${ADAPTATION_BOUNDS.minScenesPerChapter}–${ADAPTATION_BOUNDS.maxScenesPerChapter} vivid original scenes (${ADAPTATION_BOUNDS.minDialogsPerScene}–${ADAPTATION_BOUNDS.maxDialogsPerScene} lines each, <=20 max), numeral-free titles, valid characterIds, zero verbatim copyrighted prose, and Editorial Note on Chapter 1 Line 1.`
+                  : "Ensure 100% verbatim prose retention, numeral-free titles, <=20 dialogs/scene, and valid characterIds."),
+            });
+            await s3WriteJson(
+              s3Client,
+              bucket,
+              scratchKey(jobId, `chapters/${chapterFileName(chapterId)}`),
+              repaired,
+              plan,
+            );
+            chapters[idx] = repaired;
+            plan.chapterTitles[chapterId] = repaired.title;
+            if (!plan.repairedChapterIds.includes(chapterId)) {
+              plan.repairedChapterIds.push(chapterId);
+            }
+            appendPlanLog(plan, `Auto-repaired chapter ${chapterId}: "${repaired.title}"`);
+          }),
+        );
+
+        // If queue still has items in this round, return and continue next step
+        if (plan.pendingRepairQueue.length > 0) {
+          plan.stageLabel = `Auto-repairing chapters (${plan.pendingRepairQueue.length} remaining in round ${plan.repairRoundsUsed})`;
+          await saveScratchPlan(s3Client, bucket, plan);
+          return {
+            job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+            hasMoreSteps: true,
+          };
+        }
+      }
+
+      // Run full validation across all staged chapters
+      const report = validateBookDraft({
+        bookMode: plan.options.bookMode,
+        characters,
+        chapters,
+        abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
+        rawChapters: source.chapters.slice(0, plan.totalChapters),
+        previousRepairedChapterIds: plan.repairedChapterIds,
+        repairRoundsUsed: plan.repairRoundsUsed,
+      });
+      plan.validationReport = report;
+
+      if (!report.passed && plan.repairRoundsUsed < MAX_REPAIR_ROUNDS && report.failingChapterIds.length > 0) {
+        plan.repairRoundsUsed += 1;
+        plan.pendingRepairQueue = [...report.failingChapterIds];
+        plan.stageLabel = `Validation found ${report.totalErrors} issue(s); starting auto-repair round ${plan.repairRoundsUsed}`;
+        appendPlanLog(
+          plan,
+          `Validation flagged ${report.totalErrors} error(s) in chapter(s) [${report.failingChapterIds.join(", ")}]; queueing auto-repair round ${plan.repairRoundsUsed}/${MAX_REPAIR_ROUNDS}.`,
+        );
+        await saveScratchPlan(s3Client, bucket, plan);
+        return {
+          job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+          hasMoreSteps: true,
+        };
+      }
+
+      appendPlanLog(
+        plan,
+        report.passed
+          ? `Validation harness PASSED (${report.totalWarnings} warnings${report.repairedChapterIds.length > 0 ? `, auto-repaired ${report.repairedChapterIds.length} ch` : ""}).`
+          : `Validation finished with ${report.totalErrors} remaining issue(s) after ${plan.repairRoundsUsed} repair round(s); surfaced in Review Gate.`,
+      );
+      plan.stage = resolveNextStageAfter("validate", plan.options);
+      plan.progressPercent = 80;
+      plan.stageLabel =
+        plan.stage === "cover"
+          ? "Generating cover art & running vision critic"
+          : plan.stage === "voices"
+            ? "Matching & auditing ElevenLabs voices"
+            : "Preparing review draft";
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 6: Cover Generation + Multimodal Vision Critic + ImageMagick
+    // ------------------------------------------------------------------
+    if (plan.stage === "cover") {
+      plan.stageLabel = plan.options.runCoverCritic
+        ? "Generating cover art, running vision QA & ImageMagick optimization"
+        : "Generating & optimizing 3:4 cover art";
+      plan.progressPercent = 83;
+
+      try {
+        await generateAndCritiqueDraftCover({
+          gAI,
+          s3Client,
+          bucket,
+          plan,
+        });
+      } catch (coverErr: any) {
+        appendPlanLog(
+          plan,
+          `Cover generation warning: ${coverErr?.message || "model error"} (you can retry in Review Gate).`,
+        );
+      }
+
+      plan.stage = resolveNextStageAfter("cover", plan.options);
+      plan.progressPercent = 86;
+      plan.stageLabel =
+        plan.stage === "voices"
+          ? "Matching & auditing ElevenLabs voices"
+          : "Preparing pre-publish review";
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 7: ElevenLabs Voice Matching + LLM Quality Audit
+    // ------------------------------------------------------------------
+    if (plan.stage === "voices") {
+      plan.stageLabel = "Matching ElevenLabs voices & running quality audit";
+      plan.progressPercent = 88;
+
+      const characters = await s3ReadJson<Record<string, Character>>(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "characters.json"),
+      );
+      if (characters) {
+        const voiceRes = await matchAndAuditElevenLabsVoices(gAI, characters, {
+          title: plan.title,
+          author: plan.author,
+          culture: plan.culture || "british",
+        });
+        recordGeminiUsageOnPlan(plan, voiceRes.usageMetadata);
+        plan.voicesAssigned = voiceRes.assignedCount;
+        plan.voiceAuditSummary = voiceRes.auditSummary;
+        await s3WriteJson(
+          s3Client,
+          bucket,
+          scratchKey(jobId, "characters.json"),
+          characters,
+          plan,
+        );
+        appendPlanLog(
+          plan,
+          `Voice casting complete (${voiceRes.assignedCount} voices): ${voiceRes.auditSummary}`,
+        );
+      }
+
+      plan.stage = resolveNextStageAfter("voices", plan.options);
+      if (plan.stage === "awaiting_review") {
+        plan.status = "awaiting_review";
+        plan.progressPercent = 92;
+        plan.stageLabel = "Ready for pre-publish review & approval";
+        appendPlanLog(plan, "Paused at Pre-Publish Review Gate. Inspect cover, validation report, scores & voices before publishing.");
+        await saveScratchPlan(s3Client, bucket, plan);
+        return {
+          job: await buildSnapshotFromPlan(s3Client, bucket, plan, true),
+          hasMoreSteps: false,
+        };
+      }
+
+      plan.stageLabel = "Publishing book atomically to S3 & search";
+      plan.progressPercent = 92;
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 8: Atomic Publish (when pauseForReview is disabled)
+    // ------------------------------------------------------------------
+    if (plan.stage === "publishing") {
+      const published = await publishScratchJobAtomically(deps, jobId);
+      return { job: published, hasMoreSteps: false };
+    }
+
+    // If we arrived at awaiting_review directly (e.g. cover & voices skipped)
+    if (plan.stage === "awaiting_review") {
+      plan.status = "awaiting_review";
+      plan.progressPercent = 92;
+      plan.stageLabel = "Ready for pre-publish review & approval";
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan, true),
+        hasMoreSteps: false,
+      };
+    }
+
+    const fallbackSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
+    return { job: fallbackSnap, hasMoreSteps: false };
+  } catch (err: any) {
+    plan.status = "failed";
+    plan.error = err?.message || "Step execution failed";
+    plan.stageLabel = `Paused after error in "${plan.stage}" — click Resume to retry`;
+    appendPlanLog(plan, `Error in stage "${plan.stage}": ${plan.error} (S3 scratch checkpoints preserved).`);
+    await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
+    const failedSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
+    return { job: failedSnap, hasMoreSteps: false };
+  }
+}
+
+// ============================================================================
+// Atomic Publish: Promote S3 Scratch -> Production S3 + Voice Registry + LRU + Search
+// ============================================================================
+
+async function publishScratchJobAtomically(
+  deps: BookImportPipelineDeps,
+  jobId: string,
+): Promise<ImportJobSnapshot> {
+  const s3Client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!s3Client || !bucket) {
+    throw new Error("AWS S3 is not configured on the server.");
+  }
+
+  const plan = await loadScratchPlan(s3Client, bucket, jobId);
+  if (!plan) {
+    throw new Error("Import draft not found in S3 scratch.");
+  }
+  if (!SAFE_NOVEL_ID_RE.test(plan.novelId)) {
+    throw new Error("Invalid novelId.");
+  }
+
+  const characters = await s3ReadJson<Record<string, Character>>(
+    s3Client,
+    bucket,
+    scratchKey(jobId, "characters.json"),
+  );
+  if (!characters) {
+    throw new Error("Characters draft missing from S3 scratch.");
+  }
+
+  const unabridgedChapters: Chapter[] = [];
+  const abridgedChapters: Chapter[] = [];
+  for (let i = 1; i <= plan.totalChapters; i++) {
+    const ch = await s3ReadJson<Chapter>(
+      s3Client,
+      bucket,
+      scratchKey(jobId, `chapters/${chapterFileName(i)}`),
+    );
+    if (ch) unabridgedChapters.push(ch);
+    if (plan.options.includeAbridged) {
+      const ab = await s3ReadJson<Chapter>(
+        s3Client,
+        bucket,
+        scratchKey(jobId, `abridged/${chapterFileName(i)}`),
+      );
+      if (ab) abridgedChapters.push(ab);
+    }
+  }
+
+  if (unabridgedChapters.length === 0) {
+    throw new Error("No structured chapters found in S3 scratch to publish.");
+  }
+
+  const s3Keys: string[] = [];
+
+  // 1. Promote Cover + Thumbnail from S3 Scratch -> Production S3 + Cover LRU Warm
+  let coverImage = plan.isReimport && !plan.options.generateCover ? `/images/covers/${plan.novelId}.jpg` : "";
+  let coverGenerated = false;
+  if (plan.hasCoverDraft) {
+    const [fullCover, thumbCover] = await Promise.all([
+      s3ReadBuffer(s3Client, bucket, scratchKey(jobId, "cover-draft.jpg")),
+      s3ReadBuffer(s3Client, bucket, scratchKey(jobId, "cover-draft-thumb.jpg")),
+    ]);
+    if (fullCover) {
+      const fullKey = `covers/${plan.novelId}.jpg`;
+      const thumbKey = `covers/thumbs/${plan.novelId}.jpg`;
+      const thumbBuf = thumbCover || fullCover;
+
+      await s3Client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: fullKey,
+          Body: fullCover,
+          ContentType: "image/jpeg",
+          CacheControl: "public, max-age=2592000",
+        }),
+      );
+      await s3Client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: thumbKey,
+          Body: thumbBuf,
+          ContentType: "image/jpeg",
+          CacheControl: "public, max-age=2592000",
+        }),
+      );
+
+      deps.invalidateS3CoverCache(`covers/${plan.novelId}`);
+      deps.invalidateS3CoverCache(`covers/thumbs/${plan.novelId}`);
+      deps.setCachedS3Cover(fullKey, fullCover, "image/jpeg");
+      deps.setCachedS3Cover(thumbKey, thumbBuf, "image/jpeg");
+
+      s3Keys.push(fullKey, thumbKey);
+      plan.actualUsage.s3PutCount += 2;
+      plan.actualUsage.s3BytesUploaded += fullCover.length + thumbBuf.length;
+      coverImage = `/images/covers/${plan.novelId}.jpg`;
+      coverGenerated = true;
+      appendPlanLog(plan, `Promoted optimized cover & thumbnail to S3 and pre-warmed Cover LRU.`);
+    }
+  }
+
+  // 2. Sync Voices into Global S3 Registry (metadata/all_voice_assignments.json)
+  let voiceRegistrySynced = false;
+  let voicesAssigned = Object.values(characters).filter((c) => Boolean(c.voiceId)).length;
+  if (voicesAssigned > 0) {
+    try {
+      voicesAssigned = await syncVoiceAssignmentsToS3Registry(
+        s3Client,
+        bucket,
+        plan.novelId,
+        characters,
+      );
+      voiceRegistrySynced = true;
+      plan.actualUsage.s3PutCount += 1;
+      appendPlanLog(
+        plan,
+        `Merged ${voicesAssigned} voice assignments into S3 global registry (metadata/all_voice_assignments.json).`,
+      );
+    } catch (vErr: any) {
+      appendPlanLog(plan, `Voice registry sync warning: ${vErr?.message || "S3 error"}`);
+    }
+  }
+
+  // 3. Guarantee complete character profiles at write time, then compress & upload production datasets
+  const canonicalCharacters = enrichNovelCharacters(
+    {
+      id: plan.novelId,
+      title: plan.title,
+      author: plan.author,
+      year: plan.year || "",
+      description: plan.description || "",
+      coverImage,
+      accentColor: plan.accentColor || "#5c4d3c",
+      available: true,
+    },
+    characters,
+    unabridgedChapters,
+  );
+  const charsGz = zlib.gzipSync(Buffer.from(JSON.stringify(canonicalCharacters), "utf8"), { level: 9 });
+  const unabridgedGz = zlib.gzipSync(
+    Buffer.from(JSON.stringify(unabridgedChapters), "utf8"),
+    { level: 9 },
+  );
+  const abridgedPayload = abridgedChapters.length > 0 ? abridgedChapters : unabridgedChapters;
+  const abridgedGz = zlib.gzipSync(Buffer.from(JSON.stringify(abridgedPayload), "utf8"), {
+    level: 9,
+  });
+
+  const prodUploads = [
+    { key: `novel-data/${plan.novelId}/characters.json.gz`, body: charsGz },
+    { key: `novel-data/${plan.novelId}/unabridged.json.gz`, body: unabridgedGz },
+    { key: `novel-data/${plan.novelId}/abridged.json.gz`, body: abridgedGz },
+  ];
+
+  deps.invalidateS3NovelDataCache(`novel-data/${plan.novelId}/`);
+  deps.invalidateNovelAssetsBundleCache?.(plan.novelId);
+  for (const item of prodUploads) {
+    await s3Client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: item.key,
+        Body: item.body,
+        ContentType: "application/gzip",
+        CacheControl: "public, max-age=86400",
+      }),
+    );
+    deps.setCachedS3NovelData(item.key, item.body);
+    s3Keys.push(item.key);
+    plan.actualUsage.s3PutCount += 1;
+    plan.actualUsage.s3BytesUploaded += item.body.length;
+  }
+
+  // 4. Compute Exact Dialog Counts, Structure Checksums & Multi-Instance dataVersion
+  const unabridgedStats = countRuntimeDialogs(unabridgedChapters, true);
+  const abridgedStats = countRuntimeDialogs(abridgedPayload, true);
+
+  const pageCounts: NovelPageCountInfo = {
+    abridged: abridgedStats.dialogCount,
+    unabridged: unabridgedStats.dialogCount,
+    total: unabridgedStats.dialogCount,
+    abridgedHash: abridgedStats.structureHash,
+    unabridgedHash: unabridgedStats.structureHash,
+    abridgedBookPages: abridgedStats.bookPages,
+    unabridgedBookPages: unabridgedStats.bookPages,
+  };
+
+  let effectiveWordCount = 0;
+  for (const ch of unabridgedChapters) {
+    for (const sc of ch.scenes || []) {
+      for (const line of sc.dialogue || []) {
+        effectiveWordCount += countWords(line.text || "");
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const dataVersion = Date.now().toString(36);
+  const hasModernEnglish = plan.options.bookMode === "early_modern_verse";
+
+  const metadata: NovelMetadata = {
+    id: plan.novelId,
+    title: plan.title,
+    author: plan.author,
+    year: plan.year || "Classic",
+    description: (plan.description || plan.shortOverview || "").trim().slice(0, 1800),
+    coverImage,
+    accentColor: plan.accentColor || "#5c4d3c",
+    ...(plan.sourceUrl ? { homepage: plan.sourceUrl } : {}),
+    stylePrompt: (plan.stylePrompt || "").trim().slice(0, 800),
+    abridgedEstimate: formatReadingEstimate(Math.round(effectiveWordCount * 0.18)),
+    unabridgedEstimate: formatReadingEstimate(effectiveWordCount),
+    genre: plan.genre.length > 0 ? plan.genre : ["Literary Fiction"],
+    mood: plan.mood.length > 0 ? plan.mood : ["Atmospheric", "Literary"],
+    allowedVersions:
+      abridgedChapters.length > 0 ? ["unabridged", "abridged"] : ["unabridged"],
+    hideChapterNumbering: true,
+    ...(hasModernEnglish ? { hasModernEnglish: true } : {}),
+    ...(typeof plan.goodreadsRating === "number" &&
+    plan.goodreadsRating >= 0 &&
+    plan.goodreadsRating <= 5
+      ? { goodreadsRating: Number(plan.goodreadsRating.toFixed(2)) }
+      : {}),
+    ...(plan.goodreadsUrl && /^https?:\/\//i.test(plan.goodreadsUrl)
+      ? { goodreadsUrl: plan.goodreadsUrl.trim().slice(0, 400) }
+      : {}),
+    importedAt: nowIso,
+    available: true,
+  };
+
+  const catalogRecord: ImportedCatalogRecord = {
+    id: plan.novelId,
+    metadata,
+    ...(plan.shortOverview ? { shortOverview: plan.shortOverview } : {}),
+    pageCounts,
+    dataVersion,
+    ...(typeof plan.greatestBooksScore === "number" &&
+    plan.greatestBooksScore >= 1 &&
+    plan.greatestBooksScore <= 100
+      ? { greatestBooksScore: Math.round(plan.greatestBooksScore) }
+      : {}),
+    ...(typeof plan.greatestAuthorScore === "number" &&
+    plan.greatestAuthorScore >= 1 &&
+    plan.greatestAuthorScore <= 100
+      ? { greatestAuthorScore: Math.round(plan.greatestAuthorScore) }
+      : {}),
+    storageMode: "s3",
+    characterCount: Object.keys(characters).length,
+    chapterCount: unabridgedChapters.length,
+    abridgedChapterCount: abridgedChapters.length,
+    wordCount: effectiveWordCount,
+    ...(plan.importedByUid ? { importedByUid: plan.importedByUid } : {}),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  await upsertCatalogManifestRecord(deps, catalogRecord);
+  plan.actualUsage.s3PutCount += 1;
+  plan.actualUsage.firestoreWrites += 1;
+  plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+  appendPlanLog(
+    plan,
+    `Published version "${dataVersion}" to S3 production & refreshed dynamic catalog manifest.`,
+  );
+
+  // 5. Cloud SQL Unified Search & Optional Semantic Embeddings
+  let searchIndexed = false;
+  let embeddingsGenerated = 0;
+  if (plan.options.indexForSearch && isSqlConfigured()) {
+    try {
+      const searchChapters: SearchIndexChapterInput[] = unabridgedChapters.map((ch) => ({
+        id: ch.id,
+        title: ch.title,
+        scenes: ch.scenes.map((sc) => ({
+          id: sc.id,
+          title: sc.title,
+          background: sc.background,
+          backgroundDescription: sc.backgroundDescription,
+          precedence: sc.precedence,
+          dialogue: sc.dialogue.map((line) => ({
+            speaker: line.characterId || "narrator",
+            text: line.text,
+            modernText: line.modernText,
+          })),
+        })),
+      }));
+
+      const idxRes = await indexBookIntoSearchDb({
+        novelId: plan.novelId,
+        version: "unabridged",
+        title: plan.title,
+        author: plan.author,
+        year: plan.year || "Classic",
+        hideChapterNumbering: true,
+        sourceKey: `s3:novel-data/${plan.novelId}/unabridged.json.gz`,
+        chapters: searchChapters,
+        characters,
+      });
+      await indexBookCharactersIntoSearchDb(plan.novelId, characters);
+      searchIndexed = true;
+      appendPlanLog(
+        plan,
+        `Indexed ${idxRes.passageCount} passages & ${Object.keys(characters).length} characters into unified search.`,
+      );
+
+      if (plan.options.generateEmbeddings) {
+        const embedSnap = await runPassageEmbeddingBackfill({
+          novelIds: [plan.novelId],
+          batchSize: 50,
+          concurrency: 3,
+        });
+        embeddingsGenerated = embedSnap.passagesEmbedded || 0;
+        plan.actualUsage.embeddingTokens += Math.ceil(effectiveWordCount * 1.35);
+        plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+        appendPlanLog(plan, `Generated semantic embeddings for ${embeddingsGenerated} passages.`);
+      }
+    } catch (idxErr: any) {
+      appendPlanLog(
+        plan,
+        `Search indexing warning: ${idxErr?.message || "Failed"} (book still published live on S3).`,
+      );
+    }
+  }
+
+  // 6. Clean up S3 Scratch Directory (Zero Orphan Scratch Artifacts) & mark Reimport done
+  const cleanedFiles = await deleteScratchFolder(s3Client, bucket, jobId);
+  await markReimportCompletedInS3(deps, plan.novelId);
+  appendPlanLog(plan, `Cleaned up ${cleanedFiles} temporary S3 scratch files. Publish complete!`);
+
+  const finalSnapshot: ImportJobSnapshot = {
+    jobId: plan.jobId,
+    novelId: plan.novelId,
+    ...(plan.isReimport ? { isReimport: true } : {}),
+    title: plan.title,
+    author: plan.author,
+    status: "completed",
+    stage: "completed",
+    stageLabel: plan.isReimport
+      ? "Cleaned old data & published fresh reimport live on S3"
+      : "Published live on S3 & pre-warmed in LRU cache",
+    progressPercent: 100,
+    completedChapters: unabridgedChapters.length,
+    abridgedCompletedChapters: abridgedChapters.length,
+    totalChapters: unabridgedChapters.length,
+    startedAt: plan.startedAt,
+    updatedAt: Date.now(),
+    finishedAt: Date.now(),
+    hasScratchCheckpoint: false,
+    options: plan.options,
+    estimate: plan.estimate,
+    actualUsage: plan.actualUsage,
+    actualCostUsd: plan.actualCostUsd,
+    logs: plan.logs,
+    error: null,
+    reviewDraft: null,
+    result: {
+      record: catalogRecord,
+      s3Keys,
+      coverGenerated,
+      voicesAssigned,
+      voiceRegistrySynced,
+      searchIndexed,
+      embeddingsGenerated,
+    },
+  };
+
+  recentCompletedJobs.set(jobId, finalSnapshot);
+  if (recentCompletedJobs.size > 15) {
+    const oldest = recentCompletedJobs.keys().next().value;
+    if (oldest && oldest !== jobId) recentCompletedJobs.delete(oldest);
+  }
+
+  return finalSnapshot;
+}
+
+// ============================================================================
+// Express Route Registration
+// ============================================================================
+
+export function registerBookImportRoutes(
+  app: Express,
+  deps: BookImportPipelineDeps,
+): void {
+  // Public fast server-cached dynamic catalog manifest (ETag + in-memory cache)
+  app.get("/api/catalog/imported", async (req: Request, res: Response) => {
+    try {
+      const force = req.query.refresh === "1";
+      const manifest = await loadCatalogManifestFromS3(deps, force);
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+      res.removeHeader("Surrogate-Control");
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.setHeader("ETag", manifest.etag);
+      if (!force && req.headers["if-none-match"] === manifest.etag) {
+        return res.status(304).end();
+      }
+      return res.status(200).send(manifest.jsonBuffer);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to load dynamic catalog manifest",
+      });
+    }
+  });
+
+  // Bundled startup catalog payload: imported catalog manifest + archived book IDs in 1 round trip
+  app.get("/api/catalog/bootstrap", async (req: Request, res: Response) => {
+    try {
+      const force = req.query.refresh === "1";
+      const [manifest, archivedState] = await Promise.all([
+        loadCatalogManifestFromS3(deps, force),
+        loadArchivedBooksStateFromS3(deps, force),
+      ]);
+      const etagSource = `${manifest.etag}|${archivedState.updatedAt}|${archivedState.archivedIds.join(",")}`;
+      const etag = `"${crypto.createHash("sha1").update(etagSource).digest("hex").slice(0, 20)}"`;
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+      res.removeHeader("Surrogate-Control");
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+      res.setHeader("ETag", etag);
+      if (!force && req.headers["if-none-match"] === etag) {
+        return res.status(304).end();
+      }
+      return res.status(200).json({
+        success: true,
+        manifestVersion: manifest.payload.version,
+        manifestUpdatedAt: manifest.payload.updatedAt,
+        records: manifest.payload.records,
+        archivedUpdatedAt: archivedState.updatedAt,
+        archivedIds: archivedState.archivedIds,
+        archivedAt: archivedState.archivedAt,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to load catalog bootstrap bundle",
+      });
+    }
+  });
+
+  // Public fast server-cached list of archived library books (hides books from catalog/search without deleting data)
+  app.get("/api/catalog/archived", async (req: Request, res: Response) => {
+    try {
+      const force = req.query.refresh === "1";
+      const state = await loadArchivedBooksStateFromS3(deps, force);
+      const etag = `"${crypto
+        .createHash("sha1")
+        .update(`${state.updatedAt}|${state.archivedIds.join(",")}`)
+        .digest("hex")
+        .slice(0, 20)}"`;
+      res.removeHeader("Pragma");
+      res.removeHeader("Expires");
+      res.removeHeader("Surrogate-Control");
+      res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+      res.setHeader("ETag", etag);
+      if (!force && req.headers["if-none-match"] === etag) {
+        return res.status(304).end();
+      }
+      return res.json({
+        success: true,
+        updatedAt: state.updatedAt,
+        archivedIds: state.archivedIds,
+        archivedAt: state.archivedAt,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to load archived books list",
+      });
+    }
+  });
+
+  // Admin: Archive a book (hides from main library catalog & search while preserving all S3 assets & user progress)
+  app.post("/api/catalog/archived", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const rawId = String(req.body?.novelId || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(rawId)) {
+        return res.status(400).json({ success: false, error: "Invalid novelId." });
+      }
+      const state = await loadArchivedBooksStateFromS3(deps, true);
+      const archivedIds = Array.from(new Set([...state.archivedIds, rawId]));
+      const archivedAt = {
+        ...state.archivedAt,
+        [rawId]: state.archivedAt[rawId] || new Date().toISOString(),
+      };
+      const saved = await saveArchivedBooksStateToS3(deps, {
+        ...state,
+        archivedIds,
+        archivedAt,
+      });
+      return res.json({
+        success: true,
+        novelId: rawId,
+        archivedIds: saved.archivedIds,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to archive book",
+      });
+    }
+  });
+
+  // Admin: Restore (unarchive) a book back to full library accessibility
+  app.delete(
+    "/api/catalog/archived/:novelId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const novelId = String(req.params.novelId || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+        return res.status(400).json({ success: false, error: "Invalid book ID" });
+      }
+      try {
+        const state = await loadArchivedBooksStateFromS3(deps, true);
+        const archivedIds = state.archivedIds.filter((id) => id !== novelId);
+        const archivedAt = { ...state.archivedAt };
+        delete archivedAt[novelId];
+        const saved = await saveArchivedBooksStateToS3(deps, {
+          ...state,
+          archivedIds,
+          archivedAt,
+        });
+        return res.json({
+          success: true,
+          novelId,
+          archivedIds: saved.archivedIds,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to restore archived book",
+        });
+      }
+    },
+  );
+
+  // Public read of the Reimport Queue (seeded 40-book audit list + custom admin additions - dismissed/completed)
+  app.get("/api/import-queue/reimport", async (req: Request, res: Response) => {
+    try {
+      const force = req.query.refresh === "1";
+      const state = await loadReimportQueueStateFromS3(deps, force);
+      const dismissedSet = new Set(state.dismissedIds);
+      const completedMap = state.completedIds || {};
+
+      const mergedById = new Map<
+        string,
+        {
+          novelId: string;
+          severity: ReimportSeverity;
+          category: string;
+          reason: string;
+          recommendedBookMode?: ImportBookMode;
+          isCustom: boolean;
+          reimportedAt: string | null;
+        }
+      >();
+
+      for (const seed of REIMPORT_CANDIDATE_SEEDS) {
+        if (dismissedSet.has(seed.novelId)) continue;
+        mergedById.set(seed.novelId, {
+          novelId: seed.novelId,
+          severity: seed.severity,
+          category: seed.category,
+          reason: seed.reason,
+          recommendedBookMode: seed.recommendedBookMode,
+          isCustom: false,
+          reimportedAt: completedMap[seed.novelId] || null,
+        });
+      }
+
+      for (const custom of state.customItems) {
+        if (dismissedSet.has(custom.novelId)) continue;
+        mergedById.set(custom.novelId, {
+          novelId: custom.novelId,
+          severity: custom.severity,
+          category: custom.category,
+          reason: custom.reason,
+          recommendedBookMode: custom.recommendedBookMode,
+          isCustom: true,
+          reimportedAt: completedMap[custom.novelId] || null,
+        });
+      }
+
+      const items = Array.from(mergedById.values());
+      return res.json({
+        success: true,
+        updatedAt: state.updatedAt,
+        items,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to load reimport queue",
+      });
+    }
+  });
+
+  // Admin: Add (or restore) an existing library book to the Reimport Queue
+  app.post("/api/import-queue/reimport", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const rawId = String(req.body?.novelId || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(rawId)) {
+        return res.status(400).json({ success: false, error: "Invalid novelId." });
+      }
+      const rawSeverity = String(req.body?.severity || "standard").trim();
+      const severity: ReimportSeverity =
+        rawSeverity === "critical" || rawSeverity === "high" ? rawSeverity : "standard";
+      const reason =
+        typeof req.body?.reason === "string" && req.body.reason.trim()
+          ? req.body.reason.trim().slice(0, 400)
+          : "Queued manually for clean reimport under the latest architecture.";
+      const recommendedBookMode = req.body?.recommendedBookMode
+        ? normalizeBookMode(req.body.recommendedBookMode)
+        : undefined;
+
+      const state = await loadReimportQueueStateFromS3(deps, true);
+      const nextDismissed = state.dismissedIds.filter((id) => id !== rawId);
+      const nextCompleted = { ...state.completedIds };
+      delete nextCompleted[rawId];
+
+      const isSeeded = REIMPORT_CANDIDATE_SEEDS.some((s) => s.novelId === rawId);
+      const filteredCustom = state.customItems.filter((item) => item.novelId !== rawId);
+      const nextCustom = isSeeded && !req.body?.reason
+        ? filteredCustom
+        : [
+            ...filteredCustom,
+            {
+              novelId: rawId,
+              severity,
+              category: "Manual Reimport" as const,
+              reason,
+              ...(recommendedBookMode ? { recommendedBookMode } : {}),
+              addedAt: new Date().toISOString(),
+            },
+          ];
+
+      await saveReimportQueueStateToS3(deps, {
+        ...state,
+        customItems: nextCustom,
+        dismissedIds: nextDismissed,
+        completedIds: nextCompleted,
+      });
+
+      return res.json({ success: true, novelId: rawId });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to add book to reimport queue",
+      });
+    }
+  });
+
+  // Admin: Dismiss / remove a book from the Reimport Queue
+  app.delete(
+    "/api/import-queue/reimport/:novelId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const novelId = String(req.params.novelId || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+        return res.status(400).json({ success: false, error: "Invalid book ID" });
+      }
+      try {
+        const state = await loadReimportQueueStateFromS3(deps, true);
+        const isSeeded = REIMPORT_CANDIDATE_SEEDS.some((s) => s.novelId === novelId);
+        const nextCustom = state.customItems.filter((item) => item.novelId !== novelId);
+        const nextDismissed = isSeeded
+          ? Array.from(new Set([...state.dismissedIds, novelId]))
+          : state.dismissedIds.filter((id) => id !== novelId);
+
+        await saveReimportQueueStateToS3(deps, {
+          ...state,
+          customItems: nextCustom,
+          dismissedIds: nextDismissed,
+        });
+        return res.json({ success: true, novelId });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to remove book from reimport queue",
+        });
+      }
+    },
+  );
+
+  // Public: Fast book title/author lookup for the Import Queue "Add Book" search picker
+  app.get("/api/import-queue/book-search", async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q || "").trim().slice(0, 140);
+      if (q.length < 2) {
+        return res.json({ success: true, results: [] });
+      }
+
+      const olRes = await fetch(
+        `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=key,title,author_name,first_publish_year,subject,id_project_gutenberg&limit=18`,
+        {
+          signal: AbortSignal.timeout(7000),
+          headers: {
+            "User-Agent": "VisualLibraryImportQueue/1.0",
+            Accept: "application/json",
+          },
+        },
+      );
+      if (!olRes.ok) {
+        return res.json({ success: true, results: [] });
+      }
+
+      const data = (await olRes.json()) as {
+        docs?: Array<{
+          key?: string;
+          title?: string;
+          author_name?: string[];
+          first_publish_year?: number;
+          subject?: string[];
+          id_project_gutenberg?: string[];
+        }>;
+      };
+
+      const inferGenre = (subjects: string[] | undefined): string => {
+        if (!Array.isArray(subjects) || subjects.length === 0) return "";
+        const joined = subjects.slice(0, 20).join(" | ").toLowerCase();
+        if (/\bscience fiction\b|\bsci-fi\b|\bspace opera\b/.test(joined)) return "Science Fiction";
+        if (/\bdystopi/.test(joined)) return "Dystopian";
+        if (/\bfantasy\b|\bmagic\b|\bmythical\b/.test(joined)) return "Fantasy";
+        if (/\bgothic\b|\bhorror\b|\bvampire\b|\bghost/.test(joined)) return "Gothic Fiction";
+        if (/\bdetective\b|\bmystery\b|\bcrime\b|\bmurder\b/.test(joined)) return "Mystery";
+        if (/\bphilosophy\b|\bethics\b|\bmetaphysics\b|\bstoic/.test(joined)) return "Philosophy";
+        if (/\bpolitical\b|\bgovernment\b|\beconomics\b/.test(joined)) return "Political Science";
+        if (/\bhistory\b|\bbiography\b|\bessays\b|\bmemoir\b|\bnonfiction\b|\bscience\b/.test(joined)) {
+          return /\bhistorical fiction\b/.test(joined) ? "Historical Fiction" : "Nonfiction";
+        }
+        if (/\bhistorical fiction\b/.test(joined)) return "Historical Fiction";
+        if (/\bsatire\b|\bhumorous\b/.test(joined)) return "Satire";
+        if (/\btragedy\b/.test(joined)) return "Tragedy";
+        if (/\bdrama\b|\bplays\b/.test(joined)) return "Drama";
+        if (/\bromance\b|\blove stories\b/.test(joined)) return "Romance";
+        if (/\badventure\b|\bsea stories\b|\bvoyages\b/.test(joined)) return "Adventure";
+        if (/\bpoetry\b|\bpoems\b/.test(joined)) return "Poetry";
+        if (/\bmythology\b/.test(joined)) return "Mythology";
+        if (/\bfolklore\b|\bfairy tales\b/.test(joined)) return "Folklore";
+        if (/\bcoming of age\b|\bbildungsroman\b/.test(joined)) return "Coming-of-Age";
+        if (/\bpsychological\b/.test(joined)) return "Psychological Fiction";
+        if (/\bfiction\b|\bnovels?\b/.test(joined)) return "Literary Fiction";
+        return "";
+      };
+
+      const seen = new Set<string>();
+      const results: Array<{
+        id: string;
+        title: string;
+        author: string;
+        year?: string;
+        genre?: string;
+        sourceUrl?: string;
+      }> = [];
+
+      for (const doc of data.docs || []) {
+        const title = String(doc.title || "").replace(/\s+/g, " ").trim();
+        const author = String(doc.author_name?.[0] || "").replace(/\s+/g, " ").trim();
+        if (!title || !author || title.length > 220) continue;
+
+        const dedupeKey = `${title.toLowerCase().replace(/[^a-z0-9]+/g, "")}|${author.toLowerCase().replace(/[^a-z0-9]+/g, "")}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        const rawYear = doc.first_publish_year;
+        const year =
+          typeof rawYear === "number" && Number.isFinite(rawYear) && rawYear !== 0
+            ? rawYear < 0
+              ? `${Math.abs(rawYear)} BCE`
+              : String(rawYear)
+            : undefined;
+
+        const pgId = Array.isArray(doc.id_project_gutenberg)
+          ? doc.id_project_gutenberg.find((id) => /^\d+$/.test(String(id)))
+          : undefined;
+        const sourceUrl = pgId
+          ? `https://www.gutenberg.org/cache/epub/${pgId}/pg${pgId}.txt`
+          : undefined;
+
+        const genre = inferGenre(doc.subject) || undefined;
+        results.push({
+          id: doc.key || `ol-${results.length}-${dedupeKey.slice(0, 24)}`,
+          title,
+          author,
+          year,
+          genre,
+          sourceUrl,
+        });
+        if (results.length >= 12) break;
+      }
+
+      return res.json({ success: true, results });
+    } catch {
+      return res.json({ success: true, results: [] });
+    }
+  });
+
+  // Admin: Multi-Archive Public-Domain Source Discovery
+  // (Standard Ebooks, Project Gutenberg, Wikisource, Internet Archive, optional Gemini Web Search)
+  app.get("/api/import/search-sources", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const q = String(req.query.q || "").trim();
+      if (!q) {
+        return res.status(400).json({
+          success: false,
+          error: "Query parameter 'q' is required.",
+        });
+      }
+      const includeWebSearch = req.query.web === "1" || req.query.web === "true";
+      const gAI = deps.getGenAI();
+      const discovery = await searchMultiArchiveSources({
+        query: q,
+        includeWebSearch,
+        gAI,
+      });
+      return res.json({
+        success: true,
+        results: discovery.results,
+        archiveCounts: discovery.archiveCounts,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to search public-domain archives.",
+      });
+    }
+  });
+
+  // Admin: Grounded Editorial Adaptation Research (Wikipedia + Gemini Google Search Grounding)
+  app.post("/api/import/research-adaptation", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const { title, author, year, desiredChapters } = req.body || {};
+      const cleanTitle = String(title || "").trim();
+      const cleanAuthor = String(author || "").trim();
+      if (!cleanTitle || !cleanAuthor) {
+        return res.status(400).json({
+          success: false,
+          error: "Both book title and author are required to research adaptation material.",
+        });
+      }
+      const safety = screenBookContentSafety({
+        title: cleanTitle,
+        author: cleanAuthor,
+        sampleText: "",
+      });
+      if (!safety.allowed) {
+        return res.status(400).json({
+          success: false,
+          error: safety.reason || "Content blocked by library safety policy.",
+        });
+      }
+      const gAI = deps.getGenAI();
+      if (!gAI) {
+        return res.status(503).json({
+          success: false,
+          error: "Gemini API is not configured on the server for adaptation research.",
+        });
+      }
+      const research = await researchAdaptationMaterial({
+        gAI,
+        title: cleanTitle,
+        author: cleanAuthor,
+        year: typeof year === "string" ? year.trim() : undefined,
+        desiredChapters:
+          Number.parseInt(String(desiredChapters || ADAPTATION_BOUNDS.defaultChapters), 10) ||
+          ADAPTATION_BOUNDS.defaultChapters,
+      });
+      return res.json({
+        success: true,
+        research,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to research adaptation material.",
+      });
+    }
+  });
+
+  // Admin: Analyze book source (Multi-Archive URL, Wikisource, upload/paste, instant re-clean, or Editorial Adaptation) + Cost Estimator
+  app.post("/api/import/analyze", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const {
+        sourceUrl,
+        rawText,
+        epubBase64,
+        fileName,
+        titleHint,
+        authorHint,
+        yearHint,
+        adaptationMode,
+        adaptationSynopsis,
+        adaptationChapters,
+        cleaningOptions,
+        recleanToken,
+        options,
+      } = req.body || {};
+
+      const normalizedCleaningOptions: SourceCleaningOptions = {
+        stripFrontBackMatter: cleaningOptions?.stripFrontBackMatter !== false,
+        scrubOcrArtifacts: cleaningOptions?.scrubOcrArtifacts !== false,
+        startMarker:
+          typeof cleaningOptions?.startMarker === "string"
+            ? cleaningOptions.startMarker.trim().slice(0, 140)
+            : "",
+        endMarker:
+          typeof cleaningOptions?.endMarker === "string"
+            ? cleaningOptions.endMarker.trim().slice(0, 140)
+            : "",
+      };
+
+      let extractedRaw = "";
+      let sourceKind: "url" | "file" | "paste" | "adaptation" = "paste";
+      let resolvedUrl: string | undefined;
+      let cleanText = "";
+      let cleaningReport: SourceCleaningReport | null = null;
+      let chapters: RawSplitChapter[] = [];
+      let headerHints: { title?: string; author?: string } = {};
+
+      if (adaptationMode === true) {
+        sourceKind = "adaptation";
+        const titleCheck = String(titleHint || "").trim();
+        const authorCheck = String(authorHint || "").trim();
+        if (!titleCheck || !authorCheck) {
+          return res.status(400).json({
+            success: false,
+            error: "Editorial Adaptation mode requires both Book Title and Author.",
+          });
+        }
+        const chapterCount = Math.max(
+          ADAPTATION_BOUNDS.minChapters,
+          Math.min(
+            ADAPTATION_BOUNDS.maxChapters,
+            Number.parseInt(
+              String(adaptationChapters || ADAPTATION_BOUNDS.defaultChapters),
+              10,
+            ) || ADAPTATION_BOUNDS.defaultChapters,
+          ),
+        );
+        const synopsisStr = String(adaptationSynopsis || "")
+          .trim()
+          .slice(0, ADAPTATION_BOUNDS.maxSynopsisChars);
+        const parsedOutline = parseAdaptationOutlineFromSynopsis(synopsisStr);
+        cleanText = synopsisStr;
+        chapters = Array.from({ length: chapterCount }, (_, idx) => ({
+          index: idx + 1,
+          title: cleanNumeralFreeHeading(parsedOutline[idx]?.title || "", idx),
+          text: "",
+          wordCount: ADAPTATION_BOUNDS.estimatedWordsPerChapter,
+          charCount: ADAPTATION_BOUNDS.estimatedCharsPerChapter,
+        }));
+      } else {
+        const cachedReclean =
+          typeof recleanToken === "string" && recleanToken.trim()
+            ? analysisCache.get(recleanToken.trim())
+            : undefined;
+
+        if (cachedReclean && cachedReclean.uncleanedRawText) {
+          extractedRaw = cachedReclean.uncleanedRawText;
+          sourceKind = cachedReclean.metrics.sourceKind;
+          resolvedUrl = cachedReclean.sourceUrl;
+          headerHints = cachedReclean.headerHints || {};
+        } else if (typeof sourceUrl === "string" && sourceUrl.trim()) {
+          sourceKind = "url";
+          const trimmedUrl = sourceUrl.trim();
+          if (
+            /^wikisource:/i.test(trimmedUrl) ||
+            /^https?:\/\/en\.wikisource\.org\/wiki\//i.test(trimmedUrl)
+          ) {
+            const ws = await fetchWikisourceFullText(trimmedUrl);
+            resolvedUrl = ws.sourceUrl;
+            extractedRaw = ws.text;
+            if (!titleHint && ws.title) {
+              headerHints.title = ws.title;
+            }
+          } else {
+            const fetched = await fetchSafePublicBookBuffer(trimmedUrl);
+            resolvedUrl = fetched.finalUrl;
+            const isZip =
+              fetched.buffer.length >= 4 &&
+              fetched.buffer[0] === 0x50 &&
+              fetched.buffer[1] === 0x4b &&
+              fetched.buffer[2] === 0x03 &&
+              fetched.buffer[3] === 0x04;
+            if (
+              isZip ||
+              fetched.contentType.includes("epub") ||
+              /\.epub(?:$|\?)/i.test(resolvedUrl)
+            ) {
+              extractedRaw = await epubBufferToPlainText(fetched.buffer);
+            } else if (
+              fetched.contentType.includes("html") ||
+              /\.html?(?:$|\?)/i.test(resolvedUrl)
+            ) {
+              extractedRaw = htmlToPlainText(fetched.buffer.toString("utf8"));
+            } else {
+              extractedRaw = fetched.buffer.toString("utf8");
+            }
+          }
+        } else if (typeof epubBase64 === "string" && epubBase64.trim()) {
+          sourceKind = "file";
+          const buf = Buffer.from(epubBase64, "base64");
+          if (buf.byteLength > MAX_SOURCE_BYTES) {
+            return res.status(413).json({
+              success: false,
+              error: "Uploaded EPUB exceeds 6 MB size limit.",
+            });
+          }
+          extractedRaw = await epubBufferToPlainText(buf);
+        } else if (typeof rawText === "string" && rawText.trim()) {
+          sourceKind = fileName ? "file" : "paste";
+          if (Buffer.byteLength(rawText, "utf8") > MAX_SOURCE_BYTES) {
+            return res.status(413).json({
+              success: false,
+              error: "Uploaded text exceeds 6 MB size limit.",
+            });
+          }
+          extractedRaw =
+            (typeof fileName === "string" && /\.html?$/i.test(fileName)) ||
+            /^\s*<(?:!doctype|html)/i.test(rawText)
+              ? htmlToPlainText(rawText)
+              : rawText;
+        } else {
+          return res.status(400).json({
+            success: false,
+            error: "Provide a sourceUrl, uploaded file, pasted text, or use Editorial Adaptation mode.",
+          });
+        }
+
+        const extractedHints = extractGutenbergHeaderHints(extractedRaw);
+        headerHints = {
+          title: headerHints.title || extractedHints.title,
+          author: headerHints.author || extractedHints.author,
+        };
+        const cleaned = deepCleanBookSource(extractedRaw, normalizedCleaningOptions);
+        cleanText = cleaned.cleanedText;
+        cleaningReport = cleaned.report;
+
+        if (cleanText.length < 300) {
+          return res.status(400).json({
+            success: false,
+            error:
+              "Cleaned book text is too short (fewer than 300 characters). Try relaxing your Start/End markers or disabling Front/Back Matter stripping.",
+          });
+        }
+        chapters = splitBookTextIntoChapters(cleanText);
+      }
+
+      const title =
+        (typeof titleHint === "string" && titleHint.trim()) ||
+        headerHints.title ||
+        (typeof fileName === "string"
+          ? fileName.replace(/\.(?:txt|html?|epub)$/i, "").replace(/[_-]+/g, " ").trim()
+          : "Untitled Work");
+      const author =
+        (typeof authorHint === "string" && authorHint.trim()) ||
+        headerHints.author ||
+        "Unknown Author";
+      const year = typeof yearHint === "string" ? yearHint.trim() : "";
+
+      // Content safety screening
+      const safety = screenBookContentSafety({
+        title,
+        author,
+        sampleText: cleanText,
+      });
+      if (!safety.allowed) {
+        return res.status(400).json({
+          success: false,
+          error: safety.reason || "Content blocked by library safety policy.",
+        });
+      }
+
+      const suggestedId = slugifyBookId(title);
+      const modeDetection = detectRecommendedBookMode({
+        title,
+        author,
+        year,
+        rawText: cleanText,
+        sourceKind,
+      });
+      const suggestedScores = lookupSuggestedCatalogScores({
+        novelId: suggestedId,
+        title,
+        author,
+      });
+
+      const wordCount =
+        sourceKind === "adaptation"
+          ? chapters.reduce((sum, ch) => sum + ch.wordCount, 0)
+          : countWords(cleanText);
+      const charCount =
+        sourceKind === "adaptation"
+          ? chapters.reduce((sum, ch) => sum + ch.charCount, 0)
+          : cleanText.length;
+
+      const metrics: AnalyzedBookMetrics = {
+        title,
+        author,
+        year: year || undefined,
+        suggestedId,
+        sourceKind,
+        sourceUrl: resolvedUrl,
+        detectedBookMode: modeDetection.mode,
+        detectedModeReason: modeDetection.reason,
+        suggestedGreatestBooksScore: suggestedScores.suggestedGreatestBooksScore,
+        suggestedGreatestAuthorScore: suggestedScores.suggestedGreatestAuthorScore,
+        charCount,
+        wordCount,
+        chapterCount: chapters.length,
+        estimatedDialogs:
+          sourceKind === "adaptation"
+            ? chapters.length *
+              (ADAPTATION_BOUNDS.targetScenesPerChapter * ADAPTATION_BOUNDS.targetDialogsPerScene + 1)
+            : Math.max(
+                chapters.length * 6,
+                Math.round(wordCount / 65) + chapters.length,
+              ),
+        estimatedBookPages: Math.max(1, Math.round(wordCount / 275)),
+        estimatedUnabridgedMinutes: Math.max(5, Math.round(wordCount / 225)),
+        estimatedAbridgedMinutes: Math.max(
+          5,
+          Math.round((wordCount * (sourceKind === "adaptation" ? 0.14 : 0.18)) / 225),
+        ),
+        chaptersPreview: chapters.map((ch) => ({
+          index: ch.index,
+          title: ch.title,
+          wordCount: ch.wordCount,
+          charCount: ch.charCount,
+        })),
+      };
+
+      const normalizedOptions: ImportPipelineOptions = {
+        bookMode: normalizeBookMode(options?.bookMode, modeDetection.mode),
+        includeAbridged: options?.includeAbridged !== false,
+        generateCover: options?.generateCover !== false,
+        runCoverCritic: options?.runCoverCritic !== false,
+        autoAssignVoices: options?.autoAssignVoices !== false,
+        runValidationHarness: options?.runValidationHarness !== false,
+        pauseForReview: options?.pauseForReview !== false,
+        indexForSearch: options?.indexForSearch !== false && isSqlConfigured(),
+        generateEmbeddings: Boolean(options?.generateEmbeddings) && isSqlConfigured(),
+        maxChapters:
+          typeof options?.maxChapters === "number" && options.maxChapters > 0
+            ? Math.min(chapters.length, Math.floor(options.maxChapters))
+            : null,
+      };
+
+      const estimate = estimateImportCost(metrics, normalizedOptions);
+
+      pruneAnalysisCache();
+      const analysisToken = crypto.randomBytes(16).toString("hex");
+      analysisCache.set(analysisToken, {
+        token: analysisToken,
+        createdAt: Date.now(),
+        rawText: sourceKind === "adaptation" ? "" : cleanText,
+        uncleanedRawText: sourceKind === "adaptation" ? undefined : extractedRaw,
+        sourceUrl: resolvedUrl,
+        headerHints,
+        adaptationSynopsis: sourceKind === "adaptation" ? cleanText : undefined,
+        chapters,
+        metrics,
+      });
+
+      return res.json({
+        success: true,
+        analysisToken,
+        metrics,
+        estimate,
+        cleaningReport,
+        cleaningOptions: sourceKind === "adaptation" ? null : normalizedCleaningOptions,
+        capabilities: {
+          s3Ready: Boolean(deps.getS3Client() && deps.getS3Bucket()),
+          geminiReady: Boolean(deps.getGenAI()),
+          sqlReady: isSqlConfigured(),
+          elevenLabsReady: Boolean((process.env.ELEVENLABS_API_KEY || "").trim()),
+        },
+      });
+    } catch (err: any) {
+      return res.status(400).json({
+        success: false,
+        error: err?.message || "Failed to analyze book source",
+      });
+    }
+  });
+
+  // Admin: Create a durable S3-backed resumable import job (staged in import-scratch/<jobId>/)
+  app.post("/api/import/jobs", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({
+          success: false,
+          error: "AWS S3 is not configured on the server.",
+        });
+      }
+
+      const {
+        analysisToken,
+        novelId: rawNovelId,
+        title,
+        author,
+        year,
+        culture,
+        greatestBooksScore,
+        greatestAuthorScore,
+        goodreadsRating,
+        goodreadsUrl,
+        isReimport,
+        options,
+      } = req.body || {};
+
+      if (typeof analysisToken !== "string" || !analysisCache.has(analysisToken)) {
+        return res.status(400).json({
+          success: false,
+          error: "Analysis session expired or missing. Please analyze the book source again.",
+        });
+      }
+
+      const entry = analysisCache.get(analysisToken)!;
+      const novelId = slugifyBookId(
+        typeof rawNovelId === "string" && rawNovelId.trim()
+          ? rawNovelId.trim()
+          : entry.metrics.suggestedId,
+      );
+
+      if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+        return res.status(400).json({
+          success: false,
+          error: "Book ID must be 2–80 lowercase letters, numbers, or hyphens.",
+        });
+      }
+
+      const normalizedOptions: ImportPipelineOptions = {
+        bookMode: normalizeBookMode(options?.bookMode, entry.metrics.detectedBookMode),
+        includeAbridged: options?.includeAbridged !== false,
+        generateCover: options?.generateCover !== false,
+        runCoverCritic: options?.runCoverCritic !== false,
+        autoAssignVoices: options?.autoAssignVoices !== false,
+        runValidationHarness: options?.runValidationHarness !== false,
+        pauseForReview: options?.pauseForReview !== false,
+        indexForSearch: options?.indexForSearch !== false && isSqlConfigured(),
+        generateEmbeddings: Boolean(options?.generateEmbeddings) && isSqlConfigured(),
+        maxChapters:
+          typeof options?.maxChapters === "number" && options.maxChapters > 0
+            ? Math.min(entry.chapters.length, Math.floor(options.maxChapters))
+            : null,
+      };
+
+      const targetChapters =
+        normalizedOptions.maxChapters && normalizedOptions.maxChapters > 0
+          ? entry.chapters.slice(0, normalizedOptions.maxChapters)
+          : entry.chapters;
+
+      const estimate = estimateImportCost(entry.metrics, normalizedOptions);
+      const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
+      const finalTitle = (typeof title === "string" && title.trim()) || entry.metrics.title;
+      const finalAuthor = (typeof author === "string" && author.trim()) || entry.metrics.author;
+      const reimportMode = Boolean(isReimport);
+
+      // When reimporting an existing book, clean out all existing production data, stale assignments/audio,
+      // voice registry entries, search index rows, stale scratch jobs, and caches BEFORE importing again.
+      let cleanSummary: CleanBookResult | null = null;
+      if (reimportMode) {
+        cleanSummary = await cleanExistingBookAssets(deps, novelId, {
+          cleanCover: normalizedOptions.generateCover,
+          cleanAssignmentsAndAudio: true,
+          cleanSearchDb: true,
+          excludeScratchJobId: jobId,
+        });
+      }
+
+      const parsedBookScore =
+        typeof greatestBooksScore === "number" && greatestBooksScore >= 1 && greatestBooksScore <= 100
+          ? Math.round(greatestBooksScore)
+          : entry.metrics.suggestedGreatestBooksScore ?? null;
+      const parsedAuthorScore =
+        typeof greatestAuthorScore === "number" &&
+        greatestAuthorScore >= 1 &&
+        greatestAuthorScore <= 100
+          ? Math.round(greatestAuthorScore)
+          : entry.metrics.suggestedGreatestAuthorScore ?? null;
+      const parsedGrRating =
+        typeof goodreadsRating === "number" && goodreadsRating >= 0 && goodreadsRating <= 5
+          ? Number(goodreadsRating.toFixed(2))
+          : null;
+      const cleanGrUrl =
+        typeof goodreadsUrl === "string" && /^https?:\/\//i.test(goodreadsUrl.trim())
+          ? goodreadsUrl.trim().slice(0, 400)
+          : "";
+
+      const plan: ScratchPlanState = {
+        version: 2,
+        jobId,
+        novelId,
+        ...(reimportMode ? { isReimport: true } : {}),
+        sourceUrl: entry.metrics.sourceUrl,
+        importedByUid: req.authUser?.uid,
+        status: "running",
+        stage: "metadata",
+        stageLabel: reimportMode
+          ? "Cleaned existing book data — starting fresh metadata extraction"
+          : "Staged in S3 scratch — starting metadata extraction",
+        progressPercent: 2,
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+        finishedAt: null,
+        options: normalizedOptions,
+        estimate,
+        actualUsage: {
+          textInputTokens: 0,
+          textOutputTokens: 0,
+          textThinkingTokens: 0,
+          imageCount: 0,
+          embeddingTokens: 0,
+          s3PutCount: 0,
+          s3BytesUploaded: 0,
+          firestoreWrites: 0,
+        },
+        actualCostUsd: 0,
+        logs: [],
+        error: null,
+        title: finalTitle,
+        author: finalAuthor,
+        year: (typeof year === "string" && year.trim()) || entry.metrics.year || "",
+        description: "",
+        shortOverview: "",
+        stylePrompt: "",
+        accentColor: "#5c4d3c",
+        culture: (typeof culture === "string" && culture.trim().toLowerCase()) || "british",
+        genre: [],
+        mood: [],
+        greatestBooksScore: parsedBookScore,
+        greatestAuthorScore: parsedAuthorScore,
+        goodreadsRating: parsedGrRating,
+        goodreadsUrl: cleanGrUrl,
+        totalChapters: targetChapters.length,
+        completedChapterIndices: [],
+        abridgedCompletedIndices: [],
+        chapterTitles: {},
+        validationReport: null,
+        repairedChapterIds: [],
+        repairRoundsUsed: 0,
+        pendingRepairQueue: [],
+        hasCoverDraft: false,
+        coverRevision: 0,
+        coverCritic: null,
+        voicesAssigned: 0,
+        voiceAuditSummary: null,
+      };
+
+      if (cleanSummary) {
+        appendPlanLog(
+          plan,
+          `Reimport clean-out complete for "${novelId}": removed ${cleanSummary.deletedS3Count} S3 objects (datasets, assignments, audio/fallbacks${normalizedOptions.generateCover ? ", covers" : ""}), ${cleanSummary.deletedScratchJobs} stale scratch jobs${cleanSummary.voiceRegistryCleaned ? ", voice registry entry" : ""}${cleanSummary.searchIndexCleaned ? ", search index rows" : ""}, and server LRU caches.`,
+        );
+      }
+
+      appendPlanLog(
+        plan,
+        `Created durable S3 scratch workspace (${SCRATCH_PREFIX}/${jobId}/) for "${finalTitle}" [${normalizedOptions.bookMode}, ${targetChapters.length} chapters].`,
+      );
+
+      await s3WriteGzipJson(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "source.json.gz"),
+        {
+          rawText: entry.rawText,
+          adaptationSynopsis: entry.adaptationSynopsis,
+          chapters: targetChapters,
+        } satisfies ScratchSourcePayload,
+        plan,
+      );
+      await saveScratchPlan(s3Client, bucket, plan);
+
+      const snapshot = await buildSnapshotFromPlan(s3Client, bucket, plan);
+      return res.status(201).json({ success: true, job: snapshot });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to initialize import job",
+      });
+    }
+  });
+
+  // Admin: Execute ONE bounded resumable step on an S3 scratch job
+  app.post(
+    "/api/import/jobs/:jobId/step",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      if (activeStepLocks.has(jobId)) {
+        return res.status(409).json({
+          success: false,
+          error: "A step is already running for this import job.",
+        });
+      }
+
+      activeStepLocks.add(jobId);
+      try {
+        const { job, hasMoreSteps } = await executeOneImportStep(deps, jobId);
+        return res.json({ success: true, job, hasMoreSteps });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Import step failed",
+        });
+      } finally {
+        activeStepLocks.delete(jobId);
+      }
+    },
+  );
+
+  // Admin: List durable S3 scratch jobs (survive server restarts!) + recent completed jobs
+  app.get("/api/import/jobs", requireAdminMiddleware, async (_req: Request, res: Response) => {
+    try {
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      const merged = new Map<string, ImportJobSnapshot>();
+
+      if (s3Client && bucket) {
+        const scratchPlans = await listScratchPlansFromS3(s3Client, bucket);
+        const snaps = await Promise.all(
+          scratchPlans.map((p) =>
+            buildSnapshotFromPlan(s3Client, bucket, p, p.status === "awaiting_review"),
+          ),
+        );
+        for (const snap of snaps) {
+          merged.set(snap.jobId, snap);
+        }
+      }
+
+      for (const [id, completed] of recentCompletedJobs.entries()) {
+        if (!merged.has(id)) {
+          merged.set(id, completed);
+        }
+      }
+
+      const jobs = Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+      return res.json({ success: true, jobs });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to list import jobs",
+      });
+    }
+  });
+
+  // Admin: Fetch single job snapshot (including reviewDraft when paused for review)
+  app.get("/api/import/jobs/:jobId", requireAdminMiddleware, async (req: Request, res: Response) => {
+    const jobId = String(req.params.jobId || "").trim();
+    if (!SAFE_JOB_ID_RE.test(jobId)) {
+      return res.status(400).json({ success: false, error: "Invalid job ID" });
+    }
+    try {
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (s3Client && bucket) {
+        const plan = await loadScratchPlan(s3Client, bucket, jobId);
+        if (plan) {
+          const snap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
+          return res.json({ success: true, job: snap });
+        }
+      }
+      const completed = recentCompletedJobs.get(jobId);
+      if (completed) {
+        return res.json({ success: true, job: completed });
+      }
+      return res.status(404).json({ success: false, error: "Import job not found" });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to load import job",
+      });
+    }
+  });
+
+  // Admin: Preview staged cover image from S3 scratch
+  app.get(
+    "/api/import/jobs/:jobId/cover-preview",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const buf = await s3ReadBuffer(s3Client, bucket, scratchKey(jobId, "cover-draft.jpg"));
+        if (!buf) {
+          return res.status(404).json({ success: false, error: "Cover draft not found" });
+        }
+        res.setHeader("Content-Type", "image/jpeg");
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).send(buf);
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to fetch cover preview",
+        });
+      }
+    },
+  );
+
+  // Admin: Regenerate & re-critique cover draft inside Review Gate
+  app.post(
+    "/api/import/jobs/:jobId/regenerate-cover",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      const gAI = deps.getGenAI();
+      if (!s3Client || !bucket || !gAI) {
+        return res.status(503).json({ success: false, error: "S3 or Gemini not configured" });
+      }
+      try {
+        const plan = await loadScratchPlan(s3Client, bucket, jobId);
+        if (!plan) {
+          return res.status(404).json({ success: false, error: "Import draft not found" });
+        }
+        const customPromptNote =
+          typeof req.body?.customPromptNote === "string"
+            ? req.body.customPromptNote.trim().slice(0, 400)
+            : undefined;
+        await generateAndCritiqueDraftCover({
+          gAI,
+          s3Client,
+          bucket,
+          plan,
+          customPromptNote,
+        });
+        await saveScratchPlan(s3Client, bucket, plan);
+        const snap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
+        return res.json({ success: true, job: snap });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to regenerate cover",
+        });
+      }
+    },
+  );
+
+  // Admin: Save metadata, scores, Goodreads info & voice edits in Review Gate before Publish
+  app.post(
+    "/api/import/jobs/:jobId/update-review",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const plan = await loadScratchPlan(s3Client, bucket, jobId);
+        if (!plan) {
+          return res.status(404).json({ success: false, error: "Import draft not found" });
+        }
+        const body = req.body || {};
+        if (typeof body.title === "string" && body.title.trim()) {
+          plan.title = body.title.trim().slice(0, 180);
+        }
+        if (typeof body.author === "string" && body.author.trim()) {
+          plan.author = body.author.trim().slice(0, 180);
+        }
+        if (typeof body.year === "string") {
+          plan.year = body.year.trim().slice(0, 40);
+        }
+        if (typeof body.description === "string") {
+          plan.description = body.description.trim().slice(0, 1800);
+        }
+        if (typeof body.shortOverview === "string") {
+          plan.shortOverview = body.shortOverview.trim().slice(0, 280);
+        }
+        if (body.greatestBooksScore === null || body.greatestBooksScore === "") {
+          plan.greatestBooksScore = null;
+        } else if (
+          typeof body.greatestBooksScore === "number" &&
+          body.greatestBooksScore >= 1 &&
+          body.greatestBooksScore <= 100
+        ) {
+          plan.greatestBooksScore = Math.round(body.greatestBooksScore);
+        }
+        if (body.greatestAuthorScore === null || body.greatestAuthorScore === "") {
+          plan.greatestAuthorScore = null;
+        } else if (
+          typeof body.greatestAuthorScore === "number" &&
+          body.greatestAuthorScore >= 1 &&
+          body.greatestAuthorScore <= 100
+        ) {
+          plan.greatestAuthorScore = Math.round(body.greatestAuthorScore);
+        }
+        if (body.goodreadsRating === null || body.goodreadsRating === "") {
+          plan.goodreadsRating = null;
+        } else if (
+          typeof body.goodreadsRating === "number" &&
+          body.goodreadsRating >= 0 &&
+          body.goodreadsRating <= 5
+        ) {
+          plan.goodreadsRating = Number(body.goodreadsRating.toFixed(2));
+        }
+        if (typeof body.goodreadsUrl === "string") {
+          const trimmed = body.goodreadsUrl.trim();
+          plan.goodreadsUrl = /^https?:\/\//i.test(trimmed) ? trimmed.slice(0, 400) : "";
+        }
+
+        if (Array.isArray(body.voiceOverrides)) {
+          const characters = await s3ReadJson<Record<string, Character>>(
+            s3Client,
+            bucket,
+            scratchKey(jobId, "characters.json"),
+          );
+          if (characters) {
+            for (const ov of body.voiceOverrides) {
+              const cid = String(ov?.characterId || "").trim();
+              if (!characters[cid]) continue;
+              const vid = typeof ov?.voiceId === "string" ? ov.voiceId.trim() : "";
+              const vname = typeof ov?.voiceName === "string" ? ov.voiceName.trim() : "";
+              if (vid) {
+                characters[cid].voiceId = vid;
+                characters[cid].voiceName = vname || characters[cid].voiceName || "Custom Voice";
+                characters[cid].voiceProvider = "ElevenLabs";
+              } else {
+                delete characters[cid].voiceId;
+                delete characters[cid].voiceName;
+              }
+            }
+            await s3WriteJson(
+              s3Client,
+              bucket,
+              scratchKey(jobId, "characters.json"),
+              characters,
+              plan,
+            );
+          }
+        }
+
+        await saveScratchPlan(s3Client, bucket, plan);
+        const snap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
+        return res.json({ success: true, job: snap });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to update review draft",
+        });
+      }
+    },
+  );
+
+  // Admin: Atomic Approve & Publish from Review Gate
+  app.post(
+    "/api/import/jobs/:jobId/publish",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      if (activeStepLocks.has(jobId)) {
+        return res.status(409).json({
+          success: false,
+          error: "This import job is currently busy.",
+        });
+      }
+      activeStepLocks.add(jobId);
+      try {
+        const published = await publishScratchJobAtomically(deps, jobId);
+        return res.json({ success: true, job: published });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to publish book",
+        });
+      } finally {
+        activeStepLocks.delete(jobId);
+      }
+    },
+  );
+
+  // Admin: Pause / cancel an active job (keeps S3 scratch checkpoints intact for later resume or discard)
+  app.post(
+    "/api/import/jobs/:jobId/cancel",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const plan = await loadScratchPlan(s3Client, bucket, jobId);
+        if (!plan) {
+          return res.status(404).json({ success: false, error: "Import job not found" });
+        }
+        plan.status = "cancelled";
+        plan.stageLabel = `Paused at "${plan.stage}" — checkpoints saved on S3`;
+        appendPlanLog(plan, "Import paused by admin (S3 scratch checkpoints preserved for Resume).");
+        await saveScratchPlan(s3Client, bucket, plan);
+        const snap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
+        return res.json({ success: true, job: snap });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to pause import job",
+        });
+      }
+    },
+  );
+
+  // Admin: Discard an S3 scratch workspace completely
+  app.delete(
+    "/api/import/jobs/:jobId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        const deletedFiles = await deleteScratchFolder(s3Client, bucket, jobId);
+        recentCompletedJobs.delete(jobId);
+        return res.json({ success: true, jobId, deletedFiles });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to discard scratch workspace",
+        });
+      }
+    },
+  );
+
+  // Admin: Delete an imported S3 book's assets, voice registry, search index, manifest entry, and invalidate LRU caches
+  app.delete(
+    "/api/import/books/:novelId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const novelId = String(req.params.novelId || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+        return res.status(400).json({ success: false, error: "Invalid book ID" });
+      }
+
+      try {
+        const result = await cleanExistingBookAssets(deps, novelId, {
+          cleanCover: true,
+          cleanAssignmentsAndAudio: true,
+          cleanSearchDb: true,
+        });
+
+        return res.json({
+          success: true,
+          novelId,
+          deletedCount: result.deletedS3Count,
+          deletedKeys: result.deletedS3KeysSample,
+          voiceRegistryCleaned: result.voiceRegistryCleaned,
+          searchIndexCleaned: result.searchIndexCleaned,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to clean up assets for book",
+        });
+      }
+    },
+  );
+}

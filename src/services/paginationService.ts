@@ -1,4 +1,4 @@
-import { DialogueLine, Chapter } from '../types';
+import type { DialogueLine, Chapter } from '../types.ts';
 
 /**
  * Splits a text into smaller segments that are around maxWords count or less.

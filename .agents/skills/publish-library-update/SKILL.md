@@ -38,6 +38,7 @@ For every newly imported or modified `<book-id>` found in `git status`:
 ```bash
 test -d node_modules || npm ci
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
+npx tsx skills/import_book/scripts/index_book_search.ts --check <book-id> --allow-unconfigured
 npm run lint
 npm run build
 ```
@@ -46,6 +47,12 @@ If any book's `.json.gz` files were edited and `validate_book.ts` reports a stru
 
 ```bash
 npx tsx skills/import_book/scripts/update_structure_hashes.ts <book-id>
+```
+
+If `index_book_search.ts --check` reports the book is missing from Cloud SQL (`indexed_books` or `book_characters`), index it before committing:
+
+```bash
+npx tsx skills/import_book/scripts/index_book_search.ts <book-id>
 ```
 
 Stop and fix any validation, TypeScript, or Vite build failures before committing.
@@ -58,7 +65,7 @@ Stop and fix any validation, TypeScript, or Vite build failures before committin
    ```bash
    git branch --show-current && git log -n 5 --oneline
    ```
-2. Stage only the intended catalog/code/skill files (`src/data/...`, `src/lib/...`, `src/services/...`, `.agents/skills/...`, `skills/...`, `IMPORTING_BOOKS.md`)—never commit offloaded `data/novels/` or `static-media/` blobs back into git.
+2. Stage only the intended catalog/code/skill files (`src/data/...`, `src/db/...`, `src/lib/...`, `src/services/...`, `.agents/skills/...`, `skills/...`, `IMPORTING_BOOKS.md`)—never commit offloaded `data/novels/` or `static-media/` blobs back into git.
 3. Write a concise Conventional Commit message matching repository history:
    - Book import: `feat: import <Title>` (or `feat: import <Title> and thematic backgrounds`)
    - Background backfill: `feat: add bespoke thematic backgrounds for <Title(s)>`

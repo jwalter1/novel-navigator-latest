@@ -49,13 +49,3 @@ export async function loadNovelVoiceAssignments(novelId: string, version: string
   return null;
 }
 
-// Deprecated: Individual novel loading (kept for compatibility during migration, but should be phased out)
-export async function loadNovelVoiceConfigOld(novelId: string): Promise<Record<string, string> | null> {
-  const s3Key = `metadata/${novelId}_voices.json`;
-  try {
-    const s3Data = await getS3Metadata(s3Key);
-    return s3Data ? (s3Data as any).voiceMappings : null;
-  } catch (error) {
-    return null;
-  }
-}

@@ -1,5 +1,5 @@
-import { Chapter } from '../types';
-import { paginateChapters } from '../services/paginationService';
+import type { Chapter } from '../types.ts';
+import { paginateChapters } from '../services/paginationService.ts';
 
 const NUMBER_WORDS = [
   'Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',

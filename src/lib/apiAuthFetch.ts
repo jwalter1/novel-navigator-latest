@@ -1,5 +1,11 @@
 import { auth } from "../firebase";
-import { isAppApiUrl, resolveBackendUrl } from "./platform";
+import {
+  canUseCdnForFetch,
+  isAppApiUrl,
+  markCdnFetchCorsResult,
+  resolveBackendUrl,
+  resolveCdnAssetUrl,
+} from "./platform";
 
 export interface ApiQuotaHeaderSnapshot {
   category: "ai" | "tts";
@@ -255,6 +261,58 @@ export async function apiFetch(
 ): Promise<Response> {
   const nativeFetch = getNativeFetch();
   const { resolvedInput, rawUrl } = rewriteBackendFetchInput(input, init);
+
+  // Fast path: route eligible read-only S3 media GET/HEAD fetches directly to CloudFront + OAC
+  // using a CORS-simple request (no preflight-triggering headers or cache modes) with automatic
+  // fallback to the Express proxy if CloudFront CORS is blocked.
+  const rawMethod = (
+    init?.method ??
+    (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET")
+  ).toUpperCase();
+  if ((rawMethod === "GET" || rawMethod === "HEAD") && canUseCdnForFetch()) {
+    const incomingHeaders = init?.headers ? new Headers(init.headers) : null;
+    const hasRangeHeader = Boolean(incomingHeaders?.has("range"));
+    const cdnUrl = !hasRangeHeader ? resolveCdnAssetUrl(rawUrl) : null;
+    if (cdnUrl && cdnUrl !== rawUrl) {
+      try {
+        // Avoid cache: 'no-store'/'no-cache'/'reload' on cross-origin CDN fetches because
+        // browsers attach Cache-Control/Pragma headers that trigger an OPTIONS preflight.
+        // Instead, preserve or append a ?cb= query param for fresh fetches.
+        let effectiveCdnUrl = cdnUrl;
+        const wantsFresh =
+          init?.cache === "no-store" ||
+          init?.cache === "no-cache" ||
+          init?.cache === "reload";
+        if (wantsFresh && !effectiveCdnUrl.includes("cb=")) {
+          const sep = effectiveCdnUrl.includes("?") ? "&" : "?";
+          effectiveCdnUrl = `${effectiveCdnUrl}${sep}cb=${Date.now()}`;
+        }
+
+        const cdnInit: RequestInit = {
+          method: rawMethod,
+          mode: "cors",
+          credentials: "omit",
+          signal: init?.signal,
+        };
+        const cdnResponse = await nativeFetch(effectiveCdnUrl, cdnInit);
+        markCdnFetchCorsResult(true);
+        // For /images/covers/* paths, Express has a .jpg -> .png S3 fallback; fall through on 403/404.
+        const isCoverFallbackPath =
+          rawUrl.includes("/images/covers/") &&
+          (cdnResponse.status === 404 || cdnResponse.status === 403);
+        if (!isCoverFallbackPath) {
+          return cdnResponse;
+        }
+      } catch (err) {
+        if (isAbortSignalAborted(input, init)) {
+          throw err;
+        }
+        if (err instanceof TypeError) {
+          markCdnFetchCorsResult(false);
+        }
+      }
+    }
+  }
 
   if (!isAppApiUrl(rawUrl)) {
     return nativeFetch(resolvedInput, init);

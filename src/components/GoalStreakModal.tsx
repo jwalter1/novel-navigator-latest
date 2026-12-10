@@ -61,6 +61,7 @@ import {
 } from './ReadingTimeline';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
+import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 
 export type GoalStreakModalTab =
   | 'overview'
@@ -80,6 +81,8 @@ interface GoalStreakModalProps {
   totalPagesRead?: number;
   initialTab?: GoalStreakModalTab;
   onSelectNovel?: (novelId: string) => void;
+  anchorEl?: HTMLElement | null;
+  anchorAlign?: AnchoredDropdownAlign;
 }
 
 interface StackedDayBookBreakdown {
@@ -461,6 +464,8 @@ export function GoalStreakModal({
   novels,
   initialTab = 'overview',
   onSelectNovel,
+  anchorEl = null,
+  anchorAlign = 'left',
 }: GoalStreakModalProps) {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [statsVersion, setStatsVersion] = useState(0);
@@ -1292,38 +1297,18 @@ export function GoalStreakModal({
 
   const unattributedColor = isDarkMode ? '#6f6457' : '#b8ab99';
 
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <div
-          className={cn(
-            'fixed inset-0 z-50 flex items-center justify-center modal-safe-backdrop',
-            isMaximized && 'modal-maximized-backdrop',
-          )}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Reading Goal and Streak Details"
-        >
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-          />
-
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 16 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 16 }}
-            className={cn(
-              'relative w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] rounded-2xl shadow-2xl overflow-hidden flex flex-col border',
-              isDarkMode
-                ? 'bg-[#171411] border-[#2e2822] text-[#ece6dd]'
-                : 'bg-[#fdfdfb] border-[#e5dfd5] text-[#1a1a1a]',
-              isMaximized && 'modal-maximized-panel',
-            )}
-          >
+  const shellContent = (
+    <div
+      className={cn(
+        anchorEl
+          ? 'relative w-full max-h-full rounded-xl shadow-2xl overflow-hidden flex flex-col border min-h-0'
+          : 'relative w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] rounded-2xl shadow-2xl overflow-hidden flex flex-col border',
+        isDarkMode
+          ? 'bg-[#171411] border-[#2e2822] text-[#ece6dd]'
+          : 'bg-[#fdfdfb] border-[#e5dfd5] text-[#1a1a1a]',
+        isMaximized && 'modal-maximized-panel',
+      )}
+    >
             {/* Header */}
             <div className="px-6 py-4 bg-[#1a1a1a] text-white border-b border-white/10 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-3">
@@ -2227,6 +2212,60 @@ export function GoalStreakModal({
                 </div>
               )}
             </div>
+    </div>
+  );
+
+  if (anchorEl) {
+    return (
+      <AnimatePresence>
+        {isOpen && (
+          <AnchoredDropdownPortal
+            isOpen={isOpen}
+            anchorEl={anchorEl}
+            onClose={onClose}
+            preferredWidth={820}
+            align={anchorAlign}
+            maxHeightPx={720}
+            isMaximized={isMaximized}
+            ariaLabel="Reading Goal and Streak Details"
+          >
+            {shellContent}
+          </AnchoredDropdownPortal>
+        )}
+      </AnimatePresence>
+    );
+  }
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <div
+          className={cn(
+            'fixed inset-0 z-50 flex items-center justify-center modal-safe-backdrop',
+            isMaximized && 'modal-maximized-backdrop',
+          )}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Reading Goal and Streak Details"
+        >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+          />
+
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: 16 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 16 }}
+            className={cn(
+              'relative w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col min-h-0',
+              isMaximized && 'modal-maximized-panel',
+            )}
+          >
+            {shellContent}
           </motion.div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { NovelMetadata } from '../../types';
+import type { NovelMetadata } from '../../types.ts';
 
 export const NOVELS_METADATA: NovelMetadata[] = [
   {
@@ -87,7 +87,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '3 hours',
     genre: ['Tragedy', 'Romance', 'Drama'],
     mood: ['Passionate', 'Nocturnal', 'Tragic'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    allowedVersions: ['unabridged', 'abridged'],
   },
   {
     id: '1984',
@@ -104,7 +105,9 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     abridgedEstimate: '20 min',
     unabridgedEstimate: '8 hours',
     genre: ['Dystopian', 'Science Fiction'],
-    mood: ['Brooding', 'Bleak', 'Suspenseful', 'Urban']
+    mood: ['Brooding', 'Bleak', 'Suspenseful', 'Urban'],
+    allowedVersions: ['unabridged', 'abridged'],
+    hideChapterNumbering: true,
   },
   {
     id: 'crime-punishment',
@@ -158,6 +161,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     genre: ['Folklore'],
     allowedVersions: ['unabridged', 'abridged'],
     videoIntro: '/api/s3/get?key=videos/aesop-fables-intro.mp4',
+    mood: ['Playful', 'Witty', 'Reflective'],
+    hideChapterNumbering: true,
   },
   {
     id: 'animal-farm',
@@ -271,7 +276,10 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     stylePrompt: 'High quality, detailed, ancient Greek aesthetic, classical architecture, philosopher gathering, dramatic lighting, marble textures, timeless intellectual atmosphere.',
     abridgedEstimate: '15 min',
     unabridgedEstimate: '2 hours',
-    genre: ['Philosophy', 'Nonfiction']
+    genre: ['Philosophy', 'Nonfiction'],
+    mood: ['Philosophical', 'Thought-Provoking', 'Reflective'],
+    allowedVersions: ['unabridged', 'abridged'],
+    hideChapterNumbering: true,
   },
   {
     id: 'the-republic',
@@ -352,7 +360,9 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     abridgedEstimate: '45 min',
     unabridgedEstimate: '4 hours (200 pages)',
     genre: ['Tragedy', 'Drama'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Tragic', 'Brooding', 'Philosophical'],
+    allowedVersions: ['unabridged', 'abridged'],
   },
   {
     id: 'gilgamesh',
@@ -386,7 +396,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '15 hours (211,000 words)',
     allowedVersions: ['unabridged', 'abridged'],
     hideChapterNumbering: true,
-    genre: ['Adventure', 'Epic', 'Literary Fiction', 'Philosophical Fiction']
+    genre: ['Adventure', 'Epic', 'Literary Fiction', 'Philosophical Fiction'],
+    mood: ['Epic', 'Atmospheric', 'Philosophical'],
   },
   {
     id: 'the-odyssey',
@@ -420,7 +431,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '30 hours',
     genre: ['Philosophical Fiction', 'Literary Fiction', 'Psychological Fiction', 'Mystery', 'Russian Literature'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Philosophical', 'Intense', 'Dramatic'],
   },
   {
     id: 'great-expectations',
@@ -501,7 +513,9 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     abridgedEstimate: '20 min',
     unabridgedEstimate: '3 hours',
     genre: ['Tragedy', 'Drama'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Tragic', 'Stormy', 'Poignant'],
+    allowedVersions: ['unabridged', 'abridged'],
   },
   {
     id: 'grimms-fairy-tales',
@@ -597,7 +611,10 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     stylePrompt: 'High quality, detailed, ancient Rome aesthetic, emperor on military campaign, philosophical reflection, classical statues, muted earthy tones, stoic atmosphere.',
     abridgedEstimate: '15 min',
     unabridgedEstimate: '6 hours',
-    genre: ['Philosophy', 'Nonfiction']
+    genre: ['Philosophy', 'Nonfiction'],
+    mood: ['Contemplative', 'Philosophical', 'Solemn'],
+    allowedVersions: ['unabridged', 'abridged'],
+    hideChapterNumbering: true,
   },
   {
     id: 'wuthering-heights',
@@ -754,7 +771,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '4 hours',
     genre: ['Satire', 'Religious', 'Philosophical Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Satirical', 'Witty', 'Thought-Provoking'],
   },
   {
     id: 'candide',
@@ -790,7 +808,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '5 hours',
     genre: ['Science Fiction', 'Dystopian', 'Coming-of-Age'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Urgent', 'Haunting', 'Hopeful'],
   },
   {
     id: 'the-castle',
@@ -824,7 +843,9 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     abridgedEstimate: '15 min',
     unabridgedEstimate: '45 min',
     genre: ['Religious', 'Philosophy'],
-    allowedVersions: ['unabridged', 'abridged']
+    allowedVersions: ['unabridged', 'abridged'],
+    mood: ['Contemplative', 'Solemn', 'Poetic'],
+    hideChapterNumbering: true,
   },
   {
     id: 'lord-of-the-rings',
@@ -842,7 +863,9 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     abridgedEstimate: '25 min',
     unabridgedEstimate: '1 hour',
     genre: ['Fantasy', 'Adventure', 'Epic'],
-    allowedVersions: ['unabridged', 'abridged']
+    allowedVersions: ['unabridged', 'abridged'],
+    mood: ['Epic', 'Adventurous', 'Mythic'],
+    hideChapterNumbering: true,
   },
   {
     id: 'a-confession',
@@ -860,7 +883,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '2.5 hours',
     genre: ['Philosophy', 'Religious', 'Nonfiction', 'Russian Literature'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Reflective', 'Contemplative', 'Intimate'],
   },
   {
     id: 'resurrection',
@@ -878,7 +902,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '18 hours',
     genre: ['Literary Fiction', 'Philosophical Fiction', 'Russian Literature'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Compassionate', 'Dramatic', 'Reflective'],
   },
   {
     id: 'what-is-art',
@@ -896,7 +921,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '4.5 hours',
     genre: ['Philosophy', 'Nonfiction', 'Russian Literature'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Analytical', 'Provocative', 'Philosophical'],
   },
   {
     id: 'siddhartha',
@@ -914,7 +940,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '3.5 hours',
     genre: ['Philosophical Fiction', 'Religious', 'Coming-of-Age'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Contemplative', 'Luminous', 'Poetic'],
   },
   {
     id: 'steppenwolf',
@@ -932,7 +959,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '6.5 hours',
     genre: ['Philosophical Fiction', 'Modernist', 'Psychological Fiction', 'Expressionist'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Brooding', 'Philosophical', 'Haunting'],
   },
   {
     id: 'island',
@@ -950,7 +978,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '5.5 hours',
     genre: ['Philosophical Fiction', 'Science Fiction', 'Literary Fiction', 'Drama'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Thought-Provoking', 'Contemplative', 'Luminous'],
   },
   {
     id: 'don-quixote',
@@ -968,7 +997,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '24 hours',
     genre: ['Literary Fiction', 'Satire', 'Adventure', 'Philosophical Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Witty', 'Satirical', 'Adventurous'],
   },
   {
     id: 'the-tempest',
@@ -986,7 +1016,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '2.5 hours',
     genre: ['Drama', 'Fantasy', 'Romance'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Whimsical', 'Lyrical', 'Reflective'],
   },
   {
     id: 'essays-of-mark-twain',
@@ -1004,7 +1035,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '10.5 hours',
     genre: ['Nonfiction', 'Satire', 'Philosophy', 'Literary Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Witty', 'Satirical', 'Reflective'],
   },
   {
     id: 'collected-short-stories-mark-twain',
@@ -1022,7 +1054,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '11 hours',
     genre: ['Literary Fiction', 'Satire', 'Adventure', 'Philosophical Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Witty', 'Playful', 'Satirical'],
   },
   {
     id: 'synchronicity',
@@ -1040,7 +1073,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '25 min',
     genre: ['Philosophy', 'Nonfiction', 'Psychological Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Analytical', 'Thought-Provoking', 'Philosophical'],
   },
   {
     id: 'andersen-fairy-tales',
@@ -1058,7 +1092,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '4.5 hours',
     genre: ['Folklore', 'Fantasy', 'Literary Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Bittersweet', 'Whimsical', 'Poignant'],
   },
   {
     id: 'robinson-crusoe',
@@ -1076,7 +1111,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '10.5 hours',
     genre: ['Adventure', 'Literary Fiction', 'Historical Fiction', 'Coming-of-Age'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Adventurous', 'Reflective', 'Atmospheric'],
   },
   {
     id: 'ficciones',
@@ -1094,7 +1130,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '45 min',
     genre: ['Philosophical Fiction', 'Literary Fiction', 'Modernist', 'Mystery', 'Fantasy'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Philosophical', 'Atmospheric', 'Thought-Provoking'],
   },
   {
     id: 'el-aleph',
@@ -1112,7 +1149,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '35 min',
     genre: ['Philosophical Fiction', 'Literary Fiction', 'Modernist', 'Mythology', 'Fantasy'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Philosophical', 'Luminous', 'Atmospheric'],
   },
   {
     id: 'autobiography-of-benjamin-franklin',
@@ -1130,7 +1168,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '6 hours',
     genre: ['Nonfiction', 'Philosophy', 'Political Science'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Witty', 'Reflective', 'Inspiring'],
   },
   {
     id: 'caged-bird-sings',
@@ -1148,7 +1187,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '35 min',
     genre: ['Nonfiction', 'Coming-of-Age', 'Literary Fiction', 'Drama'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Poignant', 'Luminous', 'Inspiring'],
   },
   {
     id: 'mrs-dalloway',
@@ -1166,7 +1206,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '5 hours',
     genre: ['Literary Fiction', 'Modernist', 'Psychological Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Lyrical', 'Reflective', 'Poignant'],
   },
   {
     id: 'wherever-you-go',
@@ -1184,7 +1225,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '25 min',
     genre: ['Nonfiction', 'Philosophy'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Contemplative', 'Warm', 'Reflective'],
   },
   {
     id: 'problem-solving-group-therapy',
@@ -1202,7 +1244,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '25 min',
     genre: ['Nonfiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Analytical', 'Warm', 'Thought-Provoking'],
   },
   {
     id: 'a-chosen-faith',
@@ -1220,7 +1263,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '25 min',
     genre: ['Nonfiction', 'Religious', 'Philosophy'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Reflective', 'Warm', 'Contemplative'],
   },
   {
     id: 'romance-of-the-three-kingdoms',
@@ -1238,7 +1282,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     unabridgedEstimate: '40 hours',
     genre: ['Historical Fiction', 'Epic', 'Adventure', 'Literary Fiction'],
     allowedVersions: ['unabridged', 'abridged'],
-    hideChapterNumbering: true
+    hideChapterNumbering: true,
+    mood: ['Epic', 'Dramatic', 'Adventurous'],
   },
   {
     id: 'incomplete-nature',
@@ -1257,7 +1302,8 @@ export const NOVELS_METADATA: NovelMetadata[] = [
     genre: ['Nonfiction', 'Philosophy'],
     allowedVersions: ['unabridged', 'abridged'],
     hideChapterNumbering: true,
-    importedAt: '2026-11-24T04:00:00Z'
+    importedAt: '2026-11-24T04:00:00Z',
+    mood: ['Analytical', 'Philosophical', 'Thought-Provoking'],
   },
   {
     id: 'godel-escher-bach',

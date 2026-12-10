@@ -185,7 +185,7 @@
         "year": { "type": "string", "maxLength": 40 },
         "genre": { "type": "string", "maxLength": 80 },
         "priority": { "type": "string", "enum": ["high", "normal", "low"] },
-        "status": { "type": "string", "enum": ["queued", "in_progress", "imported"] },
+        "status": { "type": "string", "enum": ["queued", "in_progress", "imported", "archived"] },
         "sourceUrl": { "type": "string", "maxLength": 600, "pattern": "^https?://.+" },
         "notes": { "type": "string", "maxLength": 1500 },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -262,6 +262,29 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "canonicalAuthor", "works", "schemaVersion", "updatedByUid", "updatedAt"]
+    },
+    "ImportedNovel": {
+      "title": "ImportedNovel",
+      "description": "Catalog metadata record for a dynamically imported book whose chapters and cover assets are stored on S3",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "metadata": { "type": "object" },
+        "shortOverview": { "type": "string", "maxLength": 300 },
+        "pageCounts": { "type": "object" },
+        "storageMode": { "type": "string", "enum": ["s3", "firestore"] },
+        "dataVersion": { "type": "string", "maxLength": 64 },
+        "greatestBooksScore": { "type": "number" },
+        "greatestAuthorScore": { "type": "number" },
+        "characterCount": { "type": "number" },
+        "chapterCount": { "type": "number" },
+        "abridgedChapterCount": { "type": "number" },
+        "wordCount": { "type": "number" },
+        "importedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "metadata", "storageMode", "updatedAt"]
     }
   },
   "firestore": {
@@ -312,6 +335,10 @@
     "/authorBibliographies/{authorId}": {
       "schema": "AuthorBibliography",
       "description": "Shared persistent cache of By Author search results and Greatest Books scores"
+    },
+    "/imported_novels/{novelId}": {
+      "schema": "ImportedNovel",
+      "description": "Shared catalog metadata records for dynamically imported S3-backed books"
     }
   }
 }

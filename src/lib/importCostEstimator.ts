@@ -1,0 +1,487 @@
+export type ImportBookMode =
+  | 'public_domain_prose'
+  | 'early_modern_verse'
+  | 'editorial_adaptation';
+
+/**
+ * Shared bounds for Maximally Expanded Editorial Adaptations (post-1930 copyrighted works).
+ * Balances full-arc dramatic depth (multi-scene chapters + rolling continuity) with strict
+ * transformative originality (zero verbatim quoting, explicit Editorial Note disclosure).
+ */
+export const ADAPTATION_BOUNDS = {
+  minChapters: 6,
+  defaultChapters: 18,
+  maxChapters: 24,
+  chapterPresets: [8, 12, 16, 18, 20, 24] as const,
+  minScenesPerChapter: 5,
+  targetScenesPerChapter: 6,
+  maxScenesPerChapter: 7,
+  minDialogsPerScene: 12,
+  targetDialogsPerScene: 15,
+  maxDialogsPerScene: 18,
+  estimatedWordsPerChapter: 3_200,
+  estimatedCharsPerChapter: 19_200,
+  subCallsPerChapter: 4, // 1 scene-blueprint call + 3 scene-drafting batch calls (2 scenes each)
+  maxSynopsisChars: 16_000,
+} as const;
+
+export interface ImportPipelineOptions {
+  bookMode: ImportBookMode;
+  includeAbridged: boolean;
+  generateCover: boolean;
+  runCoverCritic: boolean;
+  autoAssignVoices: boolean;
+  runValidationHarness: boolean;
+  pauseForReview: boolean;
+  indexForSearch: boolean;
+  generateEmbeddings: boolean;
+  maxChapters?: number | null;
+}
+
+export interface AnalyzedBookMetrics {
+  title: string;
+  author: string;
+  year?: string;
+  suggestedId: string;
+  sourceKind: 'url' | 'file' | 'paste' | 'adaptation';
+  sourceUrl?: string;
+  detectedBookMode: ImportBookMode;
+  detectedModeReason?: string;
+  suggestedGreatestBooksScore?: number | null;
+  suggestedGreatestAuthorScore?: number | null;
+  charCount: number;
+  wordCount: number;
+  chapterCount: number;
+  estimatedDialogs: number;
+  estimatedBookPages: number;
+  estimatedUnabridgedMinutes: number;
+  estimatedAbridgedMinutes: number;
+  chaptersPreview: Array<{
+    index: number;
+    title: string;
+    wordCount: number;
+    charCount: number;
+  }>;
+}
+
+export interface CostLineItem {
+  id: string;
+  label: string;
+  provider: 'Gemini' | 'AWS S3' | 'Firebase' | 'ElevenLabs';
+  modelOrResource: string;
+  enabled: boolean;
+  inputTokens?: number;
+  outputTokens?: number;
+  unitsLabel: string;
+  estimatedUsd: number;
+  notes?: string;
+}
+
+export interface ImportCostEstimate {
+  currency: 'USD';
+  lowUsd: number;
+  expectedUsd: number;
+  highUsd: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  estimatedDurationSeconds: number;
+  estimatedS3StorageKb: number;
+  effectiveChapterCount: number;
+  effectiveWordCount: number;
+  lineItems: CostLineItem[];
+  pricingDisclaimer: string;
+}
+
+export interface ActualUsageTracker {
+  textInputTokens: number;
+  textOutputTokens: number;
+  textThinkingTokens: number;
+  imageCount: number;
+  embeddingTokens: number;
+  s3PutCount: number;
+  s3BytesUploaded: number;
+  firestoreWrites: number;
+}
+
+/**
+ * Transparent reference rates (USD) used for pre-import estimation and live spend tracking.
+ * Text rates reflect Flash-tier Gemini pricing (including structured JSON / thinking overhead).
+ */
+export const IMPORT_PRICING_RATES = {
+  // gemini-4-hydrogen (Flash-tier)
+  textInputPerMillionUsd: 0.30,
+  textOutputPerMillionUsd: 2.50,
+  // gemini-3.1-flash-lite-image (1 generated 3:4 cover illustration)
+  coverImagePerImageUsd: 0.039,
+  // gemini-embedding-2
+  embeddingPerMillionUsd: 0.15,
+  // AWS S3 Standard (PUT requests + 1 month storage)
+  s3PutPerThousandUsd: 0.005,
+  s3StoragePerGbMonthUsd: 0.023,
+  // Firebase Firestore document write (paid rate beyond free tier)
+  firestoreWritePerHundredThousandUsd: 0.18,
+} as const;
+
+const CHARS_PER_TOKEN = 4;
+const MAX_CHAPTER_CHUNK_CHARS = 18_000;
+
+export function estimateImportCost(
+  metrics: AnalyzedBookMetrics,
+  options: ImportPipelineOptions,
+): ImportCostEstimate {
+  const effectiveChapterCount =
+    options.maxChapters && options.maxChapters > 0
+      ? Math.min(metrics.chapterCount, options.maxChapters)
+      : metrics.chapterCount;
+
+  const selectedChapters =
+    metrics.chaptersPreview.length > 0
+      ? metrics.chaptersPreview.slice(0, effectiveChapterCount)
+      : [];
+
+  const effectiveWordCount =
+    selectedChapters.length > 0 && effectiveChapterCount < metrics.chapterCount
+      ? selectedChapters.reduce((sum, ch) => sum + ch.wordCount, 0)
+      : metrics.wordCount;
+
+  const effectiveCharCount =
+    selectedChapters.length > 0 && effectiveChapterCount < metrics.chapterCount
+      ? selectedChapters.reduce((sum, ch) => sum + ch.charCount, 0)
+      : metrics.charCount;
+
+  const estimatedChunkCalls =
+    options.bookMode === 'editorial_adaptation'
+      ? Math.max(1, effectiveChapterCount) * ADAPTATION_BOUNDS.subCallsPerChapter
+      : selectedChapters.length > 0
+        ? selectedChapters.reduce(
+            (sum, ch) => sum + Math.max(1, Math.ceil(ch.charCount / MAX_CHAPTER_CHUNK_CHARS)),
+            0,
+          )
+        : Math.max(1, effectiveChapterCount, Math.ceil(effectiveCharCount / MAX_CHAPTER_CHUNK_CHARS));
+
+  const lineItems: CostLineItem[] = [];
+
+  // 1. Metadata + Short Overview + Genres
+  const metaInputTokens = Math.min(2_800, Math.ceil(Math.min(metrics.charCount, 8_000) / CHARS_PER_TOKEN) + 600);
+  const metaOutputTokens = 850;
+  const metaUsd =
+    (metaInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+    (metaOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+  lineItems.push({
+    id: 'metadata',
+    label: 'Metadata, Genres & Overview',
+    provider: 'Gemini',
+    modelOrResource: 'gemini-4-hydrogen',
+    enabled: true,
+    inputTokens: metaInputTokens,
+    outputTokens: metaOutputTokens,
+    unitsLabel: '1 call',
+    estimatedUsd: metaUsd,
+    notes: 'Extracts title, author, year, mood, style prompt & 10–15 word overview.',
+  });
+
+  // 2. Character Dramatis Personae extraction
+  const charSampleChars = Math.min(Math.max(effectiveCharCount, 4_000), 36_000);
+  const charInputTokens = Math.ceil(charSampleChars / CHARS_PER_TOKEN) + 750;
+  const charOutputTokens = 2_400;
+  const charUsd =
+    (charInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+    (charOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+  lineItems.push({
+    id: 'characters',
+    label: 'Dramatis Personae Extraction',
+    provider: 'Gemini',
+    modelOrResource: 'gemini-4-hydrogen',
+    enabled: true,
+    inputTokens: charInputTokens,
+    outputTokens: charOutputTokens,
+    unitsLabel: '1 call',
+    estimatedUsd: charUsd,
+    notes: 'Builds full character profiles, relationships & voice-matching age/tone cues.',
+  });
+
+  // 3. Main Edition Structuring (Prose / Early-Modern Verse + Modern English / Editorial Adaptation)
+  const rawBodyTokens = Math.ceil(effectiveCharCount / CHARS_PER_TOKEN);
+  const isVerse = options.bookMode === 'early_modern_verse';
+  const isAdaptation = options.bookMode === 'editorial_adaptation';
+
+  const unabridgedInputTokens = isAdaptation
+    ? effectiveChapterCount * 6_400
+    : rawBodyTokens + estimatedChunkCalls * (isVerse ? 950 : 750);
+  const unabridgedOutputTokens = isAdaptation
+    ? effectiveChapterCount * 7_200
+    : Math.ceil(rawBodyTokens * (isVerse ? 2.25 : 1.42)) + estimatedChunkCalls * 350;
+
+  const unabridgedUsd =
+    (unabridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+    (unabridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+
+  lineItems.push({
+    id: 'unabridged',
+    label: isAdaptation
+      ? 'Expanded Two-Stage Editorial Adaptation Chapters'
+      : isVerse
+        ? 'Verse Structuring + Parallel Modern English'
+        : 'Unabridged Scene & Dialogue Structuring',
+    provider: 'Gemini',
+    modelOrResource: 'gemini-4-hydrogen',
+    enabled: true,
+    inputTokens: unabridgedInputTokens,
+    outputTokens: unabridgedOutputTokens,
+    unitsLabel: isAdaptation
+      ? `${effectiveChapterCount} ch (${effectiveChapterCount * ADAPTATION_BOUNDS.targetScenesPerChapter} scenes · ${estimatedChunkCalls} calls)`
+      : `${effectiveChapterCount} ch (${estimatedChunkCalls} ${estimatedChunkCalls === 1 ? 'chunk' : 'chunks'})`,
+    estimatedUsd: unabridgedUsd,
+    notes: isAdaptation
+      ? 'Two-stage scene blueprints + 5–7 rich scenes/chapter with rolling continuity & Editorial Note disclosure.'
+      : isVerse
+        ? 'Preserves 100% of original verse plus line-by-line Modern English translation.'
+        : 'Preserves 100% of verbatim text split into scenes, speakers & ~100-word dialogs.',
+  });
+
+  // 4. Optional Abridged Edition condensation
+  const abridgedCalls = options.includeAbridged ? Math.max(1, effectiveChapterCount) : 0;
+  const abridgedInputTokens = options.includeAbridged
+    ? Math.ceil(Math.max(rawBodyTokens * 0.45, effectiveChapterCount * 1_100)) + abridgedCalls * 450
+    : 0;
+  const abridgedOutputTokens = options.includeAbridged
+    ? Math.ceil(Math.max(rawBodyTokens * (isVerse ? 0.30 : 0.18), effectiveChapterCount * 950)) + abridgedCalls * 250
+    : 0;
+  const abridgedUsd = options.includeAbridged
+    ? (abridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (abridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    : 0;
+  lineItems.push({
+    id: 'abridged',
+    label: 'Abridged Edition Generation',
+    provider: 'Gemini',
+    modelOrResource: 'gemini-4-hydrogen',
+    enabled: options.includeAbridged,
+    inputTokens: abridgedInputTokens,
+    outputTokens: abridgedOutputTokens,
+    unitsLabel: options.includeAbridged ? `${effectiveChapterCount} ch condensed` : 'Skipped',
+    estimatedUsd: abridgedUsd,
+    notes: options.includeAbridged
+      ? 'Creates a concise ~15–20% highlights edition alongside Unabridged.'
+      : 'Unabridged edition only (can generate abridged later).',
+  });
+
+  // 5. Validation & Auto-Repair Harness (estimated ~10% of chapters need targeted repair)
+  const expectedRepairs = options.runValidationHarness
+    ? Math.max(1, Math.ceil(effectiveChapterCount * 0.12))
+    : 0;
+  const repairInputTokens = options.runValidationHarness
+    ? Math.ceil((unabridgedInputTokens / Math.max(1, effectiveChapterCount)) * expectedRepairs) + expectedRepairs * 500
+    : 0;
+  const repairOutputTokens = options.runValidationHarness
+    ? Math.ceil((unabridgedOutputTokens / Math.max(1, effectiveChapterCount)) * expectedRepairs * 0.65)
+    : 0;
+  const repairUsd = options.runValidationHarness
+    ? (repairInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (repairOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    : 0;
+  lineItems.push({
+    id: 'harness',
+    label: 'Validation & Targeted Auto-Repair Harness',
+    provider: 'Gemini',
+    modelOrResource: 'validate + gemini-4-hydrogen',
+    enabled: options.runValidationHarness,
+    inputTokens: repairInputTokens,
+    outputTokens: repairOutputTokens,
+    unitsLabel: options.runValidationHarness ? `~${expectedRepairs} ch repair budget` : 'Skipped',
+    estimatedUsd: repairUsd,
+    notes: 'Audits numeral-free titles, scene caps, speaker IDs & prose retention; auto-repairs failures.',
+  });
+
+  // 6. Optional Cover Illustration + Multimodal Vision Critic + ImageMagick Resize
+  const coverImageCount = options.generateCover ? (options.runCoverCritic ? 1.15 : 1) : 0;
+  const criticInputTokens = options.generateCover && options.runCoverCritic ? 1_200 : 0;
+  const criticOutputTokens = options.generateCover && options.runCoverCritic ? 300 : 0;
+  const coverUsd = options.generateCover
+    ? coverImageCount * IMPORT_PRICING_RATES.coverImagePerImageUsd +
+      (criticInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (criticOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    : 0;
+  lineItems.push({
+    id: 'cover',
+    label: options.runCoverCritic
+      ? 'Cover Art + Vision Critic + Thumbnail Optimization'
+      : 'Cover Illustration & Thumbnail Optimization',
+    provider: 'Gemini',
+    modelOrResource: options.runCoverCritic
+      ? 'gemini-3.1-flash-lite-image + vision QA'
+      : 'gemini-3.1-flash-lite-image',
+    enabled: options.generateCover,
+    inputTokens: criticInputTokens || undefined,
+    outputTokens: criticOutputTokens || undefined,
+    unitsLabel: options.generateCover ? '600×900 + 200×300 JPEG' : 'Skipped',
+    estimatedUsd: coverUsd,
+    notes: options.generateCover
+      ? options.runCoverCritic
+        ? 'Generates 3:4 cover, checks title spelling/borders via vision QA, shaves/resizes full + thumb.'
+        : 'Generates 3:4 cover and optimizes progressive JPEG full + thumbnail on S3.'
+      : 'Uses clean typographic cover fallback until you generate one.',
+  });
+
+  // 7. ElevenLabs Voice Library matching + LLM Quality Audit + Global Registry Sync
+  const voiceAuditInputTokens = options.autoAssignVoices ? 1_800 : 0;
+  const voiceAuditOutputTokens = options.autoAssignVoices ? 450 : 0;
+  const voiceAuditUsd = options.autoAssignVoices
+    ? (voiceAuditInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (voiceAuditOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    : 0;
+  lineItems.push({
+    id: 'voices',
+    label: 'ElevenLabs Voice Match, Quality Audit & Registry Sync',
+    provider: 'ElevenLabs',
+    modelOrResource: 'Voice Library ($0) + LLM QA',
+    enabled: options.autoAssignVoices,
+    inputTokens: voiceAuditInputTokens || undefined,
+    outputTokens: voiceAuditOutputTokens || undefined,
+    unitsLabel: options.autoAssignVoices ? 'Catalog lookup + audit' : 'Skipped',
+    estimatedUsd: voiceAuditUsd,
+    notes: 'Matches voices ($0 TTS credits), filters novelty/mismatched picks & syncs global S3 voice registry.',
+  });
+
+  // 8. Optional Search & Semantic Embeddings
+  const embeddingTokens =
+    options.indexForSearch && options.generateEmbeddings
+      ? Math.ceil(
+          Math.max(
+            rawBodyTokens,
+            effectiveChapterCount * (isAdaptation ? 4_800 : 2_000),
+          ) * 1.08,
+        )
+      : 0;
+  const embeddingUsd =
+    (embeddingTokens / 1_000_000) * IMPORT_PRICING_RATES.embeddingPerMillionUsd;
+  lineItems.push({
+    id: 'embeddings',
+    label: 'Unified Search & Semantic Embeddings',
+    provider: 'Gemini',
+    modelOrResource: options.generateEmbeddings ? 'gemini-embedding-2' : 'Cloud SQL FTS',
+    enabled: options.indexForSearch,
+    inputTokens: embeddingTokens,
+    unitsLabel: !options.indexForSearch
+      ? 'Skipped'
+      : options.generateEmbeddings
+        ? `${formatCompactNumber(embeddingTokens)} tokens`
+        : 'Keyword index only ($0)',
+    estimatedUsd: embeddingUsd,
+    notes: options.indexForSearch
+      ? options.generateEmbeddings
+        ? 'Indexes passages & characters into Cloud SQL + semantic vectors.'
+        : 'Indexes full text & characters into Cloud SQL keyword search.'
+      : 'Skip automatic indexing (can re-index anytime).',
+  });
+
+  // 9. AWS S3 Scratch Staging + Production Assets & Firebase Catalog Metadata
+  const estimatedJsonGzKb = Math.max(
+    12,
+    Math.ceil(
+      (Math.max(
+        effectiveCharCount,
+        effectiveChapterCount * (isAdaptation ? ADAPTATION_BOUNDS.estimatedCharsPerChapter : 8_000),
+      ) *
+        (options.includeAbridged ? 0.44 : 0.34)) /
+        1024,
+    ),
+  );
+  const estimatedCoverKb = options.generateCover ? 95 : 0; // Optimized 600x900 q78 + 200x300 q72 JPEGs
+  const estimatedS3StorageKb = estimatedJsonGzKb + estimatedCoverKb;
+  const scratchPuts = 4 + effectiveChapterCount * (options.includeAbridged ? 2 : 1);
+  const prodPuts = 4 + (options.includeAbridged ? 1 : 0) + (options.generateCover ? 2 : 0) + (options.autoAssignVoices ? 1 : 0);
+  const totalS3Puts = scratchPuts + prodPuts;
+  const s3MonthlyUsd = (estimatedS3StorageKb / (1024 * 1024)) * IMPORT_PRICING_RATES.s3StoragePerGbMonthUsd;
+  const s3PutUsd = (totalS3Puts / 1000) * IMPORT_PRICING_RATES.s3PutPerThousandUsd;
+  const firestoreWriteUsd = (2 / 100_000) * IMPORT_PRICING_RATES.firestoreWritePerHundredThousandUsd;
+  const infraUsd = s3PutUsd + s3MonthlyUsd + firestoreWriteUsd;
+  lineItems.push({
+    id: 'storage',
+    label: 'AWS S3 Scratch, Final Assets & Firebase Catalog',
+    provider: 'AWS S3',
+    modelOrResource: 'S3 Scratch + LRU + Firestore',
+    enabled: true,
+    unitsLabel: `~${estimatedS3StorageKb >= 1024 ? `${(estimatedS3StorageKb / 1024).toFixed(2)} MB` : `${estimatedS3StorageKb} KB`} gz · ${totalS3Puts} PUTs`,
+    estimatedUsd: infraUsd,
+    notes: 'Resumable S3 scratch checkpoints cleaned on publish + pre-warmed LRU + 1 Firestore doc.',
+  });
+
+  const expectedUsd = lineItems.reduce((sum, item) => sum + (item.enabled ? item.estimatedUsd : 0), 0);
+  const lowUsd = expectedUsd * 0.78;
+  const highUsd = expectedUsd * 1.45;
+
+  const totalInputTokens = lineItems.reduce((sum, item) => sum + (item.enabled ? item.inputTokens || 0 : 0), 0);
+  const totalOutputTokens = lineItems.reduce((sum, item) => sum + (item.enabled ? item.outputTokens || 0 : 0), 0);
+
+  const estimatedDurationSeconds = Math.max(
+    15,
+    Math.round(
+      7 +
+        (isAdaptation ? effectiveChapterCount * 16 : (estimatedChunkCalls / 2) * 10) +
+        (options.includeAbridged ? Math.max(4, effectiveChapterCount * 2.2) : 0) +
+        (options.runValidationHarness ? expectedRepairs * 6 : 0) +
+        (options.generateCover ? (options.runCoverCritic ? 14 : 9) : 0) +
+        (options.autoAssignVoices ? 5 : 0) +
+        (options.indexForSearch ? 5 + (options.generateEmbeddings ? Math.ceil(effectiveWordCount / 15_000) * 3 : 0) : 0),
+    ),
+  );
+
+  return {
+    currency: 'USD',
+    lowUsd,
+    expectedUsd,
+    highUsd,
+    totalInputTokens,
+    totalOutputTokens,
+    estimatedDurationSeconds,
+    estimatedS3StorageKb,
+    effectiveChapterCount,
+    effectiveWordCount,
+    lineItems,
+    pricingDisclaimer:
+      'Estimates use reference Gemini Flash-tier, Image, Embedding, AWS S3, and Firestore rates including S3 scratch checkpoints and validation harness budget. Actual spend is tracked live from Gemini token telemetry.',
+  };
+}
+
+export function computeActualUsageUsd(usage: ActualUsageTracker): number {
+  const inputUsd = (usage.textInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd;
+  const outputUsd =
+    ((usage.textOutputTokens + usage.textThinkingTokens) / 1_000_000) *
+    IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+  const imageUsd = usage.imageCount * IMPORT_PRICING_RATES.coverImagePerImageUsd;
+  const embedUsd = (usage.embeddingTokens / 1_000_000) * IMPORT_PRICING_RATES.embeddingPerMillionUsd;
+  const s3Usd =
+    (usage.s3PutCount / 1000) * IMPORT_PRICING_RATES.s3PutPerThousandUsd +
+    (usage.s3BytesUploaded / (1024 * 1024 * 1024)) * IMPORT_PRICING_RATES.s3StoragePerGbMonthUsd;
+  const fsUsd =
+    (usage.firestoreWrites / 100_000) * IMPORT_PRICING_RATES.firestoreWritePerHundredThousandUsd;
+  return inputUsd + outputUsd + imageUsd + embedUsd + s3Usd + fsUsd;
+}
+
+export function formatUsd(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '$0.00';
+  if (amount < 0.0001) return '<$0.0001';
+  if (amount < 0.01) return `$${amount.toFixed(4)}`;
+  if (amount < 1) return `$${amount.toFixed(3)}`;
+  return `$${amount.toFixed(2)}`;
+}
+
+export function formatCompactNumber(num: number): string {
+  if (!Number.isFinite(num)) return '0';
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+  return String(Math.round(num));
+}
+
+export function formatEstimatedDuration(seconds: number): string {
+  if (seconds < 60) return `~${Math.max(5, Math.round(seconds))}s`;
+  const mins = Math.floor(seconds / 60);
+  const remSec = Math.round(seconds % 60);
+  if (mins < 60) {
+    return remSec >= 10 ? `~${mins}m ${remSec}s` : `~${mins}m`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `~${hrs}h ${remMins}m` : `~${hrs}h`;
+}

@@ -10,8 +10,10 @@ description: >
   with Pillow/ImageMagick optimization, live ElevenLabs Voice Library casting &
   S3 sync, curated
   NOVEL_SHORT_OVERVIEWS, dialog counts & structure checksums, Greatest Books &
-  Greatest Authors scoring, CLI validation, and S3 static-asset offloading
-  (sync_static_assets.ts --clean) so production builds stay well under 250 MB.
+  Greatest Authors scoring, CLI validation, S3 static-asset offloading
+  (sync_static_assets.ts --clean) so production builds stay well under 250 MB,
+  and Cloud SQL unified search indexing (chapters, scenes, full text, character
+  profiles, and semantic embeddings via index_book_search.ts).
   Don't use for generating or backfilling thematic backgrounds (use
   generate-thematic-backgrounds) or committing/pushing changes alone (use
   publish-library-update).
@@ -80,7 +82,7 @@ Store scratch builder scripts in `<artifactDir>/scratch/` (never leave temporary
 - Include `'narrator'` plus every speaking character (audit per-character `speaker_counts` across both editions so no cast member silently has zero lines, especially with translator transliteration variants).
 - `gender` must strictly be `'male'` or `'female'` (or omitted for non-human spirits)—never `'neutral'`.
 - Include `id`, `name`, `color`, `description`, `personality`, `relationships`, `significance`, and `isMain: true` on primary roles.
-- Lead sentence of `description` should describe the character themselves with clean age words (`"young"`, `"teenage"`, `"middle-aged"`, `"elderly"`) rather than hyphenated `*-year-old` forms.
+- Lead sentence of `description` should describe the character themselves with clean age words (`"young"`, `"teenage"`, `"middle-aged"`, `"elderly"`) rather than hyphenated `*-year-old` forms; keep `description`, `personality`, `relationships`, and `significance` rich and accurate because `index_book_search.ts` indexes all four fields into Cloud SQL `book_characters` for global character profile search.
 - Every character must have a real 15+ alphanumeric ElevenLabs `voiceId`, human-readable `voiceName`, and `voiceProvider: "ElevenLabs"` (see Step 6).
 
 ### B. `unabridged.json.gz` & `abridged.json.gz` (`Chapter[]`)
@@ -193,13 +195,14 @@ Add `'<book-id>'` inside `NOVEL_THEMES`:
 
 --------------------------------------------------------------------------------
 
-## 8. Validate, Sync to AWS S3, Build & Verify Queue Progression
+## 8. Validate, Sync to AWS S3, Index Search, Build & Verify Queue Progression
 
 Run all checks via `run_command` and confirm exit code `0`:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
 npx tsx skills/import_book/scripts/sync_static_assets.ts --clean
+npx tsx skills/import_book/scripts/index_book_search.ts <book-id>
 npm run lint
 npm run build
 python3 skills/generate_thematic_backgrounds/scripts/audit_missing_backgrounds.py | head -n 30
@@ -209,6 +212,7 @@ npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15
 Confirm:
 - `validate_book.ts <book-id>` prints `OK "<book-id>": ... bookScore=... authorScore=...` (verifying `.json.gz` shapes, zero leftover `.json`, full cover + `thumbs/` JPEG, numeral-free titles, `<= 20` dialogs/scene, valid ElevenLabs voices, `modernText` on Shakespeare/verse plays, 25-genre zero-singleton taxonomy, exact `NOVEL_PAGE_COUNTS` + `abridgedHash`/`unabridgedHash` checksums, `NOVEL_SHORT_OVERVIEWS` premise, and `GREATEST_BOOKS_SCORES`)
 - `sync_static_assets.ts --clean` uploads `novel-data/<book-id>/*.json.gz`, `covers/<book-id>.jpg`, and `covers/thumbs/<book-id>.jpg` to S3, deletes the local staged copies so production deployments stay well under 250 MB, and verifies live HTTP `200` S3 serving on `http://127.0.0.1:3000`
+- `index_book_search.ts <book-id>` indexes `indexed_books`, `book_sections` (chapters & scenes), `book_passages` (full text + `modernText`), `book_characters` (character profiles), and semantic passage embeddings (`gemini-embedding-2`) into Cloud SQL so the new book is immediately searchable in the top unified search bar (if running in a workstation/VM without `SQL_*` env vars, note that Cloud SQL indexing should be run from an environment with Cloud SQL access via `npx tsx skills/import_book/scripts/index_book_search.ts <book-id>`)
 - Zero TypeScript (`tsc --noEmit`) and Vite production build errors (keep `dist/` excluded from `.dockerignore`)
 - Zero orphaned files in `src/assets/images/` (only `stage_texture_*` files remain)
 - `next_queued_book.ts` advances past `<book-id>` to the next pending title

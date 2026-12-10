@@ -2,19 +2,23 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
   ArrowUpRight,
   BookMarked,
   Check,
   CheckCircle2,
-  ClipboardCopy,
-  Edit3,
+  Cloud,
   ExternalLink,
   ListPlus,
   Loader2,
   LogIn,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -25,9 +29,9 @@ import { User } from '../firebase';
 import {
   addImportQueueItem,
   addImportQueueItemsBatch,
-  buildImportSkillPrompt,
+  archiveImportQueueItem,
+  canArchiveImportQueueItem,
   canDeleteImportQueueItem,
-  canModifyImportQueueItem,
   compareImportQueueItems,
   deleteImportQueueItem,
   findDuplicateQueueItem,
@@ -36,17 +40,38 @@ import {
   getImportQueueSyncState,
   ImportQueueItem,
   ImportQueuePriority,
-  ImportQueueStatus,
   sanitizeSafeHttpUrl,
   subscribeToImportQueue,
   syncImportQueueFromCloud,
-  updateImportQueueItem,
+  unarchiveImportQueueItem,
 } from '../services/importQueueService';
-import { getNextGreatestBooksCandidates } from '../services/importQueueSuggestions';
+import {
+  getNextGreatestBooksCandidates,
+  searchCuratedCatalogEntries,
+} from '../services/importQueueSuggestions';
+import {
+  addBookToReimportQueue,
+  archiveLibraryBook,
+  fetchReimportQueue,
+  removeBookFromReimportQueue,
+  searchBooksForImportQueue,
+  unarchiveLibraryBook,
+  type QueueBookLookupResult,
+  type ReimportQueueEntryDto,
+} from '../services/importService';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { getGreatestBooksScoreForBook } from '../data/greatestBooksScores';
+import { getGreatestAuthorScore } from '../data/greatestAuthorsScores';
+import { REIMPORT_CANDIDATE_SEEDS } from '../data/reimportQueueSeed';
 import { ImportQueueAuthorBrowser } from './ImportQueueAuthorBrowser';
 import { cleanImportQueueNote } from '../data/novelShortOverviews';
+import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
+import type { BookImportDraft } from './BookImporterTab';
+import type { ImportedCatalogRecord } from '../lib/dynamicCatalog';
+
+const LazyBookImporterTab = React.lazy(() =>
+  import('./BookImporterTab').then((m) => ({ default: m.BookImporterTab })),
+);
 
 interface ImportQueueModalProps {
   isOpen: boolean;
@@ -55,43 +80,15 @@ interface ImportQueueModalProps {
   onLogin: () => void;
   isDarkMode?: boolean;
   novels: NovelMetadata[];
+  allCatalogNovels?: NovelMetadata[];
+  archivedNovelIds?: string[];
   onSelectNovel: (novelId: string) => void;
+  onBookImported?: (record: ImportedCatalogRecord) => Promise<void> | void;
+  onBookDeleted?: (novelId: string) => Promise<void> | void;
+  onBookArchiveChanged?: (novelId: string, archived: boolean) => Promise<void> | void;
+  anchorEl?: HTMLElement | null;
+  anchorAlign?: AnchoredDropdownAlign;
 }
-
-const CANONICAL_GENRES = [
-  'Adventure',
-  'Coming-of-Age',
-  'Drama',
-  'Dystopian',
-  'Epic',
-  'Expressionist',
-  'Fantasy',
-  'Folklore',
-  'Gothic Fiction',
-  'Historical Fiction',
-  'Literary Fiction',
-  'Modernist',
-  'Mystery',
-  'Mythology',
-  'Nonfiction',
-  'Philosophical Fiction',
-  'Philosophy',
-  'Poetry',
-  'Political Science',
-  'Psychological Fiction',
-  'Religious',
-  'Romance',
-  'Russian Literature',
-  'Satire',
-  'Science Fiction',
-  'Tragedy',
-];
-
-const STATUS_LABELS: Record<ImportQueueStatus, string> = {
-  queued: 'Queued',
-  in_progress: 'Queued',
-  imported: 'Imported',
-};
 
 const PRIORITY_LABELS: Record<ImportQueuePriority, string> = {
   high: 'High priority',
@@ -110,25 +107,18 @@ function formatAddedDate(timestamp: number): string {
   });
 }
 
-interface FormState {
+interface BookPickerCandidate {
+  key: string;
   title: string;
   author: string;
-  year: string;
-  genre: string;
+  year?: string;
+  genre?: string;
   priority: ImportQueuePriority;
-  sourceUrl: string;
-  notes: string;
+  sourceUrl?: string;
+  notes?: string;
+  greatestBooksScore: number | null;
+  isCurated: boolean;
 }
-
-const EMPTY_FORM: FormState = {
-  title: '',
-  author: '',
-  year: '',
-  genre: '',
-  priority: 'normal',
-  sourceUrl: '',
-  notes: '',
-};
 
 export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   isOpen,
@@ -137,28 +127,63 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   onLogin,
   isDarkMode = true,
   novels,
+  allCatalogNovels,
+  archivedNovelIds,
   onSelectNovel,
+  onBookImported,
+  onBookDeleted,
+  onBookArchiveChanged,
+  anchorEl = null,
+  anchorAlign = 'right',
 }) => {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const prefersReducedMotion = useReducedMotion();
+  const isAdmin = user?.email === 'jwalter1@gmail.com';
+  const [isImporterOpen, setIsImporterOpen] = useState(false);
+  const [importerDraft, setImporterDraft] = useState<BookImportDraft | null>(null);
   const [items, setItems] = useState<ImportQueueItem[]>(() => getImportQueueItems());
   const [syncState, setSyncState] = useState(() => getImportQueueSyncState());
-  const [activeTab, setActiveTab] = useState<'queued' | 'imported' | 'author'>('queued');
+  const [activeTab, setActiveTab] = useState<'queued' | 'reimport' | 'imported' | 'author'>('queued');
+  const [reimportItems, setReimportItems] = useState<ReimportQueueEntryDto[]>(() =>
+    REIMPORT_CANDIDATE_SEEDS.map((s) => ({
+      novelId: s.novelId,
+      severity: s.severity,
+      category: s.category,
+      reason: s.reason,
+      recommendedBookMode: s.recommendedBookMode,
+      isCustom: false,
+      reimportedAt: null,
+    })),
+  );
+  const [reimportSeverityFilter, setReimportSeverityFilter] = useState<'all' | 'critical' | 'high' | 'standard'>('all');
+  const [isReimportAddOpen, setIsReimportAddOpen] = useState(false);
+  const [reimportAddQuery, setReimportAddQuery] = useState('');
+  const [busyReimportId, setBusyReimportId] = useState<string | null>(null);
+  const [confirmDismissReimportId, setConfirmDismissReimportId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isAddFormOpen, setIsAddFormOpen] = useState(false);
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState<FormState>(EMPTY_FORM);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [addSearchQuery, setAddSearchQuery] = useState('');
+  const [remoteBookResults, setRemoteBookResults] = useState<QueueBookLookupResult[]>([]);
+  const [isSearchingRemoteBooks, setIsSearchingRemoteBooks] = useState(false);
+  const [addingCandidateKey, setAddingCandidateKey] = useState<string | null>(null);
   const [isAddingGreatestBatch, setIsAddingGreatestBatch] = useState(false);
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [showArchivedImported, setShowArchivedImported] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const addSearchInputRef = useRef<HTMLInputElement | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const refreshReimportQueue = (force = false) => {
+    void fetchReimportQueue(force)
+      .then((list) => {
+        if (list.length > 0 || force) {
+          setReimportItems(list);
+        }
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
     const refresh = () => {
@@ -169,14 +194,23 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     const unsub = subscribeToImportQueue(refresh);
     if (isOpen) {
       void syncImportQueueFromCloud({ force: true });
+      refreshReimportQueue(false);
     }
     return unsub;
   }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
+      setIsImporterOpen(false);
+      setImporterDraft(null);
+      setIsAddFormOpen(false);
+      setIsReimportAddOpen(false);
+      setReimportAddQuery('');
+      setAddSearchQuery('');
+      setRemoteBookResults([]);
       setConfirmDeleteId(null);
-      setEditingId(null);
+      setConfirmDismissReimportId(null);
+      setShowArchivedImported(false);
       setFeedbackError(null);
       setFeedbackNotice(null);
       return;
@@ -184,9 +218,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (editingId) {
-          setEditingId(null);
-        } else if (isAddFormOpen) {
+        if (isAddFormOpen) {
           setIsAddFormOpen(false);
         } else {
           onClose();
@@ -195,65 +227,201 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, editingId, isAddFormOpen, onClose]);
+  }, [isOpen, isAddFormOpen, onClose]);
 
   useEffect(() => {
     if (isOpen && isAddFormOpen) {
       const id = window.setTimeout(() => {
-        titleInputRef.current?.focus();
+        addSearchInputRef.current?.focus();
       }, 40);
       return () => window.clearTimeout(id);
     }
+    if (!isAddFormOpen) {
+      setAddSearchQuery('');
+      setRemoteBookResults([]);
+      setIsSearchingRemoteBooks(false);
+    }
   }, [isOpen, isAddFormOpen]);
+
+  // Debounced live Open Library search when user types in the Add Book picker
+  useEffect(() => {
+    if (!isOpen || !isAddFormOpen) return;
+    const q = addSearchQuery.trim();
+    if (q.length < 2) {
+      setRemoteBookResults([]);
+      setIsSearchingRemoteBooks(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setIsSearchingRemoteBooks(true);
+    const timer = window.setTimeout(() => {
+      void searchBooksForImportQueue(q, controller.signal)
+        .then((results) => {
+          if (!controller.signal.aborted) {
+            setRemoteBookResults(results);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setRemoteBookResults([]);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setIsSearchingRemoteBooks(false);
+          }
+        });
+    }, 240);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, isAddFormOpen, addSearchQuery]);
 
   useEffect(() => {
     return () => {
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
     };
   }, []);
 
-  const genreOptions = useMemo(() => {
-    const set = new Set<string>(CANONICAL_GENRES);
-    for (const novel of novels) {
-      if (Array.isArray(novel.genre)) {
-        novel.genre.forEach((g) => g && set.add(g));
-      } else if (novel.genre) {
-        set.add(novel.genre);
-      }
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [novels]);
+  const catalogNovels = useMemo(
+    () => allCatalogNovels ?? novels,
+    [allCatalogNovels, novels],
+  );
+
+  const archivedNovelIdSet = useMemo(
+    () => new Set(archivedNovelIds ?? []),
+    [archivedNovelIds],
+  );
 
   const itemsWithMatch = useMemo(() => {
     return items.map((item) => {
       const matchedNovel =
         (item.importedNovelId
-          ? novels.find((n) => n.id === item.importedNovelId) || null
-          : null) || findMatchingLibraryNovel(item.title, item.author, novels);
-      const isImported = item.status === 'imported' || Boolean(matchedNovel);
-      return { item, matchedNovel, isImported };
+          ? catalogNovels.find((n) => n.id === item.importedNovelId) || null
+          : null) || findMatchingLibraryNovel(item.title, item.author, catalogNovels);
+      const isLibraryArchived = Boolean(
+        matchedNovel && archivedNovelIdSet.has(matchedNovel.id),
+      );
+      const isArchived = item.status === 'archived' || isLibraryArchived;
+      const isImported = !isArchived && (item.status === 'imported' || Boolean(matchedNovel));
+      return { item, matchedNovel, isImported, isArchived };
     });
-  }, [items, novels]);
+  }, [items, catalogNovels, archivedNovelIdSet]);
+
+  const novelsById = useMemo(() => {
+    const map = new Map<string, NovelMetadata>();
+    for (const n of catalogNovels) map.set(n.id, n);
+    return map;
+  }, [catalogNovels]);
+
+  const reimportEntries = useMemo(() => {
+    const severityOrder: Record<'critical' | 'high' | 'standard', number> = {
+      critical: 0,
+      high: 1,
+      standard: 2,
+    };
+    return reimportItems
+      .map((entry) => {
+        const novel = novelsById.get(entry.novelId) || null;
+        const score = novel
+          ? getGreatestBooksScoreForBook({
+              importedNovelId: novel.id,
+              title: novel.title,
+              author: novel.author,
+            })
+          : null;
+        return { entry, novel, score };
+      })
+      .filter((x) => Boolean(x.novel))
+      .sort((a, b) => {
+        const aDone = a.entry.reimportedAt ? 1 : 0;
+        const bDone = b.entry.reimportedAt ? 1 : 0;
+        if (aDone !== bDone) return aDone - bDone;
+        const sevDiff = severityOrder[a.entry.severity] - severityOrder[b.entry.severity];
+        if (sevDiff !== 0) return sevDiff;
+        const scoreDiff = (b.score ?? -1) - (a.score ?? -1);
+        if (scoreDiff !== 0) return scoreDiff;
+        return (a.novel?.title || '').localeCompare(b.novel?.title || '');
+      });
+  }, [reimportItems, novelsById]);
+
+  const filteredReimportEntries = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return reimportEntries.filter(({ entry, novel }) => {
+      if (reimportSeverityFilter !== 'all' && entry.severity !== reimportSeverityFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (novel?.title || '').toLowerCase().includes(q) ||
+        (novel?.author || '').toLowerCase().includes(q) ||
+        entry.novelId.toLowerCase().includes(q) ||
+        entry.category.toLowerCase().includes(q) ||
+        entry.reason.toLowerCase().includes(q)
+      );
+    });
+  }, [reimportEntries, reimportSeverityFilter, searchQuery]);
+
+  const reimportAddCandidates = useMemo(() => {
+    const existingPendingIds = new Set(
+      reimportItems.filter((i) => !i.reimportedAt).map((i) => i.novelId),
+    );
+    const q = reimportAddQuery.trim().toLowerCase();
+    return catalogNovels
+      .filter((n) => !existingPendingIds.has(n.id))
+      .filter((n) => {
+        if (!q) return true;
+        return (
+          n.title.toLowerCase().includes(q) ||
+          n.author.toLowerCase().includes(q) ||
+          n.id.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 20);
+  }, [catalogNovels, reimportItems, reimportAddQuery]);
+
+  const pendingReimportNovelIds = useMemo(() => {
+    return new Set(
+      reimportItems.filter((i) => !i.reimportedAt).map((i) => i.novelId),
+    );
+  }, [reimportItems]);
 
   const counts = useMemo(() => {
     let queued = 0;
     let imported = 0;
+    let archived = 0;
     for (const entry of itemsWithMatch) {
-      if (entry.isImported) {
+      if (entry.isArchived) {
+        archived += 1;
+      } else if (entry.isImported) {
         imported += 1;
       } else {
         queued += 1;
       }
     }
-    return { queued, imported };
-  }, [itemsWithMatch]);
+    const reimport = reimportEntries.filter((e) => !e.entry.reimportedAt).length;
+    return { queued, reimport, imported, archived };
+  }, [itemsWithMatch, reimportEntries]);
+
+  useEffect(() => {
+    if (showArchivedImported && counts.archived === 0) {
+      setShowArchivedImported(false);
+    }
+  }, [showArchivedImported, counts.archived]);
 
   const filteredEntries = useMemo(() => {
+    if (activeTab === 'reimport' || activeTab === 'author') return [];
     const q = searchQuery.trim().toLowerCase();
     return itemsWithMatch
-      .filter(({ item, isImported }) => {
-        if (activeTab === 'imported' ? !isImported : isImported) return false;
+      .filter(({ item, isImported, isArchived }) => {
+        if (activeTab === 'imported') {
+          if (showArchivedImported ? !isArchived : !isImported) return false;
+        } else {
+          if (isImported || isArchived) return false;
+        }
         if (!q) return true;
         return (
           item.title.toLowerCase().includes(q) ||
@@ -270,22 +438,86 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
           deferHugoNebulaToBottom: activeTab !== 'imported',
         }),
       );
-  }, [itemsWithMatch, activeTab, searchQuery]);
-
-  const matchedNovelForDraft = useMemo(
-    () => findMatchingLibraryNovel(form.title, form.author, novels),
-    [form.title, form.author, novels],
-  );
-
-  const duplicateForDraft = useMemo(
-    () => findDuplicateQueueItem(form.title, form.author, items),
-    [form.title, form.author, items],
-  );
+  }, [itemsWithMatch, activeTab, showArchivedImported, searchQuery]);
 
   const nextGreatestCandidates = useMemo(
-    () => getNextGreatestBooksCandidates(novels, items, 20),
-    [novels, items],
+    () => getNextGreatestBooksCandidates(catalogNovels, items, 20),
+    [catalogNovels, items],
   );
+
+  // Unified zero-input + live-search candidates for the Add Book picker
+  const addPickerCandidates = useMemo<BookPickerCandidate[]>(() => {
+    const normalizePair = (t: string, a: string) =>
+      `${t.toLowerCase().replace(/[^a-z0-9]+/g, '')}|${a.toLowerCase().replace(/[^a-z0-9]+/g, '')}`;
+    const q = addSearchQuery.trim();
+    const seen = new Set<string>();
+    const out: BookPickerCandidate[] = [];
+
+    if (!q) {
+      for (const entry of nextGreatestCandidates.nextBatch.slice(0, 15)) {
+        const key = normalizePair(entry.title, entry.author);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          key,
+          title: entry.title,
+          author: entry.author,
+          year: entry.year,
+          genre: entry.genre,
+          priority: entry.priority,
+          notes: entry.notes,
+          greatestBooksScore: getGreatestBooksScoreForBook({
+            title: entry.title,
+            author: entry.author,
+          }),
+          isCurated: true,
+        });
+      }
+      return out;
+    }
+
+    for (const entry of searchCuratedCatalogEntries(q, 10)) {
+      const key = normalizePair(entry.title, entry.author);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        key,
+        title: entry.title,
+        author: entry.author,
+        year: entry.year,
+        genre: entry.genre,
+        priority: entry.priority,
+        notes: entry.notes,
+        greatestBooksScore: getGreatestBooksScoreForBook({
+          title: entry.title,
+          author: entry.author,
+        }),
+        isCurated: true,
+      });
+    }
+
+    for (const remote of remoteBookResults) {
+      const key = normalizePair(remote.title, remote.author);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        key,
+        title: remote.title,
+        author: remote.author,
+        year: remote.year,
+        genre: remote.genre,
+        priority: 'normal',
+        sourceUrl: remote.sourceUrl,
+        greatestBooksScore: getGreatestBooksScoreForBook({
+          title: remote.title,
+          author: remote.author,
+        }),
+        isCurated: false,
+      });
+    }
+
+    return out;
+  }, [addSearchQuery, nextGreatestCandidates.nextBatch, remoteBookResults]);
 
   const handleAddNextGreatestBatch = async () => {
     setFeedbackError(null);
@@ -371,129 +603,88 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 7000);
   };
 
-  const handleCopyPrompt = async (item: ImportQueueItem) => {
-    const prompt = buildImportSkillPrompt(item);
+  const handleArchive = async (item: ImportQueueItem, matchedNovel: NovelMetadata | null) => {
+    setFeedbackError(null);
+    setBusyItemId(item.id);
     try {
-      await navigator.clipboard.writeText(prompt);
-      setCopiedId(item.id);
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = setTimeout(() => setCopiedId(null), 2200);
-    } catch {
-      setFeedbackError('Could not access clipboard. Please copy manually.');
+      if (matchedNovel) {
+        await archiveLibraryBook(matchedNovel.id);
+        await onBookArchiveChanged?.(matchedNovel.id, true);
+      }
+      await archiveImportQueueItem(item.id);
+      setFeedbackNotice(
+        matchedNovel
+          ? `Archived "${item.title}". It is now hidden from the library; all data and progress are preserved.`
+          : `Archived "${item.title}" from the Imported list.`,
+      );
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 6000);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error ? err.message : 'Unable to archive imported book.',
+      );
+    } finally {
+      setBusyItemId(null);
     }
   };
 
-  const handleAddSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleUnarchive = async (item: ImportQueueItem, matchedNovel: NovelMetadata | null) => {
     setFeedbackError(null);
-    const title = form.title.trim();
-    const author = form.author.trim();
-    if (!title || !author) {
-      setFeedbackError('Enter both a book title and an author.');
-      return;
+    setBusyItemId(item.id);
+    try {
+      if (matchedNovel) {
+        await unarchiveLibraryBook(matchedNovel.id);
+        await onBookArchiveChanged?.(matchedNovel.id, false);
+      }
+      if (item.status === 'archived') {
+        await unarchiveImportQueueItem(item.id);
+      }
+      setFeedbackNotice(
+        matchedNovel
+          ? `Restored "${item.title}" to the library.`
+          : `Restored "${item.title}" to the Imported list.`,
+      );
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 5000);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error ? err.message : 'Unable to restore archived book.',
+      );
+    } finally {
+      setBusyItemId(null);
     }
-    if (form.sourceUrl.trim() && !sanitizeSafeHttpUrl(form.sourceUrl)) {
-      setFeedbackError('Source link must be a valid http:// or https:// URL.');
-      return;
-    }
-    if (duplicateForDraft) {
-      setFeedbackError(`"${duplicateForDraft.title}" is already in the import queue.`);
+  };
+
+  const handlePickBookToQueue = async (candidate: BookPickerCandidate) => {
+    setFeedbackError(null);
+    const duplicate = findDuplicateQueueItem(candidate.title, candidate.author, items);
+    if (duplicate) {
+      setFeedbackNotice(`"${duplicate.title}" is already in the import queue.`);
       return;
     }
 
-    setIsSubmitting(true);
+    setAddingCandidateKey(candidate.key);
     try {
-      await addImportQueueItem({
-        title,
-        author,
-        year: form.year.trim() || undefined,
-        genre: form.genre.trim() || undefined,
-        priority: form.priority,
-        sourceUrl: form.sourceUrl.trim() || undefined,
-        notes: form.notes.trim() || undefined,
+      const { syncedToCloud } = await addImportQueueItem({
+        title: candidate.title,
+        author: candidate.author,
+        year: candidate.year,
+        genre: candidate.genre,
+        priority: candidate.priority,
+        sourceUrl: candidate.sourceUrl,
+        notes: candidate.notes,
       });
-      setForm(EMPTY_FORM);
-      setIsAddFormOpen(false);
+      setActiveTab('queued');
+      const syncSuffix = syncedToCloud ? '' : ' Sign in to sync across devices.';
+      setFeedbackNotice(`Added "${candidate.title}" by ${candidate.author} to the queue.${syncSuffix}`);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 5000);
     } catch (err) {
       setFeedbackError(
         err instanceof Error ? err.message : 'Unable to add book to queue.',
       );
     } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const startEditing = (item: ImportQueueItem) => {
-    setFeedbackError(null);
-    setConfirmDeleteId(null);
-    setEditingId(item.id);
-    setEditForm({
-      title: item.title,
-      author: item.author,
-      year: item.year || '',
-      genre: item.genre || '',
-      priority: item.priority,
-      sourceUrl: item.sourceUrl || '',
-      notes: item.notes || '',
-    });
-  };
-
-  const handleEditSubmit = async (e: React.FormEvent, item: ImportQueueItem) => {
-    e.preventDefault();
-    setFeedbackError(null);
-    const title = editForm.title.trim();
-    const author = editForm.author.trim();
-    if (!title || !author) {
-      setFeedbackError('Book title and author are required.');
-      return;
-    }
-    if (editForm.sourceUrl.trim() && !sanitizeSafeHttpUrl(editForm.sourceUrl)) {
-      setFeedbackError('Source link must be a valid http:// or https:// URL.');
-      return;
-    }
-
-    setBusyItemId(item.id);
-    try {
-      await updateImportQueueItem(item.id, {
-        title,
-        author,
-        year: editForm.year.trim(),
-        genre: editForm.genre.trim(),
-        priority: editForm.priority,
-        sourceUrl: editForm.sourceUrl.trim(),
-        notes: editForm.notes.trim(),
-      });
-      setEditingId(null);
-    } catch (err) {
-      setFeedbackError(
-        err instanceof Error ? err.message : 'Unable to update queued book.',
-      );
-    } finally {
-      setBusyItemId(null);
-    }
-  };
-
-  const handleStatusChange = async (
-    item: ImportQueueItem,
-    nextStatus: ImportQueueStatus,
-    matchedNovelId?: string,
-  ) => {
-    setFeedbackError(null);
-    setBusyItemId(item.id);
-    try {
-      await updateImportQueueItem(item.id, {
-        status: nextStatus,
-        importedNovelId:
-          nextStatus === 'imported'
-            ? matchedNovelId || item.importedNovelId || ''
-            : item.importedNovelId,
-      });
-    } catch (err) {
-      setFeedbackError(
-        err instanceof Error ? err.message : 'Unable to update status.',
-      );
-    } finally {
-      setBusyItemId(null);
+      setAddingCandidateKey(null);
     }
   };
 
@@ -509,6 +700,64 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       );
     } finally {
       setBusyItemId(null);
+    }
+  };
+
+  const handleLaunchReimport = (entry: ReimportQueueEntryDto, novel: NovelMetadata) => {
+    setImporterDraft({
+      novelId: novel.id,
+      isReimport: true,
+      reimportReason: `${entry.category}: ${entry.reason}`,
+      recommendedBookMode: entry.recommendedBookMode,
+      title: novel.title,
+      author: novel.author,
+      year: novel.year,
+      goodreadsRating: novel.goodreadsRating,
+      goodreadsUrl: novel.goodreadsUrl,
+      greatestBooksScore: getGreatestBooksScoreForBook({
+        importedNovelId: novel.id,
+        title: novel.title,
+        author: novel.author,
+      }),
+      greatestAuthorScore: getGreatestAuthorScore(novel.author),
+    });
+    setIsImporterOpen(true);
+  };
+
+  const handleAddBookToReimport = async (novel: NovelMetadata) => {
+    setFeedbackError(null);
+    setBusyReimportId(novel.id);
+    try {
+      await addBookToReimportQueue({
+        novelId: novel.id,
+        severity: 'standard',
+      });
+      refreshReimportQueue(true);
+      setFeedbackNotice(`Added "${novel.title}" to the Reimport area.`);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = setTimeout(() => setFeedbackNotice(null), 5000);
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error ? err.message : 'Unable to add book to reimport queue.',
+      );
+    } finally {
+      setBusyReimportId(null);
+    }
+  };
+
+  const handleDismissReimport = async (novelId: string) => {
+    setFeedbackError(null);
+    setBusyReimportId(novelId);
+    try {
+      await removeBookFromReimportQueue(novelId);
+      setConfirmDismissReimportId(null);
+      setReimportItems((prev) => prev.filter((i) => i.novelId !== novelId));
+    } catch (err) {
+      setFeedbackError(
+        err instanceof Error ? err.message : 'Unable to remove book from reimport queue.',
+      );
+    } finally {
+      setBusyReimportId(null);
     }
   };
 
@@ -528,40 +777,126 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       : 'bg-white border-[#dcd4c7] text-[#1a1a1a] placeholder:text-[#8c8376]',
   );
 
-  return createPortal(
-    <AnimatePresence>
-      {isOpen && (
-        <div
-          className={cn(
-            'fixed inset-0 z-[220] flex items-center justify-center modal-safe-backdrop',
-            isMaximized && 'modal-maximized-backdrop',
-          )}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="import-queue-title"
-        >
-          {/* Backdrop */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
-            onClick={onClose}
-            className="absolute inset-0 bg-black/65 backdrop-blur-xs"
-          />
-
-          {/* Modal Shell */}
-          <motion.div
-            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 12, scale: 0.985 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.985 }}
-            transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: 'easeOut' }}
+  const shellContent = isImporterOpen ? (
+    <div
+      className={cn(
+        anchorEl
+          ? 'relative w-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans min-h-0'
+          : 'relative z-10 w-full max-w-5xl max-h-[min(90vh,var(--modal-safe-max-h))] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans',
+        surfaceBg,
+        isMaximized && 'modal-maximized-panel',
+      )}
+    >
+      {/* Cloud Importer Header */}
+      <div
+        className={cn(
+          'px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
+          isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
+        )}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setIsImporterOpen(false);
+              setImporterDraft(null);
+            }}
             className={cn(
-              'relative z-10 w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans',
-              surfaceBg,
-              isMaximized && 'modal-maximized-panel',
+              'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
+              isDarkMode
+                ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
+                : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
             )}
           >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Queue</span>
+          </Button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Upload className="w-4 h-4 text-amber-500 shrink-0" />
+              <h2
+                id="import-queue-title"
+                className="font-serif font-bold text-base sm:text-lg tracking-tight leading-none truncate"
+              >
+                Import Book to Cloud
+              </h2>
+            </div>
+            <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
+              Multi-archive discovery, source cleaning, adaptation research, cost estimator &amp; S3 + Firebase publish
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ModalMaximizeButton
+            isMaximized={isMaximized}
+            onToggle={toggleMaximize}
+            className={cn(
+              'p-1.5 rounded-lg transition-colors',
+              isDarkMode
+                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+            )}
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Import Book"
+            className={cn(
+              'p-1.5 rounded-lg transition-colors cursor-pointer',
+              isDarkMode
+                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+            )}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Embedded Cloud Book Importer */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 custom-scrollbar">
+        <React.Suspense
+          fallback={
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#8b7355]">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              <span>Loading Cloud Book Importer...</span>
+            </div>
+          }
+        >
+          <LazyBookImporterTab
+            initialDraft={importerDraft}
+            onClearInitialDraft={() => setImporterDraft(null)}
+            onBookImported={async (record) => {
+              await onBookImported?.(record);
+              void syncImportQueueFromCloud({ force: true });
+              refreshReimportQueue(true);
+            }}
+            onBookDeleted={async (deletedNovelId) => {
+              await onBookDeleted?.(deletedNovelId);
+              void syncImportQueueFromCloud({ force: true });
+              refreshReimportQueue(true);
+            }}
+            onOpenNovel={(importedId) => {
+              onClose();
+              onSelectNovel(importedId);
+            }}
+          />
+        </React.Suspense>
+      </div>
+    </div>
+  ) : (
+    <div
+      className={cn(
+        anchorEl
+          ? 'relative w-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans min-h-0'
+          : 'relative z-10 w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans',
+        surfaceBg,
+        isMaximized && 'modal-maximized-panel',
+      )}
+    >
             {/* Header */}
             <div
               className={cn(
@@ -580,11 +915,26 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   </h2>
                 </div>
                 <p className={cn('text-xs mt-1.5 tabular-nums', mutedText)}>
-                  {counts.queued} queued · {counts.imported} imported · Greatest Books first, Hugo/Nebula last
+                  {counts.queued} queued · {counts.reimport} to reimport · {counts.imported} imported
                 </p>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                {isAdmin && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setImporterDraft(null);
+                      setIsImporterOpen(true);
+                    }}
+                    title="Open the Direct Cloud Book Importer (search archives, clean text, research adaptations, estimate costs & publish)"
+                    className="h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#8b7355] hover:bg-[#735e44] text-white gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>Import Book</span>
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
@@ -627,7 +977,6 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   size="sm"
                   onClick={() => {
                     setFeedbackError(null);
-                    setEditingId(null);
                     setIsAddFormOpen((prev) => !prev);
                   }}
                   className="h-8 px-3 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -635,7 +984,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   {isAddFormOpen ? (
                     <>
                       <X className="w-3.5 h-3.5" />
-                      <span>Cancel</span>
+                      <span>Done</span>
                     </>
                   ) : (
                     <>
@@ -697,7 +1046,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               </div>
             )}
 
-            {/* Collapsible Add Book Form */}
+            {/* Collapsible Zero-Input Book Search & Pick Drawer */}
             <AnimatePresence initial={false}>
               {isAddFormOpen && (
                 <motion.div
@@ -707,218 +1056,196 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   transition={{ duration: 0.16 }}
                   className="overflow-hidden shrink-0"
                 >
-                  <form
-                    onSubmit={handleAddSubmit}
+                  <div
                     className={cn(
-                      'px-5 py-4 border-b space-y-3',
+                      'px-5 py-3.5 border-b space-y-2.5',
                       subtleBg,
                     )}
                   >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block space-y-1">
-                        <span className="text-[11px] font-semibold">
-                          Title <span className="text-amber-500">*</span>
-                        </span>
-                        <Input
-                          ref={titleInputRef}
-                          value={form.title}
-                          onChange={(e) =>
-                            setForm((prev) => ({ ...prev, title: e.target.value }))
-                          }
-                          placeholder="e.g., The Brothers Karamazov"
-                          maxLength={240}
-                          required
-                          className={inputClass}
-                        />
-                      </label>
-
-                      <label className="block space-y-1">
-                        <span className="text-[11px] font-semibold">
-                          Author <span className="text-amber-500">*</span>
-                        </span>
-                        <Input
-                          value={form.author}
-                          onChange={(e) =>
-                            setForm((prev) => ({ ...prev, author: e.target.value }))
-                          }
-                          placeholder="e.g., Fyodor Dostoevsky"
-                          maxLength={180}
-                          required
-                          className={inputClass}
-                        />
-                      </label>
-                    </div>
-
-                    {/* Live library / duplicate check */}
-                    {matchedNovelForDraft && (
-                      <div
+                    <div className="relative flex items-center">
+                      <Search
                         className={cn(
-                          'flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs',
-                          isDarkMode
-                            ? 'bg-emerald-950/30 border-emerald-700/40 text-emerald-200'
-                            : 'bg-emerald-50 border-emerald-200 text-emerald-900',
+                          'w-3.5 h-3.5 absolute left-3 pointer-events-none',
+                          mutedText,
                         )}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-                          <span className="truncate">
-                            <strong>{matchedNovelForDraft.title}</strong> is already imported in the library.
-                          </span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onSelectNovel(matchedNovelForDraft.id);
-                          }}
-                          className="inline-flex items-center gap-1 font-semibold whitespace-nowrap shrink-0 underline-offset-4 hover:underline cursor-pointer"
-                        >
-                          <span>Open Book</span>
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    {duplicateForDraft && (
-                      <div
-                        className={cn(
-                          'rounded-lg border px-3 py-2 text-xs',
-                          isDarkMode
-                            ? 'bg-amber-950/35 border-amber-600/40 text-amber-200'
-                            : 'bg-amber-50 border-amber-300 text-amber-900',
-                        )}
-                      >
-                        <strong>{duplicateForDraft.title}</strong> by {duplicateForDraft.author} is already in the queue ({STATUS_LABELS[duplicateForDraft.status]}).
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <label className="block space-y-1">
-                        <span className={cn('text-[11px] font-medium', mutedText)}>
-                          Publication Year
-                        </span>
-                        <Input
-                          value={form.year}
-                          onChange={(e) =>
-                            setForm((prev) => ({ ...prev, year: e.target.value }))
-                          }
-                          placeholder="e.g., 1945 or c. 380 BCE"
-                          maxLength={40}
-                          className={inputClass}
-                        />
-                      </label>
-
-                      <label className="block space-y-1">
-                        <span className={cn('text-[11px] font-medium', mutedText)}>
-                          Primary Genre
-                        </span>
-                        <select
-                          value={form.genre}
-                          onChange={(e) =>
-                            setForm((prev) => ({ ...prev, genre: e.target.value }))
-                          }
-                          className={cn(
-                            'w-full h-8.5 px-2.5 rounded-lg font-sans text-xs border focus:outline-none focus:ring-1 focus:ring-amber-500',
-                            isDarkMode
-                              ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd]'
-                              : 'bg-white border-[#dcd4c7] text-[#1a1a1a]',
-                          )}
-                        >
-                          <option value="">Select genre (optional)</option>
-                          {genreOptions.map((g) => (
-                            <option key={g} value={g}>
-                              {g}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label className="block space-y-1">
-                        <span className={cn('text-[11px] font-medium', mutedText)}>
-                          Priority
-                        </span>
-                        <select
-                          value={form.priority}
-                          onChange={(e) =>
-                            setForm((prev) => ({
-                              ...prev,
-                              priority: e.target.value as ImportQueuePriority,
-                            }))
-                          }
-                          className={cn(
-                            'w-full h-8.5 px-2.5 rounded-lg font-sans text-xs border focus:outline-none focus:ring-1 focus:ring-amber-500',
-                            isDarkMode
-                              ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd]'
-                              : 'bg-white border-[#dcd4c7] text-[#1a1a1a]',
-                          )}
-                        >
-                          <option value="high">High Priority</option>
-                          <option value="normal">Normal</option>
-                          <option value="low">Low Priority</option>
-                        </select>
-                      </label>
+                      />
+                      <Input
+                        ref={addSearchInputRef}
+                        type="text"
+                        value={addSearchQuery}
+                        onChange={(e) => setAddSearchQuery(e.target.value)}
+                        placeholder="Search any book title or author, or pick a suggestion below…"
+                        maxLength={140}
+                        className={cn(inputClass, 'pl-8.5 pr-9 h-9 text-xs')}
+                      />
+                      {isSearchingRemoteBooks ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 absolute right-3" />
+                      ) : (
+                        addSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setAddSearchQuery('')}
+                            aria-label="Clear book search"
+                            className={cn(
+                              'absolute right-2.5 p-0.5 rounded transition-colors cursor-pointer',
+                              mutedText,
+                              isDarkMode ? 'hover:text-white' : 'hover:text-black',
+                            )}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <label className="block space-y-1">
-                        <span className={cn('text-[11px] font-medium', mutedText)}>
-                          Source URL (optional)
-                        </span>
-                        <Input
-                          value={form.sourceUrl}
-                          onChange={(e) =>
-                            setForm((prev) => ({ ...prev, sourceUrl: e.target.value }))
-                          }
-                          placeholder="https://gutenberg.org/... or reference link"
-                          maxLength={600}
-                          className={inputClass}
-                        />
-                      </label>
-
-                      <label className="block space-y-1">
-                        <span className={cn('text-[11px] font-medium', mutedText)}>
-                          Notes / Edition Preference (optional)
-                        </span>
-                        <Input
-                          value={form.notes}
-                          onChange={(e) =>
-                            setForm((prev) => ({ ...prev, notes: e.target.value }))
-                          }
-                          placeholder="Preferred translation, focus, or voice notes"
-                          maxLength={1500}
-                          className={inputClass}
-                        />
-                      </label>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className={cn('font-medium', mutedText)}>
+                        {addSearchQuery.trim()
+                          ? isSearchingRemoteBooks
+                            ? 'Searching curated catalog & Open Library…'
+                            : `${addPickerCandidates.length} ${addPickerCandidates.length === 1 ? 'title' : 'titles'} found — click to add`
+                          : 'Top recommended titles — pick one directly or type to search any book'}
+                      </span>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setForm(EMPTY_FORM);
-                          setIsAddFormOpen(false);
-                        }}
-                        className="h-8 px-3 text-xs cursor-pointer"
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={isSubmitting || Boolean(duplicateForDraft)}
-                        className="h-8 px-4 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                      >
-                        {isSubmitting ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Plus className="w-3.5 h-3.5" />
-                        )}
-                        <span>Add to Queue</span>
-                      </Button>
+                    <div
+                      className={cn(
+                        'max-h-56 overflow-y-auto rounded-lg border divide-y custom-scrollbar',
+                        isDarkMode
+                          ? 'bg-[#12100d] border-[#2e2822] divide-[#231e19]'
+                          : 'bg-white border-[#dfd7ca] divide-[#efeae0]',
+                      )}
+                    >
+                      {addPickerCandidates.length === 0 ? (
+                        <div className={cn('px-3.5 py-6 text-center text-xs', mutedText)}>
+                          {isSearchingRemoteBooks
+                            ? 'Looking up titles…'
+                            : addSearchQuery.trim().length === 1
+                              ? 'Type one more character to search Open Library…'
+                              : 'No matching titles found. Try a different book title or author.'}
+                        </div>
+                      ) : (
+                        addPickerCandidates.map((candidate) => {
+                          const matchedInLibrary = findMatchingLibraryNovel(
+                            candidate.title,
+                            candidate.author,
+                            catalogNovels,
+                          );
+                          const alreadyQueued = findDuplicateQueueItem(
+                            candidate.title,
+                            candidate.author,
+                            items,
+                          );
+                          const isAddingThis = addingCandidateKey === candidate.key;
+
+                          return (
+                            <div
+                              key={candidate.key}
+                              className={cn(
+                                'px-3 py-2 flex items-center justify-between gap-3 transition-colors',
+                                isDarkMode
+                                  ? 'hover:bg-[#1c1814]'
+                                  : 'hover:bg-[#faf7f2]',
+                              )}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-baseline gap-1.5 flex-wrap">
+                                  <span className="font-serif font-bold text-[13px] leading-snug truncate">
+                                    {candidate.title}
+                                  </span>
+                                  {candidate.year && (
+                                    <span className={cn('text-[11px] tabular-nums shrink-0', mutedText)}>
+                                      {candidate.year}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className={cn('text-[11px] truncate', mutedText)}>
+                                  <span className={isDarkMode ? 'text-[#cfc6ba]' : 'text-[#3c362e]'}>
+                                    {candidate.author}
+                                  </span>
+                                  {candidate.greatestBooksScore !== null && (
+                                    <>
+                                      {' · '}
+                                      <span
+                                        className={cn(
+                                          'font-semibold',
+                                          isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                                        )}
+                                      >
+                                        Greatest Books {candidate.greatestBooksScore}
+                                      </span>
+                                    </>
+                                  )}
+                                  {candidate.genre && (
+                                    <>
+                                      {' · '}
+                                      <span>{candidate.genre}</span>
+                                    </>
+                                  )}
+                                  {candidate.sourceUrl && (
+                                    <>
+                                      {' · '}
+                                      <span>Public Domain</span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="shrink-0">
+                                {matchedInLibrary ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                      onClose();
+                                      onSelectNovel(matchedInLibrary.id);
+                                    }}
+                                    className={cn(
+                                      'h-7 px-2.5 text-[11px] font-semibold rounded-md gap-1 cursor-pointer',
+                                      isDarkMode
+                                        ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-300 hover:bg-emerald-950/60'
+                                        : 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100',
+                                    )}
+                                  >
+                                    <span>In Library</span>
+                                    <ArrowUpRight className="w-3 h-3" />
+                                  </Button>
+                                ) : alreadyQueued ? (
+                                  <span
+                                    className={cn(
+                                      'inline-flex items-center gap-1 px-2.5 h-7 rounded-md text-[11px] font-medium',
+                                      isDarkMode
+                                        ? 'text-emerald-300 bg-emerald-950/30'
+                                        : 'text-emerald-800 bg-emerald-50',
+                                    )}
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    <span>Queued</span>
+                                  </span>
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={isAddingThis}
+                                    onClick={() => void handlePickBookToQueue(candidate)}
+                                    className="h-7 px-2.5 text-[11px] font-semibold rounded-md bg-amber-600 hover:bg-amber-700 text-white gap-1 cursor-pointer"
+                                  >
+                                    {isAddingThis ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Plus className="w-3 h-3" />
+                                    )}
+                                    <span>Add</span>
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
-                  </form>
+                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -944,6 +1271,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 {(
                   [
                     { key: 'queued', label: 'Queued', count: counts.queued },
+                    { key: 'reimport', label: 'Reimport', count: counts.reimport },
                     { key: 'imported', label: 'Imported', count: counts.imported },
                     { key: 'author', label: 'By Author', count: null },
                   ] as const
@@ -1062,10 +1390,10 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               </div>
             )}
 
-            {/* Modal Body: By Author Browser or Queue List */}
+            {/* Modal Body: By Author Browser, Reimport Area, or Queue List */}
             {activeTab === 'author' ? (
               <ImportQueueAuthorBrowser
-                novels={novels}
+                novels={catalogNovels}
                 queueItems={items}
                 isDarkMode={isDarkMode}
                 onSelectNovel={onSelectNovel}
@@ -1073,8 +1401,352 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 onBatchAdded={handleAuthorBatchAdded}
                 onError={(msg) => setFeedbackError(msg)}
               />
+            ) : activeTab === 'reimport' ? (
+              <div className="flex-1 flex flex-col min-h-0">
+                {/* Reimport Area Toolbar: Severity filters + Add Library Book */}
+                <div
+                  className={cn(
+                    'px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0',
+                    subtleBg,
+                  )}
+                >
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(
+                      [
+                        { key: 'all', label: `All (${reimportEntries.length})` },
+                        {
+                          key: 'critical',
+                          label: `Broken / Truncated (${reimportEntries.filter((e) => e.entry.severity === 'critical').length})`,
+                        },
+                        {
+                          key: 'high',
+                          label: `Missing Speakers (${reimportEntries.filter((e) => e.entry.severity === 'high').length})`,
+                        },
+                        {
+                          key: 'standard',
+                          label: `Unchunked / Legacy (${reimportEntries.filter((e) => e.entry.severity === 'standard').length})`,
+                        },
+                      ] as const
+                    ).map((f) => {
+                      const active = reimportSeverityFilter === f.key;
+                      return (
+                        <button
+                          key={f.key}
+                          type="button"
+                          onClick={() => setReimportSeverityFilter(f.key)}
+                          className={cn(
+                            'px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                            active
+                              ? isDarkMode
+                                ? 'bg-[#2a231c] text-[#f5efe6]'
+                                : 'bg-white text-[#1a1a1a] shadow-xs'
+                              : mutedText,
+                          )}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setIsReimportAddOpen((v) => !v)}
+                      className={cn(
+                        'inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap',
+                        isDarkMode ? 'text-amber-300 hover:text-amber-200' : 'text-amber-800 hover:text-amber-900',
+                      )}
+                    >
+                      {isReimportAddOpen ? <X className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                      <span>{isReimportAddOpen ? 'Close Picker' : 'Queue Library Book'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Optional Admin Picker to Queue Any Existing Library Book for Clean Reimport */}
+                {isAdmin && isReimportAddOpen && (
+                  <div
+                    className={cn(
+                      'px-5 py-3 border-b space-y-2 shrink-0',
+                      isDarkMode ? 'bg-[#13100d] border-[#2a241e]' : 'bg-[#f8f5ee] border-[#e6e0d5]',
+                    )}
+                  >
+                    <div className="relative flex items-center">
+                      <Search className={cn('w-3.5 h-3.5 absolute left-2.5 pointer-events-none', mutedText)} />
+                      <Input
+                        type="text"
+                        value={reimportAddQuery}
+                        onChange={(e) => setReimportAddQuery(e.target.value)}
+                        placeholder="Search any existing library book to queue for clean reimport…"
+                        className={cn(inputClass, 'pl-8 pr-7 h-8')}
+                      />
+                      {reimportAddQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setReimportAddQuery('')}
+                          aria-label="Clear library search"
+                          className={cn('absolute right-2 p-0.5 cursor-pointer', mutedText)}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className={cn(
+                        'max-h-40 overflow-y-auto rounded-lg border divide-y custom-scrollbar',
+                        isDarkMode
+                          ? 'bg-[#12100d] border-[#2e2822] divide-[#231e19]'
+                          : 'bg-white border-[#dfd7ca] divide-[#efeae0]',
+                      )}
+                    >
+                      {reimportAddCandidates.length === 0 ? (
+                        <div className={cn('px-3 py-4 text-center text-xs', mutedText)}>
+                          No matching library books outside the reimport list.
+                        </div>
+                      ) : (
+                        reimportAddCandidates.map((novel) => (
+                          <div
+                            key={novel.id}
+                            className="px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="font-serif font-bold">{novel.title}</span>{' '}
+                              <span className={mutedText}>· {novel.author}</span>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={busyReimportId === novel.id}
+                              onClick={() => void handleAddBookToReimport(novel)}
+                              className="h-6.5 px-2 text-[11px] font-semibold rounded-md bg-amber-600 hover:bg-amber-700 text-white shrink-0 cursor-pointer"
+                            >
+                              {busyReimportId === novel.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                'Add'
+                              )}
+                            </Button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex-1 overflow-y-auto px-5 py-3">
+                  {filteredReimportEntries.length === 0 ? (
+                    <div className="py-12 px-4 text-center max-w-md mx-auto">
+                      <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500/80 mb-2.5" />
+                      <h3 className="font-serif font-bold text-base">
+                        {searchQuery.trim() || reimportSeverityFilter !== 'all'
+                          ? 'No matching books in this filter'
+                          : 'All books match the latest architecture'}
+                      </h3>
+                      <p className={cn('text-xs mt-1 leading-relaxed', mutedText)}>
+                        {searchQuery.trim() || reimportSeverityFilter !== 'all'
+                          ? 'Try clearing your filter to view all queued reimports.'
+                          : 'Reimporting a book cleans out its existing datasets, stale scene assignments, audio caches, voice entry, and search index rows before importing fresh.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <ul className={cn('divide-y', isDarkMode ? 'divide-[#26211c]' : 'divide-[#ebe5da]')}>
+                      {filteredReimportEntries.map(({ entry, novel, score }) => {
+                        if (!novel) return null;
+                        const isDone = Boolean(entry.reimportedAt);
+                        const isBusy = busyReimportId === novel.id;
+                        const isConfirmingDismiss = confirmDismissReimportId === novel.id;
+                        const severityColor =
+                          entry.severity === 'critical'
+                            ? isDarkMode
+                              ? 'text-rose-400 font-semibold'
+                              : 'text-rose-700 font-semibold'
+                            : entry.severity === 'high'
+                              ? isDarkMode
+                                ? 'text-amber-300 font-semibold'
+                                : 'text-amber-800 font-semibold'
+                              : mutedText;
+
+                        return (
+                          <li key={novel.id} className="py-3.5 flex flex-col gap-2">
+                            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
+                                  <h3 className="font-serif font-bold text-[15px] leading-snug">
+                                    {novel.title}
+                                  </h3>
+                                  {novel.year && (
+                                    <span className={cn('text-xs tabular-nums', mutedText)}>
+                                      {novel.year}
+                                    </span>
+                                  )}
+                                  {isDone && (
+                                    <span
+                                      className={cn(
+                                        'text-[11px] font-semibold',
+                                        isDarkMode ? 'text-emerald-400' : 'text-emerald-700',
+                                      )}
+                                    >
+                                      Reimported
+                                    </span>
+                                  )}
+                                </div>
+
+                                <p className={cn('text-xs mt-0.5 leading-relaxed tabular-nums', mutedText)}>
+                                  <span className={isDarkMode ? 'text-[#d5ccc0]' : 'text-[#363029]'}>
+                                    {novel.author}
+                                  </span>
+                                  {score !== null && (
+                                    <>
+                                      {' · '}
+                                      <span
+                                        className={cn(
+                                          'font-semibold',
+                                          isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                                        )}
+                                      >
+                                        Greatest Books {score}
+                                      </span>
+                                    </>
+                                  )}
+                                  {' · '}
+                                  <span className={severityColor}>{entry.category}</span>
+                                  {' · '}
+                                  <span className="font-mono text-[11px]">{novel.id}</span>
+                                </p>
+
+                                <p
+                                  className={cn(
+                                    'text-xs mt-1.5 leading-relaxed',
+                                    isDarkMode ? 'text-[#b5aba0]' : 'text-[#524b42]',
+                                  )}
+                                >
+                                  {entry.reason}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                                {isAdmin && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => handleLaunchReimport(entry, novel)}
+                                    title="Clean out existing datasets, stale assignments/audio, voice entry & search index, then import fresh"
+                                    className="h-7.5 px-2.5 text-[11px] font-semibold rounded-lg gap-1.5 whitespace-nowrap cursor-pointer bg-amber-600 hover:bg-amber-700 text-white"
+                                  >
+                                    <RefreshCw className="w-3 h-3" />
+                                    <span>{isDone ? 'Reimport Again' : 'Clean & Reimport'}</span>
+                                  </Button>
+                                )}
+
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => {
+                                    onClose();
+                                    onSelectNovel(novel.id);
+                                  }}
+                                  className={cn(
+                                    'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 whitespace-nowrap cursor-pointer',
+                                    isDarkMode
+                                      ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                                      : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                                  )}
+                                >
+                                  <span>Open</span>
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </Button>
+
+                                {isAdmin && (
+                                  isConfirmingDismiss ? (
+                                    <div className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleDismissReimport(novel.id)}
+                                        disabled={isBusy}
+                                        className="h-7 px-2 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white whitespace-nowrap cursor-pointer"
+                                      >
+                                        {isBusy ? 'Removing…' : 'Dismiss'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDismissReimportId(null)}
+                                        className={cn('h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer', mutedText)}
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDismissReimportId(novel.id)}
+                                      disabled={isBusy}
+                                      title="Dismiss from reimport list"
+                                      aria-label={`Dismiss ${novel.title} from reimport list`}
+                                      className={cn(
+                                        'p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40',
+                                        isDarkMode
+                                          ? 'text-[#9c9284] hover:text-red-400 hover:bg-red-950/40'
+                                          : 'text-[#665e53] hover:text-red-700 hover:bg-red-50',
+                                      )}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </div>
             ) : (
-            <div className="flex-1 overflow-y-auto px-5 py-3">
+            <div className="flex-1 flex flex-col min-h-0">
+              {activeTab === 'imported' && counts.archived > 0 && (
+                <div
+                  className={cn(
+                    'px-5 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0',
+                    subtleBg,
+                  )}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowArchivedImported(false)}
+                      className={cn(
+                        'px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                        !showArchivedImported
+                          ? isDarkMode
+                            ? 'bg-[#2a231c] text-[#f5efe6]'
+                            : 'bg-white text-[#1a1a1a] shadow-xs'
+                          : mutedText,
+                      )}
+                    >
+                      Active ({counts.imported})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowArchivedImported(true)}
+                      className={cn(
+                        'px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                        showArchivedImported
+                          ? isDarkMode
+                            ? 'bg-[#2a231c] text-[#f5efe6]'
+                            : 'bg-white text-[#1a1a1a] shadow-xs'
+                          : mutedText,
+                      )}
+                    >
+                      Archived ({counts.archived})
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto px-5 py-3">
               {!syncState.ready && items.length === 0 ? (
                 <div className={cn('py-14 flex flex-col items-center justify-center gap-2 text-xs', mutedText)}>
                   <Loader2 className="w-5 h-5 animate-spin text-amber-500" />
@@ -1089,7 +1761,9 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       : searchQuery.trim()
                         ? 'No matching books in this tab'
                         : activeTab === 'imported'
-                          ? 'No imported books yet'
+                          ? showArchivedImported
+                            ? 'No archived books'
+                            : 'No imported books yet'
                           : 'No queued books remaining'}
                   </h3>
                   <p className={cn('text-xs mt-1 leading-relaxed', mutedText)}>
@@ -1098,7 +1772,9 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       : searchQuery.trim()
                         ? 'Try clearing your search or switching tabs.'
                         : activeTab === 'imported'
-                          ? 'Books from the queue appear here automatically once they are imported into the library.'
+                          ? showArchivedImported
+                            ? 'Archived imported items appear here and can be restored anytime.'
+                            : 'Books from the queue appear here automatically once they are imported into the library.'
                           : 'All queued books have been imported. Add a new book or check the Imported tab.'}
                   </p>
                   {(items.length === 0 || (activeTab === 'queued' && !searchQuery.trim())) && !isAddFormOpen && (
@@ -1115,147 +1791,31 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 </div>
               ) : (
                 <ul className={cn('divide-y', isDarkMode ? 'divide-[#26211c]' : 'divide-[#ebe5da]')}>
-                  {filteredEntries.map(({ item, matchedNovel, isImported }) => {
+                  {filteredEntries.map(({ item, matchedNovel, isImported, isArchived }) => {
                     const greatestBooksScore = getGreatestBooksScoreForBook({
                       importedNovelId: matchedNovel?.id ?? item.importedNovelId,
                       title: item.title,
                       author: item.author,
                     });
                     const safeHref = sanitizeSafeHttpUrl(item.sourceUrl);
-                    const canEdit = canModifyImportQueueItem(item, user);
                     const canDelete = canDeleteImportQueueItem(item, user);
-                    const isEditing = editingId === item.id;
+                    const canArchive = canArchiveImportQueueItem(item, user);
                     const isBusy = busyItemId === item.id;
                     const isConfirmingDelete = confirmDeleteId === item.id;
-                    const isCopied = copiedId === item.id;
+                    const isPendingReimport = Boolean(
+                      matchedNovel && pendingReimportNovelIds.has(matchedNovel.id),
+                    );
+                    const isBusyReimport = Boolean(
+                      matchedNovel && busyReimportId === matchedNovel.id,
+                    );
 
-                    if (isEditing) {
-                      return (
-                        <li key={item.id} className="py-3.5">
-                          <form
-                            onSubmit={(e) => handleEditSubmit(e, item)}
-                            className={cn('rounded-xl border p-3.5 space-y-2.5', subtleBg)}
-                          >
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <Input
-                                value={editForm.title}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({ ...prev, title: e.target.value }))
-                                }
-                                placeholder="Book title"
-                                maxLength={240}
-                                required
-                                className={inputClass}
-                              />
-                              <Input
-                                value={editForm.author}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({ ...prev, author: e.target.value }))
-                                }
-                                placeholder="Author"
-                                maxLength={180}
-                                required
-                                className={inputClass}
-                              />
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                              <Input
-                                value={editForm.year}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({ ...prev, year: e.target.value }))
-                                }
-                                placeholder="Publication year"
-                                maxLength={40}
-                                className={inputClass}
-                              />
-                              <select
-                                value={editForm.genre}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({ ...prev, genre: e.target.value }))
-                                }
-                                className={cn(
-                                  'w-full h-8.5 px-2.5 rounded-lg font-sans text-xs border focus:outline-none focus:ring-1 focus:ring-amber-500',
-                                  isDarkMode
-                                    ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd]'
-                                    : 'bg-white border-[#dcd4c7] text-[#1a1a1a]',
-                                )}
-                              >
-                                <option value="">Genre (optional)</option>
-                                {genreOptions.map((g) => (
-                                  <option key={g} value={g}>
-                                    {g}
-                                  </option>
-                                ))}
-                              </select>
-                              <select
-                                value={editForm.priority}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({
-                                    ...prev,
-                                    priority: e.target.value as ImportQueuePriority,
-                                  }))
-                                }
-                                className={cn(
-                                  'w-full h-8.5 px-2.5 rounded-lg font-sans text-xs border focus:outline-none focus:ring-1 focus:ring-amber-500',
-                                  isDarkMode
-                                    ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd]'
-                                    : 'bg-white border-[#dcd4c7] text-[#1a1a1a]',
-                                )}
-                              >
-                                <option value="high">High Priority</option>
-                                <option value="normal">Normal</option>
-                                <option value="low">Low Priority</option>
-                              </select>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <Input
-                                value={editForm.sourceUrl}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({ ...prev, sourceUrl: e.target.value }))
-                                }
-                                placeholder="Source URL (https://...)"
-                                maxLength={600}
-                                className={inputClass}
-                              />
-                              <Input
-                                value={editForm.notes}
-                                onChange={(e) =>
-                                  setEditForm((prev) => ({ ...prev, notes: e.target.value }))
-                                }
-                                placeholder="Notes or edition preference"
-                                maxLength={1500}
-                                className={inputClass}
-                              />
-                            </div>
-                            <div className="flex items-center justify-end gap-2 pt-0.5">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setEditingId(null)}
-                                className="h-7.5 px-3 text-xs cursor-pointer"
-                              >
-                                Cancel
-                              </Button>
-                              <Button
-                                type="submit"
-                                size="sm"
-                                disabled={isBusy}
-                                className="h-7.5 px-3.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
-                              >
-                                {isBusy ? 'Saving…' : 'Save Changes'}
-                              </Button>
-                            </div>
-                          </form>
-                        </li>
-                      );
-                    }
-
-                    const statusColorClass = isImported
-                      ? isDarkMode
-                        ? 'text-emerald-400'
-                        : 'text-emerald-700'
-                      : mutedText;
+                    const statusColorClass = isArchived
+                      ? mutedText
+                      : isImported
+                        ? isDarkMode
+                          ? 'text-emerald-400'
+                          : 'text-emerald-700'
+                        : mutedText;
 
                     const priorityColorClass =
                       item.priority === 'high'
@@ -1310,7 +1870,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                               </span>
                               {' · '}
                               <span className={cn('font-medium', statusColorClass)}>
-                                {isImported ? 'Imported' : 'Queued'}
+                                {isArchived ? 'Archived' : isImported ? 'Imported' : 'Queued'}
                               </span>
                               {' · '}
                               <span>Added {formatAddedDate(item.createdAt)}</span>
@@ -1355,7 +1915,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
                           {/* Row Actions */}
                           <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-                            {matchedNovel && (
+                            {matchedNovel && !isArchived && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -1376,114 +1936,164 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                               </Button>
                             )}
 
-                            {!isImported && (
+                            {!isImported && !isArchived && isAdmin && (
                               <Button
                                 type="button"
                                 size="sm"
-                                variant="outline"
-                                onClick={() => void handleCopyPrompt(item)}
-                                title="Copy import prompt for the import skill"
-                                className={cn(
-                                  'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
-                                  isDarkMode
-                                    ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                                    : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
-                                )}
+                                onClick={() => {
+                                  setImporterDraft({
+                                    title: item.title,
+                                    author: item.author,
+                                    year: item.year,
+                                    sourceUrl: item.sourceUrl,
+                                    queueItemId: item.id,
+                                  });
+                                  setIsImporterOpen(true);
+                                }}
+                                title="Analyze cost and import directly to S3 + Firebase"
+                                className="h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer bg-[#8b7355] hover:bg-[#735e44] text-white"
                               >
-                                {isCopied ? (
-                                  <>
-                                    <Check className="w-3 h-3 text-emerald-500" />
-                                    <span>Copied</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <ClipboardCopy className="w-3 h-3 text-amber-500" />
-                                    <span>Copy Prompt</span>
-                                  </>
-                                )}
+                                <Cloud className="w-3 h-3" />
+                                <span>Import Now</span>
                               </Button>
                             )}
 
-                            {canEdit && !matchedNovel && (
-                              <select
-                                aria-label={`Status for ${item.title}`}
-                                value={isImported ? 'imported' : 'queued'}
-                                disabled={isBusy}
-                                onChange={(e) =>
-                                  void handleStatusChange(
-                                    item,
-                                    e.target.value as ImportQueueStatus,
-                                    matchedNovel?.id,
+                            {activeTab === 'imported' ? (
+                              <>
+                                {isAdmin && matchedNovel && (
+                                  isPendingReimport ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => setActiveTab('reimport')}
+                                      title="Already in Reimport Queue — open Reimport tab"
+                                      className={cn(
+                                        'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
+                                        isDarkMode
+                                          ? 'bg-amber-950/30 border-amber-700/50 text-amber-300 hover:bg-amber-950/50'
+                                          : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100',
+                                      )}
+                                    >
+                                      <Check className="w-3 h-3" />
+                                      <span>In Reimport</span>
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={isBusyReimport}
+                                      onClick={() => void handleAddBookToReimport(matchedNovel)}
+                                      title="Add to Reimport Queue"
+                                      aria-label={`Add ${item.title} to reimport queue`}
+                                      className={cn(
+                                        'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
+                                        isDarkMode
+                                          ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                                          : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                                      )}
+                                    >
+                                      {isBusyReimport ? (
+                                        <Loader2 className="w-3 h-3 animate-spin text-amber-500" />
+                                      ) : (
+                                        <RefreshCw className="w-3 h-3 text-amber-500" />
+                                      )}
+                                      <span>Add to Reimport</span>
+                                    </Button>
                                   )
-                                }
-                                className={cn(
-                                  'h-7.5 px-2 rounded-lg text-[11px] font-medium border focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer',
-                                  isDarkMode
-                                    ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd]'
-                                    : 'bg-white border-[#d9d2c5] text-[#26211b]',
                                 )}
-                              >
-                                <option value="queued">Queued</option>
-                                <option value="imported">Imported</option>
-                              </select>
-                            )}
 
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => startEditing(item)}
-                                disabled={isBusy}
-                                title="Edit book details"
-                                aria-label={`Edit ${item.title}`}
-                                className={cn(
-                                  'p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40',
-                                  isDarkMode
-                                    ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                                    : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                                {(matchedNovel ? isAdmin : canArchive) && (
+                                  isArchived ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={isBusy}
+                                      onClick={() => void handleUnarchive(item, matchedNovel)}
+                                      title="Restore book to the library"
+                                      aria-label={`Restore ${item.title} to the library`}
+                                      className={cn(
+                                        'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
+                                        isDarkMode
+                                          ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                                          : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                                      )}
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <ArchiveRestore className="w-3 h-3" />
+                                      )}
+                                      <span>Restore</span>
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      disabled={isBusy}
+                                      onClick={() => void handleArchive(item, matchedNovel)}
+                                      title="Archive book (hides from library while keeping all data and progress)"
+                                      aria-label={`Archive ${item.title}`}
+                                      className={cn(
+                                        'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
+                                        isDarkMode
+                                          ? 'bg-[#1f1b17] border-[#342d26] text-[#c4b9ab] hover:bg-[#2a241e] hover:text-[#ece6dd]'
+                                          : 'bg-white border-[#d9d2c5] text-[#524b42] hover:bg-[#f2ede4] hover:text-[#1a1a1a]',
+                                      )}
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Archive className="w-3 h-3" />
+                                      )}
+                                      <span>Archive</span>
+                                    </Button>
+                                  )
                                 )}
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-
-                            {canDelete && (
-                              isConfirmingDelete ? (
-                                <div className="inline-flex items-center gap-1">
+                              </>
+                            ) : (
+                              canDelete && (
+                                isConfirmingDelete ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDelete(item)}
+                                      disabled={isBusy}
+                                      className="h-7 px-2 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white whitespace-nowrap cursor-pointer"
+                                    >
+                                      {isBusy ? 'Removing…' : 'Remove'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteId(null)}
+                                      className={cn(
+                                        'h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer',
+                                        mutedText,
+                                      )}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
                                   <button
                                     type="button"
-                                    onClick={() => void handleDelete(item)}
+                                    onClick={() => setConfirmDeleteId(item.id)}
                                     disabled={isBusy}
-                                    className="h-7 px-2 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-700 text-white whitespace-nowrap cursor-pointer"
-                                  >
-                                    {isBusy ? 'Removing…' : 'Remove'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
+                                    title="Remove from queue"
+                                    aria-label={`Remove ${item.title} from queue`}
                                     className={cn(
-                                      'h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer',
-                                      mutedText,
+                                      'p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40',
+                                      isDarkMode
+                                        ? 'text-[#9c9284] hover:text-red-400 hover:bg-red-950/40'
+                                        : 'text-[#665e53] hover:text-red-700 hover:bg-red-50',
                                     )}
                                   >
-                                    Cancel
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(item.id)}
-                                  disabled={isBusy}
-                                  title="Remove from queue"
-                                  aria-label={`Remove ${item.title} from queue`}
-                                  className={cn(
-                                    'p-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40',
-                                    isDarkMode
-                                      ? 'text-[#9c9284] hover:text-red-400 hover:bg-red-950/40'
-                                      : 'text-[#665e53] hover:text-red-700 hover:bg-red-50',
-                                  )}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                )
                               )
                             )}
                           </div>
@@ -1493,8 +2103,70 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   })}
                 </ul>
               )}
+              </div>
             </div>
             )}
+    </div>
+  );
+
+  if (anchorEl) {
+    return (
+      <AnimatePresence>
+        {isOpen && (
+          <AnchoredDropdownPortal
+            isOpen={isOpen}
+            anchorEl={anchorEl}
+            onClose={onClose}
+            preferredWidth={isImporterOpen ? 980 : 780}
+            align={anchorAlign}
+            maxHeightPx={isImporterOpen ? 820 : 700}
+            isMaximized={isMaximized}
+            ariaLabelledBy="import-queue-title"
+          >
+            {shellContent}
+          </AnchoredDropdownPortal>
+        )}
+      </AnimatePresence>
+    );
+  }
+
+  return createPortal(
+    <AnimatePresence>
+      {isOpen && (
+        <div
+          className={cn(
+            'fixed inset-0 z-[220] flex items-center justify-center modal-safe-backdrop',
+            isMaximized && 'modal-maximized-backdrop',
+          )}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-queue-title"
+        >
+          {/* Backdrop */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-black/65 backdrop-blur-xs"
+          />
+
+          {/* Modal Shell */}
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: 12, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.985 }}
+            transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: 'easeOut' }}
+            className={cn(
+              'relative z-10 w-full flex flex-col min-h-0',
+              isImporterOpen
+                ? 'max-w-5xl max-h-[min(90vh,var(--modal-safe-max-h))]'
+                : 'max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))]',
+              isMaximized && 'modal-maximized-panel',
+            )}
+          >
+            {shellContent}
           </motion.div>
         </div>
       )}

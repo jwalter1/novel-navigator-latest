@@ -1,7 +1,7 @@
 import { apiFetch as fetch } from "../lib/apiAuthFetch";
 import { getFromCache, saveToCache } from "./cacheService";
 import { loadAllVoiceAssignments, loadNovelVoiceAssignments } from "./voiceService";
-import { NOVEL_VOICE_ASSIGNMENTS, DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments";
+import { DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments";
 import { auth } from "../firebase";
 import { prepareClientTtsText } from "../lib/ttsTextSanitizer";
 import { MEMORY_BUDGET } from "../lib/memoryBudget";
@@ -272,10 +272,6 @@ export function clearVoiceConfigCache(novelId?: string) {
   }
 }
 
-// Deprecated flat constants (exported for backwards compatibility if needed elsewhere, but empty/unused internally here)
-export const ELEVENLABS_VOICES: Record<string, string> = {}; 
-export const CHARACTER_VOICES: Record<string, VoiceName> = {}; 
-
 export async function generateSpeechDetailed(
   text: string, 
   characterId?: string, 
@@ -305,13 +301,10 @@ export async function generateSpeechDetailed(
 
   try {
     const charId = characterId || "narrator";
+    const defaultAssignment = charId === "narrator" ? DEFAULT_NARRATOR_VOICE : undefined;
     
-    // Get assignment from our new hierarchical structure
-    const novelAssignments = novelId ? NOVEL_VOICE_ASSIGNMENTS[novelId] : undefined;
-    const assignment = (novelAssignments && novelAssignments[charId]) || (charId === "narrator" ? DEFAULT_NARRATOR_VOICE : undefined);
-    
-    const voiceName = voiceOverride || assignment?.voiceProvider || "ElevenLabs";
-    const tone = assignment?.tone || "neutral";
+    const voiceName = voiceOverride || defaultAssignment?.voiceProvider || "ElevenLabs";
+    const tone = defaultAssignment?.tone || "neutral";
     
     let actualVoiceId = customVoiceId || "";
     
@@ -340,7 +333,7 @@ export async function generateSpeechDetailed(
         actualVoiceId = VOICE_CONFIG_CACHE[configCacheKey]?.[charId]?.voiceId;
       }
       if (!actualVoiceId) {
-        actualVoiceId = assignment?.voiceId || (NOVEL_VOICE_ASSIGNMENTS[novelId || ''] || {})[charId]?.voiceId;
+        actualVoiceId = defaultAssignment?.voiceId || "";
       }
       if (!actualVoiceId) {
         if (gender === 'male') {
@@ -425,9 +418,9 @@ export async function generateSpeechDetailed(
             void saveToCache('audio', targetCacheKey, blob).catch(() => {});
             if (blobUrl) return { blobUrl };
           }
-        } else if (audioResponse.status !== 404 && audioResponse.ok) {
+        } else if (audioResponse.status !== 404 && audioResponse.status !== 403 && audioResponse.ok) {
           console.warn(`S3 Proxy Get returned HTML instead of audio for ${targetDocId}`);
-        } else if (audioResponse.status !== 404) {
+        } else if (audioResponse.status !== 404 && audioResponse.status !== 403) {
           console.warn(`S3 Proxy Get failed for ${targetDocId}:`, audioResponse.status);
         }
       } catch (e) {

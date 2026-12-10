@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { getFromCache, saveToCache, deleteFromCache } from '../services/cacheService';
-import { resolveBackendUrl } from '../lib/platform';
+import { apiFetch } from '../lib/apiAuthFetch';
+import { resolveBackendUrl, resolveDirectMediaUrl } from '../lib/platform';
 import { MEMORY_BUDGET } from '../lib/memoryBudget';
 import { Loader2, Image as ImageIcon } from 'lucide-react';
 
@@ -317,7 +318,7 @@ export async function preloadCachedAsset(
       await acquireNetworkSlot();
       try {
         const fetchUrl = needsFreshBypass ? appendCacheBuster(src) : src;
-        const response = await fetch(
+        const response = await apiFetch(
           fetchUrl,
           needsFreshBypass ? { cache: 'no-store' } : undefined,
         );
@@ -330,7 +331,7 @@ export async function preloadCachedAsset(
           // If a stale SW or browser cache returned HTML, retry once with cache bust
           if (!needsFreshBypass) {
             await purgeFromServiceWorkerCaches(src);
-            const retryRes = await fetch(appendCacheBuster(src), { cache: 'no-store' });
+            const retryRes = await apiFetch(appendCacheBuster(src), { cache: 'no-store' });
             if (!retryRes.ok) return null;
             const retryType = (retryRes.headers.get('content-type') || '').toLowerCase();
             if (retryType && isDisallowedMimeType(retryType)) return null;
@@ -406,7 +407,8 @@ export const CachedAsset: React.FC<CachedAssetProps> = ({
   smoothFade = false,
 }) => {
   const src = typeof rawSrc === 'string' ? resolveBackendUrl(rawSrc) : rawSrc;
-  const initialUrl = resolveInitialUrl(src, store, skipCache);
+  const directImgSrc = typeof rawSrc === 'string' ? resolveDirectMediaUrl(rawSrc) : rawSrc;
+  const initialUrl = resolveInitialUrl(skipCache ? directImgSrc : src, store, skipCache);
   const [displayUrl, setDisplayUrl] = useState<string | null>(() => initialUrl);
   const [loading, setLoading] = useState<boolean>(() => {
     if (typeof src !== 'string' || !src) return false;
@@ -423,7 +425,7 @@ export const CachedAsset: React.FC<CachedAssetProps> = ({
   useLayoutEffect(() => {
     if (typeof src !== 'string' || !src) return;
     if (skipCache || src.startsWith('blob:') || src.startsWith('data:')) {
-      setDisplayUrl(src);
+      setDisplayUrl(skipCache ? directImgSrc : src);
       setError(false);
       setLoading(false);
       setImgLoaded(true);
@@ -440,7 +442,7 @@ export const CachedAsset: React.FC<CachedAssetProps> = ({
       setLoading(false);
       setImgLoaded(true);
     }
-  }, [src, refreshKey, store, skipCache]);
+  }, [src, directImgSrc, refreshKey, store, skipCache]);
 
   useEffect(() => {
     let active = true;
@@ -455,7 +457,7 @@ export const CachedAsset: React.FC<CachedAssetProps> = ({
 
     const load = async () => {
       if (skipCache || src.startsWith('blob:') || src.startsWith('data:')) {
-        setDisplayUrl(src);
+        setDisplayUrl(skipCache ? directImgSrc : src);
         setError(false);
         setLoading(false);
         return;
@@ -578,7 +580,7 @@ export const CachedAsset: React.FC<CachedAssetProps> = ({
     );
   }
 
-  const resolvedImgSrc = displayUrl || src;
+  const resolvedImgSrc = displayUrl || directImgSrc;
   if (!resolvedImgSrc) return null;
 
   return (

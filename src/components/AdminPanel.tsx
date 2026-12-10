@@ -55,10 +55,7 @@ import {
   generateSpeech,
   playAudio,
 } from "../services/ttsService";
-import {
-  NOVEL_VOICE_ASSIGNMENTS,
-  DEFAULT_NARRATOR_VOICE,
-} from "../data/voiceAssignments";
+import { DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments";
 import { PreviewAllVoicesModal } from "./PreviewAllVoicesModal";
 import { SearchVoiceLibraryPanel, SearchVoiceCharacterInfo } from "./SearchVoiceLibraryPanel";
 import { usePinnedElevenLabsVoices } from "../services/pinnedVoicesService";
@@ -821,37 +818,22 @@ export function AdminPanel({
         console.warn("Failed to save prompt metadata:", e);
       }
 
-      const legacyPageKey = `${scene.id}_${selectedPageIdx}`;
       setPanelAssignments((prev) => {
         if (prev.novelId !== novelId || prev.assetFilter !== assetFilter) return prev;
-        const nextPages = { ...prev.overrides.pages, [pageKey]: assetUrl };
-        if (legacyPageKey !== pageKey) delete nextPages[legacyPageKey];
         return {
           ...prev,
-          overrides: { ...prev.overrides, pages: nextPages },
+          overrides: {
+            ...prev.overrides,
+            pages: { ...prev.overrides.pages, [pageKey]: assetUrl },
+          },
         };
       });
-      onSetPageImageOverrides((prev) => {
-        const next = { ...prev, [pageKey]: assetUrl };
-        if (legacyPageKey !== pageKey) delete next[legacyPageKey];
-        return next;
-      });
+      onSetPageImageOverrides((prev) => ({ ...prev, [pageKey]: assetUrl }));
       try {
         await patchNovelAssignmentsJson((data) => {
           const pagesField = `pages_${assetFilter}`;
           if (!data[pagesField] || typeof data[pagesField] !== "object") data[pagesField] = {};
           data[pagesField][pageKey] = assetUrl;
-          if (!data.manual || typeof data.manual !== "object") data.manual = {};
-          if (!data.manual[pagesField] || typeof data.manual[pagesField] !== "object") {
-            data.manual[pagesField] = {};
-          }
-          data.manual[pagesField][pageKey] = assetUrl;
-          if (legacyPageKey !== pageKey) {
-            delete data.pages?.[legacyPageKey];
-            delete data[pagesField]?.[legacyPageKey];
-            delete data.manual?.pages?.[legacyPageKey];
-            delete data.manual?.[pagesField]?.[legacyPageKey];
-          }
         });
       } catch (ae) {
         console.warn("Failed to persist regenerated page background to assignments.json:", ae);
@@ -1498,13 +1480,10 @@ export function AdminPanel({
       const mergedNames: Record<string, string> = { ...savedNames };
 
       if (novelData) {
-        // Fallback to static assignments and characters.json voiceId
-        const novelAssignments = NOVEL_VOICE_ASSIGNMENTS[novelId];
+        // Fill any unassigned voices from characters.json
         Object.keys(novelData.characters).forEach((charId) => {
           if (!mergedMappings[charId]) {
-            const fallbackId =
-              novelAssignments?.[charId]?.voiceId ||
-              novelData.characters[charId]?.voiceId;
+            const fallbackId = novelData.characters[charId]?.voiceId;
             if (fallbackId) {
               mergedMappings[charId] = fallbackId;
             }
@@ -1722,11 +1701,10 @@ export function AdminPanel({
     charName: string,
     gender?: "male" | "female",
   ) => {
-    const novelAssignments = NOVEL_VOICE_ASSIGNMENTS[novelId];
     const defaultVoiceId =
       charId === "narrator"
         ? DEFAULT_NARRATOR_VOICE.voiceId
-        : novelAssignments?.[charId]?.voiceId;
+        : novelData?.characters?.[charId]?.voiceId;
     const voiceId = voiceMappings[charId] || defaultVoiceId;
     if (!voiceId) {
       alert("No voice ID assigned yet. Please assign one first.");
@@ -2611,7 +2589,6 @@ export function AdminPanel({
           cIdx,
           sIdx,
         );
-        const legacySceneKey = `${novelId}-scene-${sIdx}`;
 
         // Use a temporary state object to call resolution with full assets
         const resolutionState = {
@@ -2631,18 +2608,14 @@ export function AdminPanel({
         const currentRes = resolveSceneBackground(scene, null, resolutionState);
 
         // Skip if scene already has a specific image assignment (not falling back to category)
-        const isSceneMatch =
-          currentRes.key === deterministicSceneKey ||
-          currentRes.key === legacySceneKey ||
-          currentRes.key === sceneKey;
         const hasSceneSpecificImage =
-          currentRes.source === "S3_ASSET_MATCH" && isSceneMatch;
+          currentRes.source === "S3_ASSET_MATCH" &&
+          currentRes.key === deterministicSceneKey;
 
         // If it was discovered via S3 match but isn't in resolvedSceneOverrides, mark it for indexing
         if (
           hasSceneSpecificImage &&
-          !resolvedSceneOverrides[deterministicSceneKey] &&
-          !resolvedSceneOverrides[legacySceneKey]
+          !resolvedSceneOverrides[deterministicSceneKey]
         ) {
           if (currentRes.url) {
             newSceneOverrides[deterministicSceneKey] = currentRes.url;
@@ -3096,166 +3069,6 @@ export function AdminPanel({
     );
   };
 
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [migrationStatus, setMigrationStatus] = useState({
-    total: 0,
-    current: 0,
-    label: "",
-  });
-
-  const handleMigrateFilenames = async () => {
-    if (!novelId || !novelData) return;
-    setIsMigrating(true);
-    setMigrationStatus({
-      total: 0,
-      current: 0,
-      label: "Scanning cloud assets...",
-    });
-
-    try {
-      // 1. List all assets in pages and scenes folders
-      const pagesPrefix = `novels/${novelId}/pages/`;
-      const scenesPrefix = `novels/${novelId}/scenes/`;
-
-      const [allPageItems, allSceneItems] = await Promise.all([
-        listS3Objects(pagesPrefix),
-        listS3Objects(scenesPrefix),
-      ]);
-
-      const candidates: { sourceKey: string; destKey: string }[] = [];
-
-      // Process Page candidates
-      allPageItems.forEach((item) => {
-        const filename = item.key.split("/").pop() || "";
-        if (item.key.includes(`/${assetFilter}/`)) return;
-        const isNewFormat =
-          /^(.*)-c(\d+)-s(\d+)-(\d+)\.(png|jpg|jpeg|webp)$/i.test(filename);
-        if (isNewFormat) return;
-
-        if (
-          filename.includes("_") &&
-          /\.(png|jpg|jpeg|webp)$/i.test(filename)
-        ) {
-          const parts = filename.split("_");
-          if (parts.length >= 2) {
-            const sceneId = parts[0];
-            const pageIndex = parts[1].replace(/\.(png|jpg|jpeg|webp)$/i, "");
-            const match = sceneId.match(/ch(\d+)-s(\d+)/i);
-            if (match) {
-              const chNum = match[1];
-              const scNum = match[2];
-              const newFilename = `${novelId}-c${chNum}-s${scNum}-${pageIndex}.png`;
-              candidates.push({
-                sourceKey: item.key,
-                destKey: `novels/${novelId}/pages/${assetFilter}/${newFilename}`,
-              });
-            }
-          }
-        }
-      });
-
-      // Process Scene candidates
-      allSceneItems.forEach((item) => {
-        const filename = item.key.split("/").pop() || "";
-        if (item.key.includes(`/${assetFilter}/`)) return;
-
-        // Scene format: chX-sY_timestamp.png or novelId-cX-sY.png
-        const isNewFormat = /^(.*)-c(\d+)-s(\d+)\.(png|jpg|jpeg|webp)$/i.test(
-          filename,
-        );
-        if (isNewFormat) return;
-
-        if (/\.(png|jpg|jpeg|webp)$/i.test(filename)) {
-          const match = filename.match(/ch(\d+)-s(\d+)/i);
-          if (match) {
-            const chNum = match[1];
-            const scNum = match[2];
-            const newFilename = `${novelId}-c${chNum}-s${scNum}.png`;
-            candidates.push({
-              sourceKey: item.key,
-              destKey: `novels/${novelId}/scenes/${assetFilter}/${newFilename}`,
-            });
-          }
-        }
-      });
-
-      if (candidates.length === 0) {
-        alert(
-          "No assets found matching the old naming convention for migration.",
-        );
-        setIsMigrating(false);
-        return;
-      }
-
-      setMigrationStatus({
-        total: candidates.length,
-        current: 0,
-        label: "Starting migration...",
-      });
-
-      let successfullyMigratedCount = 0;
-      let totalProcessed = 0;
-
-      for (const item of candidates) {
-        totalProcessed++;
-        const filename = item.sourceKey.split("/").pop() || "";
-        const destFilename = item.destKey.split("/").pop() || "";
-
-        setMigrationStatus((prev) => ({
-          ...prev,
-          label: `Copying: ${filename} -> ${destFilename}`,
-        }));
-
-        try {
-          // Copy the main image
-          const res = await fetch("/api/s3/copy", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              sourceKey: item.sourceKey,
-              destinationKey: item.destKey,
-            }),
-          });
-
-          if (res.ok) {
-            successfullyMigratedCount++;
-
-            // Also try to copy metadata if it exists
-            const sourceMetaKey = item.sourceKey.replace(
-              /\.(png|jpg|jpeg|webp)$/i,
-              ".json",
-            );
-            const destMetaKey = item.destKey.replace(".png", ".json");
-
-            await fetch("/api/s3/copy", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                sourceKey: sourceMetaKey,
-                destinationKey: destMetaKey,
-              }),
-            }).catch(() => {});
-          }
-        } catch (copyErr) {
-          console.error(`Failed to copy ${item.sourceKey}:`, copyErr);
-        }
-
-        setMigrationStatus((prev) => ({ ...prev, current: totalProcessed }));
-      }
-
-      alert(
-        `Migration complete! Successfully copied ${successfullyMigratedCount} assets to the new deterministic naming format.`,
-      );
-      await fetchAssets();
-    } catch (err) {
-      console.error("Migration failed:", err);
-      alert("An error occurred during filename migration.");
-    } finally {
-      setIsMigrating(false);
-      setMigrationStatus({ total: 0, current: 0, label: "" });
-    }
-  };
-
 
   const handleAssignBackground = async (assetUrl: string) => {
     if (!assigningTo || !novelId) return;
@@ -3264,43 +3077,31 @@ export function AdminPanel({
     try {
       if (
         assigningTo.type === "page" &&
-        assigningTo.scene &&
+        assigningTo.chapterIdx !== undefined &&
+        assigningTo.sceneIdx !== undefined &&
         assigningTo.pIdx !== undefined
       ) {
-        const legacyPageKey = `${assigningTo.scene.id}_${assigningTo.pIdx}`;
-        const deterministicPageKey =
-          assigningTo.chapterIdx !== undefined &&
-          assigningTo.sceneIdx !== undefined
-            ? getDeterministicPageKey(
-                novelId,
-                assigningTo.chapterIdx,
-                assigningTo.sceneIdx,
-                assigningTo.pIdx,
-              )
-            : null;
-        const primaryKey = deterministicPageKey || legacyPageKey;
+        const primaryKey = getDeterministicPageKey(
+          novelId,
+          assigningTo.chapterIdx,
+          assigningTo.sceneIdx,
+          assigningTo.pIdx,
+        );
 
         setPanelAssignments((prev) => {
           if (prev.novelId !== novelId || prev.assetFilter !== assetFilter) {
             return prev;
           }
-          const nextPages = { ...prev.overrides.pages, [primaryKey]: cleanUrl };
-          if (deterministicPageKey && legacyPageKey !== deterministicPageKey) {
-            delete nextPages[legacyPageKey];
-          }
           return {
             ...prev,
-            overrides: { ...prev.overrides, pages: nextPages },
+            overrides: {
+              ...prev.overrides,
+              pages: { ...prev.overrides.pages, [primaryKey]: cleanUrl },
+            },
           };
         });
 
-        onSetPageImageOverrides((prev) => {
-          const next = { ...prev, [primaryKey]: cleanUrl };
-          if (deterministicPageKey && legacyPageKey !== deterministicPageKey) {
-            delete next[legacyPageKey];
-          }
-          return next;
-        });
+        onSetPageImageOverrides((prev) => ({ ...prev, [primaryKey]: cleanUrl }));
 
         await patchNovelAssignmentsJson((data) => {
           const pagesField = `pages_${assetFilter}`;
@@ -3308,55 +3109,32 @@ export function AdminPanel({
             data[pagesField] = {};
           }
           data[pagesField][primaryKey] = cleanUrl;
-          if (!data.manual || typeof data.manual !== "object") data.manual = {};
-          if (
-            !data.manual[pagesField] ||
-            typeof data.manual[pagesField] !== "object"
-          ) {
-            data.manual[pagesField] = {};
-          }
-          data.manual[pagesField][primaryKey] = cleanUrl;
-          if (deterministicPageKey && legacyPageKey !== deterministicPageKey) {
-            delete data.pages?.[legacyPageKey];
-            delete data[pagesField]?.[legacyPageKey];
-            delete data.manual?.pages?.[legacyPageKey];
-            delete data.manual?.[pagesField]?.[legacyPageKey];
-          }
         });
-      } else if (assigningTo.type === "scene" && assigningTo.scene) {
-        const legacySceneKey = assigningTo.scene.id;
-        const deterministicSceneKey =
-          assigningTo.chapterIdx !== undefined &&
-          assigningTo.sceneIdx !== undefined
-            ? getDeterministicSceneKey(
-                novelId,
-                assigningTo.chapterIdx,
-                assigningTo.sceneIdx,
-              )
-            : null;
-        const primaryKey = deterministicSceneKey || legacySceneKey;
+      } else if (
+        assigningTo.type === "scene" &&
+        assigningTo.chapterIdx !== undefined &&
+        assigningTo.sceneIdx !== undefined
+      ) {
+        const primaryKey = getDeterministicSceneKey(
+          novelId,
+          assigningTo.chapterIdx,
+          assigningTo.sceneIdx,
+        );
 
         setPanelAssignments((prev) => {
           if (prev.novelId !== novelId || prev.assetFilter !== assetFilter) {
             return prev;
           }
-          const nextScenes = { ...prev.overrides.scenes, [primaryKey]: cleanUrl };
-          if (deterministicSceneKey && legacySceneKey !== deterministicSceneKey) {
-            delete nextScenes[legacySceneKey];
-          }
           return {
             ...prev,
-            overrides: { ...prev.overrides, scenes: nextScenes },
+            overrides: {
+              ...prev.overrides,
+              scenes: { ...prev.overrides.scenes, [primaryKey]: cleanUrl },
+            },
           };
         });
 
-        onSetSceneImageOverrides((prev) => {
-          const next = { ...prev, [primaryKey]: cleanUrl };
-          if (deterministicSceneKey && legacySceneKey !== deterministicSceneKey) {
-            delete next[legacySceneKey];
-          }
-          return next;
-        });
+        onSetSceneImageOverrides((prev) => ({ ...prev, [primaryKey]: cleanUrl }));
 
         await patchNovelAssignmentsJson((data) => {
           const scenesField = `scenes_${assetFilter}`;
@@ -3364,20 +3142,6 @@ export function AdminPanel({
             data[scenesField] = {};
           }
           data[scenesField][primaryKey] = cleanUrl;
-          if (!data.manual || typeof data.manual !== "object") data.manual = {};
-          if (
-            !data.manual[scenesField] ||
-            typeof data.manual[scenesField] !== "object"
-          ) {
-            data.manual[scenesField] = {};
-          }
-          data.manual[scenesField][primaryKey] = cleanUrl;
-          if (deterministicSceneKey && legacySceneKey !== deterministicSceneKey) {
-            delete data.scenes?.[legacySceneKey];
-            delete data[scenesField]?.[legacySceneKey];
-            delete data.manual?.scenes?.[legacySceneKey];
-            delete data.manual?.[scenesField]?.[legacySceneKey];
-          }
         });
       } else if (
         assigningTo.type === "chapter" &&
@@ -3387,25 +3151,21 @@ export function AdminPanel({
           novelId,
           assigningTo.chapterIdx,
         );
-        const altChapterKey = `${novelId}-ch${assigningTo.chapterIdx + 1}`;
 
         setPanelAssignments((prev) => {
           if (prev.novelId !== novelId || prev.assetFilter !== assetFilter) {
             return prev;
           }
-          const nextChapters = { ...prev.overrides.chapters, [chapterKey]: cleanUrl };
-          delete nextChapters[altChapterKey];
           return {
             ...prev,
-            overrides: { ...prev.overrides, chapters: nextChapters },
+            overrides: {
+              ...prev.overrides,
+              chapters: { ...prev.overrides.chapters, [chapterKey]: cleanUrl },
+            },
           };
         });
 
-        onSetChapterImageOverrides((prev) => {
-          const next = { ...prev, [chapterKey]: cleanUrl };
-          delete next[altChapterKey];
-          return next;
-        });
+        onSetChapterImageOverrides((prev) => ({ ...prev, [chapterKey]: cleanUrl }));
 
         await patchNovelAssignmentsJson((data) => {
           const chaptersField = `chapters_${assetFilter}`;
@@ -3413,18 +3173,6 @@ export function AdminPanel({
             data[chaptersField] = {};
           }
           data[chaptersField][chapterKey] = cleanUrl;
-          if (!data.manual || typeof data.manual !== "object") data.manual = {};
-          if (
-            !data.manual[chaptersField] ||
-            typeof data.manual[chaptersField] !== "object"
-          ) {
-            data.manual[chaptersField] = {};
-          }
-          data.manual[chaptersField][chapterKey] = cleanUrl;
-          delete data.chapters?.[altChapterKey];
-          delete data[chaptersField]?.[altChapterKey];
-          delete data.manual?.chapters?.[altChapterKey];
-          delete data.manual?.[chaptersField]?.[altChapterKey];
         });
       } else if (assigningTo.type === "category" && assigningTo.category) {
         const categoryKey =
@@ -3458,14 +3206,6 @@ export function AdminPanel({
             data.backgrounds = {};
           }
           data.backgrounds[categoryKey] = cleanUrl;
-          if (!data.manual || typeof data.manual !== "object") data.manual = {};
-          if (
-            !data.manual.backgrounds ||
-            typeof data.manual.backgrounds !== "object"
-          ) {
-            data.manual.backgrounds = {};
-          }
-          data.manual.backgrounds[categoryKey] = cleanUrl;
         });
       }
 
@@ -3481,30 +3221,27 @@ export function AdminPanel({
   };
 
   const handleClearAssignment = async (
-    scene: Scene,
+    _scene: Scene,
     pIdx: number,
     chapterIdx?: number,
     sceneIdx?: number,
   ) => {
-    if (!novelId) return;
-    const legacyPageKey = `${scene.id}_${pIdx}`;
-    const deterministicPageKey =
-      chapterIdx !== undefined && sceneIdx !== undefined
-        ? getDeterministicPageKey(novelId, chapterIdx, sceneIdx, pIdx)
-        : null;
+    if (!novelId || chapterIdx === undefined || sceneIdx === undefined) return;
+    const deterministicPageKey = getDeterministicPageKey(
+      novelId,
+      chapterIdx,
+      sceneIdx,
+      pIdx,
+    );
 
-    const urlsToInvalidate = [
-      deterministicPageKey ? resolvedPageOverrides[deterministicPageKey] : undefined,
-      resolvedPageOverrides[legacyPageKey],
-    ].filter((u): u is string => Boolean(u));
+    const existingUrl = resolvedPageOverrides[deterministicPageKey];
 
     setPanelAssignments((prev) => {
       if (prev.novelId !== novelId || prev.assetFilter !== assetFilter) {
         return prev;
       }
       const nextPages = { ...prev.overrides.pages };
-      delete nextPages[legacyPageKey];
-      if (deterministicPageKey) delete nextPages[deterministicPageKey];
+      delete nextPages[deterministicPageKey];
       return {
         ...prev,
         overrides: { ...prev.overrides, pages: nextPages },
@@ -3513,28 +3250,24 @@ export function AdminPanel({
 
     onSetPageImageOverrides((prev) => {
       const next = { ...prev };
-      delete next[legacyPageKey];
-      if (deterministicPageKey) delete next[deterministicPageKey];
+      delete next[deterministicPageKey];
       return next;
     });
 
     try {
       await patchNovelAssignmentsJson((data) => {
-        const removeFromMap = (map: any) => {
-          if (!map || typeof map !== "object") return;
-          delete map[legacyPageKey];
-          if (deterministicPageKey) delete map[deterministicPageKey];
-        };
         const pagesField = `pages_${assetFilter}`;
-        removeFromMap(data.pages);
-        removeFromMap(data[pagesField]);
-        removeFromMap(data.manual?.pages);
-        removeFromMap(data.manual?.[pagesField]);
+        if (data.pages && typeof data.pages === "object") {
+          delete data.pages[deterministicPageKey];
+        }
+        if (data[pagesField] && typeof data[pagesField] === "object") {
+          delete data[pagesField][deterministicPageKey];
+        }
       });
 
-      await Promise.all(
-        urlsToInvalidate.map((u) => deleteFromCache("backgrounds", cleanS3AssetUrl(u))),
-      );
+      if (existingUrl) {
+        await deleteFromCache("backgrounds", cleanS3AssetUrl(existingUrl));
+      }
       onUpdateAssetVersion(Date.now());
     } catch (error: any) {
       console.error("Failed to clear page assignment:", error);
@@ -4895,20 +4628,6 @@ export function AdminPanel({
                     </span>
                   </div>
                   <Button
-                    onClick={handleMigrateFilenames}
-                    disabled={isMigrating || isFetching}
-                    variant="outline"
-                    size="sm"
-                    className="border-amber-600 text-amber-600 dark:text-amber-400 rounded-none h-8 px-3 text-[10px] uppercase tracking-widest font-bold hover:bg-amber-50 dark:hover:bg-amber-950/40"
-                  >
-                    {isMigrating ? (
-                      <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                    ) : (
-                      <RefreshCw className="w-3 h-3 mr-1" />
-                    )}
-                    Migrate Filenames
-                  </Button>
-                  <Button
                     onClick={handleRefreshTab}
                     disabled={isFetching}
                     variant="outline"
@@ -4924,28 +4643,6 @@ export function AdminPanel({
                   </Button>
                 </div>
               </div>
-
-              {isMigrating && (
-                <div className="mx-4 mt-4 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 rounded-sm">
-                  <div className="flex justify-between items-center mb-2">
-                    <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 uppercase tracking-tight">
-                      {migrationStatus.label}
-                    </span>
-                    <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400">
-                      {migrationStatus.current} / {migrationStatus.total}
-                    </span>
-                  </div>
-                  <div className="h-1 w-full bg-amber-100 dark:bg-amber-950/60 overflow-hidden">
-                    <motion.div
-                      className="h-full bg-amber-500"
-                      initial={{ width: 0 }}
-                      animate={{
-                        width: `${(migrationStatus.current / (migrationStatus.total || 1)) * 100}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
 
               <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
                 {isFetching ? (
@@ -5399,9 +5096,6 @@ export function AdminPanel({
                   selectedSceneIdx,
                   selectedPageIdx,
                 );
-                const legPageKey = currentSceneObj
-                  ? `${currentSceneObj.id}_${selectedPageIdx}`
-                  : "";
                 const detSceneKey = getDeterministicSceneKey(
                   novelId,
                   selectedChapterIdx,
@@ -5411,24 +5105,18 @@ export function AdminPanel({
                   novelId,
                   selectedChapterIdx,
                 );
-                const altChapterKey = `${novelId}-ch${selectedChapterIdx + 1}`;
                 const hasSinglePageOverride = Boolean(
-                  resolvedPageOverrides[detPageKey] ||
-                    (legPageKey && resolvedPageOverrides[legPageKey]),
+                  resolvedPageOverrides[detPageKey],
                 );
                 const isPageMatchActive =
-                  activeBackgroundResult.key === detPageKey ||
-                  (Boolean(legPageKey) && activeBackgroundResult.key === legPageKey);
+                  activeBackgroundResult.key === detPageKey;
                 const isSceneMatchActive =
                   !isPageMatchActive &&
-                  (activeBackgroundResult.key === detSceneKey ||
-                    (Boolean(currentSceneObj) &&
-                      activeBackgroundResult.key === currentSceneObj.id));
+                  activeBackgroundResult.key === detSceneKey;
                 const isChapterMatchActive =
                   !isPageMatchActive &&
                   !isSceneMatchActive &&
-                  (activeBackgroundResult.key === detChapterKey ||
-                    activeBackgroundResult.key === altChapterKey);
+                  activeBackgroundResult.key === detChapterKey;
                 const isFallbackActive =
                   !isPageMatchActive &&
                   !isSceneMatchActive &&

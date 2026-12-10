@@ -327,6 +327,7 @@ export function QuoteShareModal({
       exit={{ opacity: 0 }}
       transition={{ duration: 0.16 }}
       onClick={onClose}
+      data-anchored-dropdown-ignore="true"
       className={cn(
         "fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm",
         isMaximized ? "p-0" : "p-3 sm:p-5",

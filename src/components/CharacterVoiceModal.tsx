@@ -20,7 +20,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  CHARACTER_VOICES,
   GOOGLE_FALLBACK_VOICES,
   VoiceName,
   clearVoiceConfigCache,
@@ -179,10 +178,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
     };
   }, [isAdmin, isOpen, isVoiceDesignView, userSubscription]);
 
-  const effectiveProvider: VoiceName =
-    currentVoiceProvider ||
-    (character ? CHARACTER_VOICES[character.id] : undefined) ||
-    "ElevenLabs";
+  const effectiveProvider: VoiceName = currentVoiceProvider || "ElevenLabs";
 
   type VoiceListEntry = ElevenLabsVoiceOption & {
     public_owner_id?: string;

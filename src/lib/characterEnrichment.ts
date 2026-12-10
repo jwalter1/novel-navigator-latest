@@ -1,4 +1,4 @@
-import { Chapter, Character, NovelMetadata } from '../types';
+import type { Chapter, Character, NovelMetadata } from '../types.ts';
 
 const FEMALE_NAME_HINTS = [
   'queen', 'princess', 'witch', 'fairy', 'mother', 'stepmother', 'stepsister',

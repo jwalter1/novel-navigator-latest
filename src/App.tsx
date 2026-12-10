@@ -103,10 +103,7 @@ import {
   getQuickBookOverview,
   wrapTooltipTwoLines,
 } from "./data/novelShortOverviews";
-import {
-  NOVEL_VOICE_ASSIGNMENTS,
-  DEFAULT_NARRATOR_VOICE,
-} from "./data/voiceAssignments";
+import { DEFAULT_NARRATOR_VOICE } from "./data/voiceAssignments";
 import {
   getFromCache,
   saveToCache,
@@ -129,7 +126,10 @@ import {
   syncBookChatsFromCloud,
   deleteBookChat,
   BookChatSession,
+  setActiveUserCacheScope,
+  clearSignedInUserCache,
 } from "./services/cacheService";
+import { clearRecentSearchItems } from "./lib/recentSearchItems";
 import { NovelLanding } from "./components/NovelLanding";
 import {
   StageTextureOverlay,
@@ -155,7 +155,12 @@ import type { PendingCompanionQuery } from "./components/ReaderSideNotesPanel";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { signOutAccount } from "./lib/nativeAuth";
-import { isNativeAndroid, resolveBackendUrl, syncNativeStatusBar } from "./lib/platform";
+import {
+  isNativeAndroid,
+  resolveBackendUrl,
+  resolveDirectMediaUrl,
+  syncNativeStatusBar,
+} from "./lib/platform";
 import type { SelectedCharacterVoiceTarget } from "./components/CharacterVoiceModal";
 import { ReaderTopDropdowns } from "./components/ReaderTopDropdowns";
 import { MenuQuickJumpBar } from "./components/MenuQuickJumpBar";
@@ -245,6 +250,9 @@ const CharacterVoiceModal = lazy(() =>
 );
 const QuickJumpModal = lazy(() =>
   import("./components/QuickJumpModal").then((m) => ({ default: m.QuickJumpModal })),
+);
+const LibrarySearchModal = lazy(() =>
+  import("./components/LibrarySearchModal").then((m) => ({ default: m.LibrarySearchModal })),
 );
 const ChapterTreeModal = lazy(() =>
   import("./components/ChapterTreeModal").then((m) => ({ default: m.ChapterTreeModal })),
@@ -389,7 +397,6 @@ import {
 import {
   GOOGLE_FALLBACK_VOICES,
   VoiceName,
-  CHARACTER_VOICES,
 } from "./services/ttsService";
 import {
   auth,
@@ -430,6 +437,7 @@ import {
 } from "./services/voiceService";
 
 import {
+  fetchCatalogBootstrap,
   listImportedNovels,
   deleteImportedNovel,
 } from "./services/novelService";
@@ -538,10 +546,13 @@ export default function App() {
   const pendingChapterBookmarkKeysRef = useRef<Set<string>>(new Set());
   const [isQuickJumpOpen, setIsQuickJumpOpen] = useState(false);
   const [quickJumpInitialQuery, setQuickJumpInitialQuery] = useState("");
+  const [isLibrarySearchOpen, setIsLibrarySearchOpen] = useState(false);
+  const [librarySearchInitialQuery, setLibrarySearchInitialQuery] = useState("");
   const [isTopChapterMenuOpen, setIsTopChapterMenuOpen] = useState(false);
   const [isTopSceneMenuOpen, setIsTopSceneMenuOpen] = useState(false);
   const [isNavOpen, setIsNavOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
+  const [bookmarksAnchorEl, setBookmarksAnchorEl] = useState<HTMLElement | null>(null);
   const [quoteSharePayload, setQuoteSharePayload] = useState<QuoteSharePayload | null>(null);
   const [bookmarksInitialNovelId, setBookmarksInitialNovelId] = useState<string | null>(null);
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -582,6 +593,7 @@ export default function App() {
   } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalAnchorEl, setAuthModalAnchorEl] = useState<HTMLElement | null>(null);
   const [isCloudSyncModalOpen, setIsCloudSyncModalOpen] = useState(false);
   const [authModalInitialView, setAuthModalInitialView] = useState<
     "signin" | "account" | "delete"
@@ -720,6 +732,7 @@ export default function App() {
     "all" | "current"
   >("all");
   const [isReadingHistoryOpen, setIsReadingHistoryOpen] = useState(false);
+  const [readingHistoryAnchorEl, setReadingHistoryAnchorEl] = useState<HTMLElement | null>(null);
   const [readingHistoryInitialScope, setReadingHistoryInitialScope] = useState<
     "all" | "current"
   >("all");
@@ -731,6 +744,7 @@ export default function App() {
   >([]);
   const [adminSeenUserIds, setAdminSeenUserIds] = useState<string[]>([]);
   const profileSyncedUidRef = useRef<string | null>(null);
+  const lastCacheUidRef = useRef<string | null>(null);
   const lastAdminUsersFetchAtRef = useRef<number>(0);
   const [isVocabularyOpen, setIsVocabularyOpen] = useState(false);
   const [isImportQueueOpen, setIsImportQueueOpen] = useState(false);
@@ -1108,6 +1122,41 @@ export default function App() {
   );
 
   const [allMetadata, setAllMetadata] = useState(NOVELS_METADATA);
+  const [archivedNovelIds, setArchivedNovelIds] = useState<string[]>([]);
+  const archivedNovelIdSet = useMemo(
+    () => new Set(archivedNovelIds),
+    [archivedNovelIds],
+  );
+  const visibleLibraryMetadata = useMemo(
+    () =>
+      archivedNovelIdSet.size === 0
+        ? allMetadata
+        : allMetadata.filter((m) => !archivedNovelIdSet.has(m.id)),
+    [allMetadata, archivedNovelIdSet],
+  );
+
+  const handleBookArchiveChanged = useCallback(
+    (novelId: string, archived: boolean) => {
+      setArchivedNovelIds((prev) => {
+        if (archived) {
+          return prev.includes(novelId) ? prev : [...prev, novelId];
+        }
+        return prev.filter((id) => id !== novelId);
+      });
+      if (archived && selectedNovelId === novelId) {
+        setSelectedNovelId(null);
+        setNovel(null);
+      }
+    },
+    [selectedNovelId],
+  );
+
+  useEffect(() => {
+    if (selectedNovelId && archivedNovelIdSet.has(selectedNovelId)) {
+      setSelectedNovelId(null);
+      setNovel(null);
+    }
+  }, [selectedNovelId, archivedNovelIdSet]);
 
   const activeTitleMetadata = useMemo(() => {
     if (!selectedNovelId) return novel?.metadata ?? null;
@@ -1211,8 +1260,8 @@ export default function App() {
 
   const handleRefreshLibrary = useCallback(async () => {
     try {
-      const [importedList, globalSettings] = await Promise.all([
-        listImportedNovels(),
+      const [bootstrap, globalSettings] = await Promise.all([
+        fetchCatalogBootstrap(),
         user
           ? loadGlobalSettingsFromCloud(user.uid).catch((e) => {
               console.error("Failed to load global settings during refresh:", e);
@@ -1220,33 +1269,36 @@ export default function App() {
             })
           : Promise.resolve(null),
       ]);
+      const importedList = await listImportedNovels({
+        preloadedManifestRecords: bootstrap.records,
+      });
+      setArchivedNovelIds(bootstrap.archivedIds);
 
-      // Merge with NOVELS_METADATA, avoiding duplicates
+      // Merge with NOVELS_METADATA: reimported records override static metadata by ID, new books append
       const combined = [...NOVELS_METADATA];
       importedList.forEach((item) => {
         const id = item?.metadata?.id || "";
         const title = item?.metadata?.title || "";
+        if (!id) return;
 
-        // Check for conflicts with static novels (by ID or Title)
-        const isDuplicateOfStatic = combined.some(
-          (c) => c.id === id || c.title.toLowerCase() === title.toLowerCase(),
-        );
-
-        if (id && !isDuplicateOfStatic) {
-          combined.push(item.metadata);
+        const existingByIdIdx = combined.findIndex((c) => c.id === id);
+        if (existingByIdIdx !== -1) {
+          const prev = combined[existingByIdIdx];
+          combined[existingByIdIdx] = {
+            ...prev,
+            ...item.metadata,
+            coverImage: item.metadata.coverImage || prev.coverImage,
+            goodreadsRating: item.metadata.goodreadsRating ?? prev.goodreadsRating,
+            goodreadsUrl: item.metadata.goodreadsUrl || prev.goodreadsUrl,
+          };
+          return;
         }
 
-        // Special case: If we find a "Bhagavad Gita" in the imported list that is NOT our static one,
-        // it means there's a legacy or redundant import in Firebase.
-        if (
-          (title.toLowerCase().includes("bhagavad") ||
-            id.toLowerCase().includes("bhagavad")) &&
-          id !== "bhagavad-gita"
-        ) {
-          console.log(
-            `[Library] Found redundant imported Bhagavad Gita (${id}). Cleaning up...`,
-          );
-          deleteImportedNovel(id).catch(console.error);
+        const isDuplicateTitle = combined.some(
+          (c) => c.title.toLowerCase() === title.toLowerCase(),
+        );
+        if (!isDuplicateTitle) {
+          combined.push(item.metadata);
         }
       });
       setAllMetadata(combined);
@@ -2016,11 +2068,29 @@ export default function App() {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
+      const nextUid = currentUser?.uid ?? null;
+      const prevUid = lastCacheUidRef.current;
       setUser(currentUser);
-      setActiveReadingStatsUser(currentUser?.uid ?? null);
-      setActiveReadingSessionsUser(currentUser?.uid ?? null);
-      setActiveReadingHistoryUser(currentUser?.uid ?? null);
+      setActiveUserCacheScope(nextUid);
+      setActiveReadingStatsUser(nextUid);
+      setActiveReadingSessionsUser(nextUid);
+      setActiveReadingHistoryUser(nextUid);
       setActiveImportQueueUser(currentUser ?? null);
+      if (prevUid !== nextUid) {
+        lastCacheUidRef.current = nextUid;
+        if (prevUid) {
+          await clearSignedInUserCache(prevUid);
+          clearRecentSearchItems(prevUid);
+        }
+        const [scopedBookmarks, scopedHighlights, scopedChats] = await Promise.all([
+          getBookmarks(undefined, nextUid),
+          getHighlights(undefined, nextUid),
+          getBookChats(selectedNovelId || undefined, nextUid),
+        ]);
+        setBookmarks(scopedBookmarks);
+        setHighlights(scopedHighlights);
+        setBookChats(scopedChats);
+      }
       void syncImportQueueFromCloud().catch((e) => {
         console.warn("Failed to sync import queue on auth change:", e);
       });
@@ -2094,10 +2164,10 @@ export default function App() {
 
           // Sync bookmarks and highlights
           await syncBookmarksFromCloud(currentUser.uid, selectedNovelId);
-          setBookmarks(await getBookmarks());
+          setBookmarks(await getBookmarks(undefined, currentUser.uid));
 
           await syncHighlightsFromCloud(currentUser.uid, selectedNovelId);
-          setHighlights(await getHighlights());
+          setHighlights(await getHighlights(undefined, currentUser.uid));
 
           const syncedChats = await syncBookChatsFromCloud(
             currentUser.uid,
@@ -2309,18 +2379,53 @@ export default function App() {
     void syncNativeStatusBar(isDarkMode);
   }, [isDarkMode]);
 
-  const handleLogin = () => {
+  const handleLogin = (anchorEl?: HTMLElement | null) => {
+    const resolvedAnchor = anchorEl instanceof HTMLElement ? anchorEl : null;
+    if (resolvedAnchor && isAuthModalOpen && authModalAnchorEl === resolvedAnchor) {
+      setIsAuthModalOpen(false);
+      setAuthModalAnchorEl(null);
+      return;
+    }
+    setAuthModalAnchorEl(resolvedAnchor);
     setAuthModalInitialView("signin");
     setIsAuthModalOpen(true);
   };
 
-  const handleManageAccount = (view: "account" | "delete" = "account") => {
+  const handleManageAccount = (
+    view: "account" | "delete" = "account",
+    anchorEl?: HTMLElement | null,
+  ) => {
+    const resolvedAnchor = anchorEl instanceof HTMLElement ? anchorEl : null;
+    if (resolvedAnchor && isAuthModalOpen && authModalAnchorEl === resolvedAnchor) {
+      setIsAuthModalOpen(false);
+      setAuthModalAnchorEl(null);
+      return;
+    }
+    setAuthModalAnchorEl(resolvedAnchor);
     setAuthModalInitialView(view);
     setIsAuthModalOpen(true);
   };
 
+  useEffect(() => {
+    if (selectedNovelId) {
+      setBookmarksAnchorEl(null);
+      setReadingHistoryAnchorEl(null);
+      setAuthModalAnchorEl(null);
+    }
+  }, [selectedNovelId]);
+
   const handleLogout = async () => {
     try {
+      const previousUid = user?.uid ?? lastCacheUidRef.current;
+      lastCacheUidRef.current = null;
+      setActiveUserCacheScope(null);
+      setBookmarks([]);
+      setHighlights([]);
+      setBookChats([]);
+      await clearSignedInUserCache(previousUid || undefined);
+      if (previousUid) {
+        clearRecentSearchItems(previousUid);
+      }
       await signOutAccount();
     } catch (error) {
       console.error("Logout failed:", error);
@@ -3548,169 +3653,8 @@ Keep the response concise and formatted with markdown.`;
     return saved ? parseFloat(saved) : 1.0;
   });
 
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [migrationProgress, setMigrationProgress] = useState(0);
-  const [migrationStatus, setMigrationStatus] = useState("");
   const [isRegenerateModalOpen, setIsRegenerateModalOpen] = useState(false);
   const [spritePromptAddition, setSpritePromptAddition] = useState("");
-
-  const migrateAssetsToS3 = async () => {
-    if (
-      !confirm(
-        "This will upload all locally cached sprites and audio to S3. Continue?",
-      )
-    )
-      return;
-
-    setIsMigrating(true);
-    setMigrationProgress(0);
-    setMigrationStatus("Starting migration...");
-
-    try {
-      // 1. Migrate Sprites
-      setMigrationStatus("Fetching cached sprites...");
-      const sprites = await getAllFromStore("sprites");
-      const spriteKeys = Object.keys(sprites).filter(
-        (k) => !k.endsWith(":history"),
-      );
-      const historyKeys = Object.keys(sprites).filter((k) =>
-        k.endsWith(":history"),
-      );
-
-      // 2. Migrate Audio
-      setMigrationStatus("Fetching cached audio...");
-      const audio = await getAllFromStore("audio");
-      const audioKeys = Object.keys(audio);
-
-      const total = spriteKeys.length + audioKeys.length + historyKeys.length;
-      let completed = 0;
-
-      if (total === 0) {
-        setMigrationStatus("No assets found in cache to migrate.");
-        setTimeout(() => setIsMigrating(false), 2000);
-        return;
-      }
-
-      // Migrate Sprites
-      for (const key of spriteKeys) {
-        setMigrationStatus(`Migrating sprite: ${key}...`);
-        let base64Data = sprites[key];
-
-        // Skip blobs (from CachedAsset)
-        if ((base64Data as any) instanceof Blob) {
-          completed++;
-          setMigrationProgress(Math.round((completed / total) * 100));
-          continue;
-        }
-
-        // Skip if it's already an S3 URL
-        if (typeof base64Data === "string" && base64Data.startsWith("http")) {
-          completed++;
-          setMigrationProgress(Math.round((completed / total) * 100));
-          continue;
-        }
-
-        // Strip data URL prefix if present
-        if (typeof base64Data === "string" && base64Data.startsWith("data:")) {
-          base64Data = base64Data.split(",")[1];
-        }
-
-        const charId = key;
-
-        const res = await fetch("/api/s3/upload", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            key: `novels/${selectedNovelId}/sprites/${charId}.png`,
-            base64Data,
-            contentType: "image/png",
-          }),
-        });
-
-        if (!res.ok) {
-          console.error(`Failed to migrate sprite ${key}`);
-        }
-
-        completed++;
-        setMigrationProgress(Math.round((completed / total) * 100));
-      }
-
-      // Migrate Sprite History
-      for (const key of historyKeys) {
-        setMigrationStatus(`Migrating history: ${key}...`);
-        const historyData = sprites[key];
-        const charId = key.split(":")[0];
-
-        // Convert JSON string to base64
-        const base64Data = btoa(unescape(encodeURIComponent(historyData)));
-
-        const res = await fetch("/api/s3/upload", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            key: `novels/${selectedNovelId}/sprites/${charId}_history.json`,
-            base64Data,
-            contentType: "application/json",
-          }),
-        });
-
-        if (!res.ok) {
-          console.error(`Failed to migrate history ${key}`);
-        }
-
-        completed++;
-        setMigrationProgress(Math.round((completed / total) * 100));
-      }
-
-      // Migrate Audio
-      for (const key of audioKeys) {
-        // key format: charId:voiceName:text
-        const [charId, voiceName, ...textParts] = key.split(":");
-        const text = textParts.join(":");
-        const docId = `${charId}_${voiceName}_${hashString(text)}`;
-
-        setMigrationStatus(`Migrating audio: ${charId}...`);
-        const base64Data = audio[key];
-
-        const res = await fetch("/api/s3/upload", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            key: `novels/${selectedNovelId}/audio/${docId}.pcm`,
-            base64Data,
-            contentType: "application/octet-stream",
-          }),
-        });
-
-        if (!res.ok) {
-          console.error(`Failed to migrate audio ${key}`);
-        }
-
-        completed++;
-        setMigrationProgress(Math.round((completed / total) * 100));
-      }
-
-      setMigrationStatus("Migration completed successfully!");
-
-      // 3. Migrate Local Backgrounds (Server-side)
-      setMigrationStatus("Migrating local background files...");
-      const localRes = await fetch("/api/s3/migrate-local", { method: "POST" });
-      const localData = await localRes.json();
-      if (localData.success) {
-        setMigrationStatus(
-          `Migrated ${localData.count} local backgrounds. All done!`,
-        );
-      } else {
-        console.error("Local background migration failed:", localData.error);
-      }
-
-      setTimeout(() => setIsMigrating(false), 3000);
-    } catch (error) {
-      console.error("Migration failed:", error);
-      setMigrationStatus("Migration failed. Check console.");
-      setTimeout(() => setIsMigrating(false), 5000);
-    }
-  };
 
   const updateVoiceMapping = useCallback(
     async (charId: string, voiceId: string | null) => {
@@ -4006,7 +3950,7 @@ Keep the response concise and formatted with markdown.`;
         if (cancelled) return;
         const resolvedUrl =
           data?.exists && typeof data?.url === "string"
-            ? resolveBackendUrl(data.url)
+            ? resolveDirectMediaUrl(data.url)
             : null;
         coverVideoUrlCacheRef.current[activeTitleNovelId] = resolvedUrl;
         setTitleCoverVideoUrl(resolvedUrl);
@@ -4315,10 +4259,10 @@ Keep the response concise and formatted with markdown.`;
       if (!id) return;
 
       try {
-        // ONLY use assignments.json for background determination
+        // ONLY use assignments.json for background determination (ETag + short SWR cache)
         const assignmentsKey = getAssignmentsKey(id, assetFilter);
         const assignmentsResponse = await fetch(
-          `/api/s3/get?key=${encodeURIComponent(assignmentsKey)}&t=${Date.now()}`,
+          `/api/s3/get?key=${encodeURIComponent(assignmentsKey)}`,
         );
 
         if (assignmentsResponse.ok) {
@@ -4366,7 +4310,7 @@ Keep the response concise and formatted with markdown.`;
         console.log(`Syncing character sprites from S3 for ${id}...`);
         const prefix = `novels/${id}/sprites/`;
         const spriteResponse = await fetch(
-          `/api/s3/list?prefix=${encodeURIComponent(prefix)}&t=${assetVersion || Date.now()}`,
+          `/api/s3/list?prefix=${encodeURIComponent(prefix)}${assetVersion ? `&v=${assetVersion}` : ""}`,
         );
         if (spriteResponse.ok) {
           const contentType = spriteResponse.headers.get("content-type");
@@ -4509,17 +4453,11 @@ Keep the response concise and formatted with markdown.`;
         }
       }
     } else if (type === "page" && pageIndex !== undefined) {
-      const key = id.includes("-c")
-        ? `${id}-${pageIndex}`
-        : `${id}_${pageIndex}`;
-      urlToDelete =
-        targetUrl ||
-        globalPageImageOverrides[key] ||
-        globalPageImageOverrides[`${id}_${pageIndex}`];
+      const key = `${id}-${pageIndex}`;
+      urlToDelete = targetUrl || globalPageImageOverrides[key];
       setGlobalPageImageOverrides((prev) => {
         const next = { ...prev };
         delete next[key];
-        delete next[`${id}_${pageIndex}`]; // Delete legacy key as well just in case
         return next;
       });
       // Patch assignments.json
@@ -4541,15 +4479,8 @@ Keep the response concise and formatted with markdown.`;
                 return false;
               };
               if (delPage(data.pages, key)) changed = true;
-              if (delPage(data.pages, `${id}_${pageIndex}`)) changed = true;
-
               if (delPage(data.pages_abridged, key)) changed = true;
-              if (delPage(data.pages_abridged, `${id}_${pageIndex}`))
-                changed = true;
-
               if (delPage(data.pages_unabridged, key)) changed = true;
-              if (delPage(data.pages_unabridged, `${id}_${pageIndex}`))
-                changed = true;
 
               if (changed) {
                 await uploadMetadata(assignmentsKey, data);
@@ -5212,18 +5143,20 @@ Keep the response concise and formatted with markdown.`;
     };
   }, [currentChapterIndex, currentSceneIndex, currentDialogueIndex]);
 
-  // Load all bookmarks and highlights across books on mount and novel change
+  // Load all bookmarks and highlights across books on mount, novel change, and auth change
   useEffect(() => {
+    const uidScope = user?.uid ?? null;
+    setActiveUserCacheScope(uidScope);
     const loadSavedData = async () => {
-      const savedBookmarks = await getBookmarks();
+      const savedBookmarks = await getBookmarks(undefined, uidScope);
       setBookmarks(savedBookmarks);
-      const savedHighlights = await getHighlights();
+      const savedHighlights = await getHighlights(undefined, uidScope);
       setHighlights(savedHighlights);
-      const savedChats = await getBookChats(selectedNovelId || undefined);
+      const savedChats = await getBookChats(selectedNovelId || undefined, uidScope);
       setBookChats(savedChats);
     };
     loadSavedData();
-  }, [selectedNovelId]);
+  }, [selectedNovelId, user?.uid]);
 
   const currentChapter = novel
     ? chapters[currentChapterIndex] || chapters[0]
@@ -5554,40 +5487,11 @@ Keep the response concise and formatted with markdown.`;
         setLandingModalSprites({});
         void (async () => {
           try {
-            const mergedSprites: Record<string, string> = {};
-            const assignRes = await fetch(
-              `/api/s3/get?key=${encodeURIComponent(`novels/${novelId}/assignments.json`)}&t=${Date.now()}`,
-            );
-            if (assignRes.ok) {
-              const assignJson = await assignRes.json().catch(() => null);
-              if (assignJson?.sprites && typeof assignJson.sprites === "object") {
-                Object.entries(assignJson.sprites).forEach(([k, v]) => {
-                  if (typeof v === "string" && !v.includes("_hist_")) {
-                    mergedSprites[k] = v;
-                  }
-                });
-              }
-            }
-            const listRes = await fetch(
-              `/api/s3/list?prefix=${encodeURIComponent(`novels/${novelId}/sprites/`)}&t=${Date.now()}`,
-            );
-            if (listRes.ok) {
-              const listJson = await listRes.json().catch(() => null);
-              if (listJson?.success && Array.isArray(listJson.items)) {
-                for (const item of listJson.items) {
-                  const filename = item.key?.split("/").pop();
-                  if (
-                    filename &&
-                    filename.endsWith(".png") &&
-                    !filename.includes("_hist_")
-                  ) {
-                    const cid = filename.replace(".png", "");
-                    mergedSprites[cid] = item.url;
-                  }
-                }
-              }
-            }
-            setLandingModalSprites(mergedSprites);
+            const bundle = await fetchNovelAssetMetadata(novelId);
+            setLandingModalSprites({
+              ...bundle.assignmentSprites,
+              ...bundle.s3Sprites,
+            });
           } catch (err) {
             console.warn("Failed to load landing modal sprites:", err);
           }
@@ -6396,6 +6300,67 @@ Keep the response concise and formatted with markdown.`;
       chapterTitle: highlight.chapterTitle,
       sceneTitle: highlight.sceneTitle,
       matchText: highlight.text,
+    });
+  };
+
+  const handleSelectCharacterFromSearch = (novelId: string, characterId: string) => {
+    setIsLibrarySearchOpen(false);
+    if (selectedNovelId === novelId && novel) {
+      setLandingModalNovel(null);
+      setLandingModalSprites({});
+      setDramatisPersonaeInitialCharId(characterId);
+      setIsDramatisPersonaeOpen(true);
+      return;
+    }
+    void loadNovelForLandingModal(novelId, true).then((loaded) => {
+      if (loaded) {
+        setDramatisPersonaeInitialCharId(characterId);
+        setIsDramatisPersonaeOpen(true);
+      }
+    });
+  };
+
+  const handleSelectHighlightFromSearch = (highlight: Highlight) => {
+    if (!selectedNovelId) {
+      landingScrollYRef.current = window.scrollY;
+    }
+    setIsLibrarySearchOpen(false);
+    addToCurrentlyReading(highlight.novelId);
+    handleLoadHighlight(highlight);
+  };
+
+  const handleSelectBookmarkFromSearch = (bookmark: Bookmark) => {
+    if (!selectedNovelId) {
+      landingScrollYRef.current = window.scrollY;
+    }
+    setIsLibrarySearchOpen(false);
+    addToCurrentlyReading(bookmark.novelId);
+    handleLoadBookmark(bookmark);
+  };
+
+  const handleSelectChatFromSearch = (session: BookChatSession) => {
+    setIsLibrarySearchOpen(false);
+    setBookChats((prev) =>
+      prev.some((c) => c.id === session.id) ? prev : [session, ...prev],
+    );
+    if (selectedNovelId === session.novelId && novel) {
+      setRequestedChatId(session.id);
+      setIsChatOpen(true);
+      return;
+    }
+    if (!selectedNovelId) {
+      landingScrollYRef.current = window.scrollY;
+    }
+    addToCurrentlyReading(session.novelId);
+    setRequestedChatId(session.id);
+    setIsChatOpen(true);
+    void jumpToSavedLocation({
+      novelId: session.novelId,
+      chapterIndex: session.chapterIndex ?? 0,
+      sceneIndex: session.sceneIndex ?? 0,
+      dialogueIndex: session.dialogueIndex ?? 0,
+      chapterTitle: session.chapterTitle || "",
+      sceneTitle: session.sceneTitle || "",
     });
   };
 
@@ -9530,7 +9495,7 @@ Keep the response concise and formatted with markdown.`;
       return (
         <div className="fixed inset-0 bg-black z-[9999] flex flex-col items-center justify-center">
           <video
-            src={preloadedVideoUrl || resolveBackendUrl(novel.metadata.videoIntro)}
+            src={preloadedVideoUrl || resolveDirectMediaUrl(novel.metadata.videoIntro)}
             className="w-full h-full object-contain"
             autoPlay
             controls
@@ -9566,7 +9531,7 @@ Keep the response concise and formatted with markdown.`;
         {titleCoverUrl && (
           <div className="absolute inset-0 pointer-events-none overflow-hidden select-none">
             <img
-              src={resolveBackendUrl(titleCoverThumbUrl || titleCoverUrl)}
+              src={resolveDirectMediaUrl(titleCoverThumbUrl || titleCoverUrl)}
               alt=""
               decoding="async"
               referrerPolicy="no-referrer"
@@ -9719,7 +9684,7 @@ Keep the response concise and formatted with markdown.`;
                       <>
                         {titleCoverThumbUrl && titleCoverThumbUrl !== titleCoverUrl && (
                           <img
-                            src={resolveBackendUrl(titleCoverThumbUrl)}
+                            src={resolveDirectMediaUrl(titleCoverThumbUrl)}
                             alt=""
                             aria-hidden="true"
                             decoding="async"
@@ -9731,7 +9696,7 @@ Keep the response concise and formatted with markdown.`;
                           />
                         )}
                         <img
-                          src={resolveBackendUrl(titleCoverUrl)}
+                          src={resolveDirectMediaUrl(titleCoverUrl)}
                           alt={activeTitleMetadata.title}
                           fetchPriority="high"
                           decoding="async"
@@ -9741,6 +9706,16 @@ Keep the response concise and formatted with markdown.`;
                             !(titleCoverVideoUrl && !titleCoverVideoFailed) && "group-hover:scale-105",
                           )}
                           onError={(e) => {
+                            const proxyCover = resolveBackendUrl(titleCoverUrl);
+                            if (
+                              proxyCover &&
+                              !e.currentTarget.dataset.proxyTried &&
+                              e.currentTarget.src !== proxyCover
+                            ) {
+                              e.currentTarget.dataset.proxyTried = "1";
+                              e.currentTarget.src = proxyCover;
+                              return;
+                            }
                             const fallback = `https://picsum.photos/seed/${activeTitleMetadata.id}/600/900?sepia`;
                             if (e.currentTarget.src !== fallback) {
                               e.currentTarget.src = fallback;
@@ -9762,7 +9737,7 @@ Keep the response concise and formatted with markdown.`;
                         ref={titleCoverVideoRef}
                         key={titleCoverVideoUrl}
                         src={titleCoverVideoUrl}
-                        poster={titleCoverUrl ? resolveBackendUrl(titleCoverUrl) : undefined}
+                        poster={titleCoverUrl ? resolveDirectMediaUrl(titleCoverUrl) : undefined}
                         autoPlay
                         loop
                         muted
@@ -10469,7 +10444,7 @@ Keep the response concise and formatted with markdown.`;
               <RelatedBooksSection
                 key={selectedNovelId || activeTitleMetadata.id}
                 currentMetadata={activeTitleMetadata}
-                allNovels={allMetadata}
+                allNovels={visibleLibraryMetadata}
                 isDarkMode={isDarkMode}
                 onOpenImportQueue={() => setIsImportQueueOpen(true)}
                 onSelectNovel={(id) => {
@@ -12799,7 +12774,10 @@ Keep the response concise and formatted with markdown.`;
         >
           <NovelLanding
             isActive={isLandingVisible}
-            novels={allMetadata}
+            novels={visibleLibraryMetadata}
+            allCatalogNovels={allMetadata}
+            archivedNovelIds={archivedNovelIds}
+            onBookArchiveChanged={handleBookArchiveChanged}
             onSelect={(id) => {
               landingScrollYRef.current = window.scrollY;
               pendingJumpRef.current = null;
@@ -12821,13 +12799,23 @@ Keep the response concise and formatted with markdown.`;
             availableNovelsFilters={availableNovelsFilters}
             onChangeAvailableNovelsFilters={handleChangeAvailableNovelsFilters}
             user={user}
-            onLogin={handleLogin}
+            onLogin={(anchorEl) => handleLogin(anchorEl ?? null)}
             onLogout={handleLogout}
-            onManageAccount={() => handleManageAccount("account")}
+            onManageAccount={(anchorEl) => handleManageAccount("account", anchorEl ?? null)}
             onOpenAdmin={() => setIsAdminOpen(true)}
             onOpenAdminForNovel={(id) => {
               setAdminNovelId(id);
               setIsAdminOpen(true);
+            }}
+            onBookImported={async () => {
+              await handleRefreshLibrary();
+            }}
+            onBookDeleted={async (deletedId) => {
+              if (selectedNovelId === deletedId) {
+                setSelectedNovelId(null);
+                setNovel(null);
+              }
+              await handleRefreshLibrary();
             }}
             onBeginReading={(id, version, viewMode) => {
               landingScrollYRef.current = window.scrollY;
@@ -12877,24 +12865,62 @@ Keep the response concise and formatted with markdown.`;
             isDarkMode={isDarkMode}
             readerViewMode={readerViewMode}
             onToggleDarkMode={() => setIsDarkMode(!isDarkMode)}
-            onOpenBookmarks={() => {
+            onOpenBookmarks={(anchorEl) => {
+              const resolvedAnchor = anchorEl instanceof HTMLElement ? anchorEl : null;
+              if (resolvedAnchor && isBookmarksOpen && bookmarksAnchorEl === resolvedAnchor) {
+                setIsBookmarksOpen(false);
+                setBookmarksAnchorEl(null);
+                setInitialEditingBookmarkItem(null);
+                setBookmarksInitialNovelId(null);
+                return;
+              }
+              setBookmarksAnchorEl(resolvedAnchor);
               setInitialEditingBookmarkItem(null);
               setBookmarksInitialNovelId(null);
               setActiveBookmarkTab("highlights");
               setIsBookmarksOpen(true);
             }}
             onOpenBookmarksForNovel={(novelId, tab) => {
+              setBookmarksAnchorEl(null);
               setInitialEditingBookmarkItem(null);
               setBookmarksInitialNovelId(novelId);
               setActiveBookmarkTab(tab);
               setIsBookmarksOpen(true);
             }}
             onOpenSessionLog={() => setIsSessionLogOpen(true)}
-            onOpenReadingHistory={() => {
+            onOpenReadingHistory={(anchorEl) => {
+              const resolvedAnchor = anchorEl instanceof HTMLElement ? anchorEl : null;
+              if (resolvedAnchor && isReadingHistoryOpen && readingHistoryAnchorEl === resolvedAnchor) {
+                setIsReadingHistoryOpen(false);
+                setReadingHistoryAnchorEl(null);
+                setReadingHistoryInitialScope("all");
+                setReadingHistoryTargetUid(null);
+                return;
+              }
+              setReadingHistoryAnchorEl(resolvedAnchor);
               setReadingHistoryInitialScope("all");
               setIsReadingHistoryOpen(true);
             }}
-            onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
+            onOpenLibrarySearch={(initialQuery) => {
+              setLibrarySearchInitialQuery(initialQuery || "");
+              setIsLibrarySearchOpen(true);
+            }}
+            onJumpToPassage={(target) => {
+              if (!selectedNovelId) {
+                landingScrollYRef.current = window.scrollY;
+              }
+              addToCurrentlyReading(target.novelId);
+              void jumpToSavedLocation(target);
+            }}
+            onSelectCharacterFromSearch={handleSelectCharacterFromSearch}
+            onSelectHighlightFromSearch={handleSelectHighlightFromSearch}
+            onSelectBookmarkFromSearch={handleSelectBookmarkFromSearch}
+            onSelectChatFromSearch={handleSelectChatFromSearch}
+            highlights={highlights}
+            bookmarks={bookmarks}
+            isBookmarksOpen={isBookmarksOpen && Boolean(bookmarksAnchorEl)}
+            isReadingHistoryOpen={isReadingHistoryOpen && Boolean(readingHistoryAnchorEl)}
+            isAuthModalOpen={isAuthModalOpen && Boolean(authModalAnchorEl)}
             bookmarksCount={bookmarks.length}
             highlightsCount={highlights.length}
             novelBookmarkCounts={novelBookmarkCounts}
@@ -12908,8 +12934,8 @@ Keep the response concise and formatted with markdown.`;
   );
 
   function renderModals() {
-    const modalNovel = novel || landingModalNovel;
-    const modalNovelId = selectedNovelId || landingModalNovel?.metadata?.id || null;
+    const modalNovel = landingModalNovel || novel;
+    const modalNovelId = landingModalNovel?.metadata?.id || selectedNovelId || null;
     return (
       <>
         {/* Custom Touch Selection Drag Handles (replaces native iPhone handles/menu) */}
@@ -13468,6 +13494,7 @@ Keep the response concise and formatted with markdown.`;
                 isOpen={isBookmarksOpen}
                 onClose={() => {
                   setIsBookmarksOpen(false);
+                  setBookmarksAnchorEl(null);
                   setInitialEditingBookmarkItem(null);
                   setBookmarksInitialNovelId(null);
                 }}
@@ -13492,6 +13519,8 @@ Keep the response concise and formatted with markdown.`;
                 onSyncCloud={handleRefreshProgress}
                 canSyncCloud={Boolean(user)}
                 onShareQuoteImage={handleOpenQuoteShare}
+                anchorEl={!selectedNovelId ? bookmarksAnchorEl : null}
+                anchorAlign="center"
               />
             </Suspense>
           )}
@@ -13688,11 +13717,6 @@ Keep the response concise and formatted with markdown.`;
               defaultVoiceId={
                 (selectedCharForVoice &&
                   (characters as any)?.[selectedCharForVoice.id]?.voiceId) ||
-                (selectedCharForVoice &&
-                  selectedNovelId &&
-                  NOVEL_VOICE_ASSIGNMENTS[selectedNovelId]?.[
-                    selectedCharForVoice.id
-                  ]?.voiceId) ||
                 DEFAULT_NARRATOR_VOICE.voiceId ||
                 ""
               }
@@ -13837,16 +13861,10 @@ Keep the response concise and formatted with markdown.`;
                       };
 
                       const narratorProvider: VoiceName =
-                        voiceOverrides["narrator"] ||
-                        CHARACTER_VOICES["narrator"] ||
-                        "ElevenLabs";
+                        voiceOverrides["narrator"] || "ElevenLabs";
                       const narratorVoiceId =
                         voiceIdOverrides["narrator"] ||
-                        (selectedNovelId
-                          ? NOVEL_VOICE_ASSIGNMENTS[selectedNovelId]?.[
-                              "narrator"
-                            ]?.voiceId
-                          : undefined) ||
+                        (characters as any)?.["narrator"]?.voiceId ||
                         DEFAULT_NARRATOR_VOICE.voiceId ||
                         "";
                       const narratorVoiceLabel =
@@ -13868,9 +13886,7 @@ Keep the response concise and formatted with markdown.`;
                           : []),
                         ...characterEntries.flatMap(([id, char]) => {
                           const provider: VoiceName =
-                            voiceOverrides[id] ||
-                            CHARACTER_VOICES[id] ||
-                            "ElevenLabs";
+                            voiceOverrides[id] || "ElevenLabs";
                           return provider !== "ElevenLabs"
                             ? [{ id, name: char.name, provider }]
                             : [];
@@ -13887,9 +13903,7 @@ Keep the response concise and formatted with markdown.`;
                           ? null
                           : (characters as any)?.[activeFallbackTargetId];
                       const activeFallbackTargetProvider: VoiceName =
-                        voiceOverrides[activeFallbackTargetId] ||
-                        CHARACTER_VOICES[activeFallbackTargetId] ||
-                        "ElevenLabs";
+                        voiceOverrides[activeFallbackTargetId] || "ElevenLabs";
 
                       return (
                         <>
@@ -14033,17 +14047,10 @@ Keep the response concise and formatted with markdown.`;
                             <div className="space-y-2.5">
                               {characterEntries.map(([id, char]) => {
                                 const charProvider: VoiceName =
-                                  voiceOverrides[id] ||
-                                  CHARACTER_VOICES[id] ||
-                                  "ElevenLabs";
+                                  voiceOverrides[id] || "ElevenLabs";
                                 const charVoiceId =
                                   voiceIdOverrides[id] ||
                                   char?.voiceId ||
-                                  (selectedNovelId
-                                    ? NOVEL_VOICE_ASSIGNMENTS[
-                                        selectedNovelId
-                                      ]?.[id]?.voiceId
-                                    : undefined) ||
                                   "";
                                 const charVoiceLabel =
                                   resolveElevenLabsName(charVoiceId);
@@ -14431,43 +14438,7 @@ Keep the response concise and formatted with markdown.`;
                       : "bg-[#f8f4ed] border-[#e2d8cb]",
                   )}
                 >
-                  <div className="flex items-center justify-between sm:justify-start gap-3">
-                    <div className="flex flex-col">
-                      <span className="text-xs font-sans font-semibold">
-                        Cloud Sync
-                      </span>
-                      <span className="text-[11px] text-gray-500 dark:text-gray-400">
-                        {isMigrating
-                          ? migrationStatus || `Migrating (${migrationProgress}%)`
-                          : "Sync local audio & sprites to S3"}
-                      </span>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className={cn(
-                        "rounded-lg h-8 px-3 text-xs font-sans gap-1.5 cursor-pointer shrink-0",
-                        isDarkMode
-                          ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]"
-                          : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f1e9dd]",
-                      )}
-                      onClick={migrateAssetsToS3}
-                      disabled={isMigrating}
-                    >
-                      {isMigrating ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>{migrationProgress}%</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                          <span>Sync to S3</span>
-                        </>
-                      )}
-                    </Button>
-                  </div>
+                  <div className="hidden sm:block" />
 
                   <Button
                     type="button"
@@ -15797,39 +15768,7 @@ Keep the response concise and formatted with markdown.`;
                           </Button>
                         )}
 
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className={cn(
-                            "rounded-lg flex items-center justify-center gap-2 h-10 text-xs font-semibold cursor-pointer",
-                            !(user?.email === "jwalter1@gmail.com" && currentScene) &&
-                              "sm:col-span-2",
-                            isDarkMode
-                              ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                              : "border-[#dcd0bf] bg-white text-[#2c241a] hover:bg-[#f4eee5]",
-                          )}
-                          onClick={migrateAssetsToS3}
-                          disabled={isMigrating}
-                        >
-                          {isMigrating ? (
-                            <>
-                              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                              <span>Migrating ({migrationProgress}%)</span>
-                            </>
-                          ) : (
-                            <>
-                              <Sparkles className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                              <span>Sync Local Cache to S3</span>
-                            </>
-                          )}
-                        </Button>
                       </div>
-
-                      {isMigrating && migrationStatus && (
-                        <p className="text-xs text-gray-500 dark:text-gray-400 text-center">
-                          {migrationStatus}
-                        </p>
-                      )}
 
                       <div className="pt-1 space-y-2">
                         {user ? (
@@ -16795,7 +16734,7 @@ Keep the response concise and formatted with markdown.`;
               onClose={() => {
                 setIsDramatisPersonaeOpen(false);
                 setDramatisPersonaeInitialCharId(null);
-                if (!selectedNovelId && !isRelationshipMapOpen) {
+                if (!isRelationshipMapOpen) {
                   setLandingModalNovel(null);
                   setLandingModalSprites({});
                 }
@@ -16807,7 +16746,7 @@ Keep the response concise and formatted with markdown.`;
               isDarkMode={isDarkMode}
               initialCharacterId={dramatisPersonaeInitialCharId}
               resolveCharacterSprite={
-                selectedNovelId ? resolveCharacterSprite : resolveLandingCharacterSprite
+                landingModalNovel ? resolveLandingCharacterSprite : resolveCharacterSprite
               }
               assetVersion={assetVersion}
               onOpenRelationshipMap={(charId) => {
@@ -16826,7 +16765,7 @@ Keep the response concise and formatted with markdown.`;
               onClose={() => {
                 setIsRelationshipMapOpen(false);
                 setRelationshipMapInitialCharId(null);
-                if (!selectedNovelId && !isDramatisPersonaeOpen) {
+                if (!isDramatisPersonaeOpen) {
                   setLandingModalNovel(null);
                   setLandingModalSprites({});
                 }
@@ -16837,7 +16776,7 @@ Keep the response concise and formatted with markdown.`;
               isDarkMode={isDarkMode}
               initialCharacterId={relationshipMapInitialCharId}
               resolveCharacterSprite={
-                selectedNovelId ? resolveCharacterSprite : resolveLandingCharacterSprite
+                landingModalNovel ? resolveLandingCharacterSprite : resolveCharacterSprite
               }
               assetVersion={assetVersion}
               onOpenDramatisPersonae={(charId) => {
@@ -16927,6 +16866,7 @@ Keep the response concise and formatted with markdown.`;
               isOpen={isReadingHistoryOpen}
               onClose={() => {
                 setIsReadingHistoryOpen(false);
+                setReadingHistoryAnchorEl(null);
                 setReadingHistoryInitialScope("all");
                 setReadingHistoryTargetUid(null);
               }}
@@ -16944,6 +16884,8 @@ Keep the response concise and formatted with markdown.`;
               onJumpToDialogue={(target) => {
                 void jumpToSavedLocation(target);
               }}
+              anchorEl={!selectedNovelId ? readingHistoryAnchorEl : null}
+              anchorAlign="right"
             />
           </Suspense>
         )}
@@ -17057,7 +16999,10 @@ Keep the response concise and formatted with markdown.`;
               user={user}
               onLogin={handleLogin}
               isDarkMode={isDarkMode}
-              novels={allMetadata}
+              novels={visibleLibraryMetadata}
+              allCatalogNovels={allMetadata}
+              archivedNovelIds={archivedNovelIds}
+              onBookArchiveChanged={handleBookArchiveChanged}
               onSelectNovel={(id) => {
                 setIsImportQueueOpen(false);
                 if (id === selectedNovelId) return;
@@ -17070,6 +17015,58 @@ Keep the response concise and formatted with markdown.`;
                 setNovel(null);
                 setSelectedNovelId(id);
                 setIsMenuOpen(true);
+              }}
+              onBookImported={async () => {
+                await handleRefreshLibrary();
+              }}
+              onBookDeleted={async (deletedId) => {
+                if (selectedNovelId === deletedId) {
+                  setSelectedNovelId(null);
+                  setNovel(null);
+                }
+                await handleRefreshLibrary();
+              }}
+            />
+          </Suspense>
+        )}
+        {isLibrarySearchOpen && (
+          <Suspense fallback={<ModalLoadingFallback isDarkMode={isDarkMode} />}>
+            <LibrarySearchModal
+              isOpen={isLibrarySearchOpen}
+              onClose={() => setIsLibrarySearchOpen(false)}
+              novels={visibleLibraryMetadata}
+              isDarkMode={isDarkMode}
+              initialQuery={librarySearchInitialQuery}
+              highlights={highlights}
+              bookmarks={bookmarks}
+              activeUserId={user?.uid ?? null}
+              onSelectBook={(id) => {
+                if (!selectedNovelId) {
+                  landingScrollYRef.current = window.scrollY;
+                }
+                setIsLibrarySearchOpen(false);
+                if (id === selectedNovelId) return;
+                handleStopAudio();
+                pendingJumpRef.current = null;
+                pendingAutoStartRef.current = null;
+                skipProgressRestoreNovelRef.current = null;
+                setLandingModalNovel(null);
+                setLandingModalSprites({});
+                setNovel(null);
+                setSelectedNovelId(id);
+                setIsMenuOpen(true);
+              }}
+              onSelectCharacter={handleSelectCharacterFromSearch}
+              onSelectHighlight={handleSelectHighlightFromSearch}
+              onSelectBookmark={handleSelectBookmarkFromSearch}
+              onSelectChat={handleSelectChatFromSearch}
+              onJumpToPassage={(target) => {
+                if (!selectedNovelId) {
+                  landingScrollYRef.current = window.scrollY;
+                }
+                setIsLibrarySearchOpen(false);
+                addToCurrentlyReading(target.novelId);
+                void jumpToSavedLocation(target);
               }}
             />
           </Suspense>
@@ -17087,13 +17084,18 @@ Keep the response concise and formatted with markdown.`;
           <Suspense fallback={<ModalLoadingFallback isDarkMode={isDarkMode} />}>
             <AuthModal
               isOpen={isAuthModalOpen}
-              onClose={() => setIsAuthModalOpen(false)}
+              onClose={() => {
+                setIsAuthModalOpen(false);
+                setAuthModalAnchorEl(null);
+              }}
               user={user}
               isDarkMode={isDarkMode}
               initialView={authModalInitialView}
               bookmarksCount={bookmarks.length}
               highlightsCount={highlights.length}
               onSyncNow={handleSyncAllCloudData}
+              anchorEl={!selectedNovelId ? authModalAnchorEl : null}
+              anchorAlign="right"
             />
           </Suspense>
         )}

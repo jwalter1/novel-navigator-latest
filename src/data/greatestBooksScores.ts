@@ -1,4 +1,4 @@
-import { NOVELS_METADATA } from './novels/metadata';
+import { NOVELS_METADATA } from './novels/metadata.ts';
 
 /**
  * Canonical "Greatest Books of All Time" scores (0–100 scale) for the library catalog.

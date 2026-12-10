@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { CloudSyncStatusDashboard } from './CloudSyncStatusDashboard';
 import { clearCloudSyncStatus } from '../services/cloudSyncStatusService';
+import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -23,6 +24,8 @@ interface AuthModalProps {
   bookmarksCount?: number;
   highlightsCount?: number;
   onSyncNow?: () => Promise<void> | void;
+  anchorEl?: HTMLElement | null;
+  anchorAlign?: AnchoredDropdownAlign;
 }
 
 const AppleLogo: React.FC<{ className?: string }> = ({ className }) => (
@@ -76,6 +79,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   bookmarksCount = 0,
   highlightsCount = 0,
   onSyncNow,
+  anchorEl = null,
+  anchorAlign = 'right',
 }) => {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [busyAction, setBusyAction] = useState<'apple' | 'google' | 'yahoo' | 'signout' | 'delete' | null>(null);
@@ -199,30 +204,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     )
     .join(', ');
 
-  return (
+  const dialogContent = (
     <div
+      role={anchorEl ? undefined : 'dialog'}
+      aria-modal={anchorEl ? undefined : 'true'}
+      aria-labelledby="auth-modal-title"
+      onClick={(e) => e.stopPropagation()}
       className={cn(
-        'fixed inset-0 z-[150] flex items-center justify-center bg-black/70 backdrop-blur-sm modal-safe-backdrop',
-        isMaximized && 'modal-maximized-backdrop',
+        anchorEl
+          ? 'w-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans min-h-0'
+          : 'w-full max-w-md max-h-[var(--modal-safe-max-h)] flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans',
+        isDarkMode
+          ? 'bg-[#181512] text-[#ece6dd] border-[#383027]'
+          : 'bg-[#fdfbf7] text-[#2c241a] border-[#d8cbb8]',
+        isMaximized && 'modal-maximized-panel',
       )}
-      onClick={() => {
-        if (!busyAction) onClose();
-      }}
-      onPointerDown={(e) => e.stopPropagation()}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="auth-modal-title"
-        onClick={(e) => e.stopPropagation()}
-        className={cn(
-          'w-full max-w-md max-h-[var(--modal-safe-max-h)] flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans',
-          isDarkMode
-            ? 'bg-[#181512] text-[#ece6dd] border-[#383027]'
-            : 'bg-[#fdfbf7] text-[#2c241a] border-[#d8cbb8]',
-          isMaximized && 'modal-maximized-panel',
-        )}
-      >
         {/* Header */}
         <div
           className={cn(
@@ -565,7 +562,41 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
         </div>
-      </div>
+    </div>
+  );
+
+  if (anchorEl) {
+    return (
+      <AnchoredDropdownPortal
+        isOpen={isOpen}
+        anchorEl={anchorEl}
+        onClose={() => {
+          if (!busyAction) onClose();
+        }}
+        preferredWidth={448}
+        align={anchorAlign}
+        maxHeightPx={680}
+        isMaximized={isMaximized}
+        disableOutsideClick={Boolean(busyAction)}
+        ariaLabelledBy="auth-modal-title"
+      >
+        {dialogContent}
+      </AnchoredDropdownPortal>
+    );
+  }
+
+  return (
+    <div
+      className={cn(
+        'fixed inset-0 z-[150] flex items-center justify-center bg-black/70 backdrop-blur-sm modal-safe-backdrop',
+        isMaximized && 'modal-maximized-backdrop',
+      )}
+      onClick={() => {
+        if (!busyAction) onClose();
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {dialogContent}
     </div>
   );
 };

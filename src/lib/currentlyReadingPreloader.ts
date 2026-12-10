@@ -107,97 +107,137 @@ export async function fetchNovelAssetMetadata(
   }
 
   const task = (async (): Promise<CachedNovelAssetMetadata> => {
-    const ts = Date.now();
-    const assignmentsKey = getAssignmentsKey(novelId);
-    const prefix = `novels/${novelId}/`;
-    const fallbackPrefix = `backgrounds/fallbacks/${novelId}/`;
-
     let hadTransientError = false;
     let rawAssignments: Record<string, any> | null = null;
     let assignmentSprites: Record<string, string> = {};
-    const voiceIdOverrides: Record<string, string> = {};
-    const combinedItems: { key: string; url: string }[] = [];
-    const s3Sprites: Record<string, string> = {};
+    let voiceIdOverrides: Record<string, string> = {};
+    let filteredItems: { key: string; url: string }[] = [];
+    let s3Sprites: Record<string, string> = {};
 
-    const [assignmentsRes, s3Res, fallbackS3Res] = await Promise.allSettled([
-      fetch(`/api/s3/get?key=${encodeURIComponent(assignmentsKey)}&t=${ts}`),
-      fetch(`/api/s3/list?prefix=${encodeURIComponent(prefix)}&t=${ts}`),
-      fetch(
-        `/api/s3/list?prefix=${encodeURIComponent(fallbackPrefix)}&t=${ts}`,
-      ),
-    ]);
+    const bundleUrl = `/api/novels/${encodeURIComponent(novelId)}/assets-bundle${forceRefresh ? "?refresh=1" : ""}`;
+    let loadedFromBundle = false;
 
-    if (assignmentsRes.status === "fulfilled") {
-      try {
-        if (assignmentsRes.value.ok) {
-          const parsed = await assignmentsRes.value.json();
-          if (parsed && parsed.novelId === novelId) {
-            rawAssignments = parsed;
-            if (parsed.sprites) {
-              assignmentSprites = filterNonHistoryRecord(parsed.sprites);
-            }
-            if (parsed.voices && typeof parsed.voices === "object") {
-              for (const [charId, cfg] of Object.entries(
-                parsed.voices as Record<string, any>,
-              )) {
-                if (cfg && typeof cfg.voiceId === "string" && cfg.voiceId) {
-                  voiceIdOverrides[charId] = cfg.voiceId;
-                }
-              }
-            }
+    try {
+      const bundleRes = await fetch(bundleUrl);
+      if (bundleRes.ok) {
+        const data = await bundleRes.json();
+        if (data && data.success) {
+          loadedFromBundle = true;
+          rawAssignments =
+            data.rawAssignments && data.rawAssignments.novelId === novelId
+              ? data.rawAssignments
+              : null;
+          assignmentSprites =
+            data.assignmentSprites && typeof data.assignmentSprites === "object"
+              ? filterNonHistoryRecord(data.assignmentSprites)
+              : {};
+          if (data.voiceIdOverrides && typeof data.voiceIdOverrides === "object") {
+            voiceIdOverrides = { ...data.voiceIdOverrides };
           }
-        } else if (
-          assignmentsRes.value.status >= 500 ||
-          assignmentsRes.value.status === 429
-        ) {
-          hadTransientError = true;
+          filteredItems = Array.isArray(data.s3Items)
+            ? data.s3Items.filter(
+                (item: any) =>
+                  typeof item?.key === "string" && !item.key.includes("_hist_"),
+              )
+            : [];
+          s3Sprites =
+            data.s3Sprites && typeof data.s3Sprites === "object"
+              ? { ...data.s3Sprites }
+              : {};
+          hadTransientError = Boolean(data.hadTransientError);
         }
-      } catch {
+      } else if (bundleRes.status >= 500 || bundleRes.status === 429) {
         hadTransientError = true;
       }
-    } else {
+    } catch {
       hadTransientError = true;
     }
 
-    const collectListResponse = async (
-      settled: PromiseSettledResult<Response>,
-    ) => {
-      if (settled.status !== "fulfilled") {
-        hadTransientError = true;
-        return;
-      }
-      try {
-        if (settled.value.ok) {
-          const data = await settled.value.json();
-          if (data?.success && Array.isArray(data.items)) {
-            combinedItems.push(...data.items);
+    // Legacy fallback if the bundle endpoint is unreachable (e.g. older backend build)
+    if (!loadedFromBundle && !hadTransientError) {
+      const assignmentsKey = getAssignmentsKey(novelId);
+      const prefix = `novels/${novelId}/`;
+      const fallbackPrefix = `backgrounds/fallbacks/${novelId}/`;
+      const combinedItems: { key: string; url: string }[] = [];
+
+      const [assignmentsRes, s3Res, fallbackS3Res] = await Promise.allSettled([
+        fetch(`/api/s3/get?key=${encodeURIComponent(assignmentsKey)}`),
+        fetch(`/api/s3/list?prefix=${encodeURIComponent(prefix)}`),
+        fetch(`/api/s3/list?prefix=${encodeURIComponent(fallbackPrefix)}`),
+      ]);
+
+      if (assignmentsRes.status === "fulfilled") {
+        try {
+          if (assignmentsRes.value.ok) {
+            const parsed = await assignmentsRes.value.json();
+            if (parsed && parsed.novelId === novelId) {
+              rawAssignments = parsed;
+              if (parsed.sprites) {
+                assignmentSprites = filterNonHistoryRecord(parsed.sprites);
+              }
+              if (parsed.voices && typeof parsed.voices === "object") {
+                for (const [charId, cfg] of Object.entries(
+                  parsed.voices as Record<string, any>,
+                )) {
+                  if (cfg && typeof cfg.voiceId === "string" && cfg.voiceId) {
+                    voiceIdOverrides[charId] = cfg.voiceId;
+                  }
+                }
+              }
+            }
+          } else if (
+            assignmentsRes.value.status >= 500 ||
+            assignmentsRes.value.status === 429
+          ) {
+            hadTransientError = true;
           }
-        } else if (
-          settled.value.status >= 500 ||
-          settled.value.status === 429
-        ) {
+        } catch {
           hadTransientError = true;
         }
-      } catch {
+      } else {
         hadTransientError = true;
       }
-    };
 
-    await Promise.all([
-      collectListResponse(s3Res),
-      collectListResponse(fallbackS3Res),
-    ]);
+      const collectListResponse = async (
+        settled: PromiseSettledResult<Response>,
+      ) => {
+        if (settled.status !== "fulfilled") {
+          hadTransientError = true;
+          return;
+        }
+        try {
+          if (settled.value.ok) {
+            const data = await settled.value.json();
+            if (data?.success && Array.isArray(data.items)) {
+              combinedItems.push(...data.items);
+            }
+          } else if (
+            settled.value.status >= 500 ||
+            settled.value.status === 429
+          ) {
+            hadTransientError = true;
+          }
+        } catch {
+          hadTransientError = true;
+        }
+      };
 
-    const filteredItems = combinedItems.filter(
-      (item) => typeof item?.key === "string" && !item.key.includes("_hist_"),
-    );
+      await Promise.all([
+        collectListResponse(s3Res),
+        collectListResponse(fallbackS3Res),
+      ]);
 
-    for (const item of filteredItems) {
-      if (item.key.includes("/sprites/") && item.key.endsWith(".png")) {
-        const filename = item.key.split("/").pop();
-        if (filename) {
-          const charId = filename.replace(".png", "");
-          s3Sprites[charId] = item.url;
+      filteredItems = combinedItems.filter(
+        (item) => typeof item?.key === "string" && !item.key.includes("_hist_"),
+      );
+
+      for (const item of filteredItems) {
+        if (item.key.includes("/sprites/") && item.key.endsWith(".png")) {
+          const filename = item.key.split("/").pop();
+          if (filename) {
+            const charId = filename.replace(".png", "");
+            s3Sprites[charId] = item.url;
+          }
         }
       }
     }

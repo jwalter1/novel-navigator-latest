@@ -110,8 +110,8 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
       setError(null);
       setIsEditingTitle(false);
       setShowHistoryMobile(false);
+      onClearInitialChatId?.();
     }
-    onClearInitialChatId?.();
   }, [isOpen, initialChatId, savedChats, onClearInitialChatId]);
 
   useEffect(() => {

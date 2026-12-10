@@ -4,6 +4,7 @@ import { loadImportedNovel } from '../services/novelService';
 import { paginateChapters } from '../services/paginationService';
 import { enrichNovelCharacters } from '../lib/characterEnrichment';
 import { injectChapterIntros } from '../lib/progressChecksums';
+import { getDynamicCatalogRecord, getDynamicNovelMetadata } from '../lib/dynamicCatalog';
 
 const jsonCache: Record<string, unknown> = {};
 const jsonPromiseCache: Record<string, Promise<unknown>> = {};
@@ -158,6 +159,40 @@ async function loadStaticJsonWithRetry<T>(url: string): Promise<T | null> {
   }
 }
 
+export function invalidateClientNovelCache(novelId: string): void {
+  if (!novelId) return;
+  for (const key of Object.keys(resolvedNovelCache)) {
+    if (key.startsWith(`${novelId}:`)) delete resolvedNovelCache[key];
+  }
+  for (const key of Object.keys(staticNovelPromiseCache)) {
+    if (key.startsWith(`${novelId}:`)) delete staticNovelPromiseCache[key];
+  }
+  const prefix = `/data/novels/${novelId}/`;
+  const bundlePrefix = `/api/novels/${encodeURIComponent(novelId)}/data-bundle`;
+  const matchesNovelCacheUrl = (key: string) =>
+    key.startsWith(prefix) || key.startsWith(bundlePrefix);
+
+  for (const key of Object.keys(jsonCache)) {
+    if (matchesNovelCacheUrl(key)) delete jsonCache[key];
+  }
+  for (const key of Object.keys(jsonPromiseCache)) {
+    if (matchesNovelCacheUrl(key)) delete jsonPromiseCache[key];
+  }
+  if (typeof caches !== 'undefined') {
+    void caches
+      .open(NOVEL_FALLBACK_CACHE_NAME)
+      .then(async (cache) => {
+        const reqs = await cache.keys();
+        await Promise.all(
+          reqs
+            .filter((r) => matchesNovelCacheUrl(new URL(r.url).pathname))
+            .map((r) => cache.delete(r)),
+        );
+      })
+      .catch(() => {});
+  }
+}
+
 export function getCachedNovelData(
   id: string,
   version: BookVersion = 'abridged',
@@ -171,39 +206,80 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
     return resolvedNovelCache[cacheKey];
   }
 
-  const metadata = BASE_METADATA.find((n) => n.id === id);
+  const staticMeta = BASE_METADATA.find((n) => n.id === id);
+  const dynamicRecord = staticMeta ? undefined : getDynamicCatalogRecord(id);
+  const metadata = staticMeta || dynamicRecord?.metadata || getDynamicNovelMetadata(id);
+  const preferS3Route = Boolean(staticMeta || (dynamicRecord && dynamicRecord.storageMode === 's3'));
 
-  if (metadata) {
+  if (metadata && preferS3Route) {
     if (staticNovelPromiseCache[cacheKey]) {
       return staticNovelPromiseCache[cacheKey];
     }
 
     const buildPromise = (async (): Promise<Novel | null> => {
       const editionFile = version === 'unabridged' ? 'unabridged.json' : 'abridged.json';
-      const [characters, editionChapters] = await Promise.all([
-        loadStaticJsonWithRetry<Record<string, Character>>(`/data/novels/${id}/characters.json`),
-        loadStaticJsonWithRetry<Chapter[]>(`/data/novels/${id}/${editionFile}`),
-      ]);
+      const versionSuffix =
+        dynamicRecord?.dataVersion
+          ? `?v=${encodeURIComponent(dynamicRecord.dataVersion)}`
+          : '';
+      const bundleVersionParam = dynamicRecord?.dataVersion
+        ? `&v=${encodeURIComponent(dynamicRecord.dataVersion)}`
+        : '';
 
-      if (!characters) return null;
+      let characters: Record<string, Character> | null = null;
+      let chapters: Chapter[] | null = null;
 
-      let chapters = editionChapters;
-      if ((!chapters || chapters.length === 0) && version === 'abridged') {
-        chapters = await loadStaticJsonWithRetry<Chapter[]>(`/data/novels/${id}/unabridged.json`);
+      // Primary path: 1 bundled gzipped JSON request combining characters + chapters
+      try {
+        const bundled = await loadStaticJsonWithRetry<{
+          characters?: Record<string, Character>;
+          chapters?: Chapter[];
+        }>(
+          `/api/novels/${encodeURIComponent(id)}/data-bundle?version=${encodeURIComponent(version)}${bundleVersionParam}`,
+        );
+        if (
+          bundled &&
+          bundled.characters &&
+          typeof bundled.characters === 'object' &&
+          Array.isArray(bundled.chapters) &&
+          bundled.chapters.length > 0
+        ) {
+          characters = bundled.characters;
+          chapters = bundled.chapters;
+        }
+      } catch {
+        // Fall through to legacy 2-file fetch if bundle endpoint is unavailable
       }
-      if (!chapters) return null;
+
+      if (!characters || !chapters) {
+        const [legacyCharacters, editionChapters] = await Promise.all([
+          loadStaticJsonWithRetry<Record<string, Character>>(
+            `/data/novels/${id}/characters.json${versionSuffix}`,
+          ),
+          loadStaticJsonWithRetry<Chapter[]>(
+            `/data/novels/${id}/${editionFile}${versionSuffix}`,
+          ),
+        ]);
+
+        if (!legacyCharacters) return null;
+        characters = legacyCharacters;
+
+        let resolvedChapters = editionChapters;
+        if ((!resolvedChapters || resolvedChapters.length === 0) && version === 'abridged') {
+          resolvedChapters = await loadStaticJsonWithRetry<Chapter[]>(
+            `/data/novels/${id}/unabridged.json${versionSuffix}`,
+          );
+        }
+        if (!resolvedChapters) return null;
+        chapters = resolvedChapters;
+      }
 
       const finalChapters = injectChapterIntros(chapters, metadata.hideChapterNumbering);
-      const enrichedCharacters = enrichNovelCharacters(
-        metadata,
-        characters,
-        chapters,
-      );
 
       const novelObj: Novel = {
         metadata,
         chapters: paginateChapters(finalChapters),
-        characters: enrichedCharacters,
+        characters,
         version,
       };
       resolvedNovelCache[cacheKey] = novelObj;
@@ -213,17 +289,19 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
     staticNovelPromiseCache[cacheKey] = buildPromise;
     try {
       const result = await buildPromise;
-      if (!result) {
-        delete staticNovelPromiseCache[cacheKey];
+      if (result) {
+        return result;
       }
-      return result;
+      delete staticNovelPromiseCache[cacheKey];
+      // If a dynamic S3 record somehow returned 404, fall through to legacy Firestore lookup
+      if (staticMeta) return null;
     } catch (err) {
       delete staticNovelPromiseCache[cacheKey];
-      throw err;
+      if (staticMeta) throw err;
     }
   }
 
-  // Otherwise, check dynamically imported novels
+  // Otherwise, check legacy Firestore-stored dynamically imported novels
   try {
     const imported = await loadImportedNovel(id);
     if (imported) {
@@ -250,7 +328,7 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
 }
 
 export function prefetchNovelData(id: string, version: BookVersion = 'unabridged'): void {
-  const metadata = BASE_METADATA.find((n) => n.id === id);
+  const metadata = BASE_METADATA.find((n) => n.id === id) || getDynamicNovelMetadata(id);
   if (!metadata) return;
   const resolvedVersion: BookVersion =
     metadata.allowedVersions && !metadata.allowedVersions.includes(version)

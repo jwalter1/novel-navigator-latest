@@ -131,6 +131,57 @@ export interface BookChatSession {
 }
 
 let cachedDbPromise: Promise<IDBDatabase> | null = null;
+let activeCacheUid: string | null = null;
+
+export function setActiveUserCacheScope(uid: string | null): void {
+  activeCacheUid = uid || null;
+}
+
+export function getActiveUserCacheScope(): string | null {
+  return activeCacheUid;
+}
+
+function matchesUserScope(itemUid: string | undefined, scopeUid: string | null): boolean {
+  if (scopeUid) {
+    return itemUid === scopeUid;
+  }
+  return !itemUid;
+}
+
+/**
+ * Removes cached signed-in user records (bookmarks, highlights, companion chats)
+ * from IndexedDB in a single atomic transaction (used on sign-out or account switch).
+ */
+export async function clearSignedInUserCache(targetUid?: string): Promise<void> {
+  try {
+    const db_idb = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const storeNames = [STORES.BOOKMARKS, STORES.HIGHLIGHTS, STORES.CHATS];
+      const transaction = db_idb.transaction(storeNames, 'readwrite');
+      for (const storeName of storeNames) {
+        const store = transaction.objectStore(storeName);
+        const req = store.openCursor();
+        req.onsuccess = (event: any) => {
+          const cursor = event.target.result;
+          if (!cursor) return;
+          const val = cursor.value as { uid?: string } | undefined;
+          const recordUid = val?.uid;
+          const shouldDelete = targetUid
+            ? recordUid === targetUid
+            : Boolean(recordUid);
+          if (shouldDelete) {
+            store.delete(cursor.key);
+          }
+          cursor.continue();
+        };
+      }
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+    });
+  } catch (e) {
+    console.error('Error clearing signed-in user cache:', e);
+  }
+}
 
 function openDB(): Promise<IDBDatabase> {
   if (cachedDbPromise) return cachedDbPromise;
@@ -269,8 +320,9 @@ export async function saveSpriteHistory(charId: string, history: string[]): Prom
   await saveToCache('sprites', `${charId}:history`, JSON.stringify(history));
 }
 
-export async function getBookmarks(novelId?: string): Promise<Bookmark[]> {
+export async function getBookmarks(novelId?: string, uid?: string | null): Promise<Bookmark[]> {
   try {
+    const scopeUid = uid !== undefined ? uid : activeCacheUid;
     const db = await openDB();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORES.BOOKMARKS, 'readonly');
@@ -283,7 +335,8 @@ export async function getBookmarks(novelId?: string): Promise<Bookmark[]> {
         request = store.getAll();
       }
       request.onsuccess = () => {
-        const results: Bookmark[] = request.result || [];
+        const raw: Bookmark[] = request.result || [];
+        const results = raw.filter((item) => matchesUserScope(item.uid, scopeUid));
         results.sort((a, b) => b.timestamp - a.timestamp);
         resolve(results);
       };
@@ -296,6 +349,7 @@ export async function getBookmarks(novelId?: string): Promise<Bookmark[]> {
 }
 
 export async function saveBookmark(bookmark: Bookmark, uid?: string): Promise<Bookmark> {
+  const effectiveUid = uid ?? activeCacheUid ?? undefined;
   const cleanNote = normalizeAnnotationNote(bookmark.note);
   const cleanTags = normalizeAnnotationTags(bookmark.tags);
   const sanitizedBookmark: Bookmark = {
@@ -314,7 +368,7 @@ export async function saveBookmark(bookmark: Bookmark, uid?: string): Promise<Bo
     ...(bookmark.updatedAt !== undefined ? { updatedAt: bookmark.updatedAt } : {}),
     ...(cleanNote ? { note: cleanNote } : {}),
     ...(cleanTags ? { tags: cleanTags } : {}),
-    ...(uid || bookmark.uid ? { uid: uid || bookmark.uid } : {}),
+    ...(effectiveUid || bookmark.uid ? { uid: effectiveUid || bookmark.uid } : {}),
   };
 
   try {
@@ -384,7 +438,7 @@ export async function syncBookmarksFromCloud(
   novelId: string,
   options?: { trackStatus?: boolean; onSyncOutcome?: (succeeded: boolean) => void },
 ): Promise<Bookmark[]> {
-  if (isFirestoreQuotaExceeded) return getBookmarks(novelId);
+  if (isFirestoreQuotaExceeded) return getBookmarks(novelId, uid);
   const path = `users/${uid}/novels/${novelId}/bookmarks`;
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'bookmarks');
   try {
@@ -392,10 +446,10 @@ export async function syncBookmarksFromCloud(
     const querySnapshot = await withSyncTimeout(getDocs(q), 'Bookmark sync');
     const cloudBookmarks: Bookmark[] = [];
     querySnapshot.forEach((docSnap) => {
-      cloudBookmarks.push(docSnap.data() as Bookmark);
+      cloudBookmarks.push({ ...(docSnap.data() as Bookmark), uid });
     });
 
-    const localBookmarks = await getBookmarks(novelId);
+    const localBookmarks = await getBookmarks(novelId, uid);
     const mergedMap = new Map<string, Bookmark>();
     for (const lb of localBookmarks) {
       mergedMap.set(lb.id, lb);
@@ -409,7 +463,7 @@ export async function syncBookmarksFromCloud(
       const existing = mergedMap.get(cb.id);
       const cloudTime = cb.updatedAt ?? cb.timestamp;
       const localTime = existing ? (existing.updatedAt ?? existing.timestamp) : -1;
-      if (!existing || cloudTime > localTime) {
+      if (!existing || cloudTime > localTime || existing.uid !== uid) {
         store.put(cb);
         mergedMap.set(cb.id, cb);
       }
@@ -426,14 +480,15 @@ export async function syncBookmarksFromCloud(
     } else {
       handleFirestoreError(error, OperationType.LIST, path);
     }
-    return getBookmarks(novelId);
+    return getBookmarks(novelId, uid);
   } finally {
     op?.cancel();
   }
 }
 
-export async function getHighlights(novelId?: string): Promise<Highlight[]> {
+export async function getHighlights(novelId?: string, uid?: string | null): Promise<Highlight[]> {
   try {
+    const scopeUid = uid !== undefined ? uid : activeCacheUid;
     const db = await openDB();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORES.HIGHLIGHTS, 'readonly');
@@ -446,7 +501,8 @@ export async function getHighlights(novelId?: string): Promise<Highlight[]> {
         request = store.getAll();
       }
       request.onsuccess = () => {
-        const results: Highlight[] = request.result || [];
+        const raw: Highlight[] = request.result || [];
+        const results = raw.filter((item) => matchesUserScope(item.uid, scopeUid));
         // Sort newest first
         results.sort((a, b) => b.timestamp - a.timestamp);
         resolve(results);
@@ -460,6 +516,7 @@ export async function getHighlights(novelId?: string): Promise<Highlight[]> {
 }
 
 export async function saveHighlight(highlight: Highlight, uid?: string): Promise<Highlight> {
+  const effectiveUid = uid ?? activeCacheUid ?? undefined;
   const cleanNote = normalizeAnnotationNote(highlight.note);
   const cleanTags = normalizeAnnotationTags(highlight.tags);
   const sanitizedHighlight: Highlight = {
@@ -481,7 +538,7 @@ export async function saveHighlight(highlight: Highlight, uid?: string): Promise
     ...(highlight.color ? { color: highlight.color.slice(0, 48) } : {}),
     ...(cleanNote ? { note: cleanNote } : {}),
     ...(cleanTags ? { tags: cleanTags } : {}),
-    ...(uid || highlight.uid ? { uid: uid || highlight.uid } : {}),
+    ...(effectiveUid || highlight.uid ? { uid: effectiveUid || highlight.uid } : {}),
   };
 
   try {
@@ -551,7 +608,7 @@ export async function syncHighlightsFromCloud(
   novelId: string,
   options?: { trackStatus?: boolean; onSyncOutcome?: (succeeded: boolean) => void },
 ): Promise<Highlight[]> {
-  if (isFirestoreQuotaExceeded) return getHighlights(novelId);
+  if (isFirestoreQuotaExceeded) return getHighlights(novelId, uid);
   const path = `users/${uid}/novels/${novelId}/highlights`;
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'highlights');
   try {
@@ -559,10 +616,10 @@ export async function syncHighlightsFromCloud(
     const querySnapshot = await withSyncTimeout(getDocs(q), 'Highlight sync');
     const cloudHighlights: Highlight[] = [];
     querySnapshot.forEach((docSnap) => {
-      cloudHighlights.push(docSnap.data() as Highlight);
+      cloudHighlights.push({ ...(docSnap.data() as Highlight), uid });
     });
 
-    const localHighlights = await getHighlights(novelId);
+    const localHighlights = await getHighlights(novelId, uid);
     const mergedMap = new Map<string, Highlight>();
     for (const lh of localHighlights) {
       mergedMap.set(lh.id, lh);
@@ -576,7 +633,7 @@ export async function syncHighlightsFromCloud(
       const existing = mergedMap.get(ch.id);
       const cloudTime = ch.updatedAt ?? ch.timestamp;
       const localTime = existing ? (existing.updatedAt ?? existing.timestamp) : -1;
-      if (!existing || cloudTime > localTime) {
+      if (!existing || cloudTime > localTime || existing.uid !== uid) {
         store.put(ch);
         mergedMap.set(ch.id, ch);
       }
@@ -593,7 +650,7 @@ export async function syncHighlightsFromCloud(
     } else {
       handleFirestoreError(error, OperationType.LIST, path);
     }
-    return getHighlights(novelId);
+    return getHighlights(novelId, uid);
   } finally {
     op?.cancel();
   }
@@ -657,6 +714,7 @@ export async function syncAllBookmarksAndHighlightsFromCloud(
                       }
                     },
                   }),
+                  syncBookChatsFromCloud(uid, nid).catch(() => []),
                 ]);
               }),
             );
@@ -693,8 +751,8 @@ export async function syncAllBookmarksAndHighlightsFromCloud(
     }
 
     const [bookmarks, highlights] = await Promise.all([
-      getBookmarks(),
-      getHighlights(),
+      getBookmarks(undefined, uid),
+      getHighlights(undefined, uid),
     ]);
     return { bookmarks, highlights };
   })();
@@ -709,8 +767,9 @@ export async function syncAllBookmarksAndHighlightsFromCloud(
   }
 }
 
-export async function getBookChats(novelId?: string): Promise<BookChatSession[]> {
+export async function getBookChats(novelId?: string, uid?: string | null): Promise<BookChatSession[]> {
   try {
+    const scopeUid = uid !== undefined ? uid : activeCacheUid;
     const db = await openDB();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(STORES.CHATS, 'readonly');
@@ -723,7 +782,8 @@ export async function getBookChats(novelId?: string): Promise<BookChatSession[]>
         request = store.getAll();
       }
       request.onsuccess = () => {
-        const results: BookChatSession[] = request.result || [];
+        const raw: BookChatSession[] = request.result || [];
+        const results = raw.filter((item) => matchesUserScope(item.uid, scopeUid));
         results.sort((a, b) => b.updatedAt - a.updatedAt);
         resolve(results);
       };
@@ -736,39 +796,45 @@ export async function getBookChats(novelId?: string): Promise<BookChatSession[]>
 }
 
 export async function saveBookChat(session: BookChatSession, uid?: string): Promise<void> {
+  const effectiveUid = uid ?? activeCacheUid ?? undefined;
+  const sessionToStore: BookChatSession =
+    effectiveUid || session.uid
+      ? { ...session, uid: effectiveUid || session.uid }
+      : session;
+
   try {
     const db_idb = await openDB();
     await new Promise<void>((resolve, reject) => {
       const transaction = db_idb.transaction(STORES.CHATS, 'readwrite');
-      const request = transaction.objectStore(STORES.CHATS).put(session);
+      const request = transaction.objectStore(STORES.CHATS).put(sessionToStore);
       request.onsuccess = () => resolve();
       request.onerror = () => reject(request.error);
     });
 
-    if (uid && !isFirestoreQuotaExceeded) {
-      const path = `users/${uid}/novels/${session.novelId}/chats/${session.id}`;
+    if (effectiveUid && !isFirestoreQuotaExceeded) {
+      const path = `users/${effectiveUid}/novels/${sessionToStore.novelId}/chats/${sessionToStore.id}`;
       const cloudPayload: Record<string, any> = {
-        id: session.id,
-        novelId: session.novelId,
-        uid,
-        title: session.title.slice(0, 240),
-        chapterIndex: session.chapterIndex,
-        sceneIndex: session.sceneIndex,
-        dialogueIndex: session.dialogueIndex,
-        chapterTitle: (session.chapterTitle || '').slice(0, 240),
-        sceneTitle: (session.sceneTitle || '').slice(0, 240),
-        messages: session.messages.slice(-100).map((m) => ({
+        id: sessionToStore.id,
+        novelId: sessionToStore.novelId,
+        uid: effectiveUid,
+        title: sessionToStore.title.slice(0, 240),
+        chapterIndex: sessionToStore.chapterIndex,
+        sceneIndex: sessionToStore.sceneIndex,
+        dialogueIndex: sessionToStore.dialogueIndex,
+        chapterTitle: (sessionToStore.chapterTitle || '').slice(0, 240),
+        sceneTitle: (sessionToStore.sceneTitle || '').slice(0, 240),
+        messages: sessionToStore.messages.slice(-100).map((m) => ({
           id: m.id,
           role: m.role,
           text: m.text,
           timestamp: m.timestamp,
           ...(m.contextLabel ? { contextLabel: m.contextLabel } : {})
         })),
-        createdAt: session.createdAt,
-        updatedAt: session.updatedAt,
+        createdAt: sessionToStore.createdAt,
+        updatedAt: sessionToStore.updatedAt,
       };
-      if (session.contextExcerpt) {
-        cloudPayload.contextExcerpt = session.contextExcerpt.slice(0, 1900);
+      if (sessionToStore.contextExcerpt) {
+        cloudPayload.contextExcerpt = sessionToStore.contextExcerpt.slice(0, 1900);
       }
 
       try {
@@ -783,6 +849,7 @@ export async function saveBookChat(session: BookChatSession, uid?: string): Prom
 }
 
 export async function deleteBookChat(id: string, novelId: string, uid?: string): Promise<void> {
+  const effectiveUid = uid ?? activeCacheUid ?? undefined;
   try {
     const db_idb = await openDB();
     await new Promise<void>((resolve, reject) => {
@@ -792,8 +859,8 @@ export async function deleteBookChat(id: string, novelId: string, uid?: string):
       request.onerror = () => reject(request.error);
     });
 
-    if (uid && !isFirestoreQuotaExceeded) {
-      const path = `users/${uid}/novels/${novelId}/chats/${id}`;
+    if (effectiveUid && !isFirestoreQuotaExceeded) {
+      const path = `users/${effectiveUid}/novels/${novelId}/chats/${id}`;
       try {
         await deleteDoc(doc(db, path));
       } catch (error) {
@@ -806,17 +873,17 @@ export async function deleteBookChat(id: string, novelId: string, uid?: string):
 }
 
 export async function syncBookChatsFromCloud(uid: string, novelId: string): Promise<BookChatSession[]> {
-  if (isFirestoreQuotaExceeded) return getBookChats(novelId);
+  if (isFirestoreQuotaExceeded) return getBookChats(novelId, uid);
   const path = `users/${uid}/novels/${novelId}/chats`;
   try {
     const q = query(collection(db, path), limit(100));
     const querySnapshot = await withSyncTimeout(getDocs(q), 'Book chat sync');
     const cloudChats: BookChatSession[] = [];
     querySnapshot.forEach((docSnap) => {
-      cloudChats.push(docSnap.data() as BookChatSession);
+      cloudChats.push({ ...(docSnap.data() as BookChatSession), uid });
     });
 
-    const localChats = await getBookChats(novelId);
+    const localChats = await getBookChats(novelId, uid);
     const mergedMap = new Map<string, BookChatSession>();
     for (const lc of localChats) {
       mergedMap.set(lc.id, lc);
@@ -828,7 +895,7 @@ export async function syncBookChatsFromCloud(uid: string, novelId: string): Prom
 
     for (const cc of cloudChats) {
       const existing = mergedMap.get(cc.id);
-      if (!existing || cc.updatedAt > existing.updatedAt) {
+      if (!existing || cc.updatedAt > existing.updatedAt || existing.uid !== uid) {
         store.put(cc);
         mergedMap.set(cc.id, cc);
       }
@@ -841,7 +908,7 @@ export async function syncBookChatsFromCloud(uid: string, novelId: string): Prom
     } else {
       handleFirestoreError(error, OperationType.LIST, path);
     }
-    return getBookChats(novelId);
+    return getBookChats(novelId, uid);
   }
 }
 

@@ -1,0 +1,3006 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  Award,
+  BookOpen,
+  Calculator,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  DollarSign,
+  ExternalLink,
+  Eye,
+  Feather,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Layers,
+  Loader2,
+  Mic,
+  Pause,
+  Play,
+  RefreshCw,
+  Rocket,
+  Save,
+  Scissors,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wand2,
+  Zap,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import {
+  type AdaptationResearchResult,
+  analyzeBookForImport,
+  type AnalyzeBookResponse,
+  cancelBookImportJob,
+  type ClientImportJobSnapshot,
+  discardBookImportJob,
+  type DiscoveredBookSource,
+  type DiscoverySourceArchive,
+  fetchImportCoverPreviewBlobUrl,
+  getBookImportJob,
+  listBookImportJobs,
+  publishBookImportJob,
+  regenerateImportCover,
+  researchBookAdaptation,
+  searchMultiArchiveBookSources,
+  type SourceCleaningOptions,
+  startBookImportJob,
+  stepBookImportJob,
+  updateImportReview,
+} from "../services/importService";
+import {
+  cleanFirestoreBookForReimport,
+  deleteImportedNovel,
+  listImportedNovels,
+  saveImportedCatalogRecord,
+} from "../services/novelService";
+import { invalidateClientNovelCache } from "../data/bookData";
+import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
+import {
+  ADAPTATION_BOUNDS,
+  estimateImportCost,
+  formatCompactNumber,
+  formatEstimatedDuration,
+  formatUsd,
+  type ImportBookMode,
+  type ImportPipelineOptions,
+} from "../lib/importCostEstimator";
+import { updateImportQueueItem } from "../services/importQueueService";
+
+export interface BookImportDraft {
+  novelId?: string;
+  isReimport?: boolean;
+  reimportReason?: string;
+  recommendedBookMode?: ImportBookMode;
+  title?: string;
+  author?: string;
+  year?: string;
+  sourceUrl?: string;
+  queueItemId?: string;
+  goodreadsRating?: number;
+  goodreadsUrl?: string;
+  greatestBooksScore?: number | null;
+  greatestAuthorScore?: number | null;
+}
+
+interface BookImporterTabProps {
+  initialDraft?: BookImportDraft | null;
+  onClearInitialDraft?: () => void;
+  onBookImported?: (record: ImportedCatalogRecord) => Promise<void> | void;
+  onBookDeleted?: (novelId: string) => Promise<void> | void;
+  onOpenNovel?: (novelId: string) => void;
+}
+
+const CULTURE_OPTIONS = [
+  { value: "british", label: "British" },
+  { value: "american", label: "American" },
+  { value: "irish", label: "Irish" },
+  { value: "russian", label: "Russian" },
+  { value: "french", label: "French" },
+  { value: "german", label: "German" },
+  { value: "spanish", label: "Spanish" },
+  { value: "indian", label: "Indian" },
+  { value: "classical", label: "Classical" },
+  { value: "european", label: "European" },
+];
+
+const BOOK_MODE_META: Record<
+  ImportBookMode,
+  { label: string; badge: string; hint: string }
+> = {
+  public_domain_prose: {
+    label: "Public-Domain Prose",
+    badge: "100% Verbatim",
+    hint: "Preserves complete verbatim public-domain prose across visual-novel scenes.",
+  },
+  early_modern_verse: {
+    label: "Early-Modern Verse",
+    badge: "+ Modern English",
+    hint: "Preserves 100% of original verse/drama plus parallel Modern English on every line.",
+  },
+  editorial_adaptation: {
+    label: "Editorial Adaptation",
+    badge: "Expanded · Post-1930 Safe",
+    hint: "Maximally expanded two-stage visual-novel dramatization (6–24 chapters, 5–7 scenes/ch, rolling continuity, Editorial Note disclosure, zero copied prose).",
+  },
+};
+
+const ARCHIVE_BADGE_STYLES: Record<
+  DiscoverySourceArchive,
+  { label: string; className: string }
+> = {
+  standard_ebooks: {
+    label: "Standard Ebooks",
+    className:
+      "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/30",
+  },
+  gutenberg: {
+    label: "Project Gutenberg",
+    className:
+      "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30",
+  },
+  wikisource: {
+    label: "Wikisource",
+    className: "bg-sky-500/15 text-sky-800 dark:text-sky-300 border-sky-500/30",
+  },
+  internet_archive: {
+    label: "Internet Archive",
+    className:
+      "bg-violet-500/15 text-violet-800 dark:text-violet-300 border-violet-500/30",
+  },
+  web_search: {
+    label: "Web Discovery",
+    className:
+      "bg-rose-500/15 text-rose-800 dark:text-rose-300 border-rose-500/30",
+  },
+};
+
+type SourceMode = "search" | "url" | "upload" | "adaptation";
+
+export const BookImporterTab: React.FC<BookImporterTabProps> = ({
+  initialDraft,
+  onClearInitialDraft,
+  onBookImported,
+  onBookDeleted,
+  onOpenNovel,
+}) => {
+  const [sourceMode, setSourceMode] = useState<SourceMode>("search");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<DiscoveredBookSource[]>([]);
+  const [archiveCounts, setArchiveCounts] = useState<Record<
+    DiscoverySourceArchive,
+    number
+  > | null>(null);
+  const [includeWebSearch, setIncludeWebSearch] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
+
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [pastedText, setPastedText] = useState("");
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadedFileSize, setUploadedFileSize] = useState<number>(0);
+  const [uploadedEpubBase64, setUploadedEpubBase64] = useState<string | null>(null);
+
+  // Deep Source Cleaning Options (editable + instant re-clean)
+  const [cleaningOptions, setCleaningOptions] = useState<SourceCleaningOptions>({
+    stripFrontBackMatter: true,
+    scrubOcrArtifacts: true,
+    startMarker: "",
+    endMarker: "",
+  });
+  const [isRecleaning, setIsRecleaning] = useState(false);
+  const [showCleaningPanel, setShowCleaningPanel] = useState(true);
+
+  // Editorial Adaptation source-free + Grounded Research fields
+  const [adaptationSynopsis, setAdaptationSynopsis] = useState("");
+  const [adaptationChapters, setAdaptationChapters] = useState<number>(
+    ADAPTATION_BOUNDS.defaultChapters,
+  );
+  const [isResearchingAdaptation, setIsResearchingAdaptation] = useState(false);
+  const [adaptationResearch, setAdaptationResearch] =
+    useState<AdaptationResearchResult | null>(null);
+
+  // Identity, Scores & Goodreads
+  const [titleHint, setTitleHint] = useState("");
+  const [authorHint, setAuthorHint] = useState("");
+  const [yearHint, setYearHint] = useState("");
+  const [novelIdInput, setNovelIdInput] = useState("");
+  const [culture, setCulture] = useState("british");
+  const [greatestBooksScoreInput, setGreatestBooksScoreInput] = useState<string>("");
+  const [greatestAuthorScoreInput, setGreatestAuthorScoreInput] = useState<string>("");
+  const [goodreadsRatingInput, setGoodreadsRatingInput] = useState<string>("");
+  const [goodreadsUrlInput, setGoodreadsUrlInput] = useState<string>("");
+  const [linkedQueueItemId, setLinkedQueueItemId] = useState<string | null>(null);
+  const [isReimportMode, setIsReimportMode] = useState(false);
+  const [reimportTargetNovelId, setReimportTargetNovelId] = useState<string | null>(null);
+  const [reimportReason, setReimportReason] = useState<string | null>(null);
+  const [preferredReimportBookMode, setPreferredReimportBookMode] = useState<ImportBookMode | null>(null);
+
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysis, setAnalysis] = useState<AnalyzeBookResponse | null>(null);
+  const [showChapterPreview, setShowChapterPreview] = useState(false);
+  const [showBreakdownDetails, setShowBreakdownDetails] = useState(true);
+
+  const [options, setOptions] = useState<ImportPipelineOptions>({
+    bookMode: "public_domain_prose",
+    includeAbridged: true,
+    generateCover: true,
+    runCoverCritic: true,
+    autoAssignVoices: true,
+    runValidationHarness: true,
+    pauseForReview: true,
+    indexForSearch: true,
+    generateEmbeddings: true,
+    maxChapters: null,
+  });
+
+  // Resumable Job & Step Runner State
+  const [activeJob, setActiveJob] = useState<ClientImportJobSnapshot | null>(null);
+  const [scratchDrafts, setScratchDrafts] = useState<ClientImportJobSnapshot[]>([]);
+  const [isStepping, setIsStepping] = useState(false);
+  const [isStartingJob, setIsStartingJob] = useState(false);
+  const [isPausingJob, setIsPausingJob] = useState(false);
+  const [showJobLogs, setShowJobLogs] = useState(true);
+  const [firestoreSaveStatus, setFirestoreSaveStatus] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Pre-Publish Review Gate State
+  const [reviewTitle, setReviewTitle] = useState("");
+  const [reviewAuthor, setReviewAuthor] = useState("");
+  const [reviewYear, setReviewYear] = useState("");
+  const [reviewShortOverview, setReviewShortOverview] = useState("");
+  const [reviewDescription, setReviewDescription] = useState("");
+  const [reviewBookScore, setReviewBookScore] = useState("");
+  const [reviewAuthorScore, setReviewAuthorScore] = useState("");
+  const [reviewGrRating, setReviewGrRating] = useState("");
+  const [reviewGrUrl, setReviewGrUrl] = useState("");
+  const [reviewVoices, setReviewVoices] = useState<
+    Record<string, { voiceId: string; voiceName: string }>
+  >({});
+  const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
+  const [customCoverNote, setCustomCoverNote] = useState("");
+  const [isRegeneratingCover, setIsRegeneratingCover] = useState(false);
+  const [isSavingReview, setIsSavingReview] = useState(false);
+  const [isPublishing, setIsPublishing] = useState(false);
+  const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
+  const [discardingJobId, setDiscardingJobId] = useState<string | null>(null);
+
+  // Cloud-Imported Library Catalog
+  const [cloudBooks, setCloudBooks] = useState<ImportedCatalogRecord[]>([]);
+  const [isLoadingCloudBooks, setIsLoadingCloudBooks] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingBookId, setDeletingBookId] = useState<string | null>(null);
+
+  const savedCompletedJobIdsRef = useRef<Set<string>>(new Set());
+  const isSteppingRef = useRef(false);
+  const pauseRequestedRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshCloudBooks = useCallback(async (forceRefresh = false) => {
+    setIsLoadingCloudBooks(true);
+    try {
+      const records = await listImportedNovels({ forceRefresh });
+      setCloudBooks(records);
+    } finally {
+      setIsLoadingCloudBooks(false);
+    }
+  }, []);
+
+  const refreshScratchJobs = useCallback(async () => {
+    const jobs = await listBookImportJobs();
+    setScratchDrafts(jobs.filter((j) => j.hasScratchCheckpoint && j.status !== "completed"));
+    return jobs;
+  }, []);
+
+  const hydrateReviewFields = useCallback((job: ClientImportJobSnapshot) => {
+    const draft = job.reviewDraft;
+    if (!draft) return;
+    setReviewTitle(draft.title || job.title);
+    setReviewAuthor(draft.author || job.author);
+    setReviewYear(draft.year || "");
+    setReviewShortOverview(draft.shortOverview || "");
+    setReviewDescription(draft.description || "");
+    setReviewBookScore(draft.greatestBooksScore != null ? String(draft.greatestBooksScore) : "");
+    setReviewAuthorScore(draft.greatestAuthorScore != null ? String(draft.greatestAuthorScore) : "");
+    setReviewGrRating(draft.goodreadsRating != null ? String(draft.goodreadsRating) : "");
+    setReviewGrUrl(draft.goodreadsUrl || "");
+    const voiceMap: Record<string, { voiceId: string; voiceName: string }> = {};
+    for (const c of draft.characters || []) {
+      voiceMap[c.id] = {
+        voiceId: c.voiceId || "",
+        voiceName: c.voiceName || "",
+      };
+    }
+    setReviewVoices(voiceMap);
+  }, []);
+
+  const persistPublishedJobToFirestore = useCallback(
+    async (completedJob: ClientImportJobSnapshot) => {
+      if (
+        completedJob.status !== "completed" ||
+        !completedJob.result?.record ||
+        savedCompletedJobIdsRef.current.has(completedJob.jobId)
+      ) {
+        return;
+      }
+      savedCompletedJobIdsRef.current.add(completedJob.jobId);
+      setFirestoreSaveStatus("saving");
+      try {
+        invalidateClientNovelCache(completedJob.novelId);
+        await saveImportedCatalogRecord(completedJob.result.record);
+        if (linkedQueueItemId) {
+          void updateImportQueueItem(linkedQueueItemId, {
+            status: "imported",
+            importedNovelId: completedJob.novelId,
+          }).catch(() => {});
+        }
+        setFirestoreSaveStatus("saved");
+        await onBookImported?.(completedJob.result.record);
+        await refreshCloudBooks(true);
+        await refreshScratchJobs();
+      } catch (err: any) {
+        setFirestoreSaveStatus("error");
+        setErrorMessage(
+          `Book published to S3, but saving catalog metadata to Firebase failed: ${err?.message || "Permission error"}`,
+        );
+      }
+    },
+    [linkedQueueItemId, onBookImported, refreshCloudBooks, refreshScratchJobs],
+  );
+
+  // Load cloud books & discover any resumable S3 scratch drafts on mount
+  useEffect(() => {
+    void refreshCloudBooks(false);
+    void refreshScratchJobs().then((jobs) => {
+      const reviewReady = jobs.find((j) => j.status === "awaiting_review");
+      if (reviewReady) {
+        setActiveJob(reviewReady);
+        hydrateReviewFields(reviewReady);
+      }
+    });
+  }, [refreshCloudBooks, refreshScratchJobs, hydrateReviewFields]);
+
+  // Fetch authenticated cover preview blob when activeJob has a cover draft
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    const hasCover = Boolean(activeJob?.reviewDraft?.hasCoverDraft);
+    const rev = activeJob?.reviewDraft?.coverRevision ?? 0;
+
+    if (!activeJob || !hasCover) {
+      setCoverPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      return;
+    }
+
+    void fetchImportCoverPreviewBlobUrl(activeJob.jobId).then((url) => {
+      if (!active) {
+        if (url) URL.revokeObjectURL(url);
+        return;
+      }
+      createdUrl = url;
+      setCoverPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+    });
+
+    return () => {
+      active = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [activeJob?.jobId, activeJob?.reviewDraft?.hasCoverDraft, activeJob?.reviewDraft?.coverRevision]);
+
+  // Pre-fill when launched from Import Queue (new import OR clean reimport)
+  useEffect(() => {
+    if (!initialDraft) return;
+    setErrorMessage(null);
+    setAnalysis(null);
+    setAdaptationResearch(null);
+    setLinkedQueueItemId(initialDraft.queueItemId || null);
+    setTitleHint(initialDraft.title || "");
+    setAuthorHint(initialDraft.author || "");
+    setYearHint(initialDraft.year || "");
+    setGreatestBooksScoreInput(
+      initialDraft.greatestBooksScore != null ? String(initialDraft.greatestBooksScore) : "",
+    );
+    setGreatestAuthorScoreInput(
+      initialDraft.greatestAuthorScore != null ? String(initialDraft.greatestAuthorScore) : "",
+    );
+    setGoodreadsRatingInput(
+      initialDraft.goodreadsRating != null ? String(initialDraft.goodreadsRating) : "",
+    );
+    setGoodreadsUrlInput(initialDraft.goodreadsUrl || "");
+
+    const reimporting = Boolean(initialDraft.isReimport && initialDraft.novelId);
+    setIsReimportMode(reimporting);
+    setReimportTargetNovelId(reimporting ? initialDraft.novelId || null : null);
+    setReimportReason(reimporting ? initialDraft.reimportReason || null : null);
+    setPreferredReimportBookMode(initialDraft.recommendedBookMode || null);
+    if (initialDraft.novelId) {
+      setNovelIdInput(initialDraft.novelId);
+    }
+    if (initialDraft.recommendedBookMode) {
+      setOptions((prev) => ({
+        ...prev,
+        bookMode: initialDraft.recommendedBookMode!,
+      }));
+    }
+
+    const parsedYear = Number.parseInt(String(initialDraft.year || "").replace(/[^0-9]/g, ""), 10);
+    if (initialDraft.recommendedBookMode === "editorial_adaptation") {
+      setSourceMode("adaptation");
+    } else if (initialDraft.sourceUrl) {
+      setSourceMode("url");
+      setSourceUrl(initialDraft.sourceUrl);
+    } else if (
+      !initialDraft.recommendedBookMode &&
+      Number.isFinite(parsedYear) &&
+      parsedYear >= 1931
+    ) {
+      setSourceMode("adaptation");
+    } else if (initialDraft.title) {
+      setSourceMode("search");
+      const q = initialDraft.author
+        ? `${initialDraft.title} ${initialDraft.author}`
+        : initialDraft.title;
+      setSearchQuery(q);
+      setIsSearching(true);
+      void searchMultiArchiveBookSources(q, false)
+        .then((res) => {
+          setSearchResults(res.results);
+          setArchiveCounts(res.archiveCounts);
+        })
+        .catch(() => {})
+        .finally(() => setIsSearching(false));
+    }
+    onClearInitialDraft?.();
+  }, [initialDraft, onClearInitialDraft]);
+
+  // Live recalculated cost estimate whenever options change
+  const liveEstimate = useMemo(() => {
+    if (!analysis) return null;
+    return estimateImportCost(analysis.metrics, options);
+  }, [analysis, options]);
+
+  // Chunked Resumable Step Runner (survives Cloud Run timeouts & restarts)
+  const driveJobSteps = useCallback(
+    async (jobId: string) => {
+      if (isSteppingRef.current) return;
+      isSteppingRef.current = true;
+      pauseRequestedRef.current = false;
+      setIsStepping(true);
+      setErrorMessage(null);
+
+      try {
+        while (!pauseRequestedRef.current) {
+          const { job, hasMoreSteps } = await stepBookImportJob(jobId);
+          setActiveJob(job);
+
+          if (job.status === "awaiting_review") {
+            hydrateReviewFields(job);
+            await refreshScratchJobs();
+            break;
+          }
+
+          if (job.status === "completed") {
+            await persistPublishedJobToFirestore(job);
+            break;
+          }
+
+          if (job.status === "failed" || job.status === "cancelled" || !hasMoreSteps) {
+            await refreshScratchJobs();
+            break;
+          }
+        }
+      } catch (err: any) {
+        setErrorMessage(err?.message || "Import step interrupted. Your S3 checkpoints are saved — click Resume.");
+        await refreshScratchJobs();
+      } finally {
+        isSteppingRef.current = false;
+        setIsStepping(false);
+        setIsPausingJob(false);
+      }
+    },
+    [hydrateReviewFields, persistPublishedJobToFirestore, refreshScratchJobs],
+  );
+
+  const handlePauseJob = async () => {
+    if (!activeJob) return;
+    pauseRequestedRef.current = true;
+    setIsPausingJob(true);
+    try {
+      const updated = await cancelBookImportJob(activeJob.jobId);
+      setActiveJob(updated);
+      await refreshScratchJobs();
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to pause import job.");
+    }
+  };
+
+  const handleOpenOrResumeDraft = async (draft: ClientImportJobSnapshot) => {
+    setErrorMessage(null);
+    setFirestoreSaveStatus("idle");
+    try {
+      const fullJob = await getBookImportJob(draft.jobId);
+      setActiveJob(fullJob);
+      if (fullJob.status === "awaiting_review") {
+        hydrateReviewFields(fullJob);
+      } else {
+        void driveJobSteps(fullJob.jobId);
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to load S3 scratch draft.");
+    }
+  };
+
+  const handleDiscardDraft = async (jobId: string) => {
+    setDiscardingJobId(jobId);
+    setErrorMessage(null);
+    try {
+      pauseRequestedRef.current = true;
+      await discardBookImportJob(jobId);
+      if (activeJob?.jobId === jobId) {
+        setActiveJob(null);
+      }
+      setConfirmDiscardJobId(null);
+      await refreshScratchJobs();
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to discard scratch draft.");
+    } finally {
+      setDiscardingJobId(null);
+    }
+  };
+
+  const handleSearchArchives = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const q = searchQuery.trim();
+    if (!q) return;
+    setErrorMessage(null);
+    setIsSearching(true);
+    try {
+      const res = await searchMultiArchiveBookSources(q, includeWebSearch);
+      setSearchResults(res.results);
+      setArchiveCounts(res.archiveCounts);
+      if (res.results.length === 0) {
+        setErrorMessage(
+          "No matching public-domain editions found across Standard Ebooks, Gutenberg, Wikisource, or Internet Archive. Try enabling Web Search, pasting a URL, or using Post-1930 Adaptation.",
+        );
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Multi-archive book search failed.");
+    } finally {
+      setIsSearching(false);
+    }
+  };
+
+  const handleResearchAdaptation = async () => {
+    const cleanTitle = titleHint.trim();
+    const cleanAuthor = authorHint.trim();
+    if (!cleanTitle || !cleanAuthor) {
+      setErrorMessage("Enter both Title and Author before running grounded adaptation research.");
+      return;
+    }
+    setErrorMessage(null);
+    setIsResearchingAdaptation(true);
+    try {
+      const research = await researchBookAdaptation({
+        title: cleanTitle,
+        author: cleanAuthor,
+        year: yearHint.trim() || undefined,
+        desiredChapters: adaptationChapters,
+      });
+      setAdaptationResearch(research);
+      if (research.title) setTitleHint(research.title);
+      if (research.author) setAuthorHint(research.author);
+      if (research.year) setYearHint(research.year);
+      if (research.culture) setCulture(research.culture);
+      if (research.recommendedChapters) {
+        const closest = [...ADAPTATION_BOUNDS.chapterPresets].reduce((prev, curr) =>
+          Math.abs(curr - research.recommendedChapters) <
+          Math.abs(prev - research.recommendedChapters)
+            ? curr
+            : prev,
+        );
+        setAdaptationChapters(closest);
+      }
+      if (research.synopsisBrief) {
+        setAdaptationSynopsis(research.synopsisBrief);
+      }
+      if (research.goodreadsRating != null) {
+        setGoodreadsRatingInput(String(research.goodreadsRating));
+      }
+      if (research.goodreadsUrl) {
+        setGoodreadsUrlInput(research.goodreadsUrl);
+      }
+      if (research.suggestedGreatestBooksScore != null) {
+        setGreatestBooksScoreInput(String(research.suggestedGreatestBooksScore));
+      }
+      if (research.suggestedGreatestAuthorScore != null) {
+        setGreatestAuthorScoreInput(String(research.suggestedGreatestAuthorScore));
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to research adaptation material.");
+    } finally {
+      setIsResearchingAdaptation(false);
+    }
+  };
+
+  const runAnalyze = async (payload: {
+    sourceUrl?: string;
+    rawText?: string;
+    epubBase64?: string;
+    fileName?: string;
+    titleHint?: string;
+    authorHint?: string;
+    yearHint?: string;
+    adaptationMode?: boolean;
+    adaptationSynopsis?: string;
+    adaptationChapters?: number;
+    recleanToken?: string;
+    customCleaningOptions?: SourceCleaningOptions;
+  }) => {
+    setErrorMessage(null);
+    const isReclean = Boolean(payload.recleanToken);
+    if (isReclean) {
+      setIsRecleaning(true);
+    } else {
+      setIsAnalyzing(true);
+      setAnalysis(null);
+      setFirestoreSaveStatus("idle");
+    }
+    try {
+      const activeCleaning = payload.customCleaningOptions || cleaningOptions;
+      const res = await analyzeBookForImport({
+        sourceUrl: payload.sourceUrl,
+        rawText: payload.rawText,
+        epubBase64: payload.epubBase64,
+        fileName: payload.fileName,
+        titleHint: payload.titleHint,
+        authorHint: payload.authorHint,
+        yearHint: payload.yearHint,
+        adaptationMode: payload.adaptationMode,
+        adaptationSynopsis: payload.adaptationSynopsis,
+        adaptationChapters: payload.adaptationChapters,
+        recleanToken: payload.recleanToken,
+        cleaningOptions: payload.adaptationMode ? undefined : activeCleaning,
+        options,
+      });
+      setAnalysis(res);
+      if (res.cleaningOptions) {
+        setCleaningOptions(res.cleaningOptions);
+      }
+      if (!isReclean) {
+        // In Reimport Mode, preserve the existing book's canonical slug ID so we replace it in-place
+        setNovelIdInput((prev) =>
+          isReimportMode && reimportTargetNovelId
+            ? reimportTargetNovelId
+            : res.metrics.suggestedId || prev,
+        );
+        setTitleHint((prev) => (isReimportMode && prev.trim() ? prev : res.metrics.title));
+        setAuthorHint((prev) => (isReimportMode && prev.trim() ? prev : res.metrics.author));
+        if (res.metrics.year && !isReimportMode) setYearHint(res.metrics.year);
+        setGreatestBooksScoreInput((prev) =>
+          prev ||
+          (res.metrics.suggestedGreatestBooksScore != null
+            ? String(res.metrics.suggestedGreatestBooksScore)
+            : ""),
+        );
+        setGreatestAuthorScoreInput((prev) =>
+          prev ||
+          (res.metrics.suggestedGreatestAuthorScore != null
+            ? String(res.metrics.suggestedGreatestAuthorScore)
+            : ""),
+        );
+        setOptions((prev) => ({
+          ...prev,
+          bookMode:
+            isReimportMode && preferredReimportBookMode
+              ? preferredReimportBookMode
+              : res.metrics.detectedBookMode,
+          indexForSearch: prev.indexForSearch && res.capabilities.sqlReady,
+          generateEmbeddings: prev.generateEmbeddings && res.capabilities.sqlReady,
+          autoAssignVoices: prev.autoAssignVoices && res.capabilities.elevenLabsReady,
+          maxChapters: null,
+        }));
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to analyze book source.");
+    } finally {
+      setIsAnalyzing(false);
+      setIsRecleaning(false);
+    }
+  };
+
+  const handleRecleanCurrentSource = () => {
+    if (!analysis) return;
+    void runAnalyze({
+      recleanToken: analysis.analysisToken,
+      titleHint: titleHint.trim() || analysis.metrics.title,
+      authorHint: authorHint.trim() || analysis.metrics.author,
+      yearHint: yearHint.trim() || analysis.metrics.year,
+      customCleaningOptions: cleaningOptions,
+    });
+  };
+
+  const handleSelectSearchResult = (book: DiscoveredBookSource) => {
+    setSourceUrl(book.textUrl);
+    setTitleHint(book.title);
+    setAuthorHint(book.author);
+    if (book.year) setYearHint(book.year);
+    const defaultCleaning: SourceCleaningOptions = {
+      stripFrontBackMatter: true,
+      scrubOcrArtifacts: true,
+      startMarker: "",
+      endMarker: "",
+    };
+    setCleaningOptions(defaultCleaning);
+    void runAnalyze({
+      sourceUrl: book.textUrl,
+      titleHint: book.title,
+      authorHint: book.author,
+      yearHint: book.year || yearHint,
+      customCleaningOptions: defaultCleaning,
+    });
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorMessage(null);
+    if (file.size > 6 * 1024 * 1024) {
+      setErrorMessage("File exceeds the 6 MB maximum upload size.");
+      return;
+    }
+    setUploadedFileName(file.name);
+    setUploadedFileSize(file.size);
+
+    const isEpub = /\.epub$/i.test(file.name) || file.type === "application/epub+zip";
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (isEpub) {
+        const result = typeof reader.result === "string" ? reader.result : "";
+        const base64 = result.includes(",") ? result.split(",")[1] : result;
+        setUploadedEpubBase64(base64);
+        setPastedText("");
+      } else {
+        setPastedText(typeof reader.result === "string" ? reader.result : "");
+        setUploadedEpubBase64(null);
+      }
+    };
+    if (isEpub) {
+      reader.readAsDataURL(file);
+    } else {
+      reader.readAsText(file, "utf-8");
+    }
+  };
+
+  const parseOptionalInt = (raw: string, min: number, max: number): number | null => {
+    const n = Number.parseInt(raw.trim(), 10);
+    if (!Number.isFinite(n) || n < min || n > max) return null;
+    return n;
+  };
+
+  const parseOptionalFloat = (raw: string, min: number, max: number): number | null => {
+    const n = Number.parseFloat(raw.trim());
+    if (!Number.isFinite(n) || n < min || n > max) return null;
+    return Number(n.toFixed(2));
+  };
+
+  const handleStartImport = async () => {
+    if (!analysis) return;
+    setErrorMessage(null);
+    setIsStartingJob(true);
+    setFirestoreSaveStatus("idle");
+    try {
+      const targetNovelId =
+        (isReimportMode && reimportTargetNovelId) ||
+        novelIdInput.trim() ||
+        analysis.metrics.suggestedId;
+
+      if (isReimportMode && targetNovelId) {
+        invalidateClientNovelCache(targetNovelId);
+        await cleanFirestoreBookForReimport(targetNovelId);
+      }
+
+      const job = await startBookImportJob({
+        analysisToken: analysis.analysisToken,
+        novelId: targetNovelId,
+        title: titleHint.trim() || analysis.metrics.title,
+        author: authorHint.trim() || analysis.metrics.author,
+        year: yearHint.trim() || undefined,
+        culture,
+        greatestBooksScore: parseOptionalInt(greatestBooksScoreInput, 1, 100),
+        greatestAuthorScore: parseOptionalInt(greatestAuthorScoreInput, 1, 100),
+        goodreadsRating: parseOptionalFloat(goodreadsRatingInput, 0, 5),
+        goodreadsUrl: goodreadsUrlInput.trim() || undefined,
+        isReimport: isReimportMode,
+        options,
+      });
+      setActiveJob(job);
+      await refreshScratchJobs();
+      void driveJobSteps(job.jobId);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to initialize S3 import job.");
+    } finally {
+      setIsStartingJob(false);
+    }
+  };
+
+  const handleSaveReviewEdits = async (): Promise<ClientImportJobSnapshot | null> => {
+    if (!activeJob) return null;
+    setIsSavingReview(true);
+    setErrorMessage(null);
+    try {
+      const voiceOverrides = Object.entries(reviewVoices).map(([characterId, v]) => ({
+        characterId,
+        voiceId: v.voiceId,
+        voiceName: v.voiceName,
+      }));
+      const updated = await updateImportReview(activeJob.jobId, {
+        title: reviewTitle.trim(),
+        author: reviewAuthor.trim(),
+        year: reviewYear.trim(),
+        shortOverview: reviewShortOverview.trim(),
+        description: reviewDescription.trim(),
+        greatestBooksScore: parseOptionalInt(reviewBookScore, 1, 100),
+        greatestAuthorScore: parseOptionalInt(reviewAuthorScore, 1, 100),
+        goodreadsRating: parseOptionalFloat(reviewGrRating, 0, 5),
+        goodreadsUrl: reviewGrUrl.trim(),
+        voiceOverrides,
+      });
+      setActiveJob(updated);
+      hydrateReviewFields(updated);
+      return updated;
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to save review edits.");
+      return null;
+    } finally {
+      setIsSavingReview(false);
+    }
+  };
+
+  const handleRegenerateCover = async () => {
+    if (!activeJob) return;
+    setIsRegeneratingCover(true);
+    setErrorMessage(null);
+    try {
+      // Save title/author edits first so regenerated cover spells any corrected title/author
+      await handleSaveReviewEdits();
+      const updated = await regenerateImportCover(activeJob.jobId, customCoverNote.trim());
+      setActiveJob(updated);
+      hydrateReviewFields(updated);
+      setCustomCoverNote("");
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to regenerate cover.");
+    } finally {
+      setIsRegeneratingCover(false);
+    }
+  };
+
+  const handleApproveAndPublish = async () => {
+    if (!activeJob) return;
+    setIsPublishing(true);
+    setErrorMessage(null);
+    try {
+      await handleSaveReviewEdits();
+      const published = await publishBookImportJob(activeJob.jobId);
+      setActiveJob(published);
+      await persistPublishedJobToFirestore(published);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to publish book to library.");
+    } finally {
+      setIsPublishing(false);
+    }
+  };
+
+  const handleDeleteCloudBook = async (novelId: string) => {
+    setDeletingBookId(novelId);
+    setErrorMessage(null);
+    try {
+      invalidateClientNovelCache(novelId);
+      await deleteImportedNovel(novelId, { deleteS3Assets: true });
+      setConfirmDeleteId(null);
+      await refreshCloudBooks(true);
+      await onBookDeleted?.(novelId);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to delete book.");
+    } finally {
+      setDeletingBookId(null);
+    }
+  };
+
+  const otherResumableDrafts = scratchDrafts.filter((d) => d.jobId !== activeJob?.jobId);
+
+  return (
+    <div className="flex-1 flex flex-col space-y-6">
+      {/* Architecture Banner */}
+      <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Cloud className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
+            <h3 className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6]">
+              Direct Cloud Book Importer (S3 Scratch + Validation Harness + Review Gate)
+            </h3>
+          </div>
+          <p className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+            Checkpoints every chapter in durable S3 scratch space, runs automated validation &amp;
+            auto-repair, vision-audits &amp; optimizes covers with ImageMagick, syncs ElevenLabs
+            voices, and publishes atomically to S3 + Firebase with instant LRU pre-warming.
+          </p>
+        </div>
+        {analysis && (
+          <div className="flex flex-wrap gap-1.5 shrink-0">
+            <span
+              className={cn(
+                "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border",
+                analysis.capabilities.s3Ready
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  : "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30",
+              )}
+            >
+              S3 {analysis.capabilities.s3Ready ? "Ready" : "Off"}
+            </span>
+            <span
+              className={cn(
+                "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border",
+                analysis.capabilities.geminiReady
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  : "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30",
+              )}
+            >
+              Gemini {analysis.capabilities.geminiReady ? "Ready" : "Off"}
+            </span>
+            <span
+              className={cn(
+                "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border",
+                analysis.capabilities.sqlReady
+                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                  : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30",
+              )}
+            >
+              Search DB {analysis.capabilities.sqlReady ? "Ready" : "Off"}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {isReimportMode && reimportTargetNovelId && (
+        <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800/60 text-amber-950 dark:text-amber-100 text-xs flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <RefreshCw className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-semibold">
+                Clean Reimport Mode · <span className="font-mono">{reimportTargetNovelId}</span>
+              </div>
+              {reimportReason && (
+                <p className="text-amber-900/90 dark:text-amber-200/90">
+                  Audit finding: {reimportReason}
+                </p>
+              )}
+              <p className="text-[11px] text-amber-800/85 dark:text-amber-300/80">
+                Starting this reimport will clean out the existing S3 datasets, stale scene assignments &amp; audio caches, voice registry entry, search index rows, and Firestore metadata for this book, then import fresh under the latest architecture.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsReimportMode(false);
+              setReimportTargetNovelId(null);
+              setReimportReason(null);
+              setPreferredReimportBookMode(null);
+            }}
+            className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline shrink-0 cursor-pointer"
+          >
+            Exit Reimport
+          </button>
+        </div>
+      )}
+
+      {errorMessage && (
+        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-red-700 dark:text-red-300 text-xs flex items-start gap-2.5">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span className="flex-1">{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="text-red-500 hover:text-red-700 dark:hover:text-red-200 text-xs font-semibold"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Resumable S3 Scratch Drafts Shelf (Survives Restarts & Browser Refreshes) */}
+      {otherResumableDrafts.length > 0 && (
+        <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/50 rounded-lg p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+              <RefreshCw className="w-3.5 h-3.5" />
+              Resumable S3 Scratch Drafts ({otherResumableDrafts.length})
+            </div>
+            <span className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+              Checkpoints survive server restarts &amp; page reloads
+            </span>
+          </div>
+          <div className="divide-y divide-amber-200/70 dark:divide-amber-900/40 bg-white/80 dark:bg-[#191613] rounded border border-amber-200/70 dark:border-amber-900/40">
+            {otherResumableDrafts.map((draft) => (
+              <div
+                key={draft.jobId}
+                className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+                      {draft.title}
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                      {draft.progressPercent}% · {draft.stage}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
+                    {draft.author} · {draft.completedChapters}/{draft.totalChapters} chapters saved ·{" "}
+                    {formatUsd(draft.actualCostUsd)} spent
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    size="sm"
+                    onClick={() => void handleOpenOrResumeDraft(draft)}
+                    className="h-7 text-xs bg-[#8b7355] hover:bg-[#735e44] text-white"
+                  >
+                    {draft.status === "awaiting_review" ? (
+                      <>
+                        <Eye className="w-3 h-3 mr-1" />
+                        Review &amp; Publish
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3 h-3 mr-1" />
+                        Resume
+                      </>
+                    )}
+                  </Button>
+                  {confirmDiscardJobId === draft.jobId ? (
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="sm"
+                        disabled={discardingJobId === draft.jobId}
+                        onClick={() => void handleDiscardDraft(draft.jobId)}
+                        className="h-7 text-[11px] bg-red-600 hover:bg-red-700 text-white"
+                      >
+                        {discardingJobId === draft.jobId ? "Deleting..." : "Confirm"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setConfirmDiscardJobId(null)}
+                        className="h-7 text-[11px]"
+                      >
+                        Keep
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setConfirmDiscardJobId(draft.jobId)}
+                      className="h-7 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50"
+                    >
+                      <Trash2 className="w-3 h-3 mr-1" />
+                      Discard
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Active Import Progress, Resumable Controls & Pre-Publish Review Gate */}
+      {activeJob && (
+        <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#c5b095] dark:border-[#4b3e30] rounded-lg p-5 space-y-4 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                {isStepping ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-600 dark:text-amber-400 shrink-0" />
+                ) : activeJob.status === "completed" ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                ) : activeJob.status === "awaiting_review" ? (
+                  <Eye className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                )}
+                <h4 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6] truncate">
+                  {activeJob.title}
+                </h4>
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                  {activeJob.novelId}
+                </span>
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#8b7355]/15 text-[#6b5335] dark:text-[#d4b88c]">
+                  {BOOK_MODE_META[activeJob.options.bookMode]?.label || activeJob.options.bookMode}
+                </span>
+              </div>
+              <p className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+                {activeJob.stageLabel}
+                {activeJob.totalChapters > 0 && activeJob.stage === "unabridged"
+                  ? ` · ${activeJob.completedChapters}/${activeJob.totalChapters} chapters checkpointed`
+                  : ""}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {isStepping && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isPausingJob}
+                  onClick={handlePauseJob}
+                  className="h-8 text-xs border-amber-400 text-amber-800 dark:text-amber-200"
+                >
+                  <Pause className="w-3 h-3 mr-1.5" />
+                  {isPausingJob ? "Pausing..." : "Pause (Keep Checkpoints)"}
+                </Button>
+              )}
+              {!isStepping &&
+                activeJob.hasScratchCheckpoint &&
+                activeJob.status !== "awaiting_review" &&
+                activeJob.status !== "completed" && (
+                  <Button
+                    size="sm"
+                    onClick={() => void driveJobSteps(activeJob.jobId)}
+                    className="h-8 text-xs bg-[#8b7355] hover:bg-[#735e44] text-white"
+                  >
+                    <Play className="w-3 h-3 mr-1.5" />
+                    Resume from Checkpoint
+                  </Button>
+                )}
+              {activeJob.status === "completed" && onOpenNovel && (
+                <Button
+                  size="sm"
+                  onClick={() => onOpenNovel(activeJob.novelId)}
+                  className="h-8 text-xs bg-[#8b7355] hover:bg-[#735e44] text-white"
+                >
+                  <BookOpen className="w-3.5 h-3.5 mr-1.5" />
+                  Open Book in Reader
+                </Button>
+              )}
+              {!isStepping && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setActiveJob(null)}
+                  className="h-8 text-xs"
+                >
+                  Close Panel
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="space-y-1.5">
+            <div className="h-2 w-full rounded-full bg-[#e8dec9] dark:bg-[#141210] overflow-hidden">
+              <div
+                className={cn(
+                  "h-full transition-all duration-300 rounded-full",
+                  activeJob.status === "failed"
+                    ? "bg-red-500"
+                    : activeJob.status === "completed"
+                      ? "bg-emerald-500"
+                      : activeJob.status === "awaiting_review"
+                        ? "bg-amber-500"
+                        : "bg-[#8b7355] dark:bg-[#c9a87c]",
+                )}
+                style={{ width: `${Math.max(2, activeJob.progressPercent)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
+              <span>{activeJob.progressPercent}% complete</span>
+              <span>
+                Live spend:{" "}
+                <strong className="font-mono text-[#2c241a] dark:text-[#f5efe6]">
+                  {formatUsd(activeJob.actualCostUsd)}
+                </strong>{" "}
+                / est. {formatUsd(activeJob.estimate.expectedUsd)}
+              </span>
+            </div>
+          </div>
+
+          {/* Live Token & Cloud Usage Summary */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+              <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                Input Tokens
+              </div>
+              <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+                {formatCompactNumber(activeJob.actualUsage.textInputTokens)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+              <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                Output + Thinking
+              </div>
+              <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+                {formatCompactNumber(
+                  activeJob.actualUsage.textOutputTokens +
+                    activeJob.actualUsage.textThinkingTokens,
+                )}
+              </div>
+            </div>
+            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+              <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                S3 Checkpoints
+              </div>
+              <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+                {activeJob.actualUsage.s3PutCount} PUTs ·{" "}
+                {activeJob.actualUsage.s3BytesUploaded > 0
+                  ? `${Math.max(1, Math.round(activeJob.actualUsage.s3BytesUploaded / 1024))} KB`
+                  : "0 KB"}
+              </div>
+            </div>
+            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+              <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                Firebase Catalog
+              </div>
+              <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+                {firestoreSaveStatus === "saved"
+                  ? "Synced"
+                  : firestoreSaveStatus === "saving"
+                    ? "Saving..."
+                    : firestoreSaveStatus === "error"
+                      ? "Sync failed"
+                      : activeJob.status === "awaiting_review"
+                        ? "Awaiting Approval"
+                        : "Pending"}
+              </div>
+            </div>
+          </div>
+
+          {/* PRE-PUBLISH REVIEW GATE */}
+          {activeJob.status === "awaiting_review" && activeJob.reviewDraft && (
+            <div className="border-t border-[#d4c5b0] dark:border-[#3a2f24] pt-4 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h5 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                    Pre-Publish Review Gate
+                  </h5>
+                  <p className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+                    Inspect validation results, cover art, ranking scores, and voice assignments
+                    before promoting this draft from S3 scratch to production.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isSavingReview || isPublishing}
+                    onClick={() => void handleSaveReviewEdits()}
+                    className="h-8 text-xs"
+                  >
+                    {isSavingReview ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5 mr-1.5" />
+                    )}
+                    Save Draft Edits
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={isPublishing || isRegeneratingCover}
+                    onClick={() => void handleApproveAndPublish()}
+                    className="h-8 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
+                  >
+                    {isPublishing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                    ) : (
+                      <Rocket className="w-3.5 h-3.5 mr-1.5" />
+                    )}
+                    {isPublishing ? "Publishing Atomically..." : "Approve & Publish to Library"}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Validation Harness Report */}
+              {activeJob.reviewDraft.validationReport && (
+                <div
+                  className={cn(
+                    "p-3.5 rounded-lg border text-xs space-y-2",
+                    activeJob.reviewDraft.validationReport.passed
+                      ? "bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-200"
+                      : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800/60 text-amber-900 dark:text-amber-200",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      {activeJob.reviewDraft.validationReport.passed ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                      )}
+                      Validation Harness:{" "}
+                      {activeJob.reviewDraft.validationReport.passed
+                        ? "PASSED"
+                        : `${activeJob.reviewDraft.validationReport.totalErrors} Error(s)`}
+                      {activeJob.reviewDraft.validationReport.totalWarnings > 0
+                        ? ` · ${activeJob.reviewDraft.validationReport.totalWarnings} Warning(s)`
+                        : ""}
+                    </div>
+                    {activeJob.reviewDraft.validationReport.repairedChapterIds.length > 0 && (
+                      <span className="text-[11px] font-mono">
+                        Auto-repaired ch:{" "}
+                        {activeJob.reviewDraft.validationReport.repairedChapterIds.join(", ")} (
+                        {activeJob.reviewDraft.validationReport.repairRoundsUsed} round
+                        {activeJob.reviewDraft.validationReport.repairRoundsUsed === 1 ? "" : "s"})
+                      </span>
+                    )}
+                  </div>
+                  {activeJob.reviewDraft.validationReport.issues.length > 0 && (
+                    <div className="max-h-28 overflow-y-auto space-y-1 text-[11px] custom-scrollbar">
+                      {activeJob.reviewDraft.validationReport.issues.slice(0, 12).map((iss, i) => (
+                        <div key={i} className="flex items-start gap-1.5">
+                          <span className="font-mono uppercase text-[10px] opacity-80 shrink-0">
+                            [{iss.severity}]
+                          </span>
+                          <span>{iss.message}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Cover Preview + Vision Critic & Editable Metadata Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {/* Cover Preview + Regenerate */}
+                <div className="p-3.5 rounded-lg bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
+                      Cover Candidate (v{activeJob.reviewDraft.coverRevision})
+                    </span>
+                    {activeJob.reviewDraft.coverCritic && (
+                      <span
+                        className={cn(
+                          "px-1.5 py-0.5 rounded text-[10px] font-bold uppercase",
+                          activeJob.reviewDraft.coverCritic.passed
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+                        )}
+                      >
+                        {activeJob.reviewDraft.coverCritic.actionTaken.replace("_", " ")}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="aspect-[2/3] w-full max-w-[200px] mx-auto rounded-md overflow-hidden border border-[#d4c5b0] dark:border-[#352c23] bg-[#ebe3d4] dark:bg-[#120f0d] flex items-center justify-center">
+                    {coverPreviewUrl ? (
+                      <img
+                        src={coverPreviewUrl}
+                        alt={`Cover draft for ${reviewTitle}`}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-[#7a6b5a] px-3 text-center">
+                        No cover generated yet
+                      </span>
+                    )}
+                  </div>
+
+                  {activeJob.reviewDraft.coverCritic?.feedback && (
+                    <p className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b] leading-snug">
+                      <strong>Vision QA:</strong> {activeJob.reviewDraft.coverCritic.feedback}
+                    </p>
+                  )}
+
+                  <div className="space-y-2 pt-1">
+                    <input
+                      type="text"
+                      value={customCoverNote}
+                      onChange={(e) => setCustomCoverNote(e.target.value)}
+                      placeholder="Optional visual tweak (e.g. darker sea, gold serif title)..."
+                      className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={isRegeneratingCover || isPublishing}
+                      onClick={() => void handleRegenerateCover()}
+                      className="w-full h-8 text-xs"
+                    >
+                      {isRegeneratingCover ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                      )}
+                      {isRegeneratingCover ? "Regenerating & Auditing..." : "Regenerate Cover"}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Metadata, Scores & Goodreads */}
+                <div className="lg:col-span-2 p-3.5 rounded-lg bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Title
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewTitle}
+                        onChange={(e) => setReviewTitle(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Year
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewYear}
+                        onChange={(e) => setReviewYear(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Author
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewAuthor}
+                        onChange={(e) => setReviewAuthor(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Short Overview (10–15 words)
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewShortOverview}
+                        onChange={(e) => setReviewShortOverview(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                      Catalog Description
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={reviewDescription}
+                      onChange={(e) => setReviewDescription(e.target.value)}
+                      className="w-full p-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Greatest Books (1–100)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={reviewBookScore}
+                        onChange={(e) => setReviewBookScore(e.target.value)}
+                        placeholder="e.g. 88"
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Greatest Author (1–100)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={reviewAuthorScore}
+                        onChange={(e) => setReviewAuthorScore(e.target.value)}
+                        placeholder="e.g. 92"
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Goodreads (0–5)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min={0}
+                        max={5}
+                        value={reviewGrRating}
+                        onChange={(e) => setReviewGrRating(e.target.value)}
+                        placeholder="4.12"
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Goodreads URL
+                      </label>
+                      <input
+                        type="url"
+                        value={reviewGrUrl}
+                        onChange={(e) => setReviewGrUrl(e.target.value)}
+                        placeholder="https://goodreads.com/..."
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Character Voice Cast & Audit */}
+                  {activeJob.reviewDraft.characters.length > 0 && (
+                    <div className="pt-2 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                          <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
+                          Voice Cast ({activeJob.reviewDraft.characters.length})
+                        </span>
+                        {activeJob.reviewDraft.voiceAuditSummary && (
+                          <span className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b] truncate max-w-[65%]">
+                            {activeJob.reviewDraft.voiceAuditSummary}
+                          </span>
+                        )}
+                      </div>
+                      <div className="max-h-40 overflow-y-auto divide-y divide-[#ebe3d4] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded custom-scrollbar">
+                        {activeJob.reviewDraft.characters.map((ch) => {
+                          const entry = reviewVoices[ch.id] || {
+                            voiceId: ch.voiceId || "",
+                            voiceName: ch.voiceName || "",
+                          };
+                          return (
+                            <div
+                              key={ch.id}
+                              className="px-2.5 py-1.5 grid grid-cols-12 gap-2 items-center text-xs"
+                            >
+                              <div className="col-span-4 truncate">
+                                <span className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                                  {ch.name}
+                                </span>{" "}
+                                <span className="text-[10px] text-[#8b7355]">
+                                  ({ch.gender[0].toUpperCase()})
+                                </span>
+                              </div>
+                              <input
+                                type="text"
+                                value={entry.voiceName}
+                                onChange={(e) =>
+                                  setReviewVoices((prev) => ({
+                                    ...prev,
+                                    [ch.id]: { ...entry, voiceName: e.target.value },
+                                  }))
+                                }
+                                placeholder="Voice Name"
+                                className="col-span-4 h-7 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-[11px]"
+                              />
+                              <input
+                                type="text"
+                                value={entry.voiceId}
+                                onChange={(e) =>
+                                  setReviewVoices((prev) => ({
+                                    ...prev,
+                                    [ch.id]: { ...entry, voiceId: e.target.value },
+                                  }))
+                                }
+                                placeholder="ElevenLabs Voice ID"
+                                className="col-span-4 h-7 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-[10px] font-mono"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Discard Draft Control */}
+                  <div className="flex justify-end pt-1">
+                    {confirmDiscardJobId === activeJob.jobId ? (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-red-600 dark:text-red-400">
+                          Delete all S3 scratch checkpoints for this draft?
+                        </span>
+                        <Button
+                          size="sm"
+                          disabled={discardingJobId === activeJob.jobId}
+                          onClick={() => void handleDiscardDraft(activeJob.jobId)}
+                          className="h-7 text-xs bg-red-600 hover:bg-red-700 text-white"
+                        >
+                          Confirm Discard
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setConfirmDiscardJobId(null)}
+                          className="h-7 text-xs"
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDiscardJobId(activeJob.jobId)}
+                        className="text-[11px] text-red-600 dark:text-red-400 hover:underline flex items-center gap-1"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Discard Draft &amp; Clean S3 Scratch
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Published Result Banner */}
+          {activeJob.status === "completed" && activeJob.result && (
+            <div className="p-3 rounded-md bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 text-xs text-emerald-800 dark:text-emerald-200 flex flex-wrap gap-x-4 gap-y-1">
+              <span>
+                <strong>{activeJob.result.record.chapterCount}</strong> chapters published to S3
+              </span>
+              <span>
+                <strong>{activeJob.result.record.characterCount}</strong> characters
+              </span>
+              <span>
+                Cover: <strong>{activeJob.result.coverGenerated ? "Optimized JPEG + Thumb" : "Fallback"}</strong>
+              </span>
+              <span>
+                Voices:{" "}
+                <strong>
+                  {activeJob.result.voicesAssigned}
+                  {activeJob.result.voiceRegistrySynced ? " (S3 Registry Synced)" : ""}
+                </strong>
+              </span>
+              <span>
+                Search:{" "}
+                <strong>
+                  {activeJob.result.searchIndexed
+                    ? activeJob.result.embeddingsGenerated > 0
+                      ? `Indexed + ${activeJob.result.embeddingsGenerated} embeddings`
+                      : "Indexed"
+                    : "Skipped"}
+                </strong>
+              </span>
+            </div>
+          )}
+
+          {/* Pipeline Logs */}
+          <div>
+            <button
+              type="button"
+              onClick={() => setShowJobLogs((v) => !v)}
+              className="text-[11px] font-semibold text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 hover:underline"
+            >
+              {showJobLogs ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+              Pipeline Log ({activeJob.logs.length})
+            </button>
+            {showJobLogs && activeJob.logs.length > 0 && (
+              <div className="mt-2 max-h-40 overflow-y-auto rounded bg-[#181411] text-[#d9cfc1] font-mono text-[11px] p-3 space-y-1 custom-scrollbar">
+                {activeJob.logs.map((line, idx) => (
+                  <div key={idx} className="leading-relaxed break-words">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Step 1: Choose Source */}
+      <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className="w-6 h-6 rounded-full bg-[#8b7355] text-white text-xs font-bold flex items-center justify-center">
+              1
+            </span>
+            <h3 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6]">
+              Choose Book Source
+            </h3>
+          </div>
+
+          <div className="flex flex-wrap bg-[#e8dec9] dark:bg-[#141210] p-0.5 rounded-md w-fit">
+            {(
+              [
+                { id: "search", label: "Archive Search", icon: Search },
+                { id: "url", label: "Direct URL", icon: Globe },
+                { id: "upload", label: "Upload / Paste", icon: Upload },
+                { id: "adaptation", label: "Post-1930 Adaptation", icon: Feather },
+              ] as const
+            ).map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                onClick={() => setSourceMode(mode.id)}
+                className={cn(
+                  "px-2.5 py-1.5 text-[11px] font-semibold rounded flex items-center gap-1.5 transition-colors",
+                  sourceMode === mode.id
+                    ? "bg-white dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] shadow-sm"
+                    : "text-[#5c4d3c] dark:text-[#b8aa98] hover:text-[#2c241a] dark:hover:text-white",
+                )}
+              >
+                <mode.icon className="w-3.5 h-3.5" />
+                {mode.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {sourceMode === "search" && (
+          <div className="space-y-3">
+            <form onSubmit={handleSearchArchives} className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search Standard Ebooks, Project Gutenberg, Wikisource & Internet Archive..."
+                className="flex-1 h-10 px-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+              />
+              <Button
+                type="submit"
+                disabled={isSearching || !searchQuery.trim()}
+                className="h-10 px-4 bg-[#8b7355] hover:bg-[#735e44] text-white shrink-0"
+              >
+                {isSearching ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Search className="w-4 h-4 mr-1.5" />
+                )}
+                Search Archives
+              </Button>
+            </form>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeWebSearch}
+                  onChange={(e) => setIncludeWebSearch(e.target.checked)}
+                  className="accent-[#8b7355]"
+                />
+                <span>Also search wider public-domain web via Google Search grounding</span>
+              </label>
+
+              {archiveCounts && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    Object.entries(archiveCounts) as Array<[DiscoverySourceArchive, number]>
+                  )
+                    .filter(([, count]) => count > 0)
+                    .map(([archive, count]) => (
+                      <span
+                        key={archive}
+                        className={cn(
+                          "px-1.5 py-0.5 rounded border text-[10px] font-semibold",
+                          ARCHIVE_BADGE_STYLES[archive].className,
+                        )}
+                      >
+                        {ARCHIVE_BADGE_STYLES[archive].label}: {count}
+                      </span>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            {searchResults.length > 0 && (
+              <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-white dark:bg-[#191613] max-h-72 overflow-y-auto custom-scrollbar">
+                {searchResults.map((book) => {
+                  const badge = ARCHIVE_BADGE_STYLES[book.source];
+                  return (
+                    <div
+                      key={`${book.source}-${book.id}`}
+                      className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#faf6ef] dark:hover:bg-[#221d18] transition-colors"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-serif font-semibold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+                            {book.title}
+                          </span>
+                          <span
+                            className={cn(
+                              "px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0",
+                              badge.className,
+                            )}
+                          >
+                            {book.sourceLabel}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[10px] font-mono uppercase text-[#6b5d4d] dark:text-[#b8aa98] shrink-0">
+                            {book.format}
+                          </span>
+                        </div>
+                        <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b] flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span>{book.author}</span>
+                          {book.year && <span>· {book.year}</span>}
+                          <span className="text-[#8b7355] dark:text-[#d4b88c]">
+                            · {book.qualityBadge}
+                          </span>
+                        </div>
+                        {book.notes && (
+                          <div className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] truncate">
+                            {book.notes}
+                          </div>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={isAnalyzing}
+                        onClick={() => handleSelectSearchResult(book)}
+                        className="h-8 text-xs bg-[#2c241a] dark:bg-[#a88b67] text-white dark:text-[#141210] hover:opacity-90 shrink-0"
+                      >
+                        {isAnalyzing && sourceUrl === book.textUrl ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                        ) : (
+                          <Calculator className="w-3.5 h-3.5 mr-1.5" />
+                        )}
+                        Fetch, Clean &amp; Estimate
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {sourceMode === "url" && (
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="url"
+                value={sourceUrl}
+                onChange={(e) => setSourceUrl(e.target.value)}
+                placeholder="https://www.gutenberg.org/cache/epub/120/pg120.txt (supports .txt, .html, .epub)"
+                className="flex-1 h-10 px-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+              />
+              <Button
+                type="button"
+                disabled={isAnalyzing || !sourceUrl.trim()}
+                onClick={() =>
+                  void runAnalyze({
+                    sourceUrl: sourceUrl.trim(),
+                    titleHint: titleHint.trim() || undefined,
+                    authorHint: authorHint.trim() || undefined,
+                    yearHint: yearHint.trim() || undefined,
+                  })
+                }
+                className="h-10 px-4 bg-[#8b7355] hover:bg-[#735e44] text-white shrink-0"
+              >
+                {isAnalyzing ? (
+                  <Loader2 className="w-4 h-4 animate-spin mr-1.5" />
+                ) : (
+                  <Calculator className="w-4 h-4 mr-1.5" />
+                )}
+                Analyze &amp; Estimate
+              </Button>
+            </div>
+            <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f]">
+              Fetches public-domain <code>.txt</code>, <code>.html</code>, or <code>.epub</code>{" "}
+              directly on the server, auto-detects Early Modern verse vs. prose, and calculates
+              exact costs before any AI call is made.
+            </p>
+          </div>
+        )}
+
+        {sourceMode === "upload" && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".txt,.html,.htm,.epub"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => fileInputRef.current?.click()}
+                className="h-9 text-xs"
+              >
+                <Upload className="w-3.5 h-3.5 mr-1.5" />
+                Choose .txt, .html, or .epub
+              </Button>
+              {uploadedFileName && (
+                <span className="text-xs text-[#5c4d3c] dark:text-[#cfc3b3] flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-[#8b7355]" />
+                  {uploadedFileName} ({Math.max(1, Math.round(uploadedFileSize / 1024))} KB)
+                </span>
+              )}
+            </div>
+
+            {!uploadedEpubBase64 && (
+              <textarea
+                rows={4}
+                value={pastedText}
+                onChange={(e) => {
+                  setPastedText(e.target.value);
+                  setUploadedFileName(null);
+                }}
+                placeholder="Or paste raw public-domain book text here..."
+                className="w-full p-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+              />
+            )}
+
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                disabled={isAnalyzing || (!pastedText.trim() && !uploadedEpubBase64)}
+                onClick={() =>
+                  void runAnalyze({
+                    rawText: uploadedEpubBase64 ? undefined : pastedText,
+                    epubBase64: uploadedEpubBase64 || undefined,
+                    fileName: uploadedFileName || undefined,
+                    titleHint: titleHint.trim() || undefined,
+                    authorHint: authorHint.trim() || undefined,
+                    yearHint: yearHint.trim() || undefined,
+                  })
+                }
+                className="h-9 px-4 bg-[#8b7355] hover:bg-[#735e44] text-white text-xs"
+              >
+                {isAnalyzing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                ) : (
+                  <Calculator className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                Analyze &amp; Estimate Cost
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {sourceMode === "adaptation" && (
+          <div className="space-y-3">
+            <div className="p-3 rounded-md bg-[#f5efe3] dark:bg-[#1b1713] border border-[#dfd2bc] dark:border-[#332a21] text-xs text-[#5c4d3c] dark:text-[#c7baa8]">
+              Use <strong>Maximally Expanded Editorial Adaptation</strong> for post-1930
+              copyrighted titles. Uses two-stage scene blueprints ({ADAPTATION_BOUNDS.minScenesPerChapter}–
+              {ADAPTATION_BOUNDS.maxScenesPerChapter} scenes/chapter, {ADAPTATION_BOUNDS.minDialogsPerScene}–
+              {ADAPTATION_BOUNDS.maxDialogsPerScene} lines/scene) with rolling chapter continuity
+              and zero verbatim source copying — plus mandatory <em>Editorial Note</em> disclosure
+              on line 1 of both editions.
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                  Title *
+                </label>
+                <input
+                  type="text"
+                  value={titleHint}
+                  onChange={(e) => setTitleHint(e.target.value)}
+                  placeholder="e.g. Beloved, The Catcher in the Rye"
+                  className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                  Author *
+                </label>
+                <input
+                  type="text"
+                  value={authorHint}
+                  onChange={(e) => setAuthorHint(e.target.value)}
+                  placeholder="e.g. Toni Morrison"
+                  className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                    Year
+                  </label>
+                  <input
+                    type="text"
+                    value={yearHint}
+                    onChange={(e) => setYearHint(e.target.value)}
+                    placeholder="1987"
+                    className="w-full h-9 px-2 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                    Chapters
+                  </label>
+                  <select
+                    value={adaptationChapters}
+                    onChange={(e) => setAdaptationChapters(Number(e.target.value))}
+                    className="w-full h-9 px-1.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                  >
+                    {ADAPTATION_BOUNDS.chapterPresets.map((n) => (
+                      <option key={n} value={n}>
+                        {n === ADAPTATION_BOUNDS.defaultChapters
+                          ? `${n} ch (Default)`
+                          : n === ADAPTATION_BOUNDS.maxChapters
+                            ? `${n} ch (Max)`
+                            : `${n} ch`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <textarea
+              rows={adaptationSynopsis ? 5 : 2}
+              value={adaptationSynopsis}
+              onChange={(e) => setAdaptationSynopsis(e.target.value)}
+              placeholder="Optional thematic focus, key settings, or chapter outline notes — or click Research Material below to auto-build a grounded brief..."
+              className="w-full p-2.5 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs leading-relaxed"
+            />
+
+            {adaptationResearch && (
+              <div className="p-3 rounded-md bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50 space-y-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    Grounded Adaptation Brief Ready
+                  </div>
+                  <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                    {adaptationResearch.keyCharacters.length} characters ·{" "}
+                    {adaptationResearch.chapterOutline.length} chapter beats
+                    {adaptationResearch.goodreadsRating != null
+                      ? ` · Goodreads ${adaptationResearch.goodreadsRating}`
+                      : ""}
+                  </div>
+                </div>
+                {adaptationResearch.themes.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {adaptationResearch.themes.map((theme) => (
+                      <span
+                        key={theme}
+                        className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 text-[10px] font-medium"
+                      >
+                        {theme}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {adaptationResearch.groundingSources.length > 0 && (
+                  <div className="pt-1 border-t border-emerald-200/70 dark:border-emerald-900/40 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                    <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                      Sources:
+                    </span>
+                    {adaptationResearch.groundingSources.map((src) => (
+                      <a
+                        key={src.url}
+                        href={src.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300 hover:underline max-w-[220px] truncate"
+                      >
+                        <span className="truncate">{src.title}</span>
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isResearchingAdaptation || isAnalyzing || !titleHint.trim() || !authorHint.trim()}
+                onClick={() => void handleResearchAdaptation()}
+                className="h-9 px-3.5 text-xs border-[#8b7355]/50 text-[#5c462e] dark:text-[#e5d2b5]"
+              >
+                {isResearchingAdaptation ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                {isResearchingAdaptation
+                  ? "Researching Wikipedia + Google..."
+                  : "Research Material (Wikipedia + Google Search)"}
+              </Button>
+              <Button
+                type="button"
+                disabled={isAnalyzing || isResearchingAdaptation || !titleHint.trim() || !authorHint.trim()}
+                onClick={() =>
+                  void runAnalyze({
+                    adaptationMode: true,
+                    adaptationSynopsis: adaptationSynopsis.trim() || undefined,
+                    adaptationChapters,
+                    titleHint: titleHint.trim(),
+                    authorHint: authorHint.trim(),
+                    yearHint: yearHint.trim() || undefined,
+                  })
+                }
+                className="h-9 px-4 bg-[#8b7355] hover:bg-[#735e44] text-white text-xs"
+              >
+                {isAnalyzing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                ) : (
+                  <Calculator className="w-3.5 h-3.5 mr-1.5" />
+                )}
+                Estimate Editorial Adaptation
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Step 2: Configure Import, Mode & Interactive Cost Estimator */}
+      {analysis && liveEstimate && (
+        <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="w-6 h-6 rounded-full bg-[#8b7355] text-white text-xs font-bold flex items-center justify-center">
+                2
+              </span>
+              <h3 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6]">
+                Configure Import &amp; Cost Estimator
+              </h3>
+            </div>
+            <span className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+              {liveEstimate.effectiveWordCount.toLocaleString()} words ·{" "}
+              {liveEstimate.effectiveChapterCount} of {analysis.metrics.chapterCount} chapters · ~
+              {analysis.metrics.estimatedBookPages} print pages
+            </span>
+          </div>
+
+          {/* Deep Source Cleaning & Boundary Trim Panel */}
+          {analysis.cleaningReport && (
+            <div className="rounded-lg bg-white dark:bg-[#191613] border border-[#dfd2bc] dark:border-[#332a21] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCleaningPanel((v) => !v)}
+                  className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5 hover:underline"
+                >
+                  <Scissors className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Deep Source Cleaning &amp; Boundary Trim
+                  {showCleaningPanel ? (
+                    <ChevronUp className="w-3.5 h-3.5 text-[#8b7355]" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#8b7355]" />
+                  )}
+                </button>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-[#6b5d4d] dark:text-[#a89b8b]">
+                  <span>
+                    Front trimmed: {analysis.cleaningReport.frontMatterCharsTrimmed.toLocaleString()} ch
+                  </span>
+                  <span>·</span>
+                  <span>
+                    Back trimmed: {analysis.cleaningReport.backMatterCharsTrimmed.toLocaleString()} ch
+                  </span>
+                  <span>·</span>
+                  <span>OCR fixes: {analysis.cleaningReport.ocrFixesApplied}</span>
+                  {analysis.cleaningReport.illustrationTagsRemoved > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>Tags: {analysis.cleaningReport.illustrationTagsRemoved}</span>
+                    </>
+                  )}
+                  {analysis.cleaningReport.runningHeadersRemoved > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>Headers: {analysis.cleaningReport.runningHeadersRemoved}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {showCleaningPanel && (
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+                    <div className="p-2.5 rounded bg-[#faf6ef] dark:bg-[#14110e] border border-[#e8dec9] dark:border-[#2a221b]">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Cleaned Opening
+                      </div>
+                      <p className="font-mono text-[#3d3226] dark:text-[#cfc3b3] leading-relaxed line-clamp-3">
+                        {analysis.cleaningReport.openingSnippet}
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded bg-[#faf6ef] dark:bg-[#14110e] border border-[#e8dec9] dark:border-[#2a221b]">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Cleaned Closing
+                      </div>
+                      <p className="font-mono text-[#3d3226] dark:text-[#cfc3b3] leading-relaxed line-clamp-3">
+                        {analysis.cleaningReport.closingSnippet}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
+                    <label className="flex items-center gap-2 text-xs text-[#2c241a] dark:text-[#f5efe6] cursor-pointer h-8">
+                      <input
+                        type="checkbox"
+                        checked={cleaningOptions.stripFrontBackMatter}
+                        onChange={(e) =>
+                          setCleaningOptions((c) => ({
+                            ...c,
+                            stripFrontBackMatter: e.target.checked,
+                          }))
+                        }
+                        className="accent-[#8b7355]"
+                      />
+                      <span>Strip Front &amp; Back Matter</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs text-[#2c241a] dark:text-[#f5efe6] cursor-pointer h-8">
+                      <input
+                        type="checkbox"
+                        checked={cleaningOptions.scrubOcrArtifacts}
+                        onChange={(e) =>
+                          setCleaningOptions((c) => ({
+                            ...c,
+                            scrubOcrArtifacts: e.target.checked,
+                          }))
+                        }
+                        className="accent-[#8b7355]"
+                      />
+                      <span>Scrub OCR &amp; Page Headers</span>
+                    </label>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Custom Start Marker (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={cleaningOptions.startMarker || ""}
+                        onChange={(e) =>
+                          setCleaningOptions((c) => ({ ...c, startMarker: e.target.value }))
+                        }
+                        placeholder="e.g. Call me Ishmael."
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1 min-w-0">
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                          Custom End Marker (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={cleaningOptions.endMarker || ""}
+                          onChange={(e) =>
+                            setCleaningOptions((c) => ({ ...c, endMarker: e.target.value }))
+                          }
+                          placeholder="e.g. THE END"
+                          className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        />
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isRecleaning || isAnalyzing}
+                        onClick={handleRecleanCurrentSource}
+                        className="h-8 px-2.5 text-xs shrink-0 border-[#8b7355]/50"
+                      >
+                        {isRecleaning ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5 mr-1" />
+                        )}
+                        {isRecleaning ? "" : "Re-Clean"}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Book Mode Selector + Auto-Detection Note */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                Import Mode
+              </span>
+              {analysis.metrics.detectedModeReason && (
+                <span className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
+                  Auto-detected: {analysis.metrics.detectedModeReason}
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(["public_domain_prose", "early_modern_verse", "editorial_adaptation"] as const).map(
+                (modeKey) => {
+                  const meta = BOOK_MODE_META[modeKey];
+                  const active = options.bookMode === modeKey;
+                  const disabled =
+                    analysis.metrics.sourceKind === "adaptation" &&
+                    modeKey !== "editorial_adaptation";
+                  return (
+                    <button
+                      key={modeKey}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => setOptions((o) => ({ ...o, bookMode: modeKey }))}
+                      className={cn(
+                        "p-3 rounded-md border text-left transition-colors",
+                        active
+                          ? "bg-[#f3ebdc] dark:bg-[#2b231b] border-[#8b7355] ring-1 ring-[#8b7355]/40"
+                          : "bg-white dark:bg-[#191613] border-[#e0d4c0] dark:border-[#2e261f] hover:border-[#8b7355]/60",
+                        disabled && "opacity-45 cursor-not-allowed",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                          {meta.label}
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#8b7355]/15 text-[#6b5335] dark:text-[#d4b88c]">
+                          {meta.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-1 leading-snug">
+                        {meta.hint}
+                      </p>
+                    </button>
+                  );
+                },
+              )}
+            </div>
+          </div>
+
+          {/* Book Identity, Scores & Goodreads */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="lg:col-span-2">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Book Title
+              </label>
+              <input
+                type="text"
+                value={titleHint}
+                onChange={(e) => setTitleHint(e.target.value)}
+                className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Author
+              </label>
+              <input
+                type="text"
+                value={authorHint}
+                onChange={(e) => setAuthorHint(e.target.value)}
+                className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Book Slug ID{isReimportMode ? " (Locked for Reimport)" : ""}
+              </label>
+              <input
+                type="text"
+                value={novelIdInput}
+                readOnly={isReimportMode}
+                onChange={(e) => {
+                  if (isReimportMode) return;
+                  setNovelIdInput(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
+                }}
+                className={cn(
+                  "w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono",
+                  isReimportMode && "opacity-75 cursor-not-allowed",
+                )}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                  Year
+                </label>
+                <input
+                  type="text"
+                  value={yearHint}
+                  onChange={(e) => setYearHint(e.target.value)}
+                  placeholder="1883"
+                  className="w-full h-9 px-2 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                  Accent
+                </label>
+                <select
+                  value={culture}
+                  onChange={(e) => setCulture(e.target.value)}
+                  className="w-full h-9 px-1.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                >
+                  {CULTURE_OPTIONS.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Ranking Scores & Goodreads Row */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Greatest Books Score (1–100)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={greatestBooksScoreInput}
+                onChange={(e) => setGreatestBooksScoreInput(e.target.value)}
+                placeholder="Auto-filled if ranked"
+                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Greatest Author Score (1–100)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={greatestAuthorScoreInput}
+                onChange={(e) => setGreatestAuthorScoreInput(e.target.value)}
+                placeholder="Auto-filled if ranked"
+                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Goodreads Rating (0–5)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                max={5}
+                value={goodreadsRatingInput}
+                onChange={(e) => setGoodreadsRatingInput(e.target.value)}
+                placeholder="Optional (e.g. 4.18)"
+                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b] mb-1">
+                Goodreads URL
+              </label>
+              <input
+                type="url"
+                value={goodreadsUrlInput}
+                onChange={(e) => setGoodreadsUrlInput(e.target.value)}
+                placeholder="https://goodreads.com/book/..."
+                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+              />
+            </div>
+          </div>
+
+          {/* Pipeline Feature Toggles */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.runValidationHarness}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, runValidationHarness: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Validation &amp; Auto-Repair Harness
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  Audits titles, scene caps, prose retention &amp; repairs failing chapters.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.pauseForReview}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, pauseForReview: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Pre-Publish Review Gate
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  Pause to preview cover, validation report &amp; voices before publishing.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.includeAbridged}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, includeAbridged: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Generate Abridged Edition
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  Condenses highlights alongside full Unabridged text.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.generateCover}
+                onChange={(e) =>
+                  setOptions((o) => ({
+                    ...o,
+                    generateCover: e.target.checked,
+                    runCoverCritic: e.target.checked ? o.runCoverCritic : false,
+                  }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Generate 3:4 Cover + Thumb
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  ImageMagick 600×900 &amp; 200×300 progressive JPEGs.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.runCoverCritic}
+                disabled={!options.generateCover}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, runCoverCritic: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Multimodal Cover Vision QA
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  Checks spelling/borders; auto-shaves or regenerates defects.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.autoAssignVoices}
+                disabled={!analysis.capabilities.elevenLabsReady}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, autoAssignVoices: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Voices + LLM Audit + S3 Sync
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  {analysis.capabilities.elevenLabsReady
+                    ? "Casts $0 public voices, filters novelties & updates registry."
+                    : "ElevenLabs key not set on server."}
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.indexForSearch}
+                disabled={!analysis.capabilities.sqlReady}
+                onChange={(e) =>
+                  setOptions((o) => ({
+                    ...o,
+                    indexForSearch: e.target.checked,
+                    generateEmbeddings: e.target.checked ? o.generateEmbeddings : false,
+                  }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <Search className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Index for Unified Search
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  {analysis.capabilities.sqlReady
+                    ? "Adds chapters, scenes & characters to Cloud SQL."
+                    : "Cloud SQL search DB not configured."}
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={options.generateEmbeddings}
+                disabled={!analysis.capabilities.sqlReady || !options.indexForSearch}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, generateEmbeddings: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Semantic Search Vectors
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  Generates passage embeddings for concept search.
+                </p>
+              </div>
+            </label>
+
+            <div className="p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f]">
+              <label className="block text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] mb-1">
+                Chapter Scope
+              </label>
+              <select
+                value={options.maxChapters ?? "all"}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setOptions((o) => ({
+                    ...o,
+                    maxChapters: val === "all" ? null : Number.parseInt(val, 10),
+                  }));
+                }}
+                className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+              >
+                <option value="all">Full book ({analysis.metrics.chapterCount} chapters)</option>
+                {[1, 3, 5, 10, 20]
+                  .filter((n) => n < analysis.metrics.chapterCount)
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      First {n} chapter{n === 1 ? "" : "s"} (test / preview)
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Interactive Cost Estimator Card */}
+          <div className="rounded-lg border border-[#c5b095] dark:border-[#4b3e30] bg-[#faf6ee] dark:bg-[#1a1612] overflow-hidden">
+            <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#e5dac8] dark:border-[#2e261f]">
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
+                  <DollarSign className="w-3.5 h-3.5" />
+                  Estimated Import Cost
+                </div>
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono font-bold text-2xl text-[#2c241a] dark:text-[#f5efe6]">
+                    {formatUsd(liveEstimate.expectedUsd)}
+                  </span>
+                  <span className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+                    range {formatUsd(liveEstimate.lowUsd)} – {formatUsd(liveEstimate.highUsd)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 text-xs">
+                <div className="px-3 py-2 rounded bg-white/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
+                  <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                    Est. Tokens
+                  </div>
+                  <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                    {formatCompactNumber(
+                      liveEstimate.totalInputTokens + liveEstimate.totalOutputTokens,
+                    )}
+                  </div>
+                </div>
+                <div className="px-3 py-2 rounded bg-white/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
+                  <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                    Est. Time
+                  </div>
+                  <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                    {formatEstimatedDuration(liveEstimate.estimatedDurationSeconds)}
+                  </div>
+                </div>
+                <div className="px-3 py-2 rounded bg-white/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
+                  <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
+                    S3 Footprint
+                  </div>
+                  <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                    {liveEstimate.estimatedS3StorageKb >= 1024
+                      ? `${(liveEstimate.estimatedS3StorageKb / 1024).toFixed(2)} MB`
+                      : `${liveEstimate.estimatedS3StorageKb} KB`}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-2 bg-white/50 dark:bg-[#171310] flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setShowBreakdownDetails((v) => !v)}
+                className="text-[11px] font-semibold text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 hover:underline"
+              >
+                {showBreakdownDetails ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+                Itemized Cost Breakdown ({liveEstimate.lineItems.filter((i) => i.enabled).length}{" "}
+                active stages)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowChapterPreview((v) => !v)}
+                className="text-[11px] font-semibold text-[#6b5d4d] dark:text-[#b8aa98] hover:underline"
+              >
+                {showChapterPreview
+                  ? "Hide chapters"
+                  : `Preview ${analysis.metrics.chapterCount} detected chapters`}
+              </button>
+            </div>
+
+            {showBreakdownDetails && (
+              <div className="divide-y divide-[#ebe3d4] dark:divide-[#2b241d] text-xs">
+                {liveEstimate.lineItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "px-4 py-2.5 flex items-center justify-between gap-3",
+                      !item.enabled && "opacity-45",
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                          {item.label}
+                        </span>
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2a221b] text-[#6b5d4d] dark:text-[#b8aa98]">
+                          {item.modelOrResource}
+                        </span>
+                      </div>
+                      {item.notes && (
+                        <div className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                          {item.notes}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                        {item.enabled ? formatUsd(item.estimatedUsd) : "$0.00"}
+                      </div>
+                      <div className="text-[10px] text-[#7a6b5a] dark:text-[#9c8f7f]">
+                        {item.unitsLabel}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {showChapterPreview && (
+              <div className="p-3 border-t border-[#e5dac8] dark:border-[#2e261f] bg-white dark:bg-[#161310] max-h-48 overflow-y-auto custom-scrollbar">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                  {analysis.metrics.chaptersPreview.map((ch) => (
+                    <div
+                      key={ch.index}
+                      className={cn(
+                        "flex items-center justify-between px-2 py-1 rounded bg-[#faf6ef] dark:bg-[#201b17]",
+                        options.maxChapters && ch.index > options.maxChapters && "opacity-40",
+                      )}
+                    >
+                      <span className="truncate text-[#2c241a] dark:text-[#e8dfd2]">
+                        {ch.index}. {ch.title}
+                      </span>
+                      <span className="font-mono text-[#7a6b5a] dark:text-[#9c8f7f] ml-2 shrink-0">
+                        {ch.wordCount.toLocaleString()}w
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="px-4 py-2.5 border-t border-[#e5dac8] dark:border-[#2e261f] bg-white/40 dark:bg-[#15120f] text-[10px] text-[#7a6b5a] dark:text-[#9c8f7f]">
+              {liveEstimate.pricingDisclaimer}
+            </div>
+          </div>
+
+          {/* Launch CTA */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+            <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+              {!analysis.capabilities.s3Ready
+                ? "Configure AWS S3 credentials on the server to enable direct cloud publishing."
+                : !analysis.capabilities.geminiReady
+                  ? "Configure GEMINI_API_KEY on the server to run structuring."
+                  : options.pauseForReview
+                    ? "Runs in resumable S3-checkpointed chunks, then pauses at the Pre-Publish Review Gate."
+                    : "Runs in resumable S3-checkpointed chunks and publishes automatically to S3 + Firebase."}
+            </div>
+            <Button
+              type="button"
+              disabled={
+                isStartingJob ||
+                isStepping ||
+                !analysis.capabilities.s3Ready ||
+                !analysis.capabilities.geminiReady ||
+                !novelIdInput.trim()
+              }
+              onClick={handleStartImport}
+              className="h-10 px-5 bg-[#8b7355] hover:bg-[#735e44] text-white font-semibold shrink-0"
+            >
+              {isStartingJob ? (
+                <Loader2 className="w-4 h-4 animate-spin mr-2" />
+              ) : isReimportMode ? (
+                <RefreshCw className="w-4 h-4 mr-2" />
+              ) : (
+                <Zap className="w-4 h-4 mr-2" />
+              )}
+              {isStartingJob
+                ? isReimportMode
+                  ? "Cleaning Existing & Staging..."
+                  : "Staging S3 Workspace..."
+                : isReimportMode
+                  ? `Clean Existing & Reimport (~${formatUsd(liveEstimate.expectedUsd)})`
+                  : `Start Resumable Import (~${formatUsd(liveEstimate.expectedUsd)})`}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Cloud-Imported Books Catalog */}
+      <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-[#8b7355]" />
+              Cloud-Imported Books ({cloudBooks.length})
+            </h3>
+            <p className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
+              Backed by AWS S3 + Firebase catalog metadata with versioned LRU cache freshness.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isLoadingCloudBooks}
+            onClick={() => {
+              void refreshCloudBooks(true);
+              void refreshScratchJobs();
+            }}
+            className="h-8 text-xs"
+          >
+            <RefreshCw className={cn("w-3.5 h-3.5 mr-1.5", isLoadingCloudBooks && "animate-spin")} />
+            Refresh
+          </Button>
+        </div>
+
+        {cloudBooks.length === 0 ? (
+          <div className="p-6 text-center rounded border border-dashed border-[#d4c5b0] dark:border-[#352c23] text-xs text-[#7a6b5a] dark:text-[#9c8f7f]">
+            No cloud-imported books yet. Search Project Gutenberg, paste a URL, upload a file, or
+            launch an Editorial Adaptation above.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-white dark:bg-[#191613]">
+            {cloudBooks.map((book) => (
+              <div
+                key={book.id}
+                className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6]">
+                      {book.metadata.title}
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                      {book.id}
+                    </span>
+                    {book.greatestBooksScore != null && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 flex items-center gap-1">
+                        <Award className="w-2.5 h-2.5" />
+                        GB {book.greatestBooksScore}
+                      </span>
+                    )}
+                    {book.metadata.hasModernEnglish && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                        Modern English
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
+                    {book.metadata.author} · {book.chapterCount} ch · {book.characterCount} chars ·{" "}
+                    {book.wordCount.toLocaleString()} words
+                    {book.dataVersion ? ` · v${book.dataVersion}` : ""}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {onOpenNovel && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onOpenNovel(book.id)}
+                      className="h-8 text-xs"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 mr-1.5" />
+                      Open
+                    </Button>
+                  )}
+                  {confirmDeleteId === book.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        disabled={deletingBookId === book.id}
+                        onClick={() => void handleDeleteCloudBook(book.id)}
+                        className="h-8 text-xs bg-red-600 hover:bg-red-700 text-white"
+                      >
+                        {deletingBookId === book.id ? "Deleting..." : "Confirm Delete"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="h-8 text-xs"
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setConfirmDeleteId(book.id)}
+                      className="h-8 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50 hover:bg-red-50 dark:hover:bg-red-950/30"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 mr-1" />
+                      Delete
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -132,6 +132,7 @@ export function AnnotationDialog({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
+      data-anchored-dropdown-ignore="true"
       className={cn(
         'fixed inset-0 z-[150] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm',
         isMaximized && 'modal-maximized-backdrop',

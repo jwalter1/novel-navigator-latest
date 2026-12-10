@@ -1,6 +1,6 @@
 # Importing New Books Process
 
-This repository includes a project-level book import skill at `skills/import_book/SKILL.md`, a preflight gate at `skills/import_book/scripts/check_import_prereqs.ts`, a queue reader at `skills/import_book/scripts/next_queued_book.ts`, a voice auto-matcher script at `skills/import_book/scripts/assign_voices.ts`, a structure checksum updater at `skills/import_book/scripts/update_structure_hashes.ts`, an automated validator at `skills/import_book/scripts/validate_book.ts`, and an S3 static-asset sync/cleanup script at `skills/import_book/scripts/sync_static_assets.ts`.
+This repository includes a project-level book import skill at `skills/import_book/SKILL.md`, a preflight gate at `skills/import_book/scripts/check_import_prereqs.ts`, a queue reader at `skills/import_book/scripts/next_queued_book.ts`, a voice auto-matcher script at `skills/import_book/scripts/assign_voices.ts`, a structure checksum updater at `skills/import_book/scripts/update_structure_hashes.ts`, an automated validator at `skills/import_book/scripts/validate_book.ts`, an S3 static-asset sync/cleanup script at `skills/import_book/scripts/sync_static_assets.ts`, and a Cloud SQL search indexing helper at `skills/import_book/scripts/index_book_search.ts`.
 
 ---
 
@@ -32,7 +32,7 @@ npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15
 
 - **Public-Domain Books & Plays**: Strictly prioritize **raw UTF-8 `.txt` first** (Project Gutenberg `/cache/epub/<ID>/pg<ID>.txt` or official mirror `gutenberg.pglaf.org`), **HTML second** (e.g. MIT Shakespeare `shakespeare.mit.edu`), and **EPUB last** (Standard Ebooks `?source=download`). Preserve **100% of the verbatim prose or verse** in the Unabridged edition—splitting into chapters, scenes, and speaker/narrator lines without skipping paragraphs, songs, or epilogues.
 - **User-Supplied Books**: Parse local `.txt` or HTML first, falling back to `.epub` last.
-- **Post-1930 Copyrighted Works**: Do not fabricate or reproduce verbatim copyrighted text. Write an original dramatized visual-novel adaptation with an explicit `Editorial Note:` as line 1 of both editions plus clear disclosure in `metadata.ts`.
+- **Post-1930 Copyrighted Works (Maximally Expanded Editorial Adaptation)**: Never quote or reproduce verbatim copyrighted prose. Author a maximally expanded, transformative original dramatized visual-novel adaptation (`ADAPTATION_BOUNDS`: **6–24 chapters**, default **18**; **5–7 scenes/chapter** × **12–18 lines/scene**; **10–18 characters**; two-stage scene blueprints with rolling chapter continuity) with an explicit `Editorial Note:` as line 1 of **both** `unabridged.json.gz` and `abridged.json.gz`, a genuinely distinct condensed abridged edition (~12–18% length), plus clear disclosure in `metadata.ts`.
 - **Content Safety Guardrail**: Skip titles whose central plot involves sexual exploitation or abuse of minors (e.g., *Lolita*) from dramatized visual-novel adaptation; `next_queued_book.ts` automatically excludes them and advances to the next eligible queued book.
 
 ---
@@ -122,13 +122,14 @@ npx tsx skills/import_book/scripts/update_structure_hashes.ts <book-id>
 
 ---
 
-## 9. Validate, Sync to AWS S3 & Build
+## 9. Validate, Sync to AWS S3, Index Search & Build
 
-Run the automated import validator, sync and offload staged `.json.gz` + cover + thumbnail files to AWS S3 (`--clean` verifies live HTTP `200` S3 serving before removing local copies), then run TypeScript lint, Vite build, and queue verification:
+Run the automated import validator, sync and offload staged `.json.gz` + cover + thumbnail files to AWS S3 (`--clean` verifies live HTTP `200` S3 serving before removing local copies), index the book into Cloud SQL unified search (chapters, scenes, full text, character profiles, and semantic embeddings), then run TypeScript lint, Vite build, and queue verification:
 
 ```bash
 npx tsx skills/import_book/scripts/validate_book.ts <book-id>
 npx tsx skills/import_book/scripts/sync_static_assets.ts --clean
+npx tsx skills/import_book/scripts/index_book_search.ts <book-id>
 npm run lint
 npm run build
 npx tsx skills/import_book/scripts/next_queued_book.ts --limit 15

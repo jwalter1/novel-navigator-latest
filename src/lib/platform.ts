@@ -1,8 +1,238 @@
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core';
 
 const BACKEND_PATH_PREFIXES = ['/api/', '/data/novels/', '/images/', '/audio/'] as const;
+const DEFAULT_CDN_BASE_URL = 'https://d34lyp5oc5saaw.cloudfront.net';
+const CDN_MEDIA_PREFIXES = [
+  'covers/',
+  'novels/',
+  'backgrounds/',
+  'audio/',
+  'tts/',
+  'videos/',
+  'scenes/',
+] as const;
+const CDN_MEDIA_EXTENSIONS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'avif',
+  'svg',
+  'mp3',
+  'wav',
+  'ogg',
+  'm4a',
+  'pcm',
+  'mp4',
+  'webm',
+]);
+const CDN_CORS_RETRY_COOLDOWN_MS = 5 * 60_000;
+const CDN_CORS_CONSECUTIVE_FAILURE_THRESHOLD = 3;
 
 let cachedApiBaseUrl: string | null = null;
+let cachedCdnBaseUrl: string | null = null;
+let cdnFetchCorsState: 'unknown' | 'supported' | 'unsupported' = 'unknown';
+let cdnFetchCorsRetryAfter = 0;
+let cdnConsecutiveFetchFailures = 0;
+let loggedCdnCorsFallbackWarning = false;
+
+/**
+ * Normalized CloudFront / CDN origin (no trailing slash).
+ * Configurable via `VITE_CDN_BASE_URL`; set to `"none"` or `"off"` to disable CDN routing.
+ */
+export function getCdnBaseUrl(): string {
+  if (cachedCdnBaseUrl !== null) return cachedCdnBaseUrl;
+  const rawEnv =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String(import.meta.env.VITE_CDN_BASE_URL ?? '').trim()
+      : '';
+  const lowered = rawEnv.toLowerCase();
+  if (lowered === 'none' || lowered === 'off' || lowered === 'false') {
+    cachedCdnBaseUrl = '';
+    return cachedCdnBaseUrl;
+  }
+  const candidate = (rawEnv || DEFAULT_CDN_BASE_URL).replace(/\/+$/, '');
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:') {
+      cachedCdnBaseUrl = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+      return cachedCdnBaseUrl;
+    }
+  } catch {
+    // Invalid URL falls back to disabled
+  }
+  cachedCdnBaseUrl = '';
+  return cachedCdnBaseUrl;
+}
+
+/**
+ * Returns true if an S3 object key represents a read-only binary media asset
+ * that should be served directly from CloudFront + OAC (never mutable JSON or scratch data).
+ */
+export function isCdnEligibleS3Key(rawKey: string): boolean {
+  if (!rawKey || typeof rawKey !== 'string' || rawKey.length > 1024) return false;
+  if (rawKey.startsWith('/') || rawKey.includes('..') || rawKey.includes('\\')) return false;
+  if (/[\r\n\0]/.test(rawKey)) return false;
+
+  const lower = rawKey.toLowerCase();
+  if (
+    lower.endsWith('.json') ||
+    lower.endsWith('.json.gz') ||
+    lower.startsWith('metadata/') ||
+    lower.startsWith('import-scratch/') ||
+    lower.startsWith('novel-data/')
+  ) {
+    return false;
+  }
+
+  const hasAllowedPrefix = CDN_MEDIA_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  if (!hasAllowedPrefix) return false;
+
+  const lastDot = lower.lastIndexOf('.');
+  if (lastDot < 0) return false;
+  const ext = lower.slice(lastDot + 1);
+  return CDN_MEDIA_EXTENSIONS.has(ext);
+}
+
+function buildCdnUrlForKey(
+  cdnBase: string,
+  key: string,
+  sourceParams?: URLSearchParams,
+): string {
+  const encodedPath = key
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  const outParams = new URLSearchParams();
+  if (sourceParams) {
+    for (const paramName of ['v', 't', 'cb']) {
+      const val = sourceParams.get(paramName);
+      if (val) outParams.set(paramName, val);
+    }
+  }
+  const qs = outParams.toString();
+  return `${cdnBase}/${encodedPath}${qs ? `?${qs}` : ''}`;
+}
+
+/**
+ * Rewrites an S3-backed media URL (`/api/s3/get?key=...`, `/images/covers/...`,
+ * `/images/backgrounds/...`) to the CloudFront CDN URL when eligible.
+ * Returns `null` for mutable JSON, API endpoints, or non-CDN URLs.
+ */
+export function resolveCdnAssetUrl(url: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  if (url.startsWith('blob:') || url.startsWith('data:') || url.startsWith('capacitor://')) {
+    return null;
+  }
+
+  const cdnBase = getCdnBaseUrl();
+  if (!cdnBase) return null;
+  if (url.startsWith(`${cdnBase}/`)) return url;
+
+  try {
+    const baseOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost';
+    const parsed = new URL(url, baseOrigin);
+
+    // Only rewrite relative paths or URLs targeting this app's origin / configured API origin
+    const apiBase = getApiBaseUrl();
+    const isSameOrApiOrigin =
+      url.startsWith('/') ||
+      parsed.origin === baseOrigin ||
+      (apiBase && parsed.origin === new URL(apiBase).origin);
+    if (!isSameOrApiOrigin) return null;
+
+    // 1. /api/s3/get?key=<eligibleMediaKey>
+    if (parsed.pathname === '/api/s3/get') {
+      const key = parsed.searchParams.get('key') || '';
+      if (!isCdnEligibleS3Key(key)) return null;
+      return buildCdnUrlForKey(cdnBase, key, parsed.searchParams);
+    }
+
+    // 2. /images/covers/thumbs/<slug>.jpg or /images/covers/<slug>.(jpg|jpeg|png|webp)
+    const coverThumbMatch = parsed.pathname.match(
+      /^\/images\/covers\/thumbs\/([a-z0-9._-]+)\.jpg$/i,
+    );
+    if (coverThumbMatch) {
+      return buildCdnUrlForKey(
+        cdnBase,
+        `covers/thumbs/${coverThumbMatch[1]}.jpg`,
+        parsed.searchParams,
+      );
+    }
+
+    const coverMatch = parsed.pathname.match(
+      /^\/images\/covers\/([a-z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i,
+    );
+    if (coverMatch) {
+      return buildCdnUrlForKey(cdnBase, `covers/${coverMatch[1]}`, parsed.searchParams);
+    }
+
+    // 3. /images/backgrounds/<novelId>/<file>
+    const bgMatch = parsed.pathname.match(
+      /^\/images\/backgrounds\/([a-z0-9-]+)\/([a-z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i,
+    );
+    if (bgMatch) {
+      return buildCdnUrlForKey(
+        cdnBase,
+        `backgrounds/fallbacks/${bgMatch[1]}/${bgMatch[2]}`,
+        parsed.searchParams,
+      );
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a media URL for direct HTML elements (`<img>`, `<video>`, `poster`)
+ * that do not require JS fetch CORS: routes eligible S3 assets straight to CloudFront,
+ * otherwise falls back to `resolveBackendUrl`.
+ */
+export function resolveDirectMediaUrl(url: string): string {
+  if (!url) return url;
+  return resolveCdnAssetUrl(url) || resolveBackendUrl(url);
+}
+
+/**
+ * Tracks whether browser `fetch()` can load directly from CloudFront with CORS.
+ * If CloudFront lacks `Access-Control-Allow-Origin`, `apiFetch` automatically falls back
+ * to the Express proxy and backs off cleanly without breaking any images or audio.
+ */
+export function canUseCdnForFetch(): boolean {
+  if (!getCdnBaseUrl()) return false;
+  if (cdnFetchCorsState === 'unsupported') {
+    if (Date.now() < cdnFetchCorsRetryAfter) return false;
+    cdnFetchCorsState = 'unknown';
+    cdnConsecutiveFetchFailures = 0;
+  }
+  return true;
+}
+
+export function markCdnFetchCorsResult(supported: boolean): void {
+  if (supported) {
+    cdnFetchCorsState = 'supported';
+    cdnConsecutiveFetchFailures = 0;
+    return;
+  }
+  cdnConsecutiveFetchFailures += 1;
+  if (cdnConsecutiveFetchFailures < CDN_CORS_CONSECUTIVE_FAILURE_THRESHOLD) {
+    return;
+  }
+  cdnFetchCorsState = 'unsupported';
+  cdnFetchCorsRetryAfter = Date.now() + CDN_CORS_RETRY_COOLDOWN_MS;
+  if (!loggedCdnCorsFallbackWarning) {
+    loggedCdnCorsFallbackWarning = true;
+    console.warn(
+      `[CDN] Direct fetch from ${getCdnBaseUrl()} failed ${cdnConsecutiveFetchFailures} times (CORS or network); temporarily falling back to /api/s3/get. Ensure CloudFront uses Response Headers Policy "Managed-SimpleCORS" and Allowed HTTP methods "GET, HEAD, OPTIONS".`,
+    );
+  }
+}
 
 /**
  * Returns true when running inside the native Capacitor shell (iOS / Android).

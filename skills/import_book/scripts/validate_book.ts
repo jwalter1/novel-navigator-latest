@@ -300,6 +300,29 @@ async function validateBook(bookId: string) {
     backgrounds
   );
 
+  // Editorial adaptation disclosure & distinct-abridged check
+  const unabFirstLine = novelData.chapters[0]?.scenes?.[0]?.dialogue?.[0]?.text || '';
+  const abrFirstLine = novelData.abridgedChapters[0]?.scenes?.[0]?.dialogue?.[0]?.text || '';
+  const isEditorialAdaptation =
+    /Editorial Note:/i.test(unabFirstLine) || /Editorial Note:/i.test(abrFirstLine);
+  if (isEditorialAdaptation) {
+    if (!/Editorial Note:/i.test(unabFirstLine)) {
+      throw new Error(
+        `Editorial adaptation "${bookId}" is missing "Editorial Note:" on unabridged Chapter 1, Scene 1, Line 1`
+      );
+    }
+    if (!/Editorial Note:/i.test(abrFirstLine)) {
+      throw new Error(
+        `Editorial adaptation "${bookId}" is missing "Editorial Note:" on abridged Chapter 1, Scene 1, Line 1`
+      );
+    }
+    if (novelData.chapters.length > 1 && abridgedTotal >= unabridgedTotal) {
+      throw new Error(
+        `Editorial adaptation "${bookId}" abridged edition (${abridgedTotal} dialogs) is not condensed relative to unabridged (${unabridgedTotal} dialogs)`
+      );
+    }
+  }
+
   const recorded = NOVEL_PAGE_COUNTS[bookId];
   if (!recorded) {
     throw new Error(

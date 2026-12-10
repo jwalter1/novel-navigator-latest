@@ -1,6 +1,7 @@
 import { Scene, NovelMetadata } from '../types';
 import { getLoadedNovelThemes } from './thematicBackgroundsLoader';
 import { NOVELS_METADATA } from '../data/novels/metadata';
+import { getDynamicNovelMetadata } from './dynamicCatalog';
 
 export interface BackgroundResolutionResult {
   url: string | null;
@@ -74,7 +75,11 @@ function getMetadataByIdMap(): Map<string, NovelMetadata> {
 function getBookCoverFallbackUrl(novelId: string): string {
   const normalizedId = (novelId || '').replace(/[-_](unabridged|abridged)$/i, '');
   const byId = getMetadataByIdMap();
-  const meta = byId.get(normalizedId) || byId.get(novelId);
+  const meta =
+    byId.get(normalizedId) ||
+    byId.get(novelId) ||
+    getDynamicNovelMetadata(normalizedId) ||
+    getDynamicNovelMetadata(novelId);
   return meta ? resolveCoverImage(meta, normalizedId) : '';
 }
 
@@ -124,7 +129,7 @@ export function mergeAssignmentsForFilter(
     const cleaned: Record<string, string> = {};
     if (!obj || typeof obj !== 'object') return cleaned;
     Object.entries(obj).forEach(([k, v]) => {
-      if (typeof v === 'string' && v && !v.includes('_hist_')) {
+      if (typeof v === 'string' && v) {
         cleaned[k] = v;
       }
     });
@@ -135,38 +140,26 @@ export function mergeAssignmentsForFilter(
     return { pages: {}, scenes: {}, chapters: {}, backgrounds: {} };
   }
 
-  const manual = assignments.manual && typeof assignments.manual === 'object' ? assignments.manual : {};
-
   const pages: Record<string, string> = {
     ...filterMap(assignments.pages),
     ...(assetFilter === 'abridged' ? filterMap(assignments.pages_abridged) : {}),
     ...(assetFilter === 'unabridged' ? filterMap(assignments.pages_unabridged) : {}),
-    ...filterMap(manual.pages),
-    ...(assetFilter === 'abridged' ? filterMap(manual.pages_abridged) : {}),
-    ...(assetFilter === 'unabridged' ? filterMap(manual.pages_unabridged) : {}),
   };
 
   const scenes: Record<string, string> = {
     ...filterMap(assignments.scenes),
     ...(assetFilter === 'abridged' ? filterMap(assignments.scenes_abridged) : {}),
     ...(assetFilter === 'unabridged' ? filterMap(assignments.scenes_unabridged) : {}),
-    ...filterMap(manual.scenes),
-    ...(assetFilter === 'abridged' ? filterMap(manual.scenes_abridged) : {}),
-    ...(assetFilter === 'unabridged' ? filterMap(manual.scenes_unabridged) : {}),
   };
 
   const chapters: Record<string, string> = {
     ...filterMap(assignments.chapters),
     ...(assetFilter === 'abridged' ? filterMap(assignments.chapters_abridged) : {}),
     ...(assetFilter === 'unabridged' ? filterMap(assignments.chapters_unabridged) : {}),
-    ...filterMap(manual.chapters),
-    ...(assetFilter === 'abridged' ? filterMap(manual.chapters_abridged) : {}),
-    ...(assetFilter === 'unabridged' ? filterMap(manual.chapters_unabridged) : {}),
   };
 
   const backgrounds: Record<string, string> = {
     ...filterMap(assignments.backgrounds),
-    ...filterMap(manual.backgrounds),
   };
 
   return { pages, scenes, chapters, backgrounds };
@@ -205,36 +198,21 @@ export function resolveSceneBackground(
   // 1. Check for page-specific background assignment
   if (dialogueIdx !== null) {
     const deterministicPageKey = hasIndices ? getDeterministicPageKey(novelId, chapterIndex, sceneIndex, dialogueIdx) : null;
-    const legacyPageKey = `${scene.id}_${dialogueIdx}`;
-
-    // Global assignment
     if (deterministicPageKey && globalPageImageOverrides[deterministicPageKey]) {
       return { url: addVersion(globalPageImageOverrides[deterministicPageKey]), source: 'S3_ASSET_MATCH', key: deterministicPageKey };
-    }
-    if (globalPageImageOverrides[legacyPageKey]) {
-      return { url: addVersion(globalPageImageOverrides[legacyPageKey]), source: 'S3_ASSET_MATCH', key: legacyPageKey };
     }
   }
 
   // 2. Check for scene-specific background assignment (S3 Overrides from assignments.json)
   const deterministicSceneKey = hasIndices ? getDeterministicSceneKey(novelId, chapterIndex, sceneIndex) : null;
-
-  // Global assignment from assignments.json
   if (deterministicSceneKey && globalSceneImageOverrides[deterministicSceneKey]) {
     return { url: addVersion(globalSceneImageOverrides[deterministicSceneKey]), source: 'S3_ASSET_MATCH', key: deterministicSceneKey };
-  }
-  if (globalSceneImageOverrides[scene.id]) {
-    return { url: addVersion(globalSceneImageOverrides[scene.id]), source: 'S3_ASSET_MATCH', key: scene.id };
   }
 
   // 3. Check for chapter-specific background assignment (from assignments.json)
   const deterministicChapterKey = hasIndices ? getDeterministicChapterKey(novelId, chapterIndex) : null;
-  const altChapterKey = hasIndices ? `${novelId}-ch${chapterIndex + 1}` : null;
   if (deterministicChapterKey && globalChapterImageOverrides[deterministicChapterKey]) {
     return { url: addVersion(globalChapterImageOverrides[deterministicChapterKey]), source: 'S3_CHAPTER_OVERRIDE', key: deterministicChapterKey };
-  }
-  if (altChapterKey && globalChapterImageOverrides[altChapterKey]) {
-    return { url: addVersion(globalChapterImageOverrides[altChapterKey]), source: 'S3_CHAPTER_OVERRIDE', key: altChapterKey };
   }
 
   // 4. Check for deterministic match in S3 assets (Direct Discovery)

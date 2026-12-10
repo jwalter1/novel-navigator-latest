@@ -51,3 +51,40 @@ export function getNextGreatestBooksCandidates(
     totalRemaining: eligible.length,
   };
 }
+
+/**
+ * Searches the curated master catalog (Greatest Books + Hugo/Nebula) by title, author,
+ * genre, or year for instant zero-latency matches inside the Import Queue "Add Book" picker.
+ */
+export function searchCuratedCatalogEntries(
+  query: string,
+  limit: number = 12,
+): GreatestBooksCatalogEntry[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const safeLimit = Math.max(1, Math.floor(limit));
+
+  const scored = GREATEST_BOOKS_MASTER_CATALOG.map((entry) => {
+    const titleLower = entry.title.toLowerCase();
+    const authorLower = entry.author.toLowerCase();
+    const genreLower = (entry.genre || '').toLowerCase();
+    let relevance = 0;
+    if (titleLower === q) relevance = 100;
+    else if (titleLower.startsWith(q)) relevance = 85;
+    else if (titleLower.includes(q)) relevance = 70;
+    else if (authorLower.startsWith(q)) relevance = 60;
+    else if (authorLower.includes(q)) relevance = 50;
+    else if (genreLower.includes(q)) relevance = 30;
+    if (relevance === 0) return null;
+    const gb = lookupGreatestBooksEntry({ title: entry.title, author: entry.author });
+    return { entry, relevance, score: gb.score ?? -1 };
+  })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+    .sort((a, b) => {
+      if (b.relevance !== a.relevance) return b.relevance - a.relevance;
+      return b.score - a.score;
+    });
+
+  return scored.slice(0, safeLimit).map((s) => s.entry);
+}
+

@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
-import { LogIn, ChevronRight, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers } from 'lucide-react';
+import { LogIn, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers } from 'lucide-react';
 import { NovelMetadata, BookVersion } from '../types';
 import { User } from '../firebase';
 import { Button } from '@/components/ui/button';
@@ -48,11 +48,17 @@ import {
 } from '../services/readingHistoryService';
 import { PWAInstallButton } from './PWAInstallButton';
 
+import type { LibraryPassageJumpTarget } from './LibrarySearchModal';
+import type { BookChatSession, Bookmark, Highlight } from '../services/cacheService';
+
 const GoalStreakModal = React.lazy(() =>
   import('./GoalStreakModal').then((m) => ({ default: m.GoalStreakModal })),
 );
 const ImportQueueModal = React.lazy(() =>
   import('./ImportQueueModal').then((m) => ({ default: m.ImportQueueModal })),
+);
+const LibrarySearchModal = React.lazy(() =>
+  import('./LibrarySearchModal').then((m) => ({ default: m.LibrarySearchModal })),
 );
 const TodayReadingTimeline = React.lazy(() =>
   import('./ReadingTimeline').then((m) => ({ default: m.TodayReadingTimeline })),
@@ -70,7 +76,7 @@ import {
   buildImportQueueNotesByNovelId,
   getQuickBookOverview,
 } from '../data/novelShortOverviews';
-import { resolveBackendUrl } from '../lib/platform';
+import { resolveBackendUrl, resolveDirectMediaUrl } from '../lib/platform';
 import { resolveCoverThumbnail } from '../lib/resolutionUtils';
 import {
   AvailableNovelsFilters,
@@ -96,13 +102,14 @@ interface LandingCoverImageProps {
 
 const LandingCoverImage: React.FC<LandingCoverImageProps> = React.memo(
   ({ src: rawSrc, alt, className, priority = false, onError }) => {
-    const fullSrc = resolveBackendUrl(rawSrc);
-    const thumbSrc = resolveBackendUrl(resolveCoverThumbnail(rawSrc));
+    const fullSrc = resolveDirectMediaUrl(rawSrc);
+    const thumbSrc = resolveDirectMediaUrl(resolveCoverThumbnail(rawSrc));
+    const proxyFullSrc = resolveBackendUrl(rawSrc);
     const hasDistinctThumb = Boolean(thumbSrc && thumbSrc !== fullSrc);
     const initialSrc = hasDistinctThumb ? thumbSrc : fullSrc;
 
     const imgRef = React.useRef<HTMLImageElement | null>(null);
-    const fallbackStepRef = React.useRef<'thumb' | 'full' | 'bust'>(
+    const fallbackStepRef = React.useRef<'thumb' | 'full' | 'proxy' | 'bust'>(
       hasDistinctThumb ? 'thumb' : 'full',
     );
     const [activeSrc, setActiveSrc] = React.useState(initialSrc);
@@ -143,17 +150,26 @@ const LandingCoverImage: React.FC<LandingCoverImageProps> = React.memo(
       }
       if (
         fallbackStepRef.current === 'full' &&
-        fullSrc &&
-        !fullSrc.startsWith('data:') &&
-        !fullSrc.startsWith('blob:')
+        proxyFullSrc &&
+        proxyFullSrc !== fullSrc
+      ) {
+        fallbackStepRef.current = 'proxy';
+        setActiveSrc(proxyFullSrc);
+        return;
+      }
+      if (
+        (fallbackStepRef.current === 'full' || fallbackStepRef.current === 'proxy') &&
+        proxyFullSrc &&
+        !proxyFullSrc.startsWith('data:') &&
+        !proxyFullSrc.startsWith('blob:')
       ) {
         fallbackStepRef.current = 'bust';
-        const sep = fullSrc.includes('?') ? '&' : '?';
-        setActiveSrc(`${fullSrc}${sep}cb=${Date.now()}`);
+        const sep = proxyFullSrc.includes('?') ? '&' : '?';
+        setActiveSrc(`${proxyFullSrc}${sep}cb=${Date.now()}`);
         return;
       }
       onError?.();
-    }, [fullSrc, onError]);
+    }, [fullSrc, proxyFullSrc, onError]);
 
     return (
       <img
@@ -1054,22 +1070,37 @@ interface NovelLandingProps {
   currentlyReadingInitialized?: boolean;
   onSeedCurrentlyReading?: (ids: string[]) => void;
   user: User | null;
-  onLogin: () => void;
+  onLogin: (anchorEl?: HTMLElement | null) => void;
   onLogout: () => void;
-  onManageAccount?: () => void;
+  onManageAccount?: (anchorEl?: HTMLElement | null) => void;
   onOpenAdmin: () => void;
   onOpenAdminForNovel?: (novelId: string) => void;
+  onBookImported?: () => Promise<void> | void;
+  onBookDeleted?: (novelId: string) => Promise<void> | void;
+  allCatalogNovels?: NovelMetadata[];
+  archivedNovelIds?: string[];
+  onBookArchiveChanged?: (novelId: string, archived: boolean) => Promise<void> | void;
   onBeginReading?: (novelId: string, version: BookVersion, viewMode?: 'visual' | 'stacked') => void;
   onOpenProgress?: (novelId: string) => void;
   onOpenDramatisPersonae?: (novelId: string) => void;
   onOpenRelationshipMap?: (novelId: string) => void;
   isDarkMode?: boolean;
   onToggleDarkMode?: () => void;
-  onOpenBookmarks?: () => void;
+  onOpenBookmarks?: (anchorEl?: HTMLElement | null) => void;
   onOpenBookmarksForNovel?: (novelId: string, tab: 'bookmarks' | 'highlights') => void;
   onOpenSessionLog?: () => void;
-  onOpenReadingHistory?: () => void;
-  onOpenCloudSync?: () => void;
+  onOpenReadingHistory?: (anchorEl?: HTMLElement | null) => void;
+  onOpenLibrarySearch?: (initialQuery?: string) => void;
+  onJumpToPassage?: (target: LibraryPassageJumpTarget) => void;
+  onSelectCharacterFromSearch?: (novelId: string, characterId: string) => void;
+  onSelectHighlightFromSearch?: (highlight: Highlight) => void;
+  onSelectBookmarkFromSearch?: (bookmark: Bookmark) => void;
+  onSelectChatFromSearch?: (session: BookChatSession) => void;
+  highlights?: Highlight[];
+  bookmarks?: Bookmark[];
+  isBookmarksOpen?: boolean;
+  isReadingHistoryOpen?: boolean;
+  isAuthModalOpen?: boolean;
   bookmarksCount?: number;
   highlightsCount?: number;
   novelBookmarkCounts?: Record<string, number>;
@@ -1094,23 +1125,6 @@ function formatLastReadLabel(timestamp: number): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function formatRecentTimestamp(timestamp: number): string {
-  if (!timestamp || timestamp <= 0) return '';
-  const diffMs = Date.now() - timestamp;
-  if (diffMs < 60_000) return 'Just now';
-  const diffMins = Math.floor(diffMs / 60_000);
-  if (diffMins < 60) return `${diffMins}m ago`;
-  const diffHours = Math.floor(diffMins / 60);
-  const now = new Date();
-  const date = new Date(timestamp);
-  const sameDay =
-    now.getFullYear() === date.getFullYear() &&
-    now.getMonth() === date.getMonth() &&
-    now.getDate() === date.getDate();
-  if (sameDay && diffHours < 24) return `${diffHours}h ago`;
-  return formatLastReadLabel(timestamp);
-}
-
 const EMPTY_STRING_ARRAY: string[] = [];
 
 export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function NovelLanding({
@@ -1132,6 +1146,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onManageAccount,
   onOpenAdmin,
   onOpenAdminForNovel,
+  onBookImported,
+  onBookDeleted,
+  allCatalogNovels,
+  archivedNovelIds,
+  onBookArchiveChanged,
   onBeginReading,
   onOpenProgress,
   onOpenDramatisPersonae,
@@ -1142,7 +1161,17 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onOpenBookmarksForNovel,
   onOpenSessionLog,
   onOpenReadingHistory,
-  onOpenCloudSync,
+  onOpenLibrarySearch,
+  onJumpToPassage,
+  onSelectCharacterFromSearch,
+  onSelectHighlightFromSearch,
+  onSelectBookmarkFromSearch,
+  onSelectChatFromSearch,
+  highlights,
+  bookmarks,
+  isBookmarksOpen = false,
+  isReadingHistoryOpen = false,
+  isAuthModalOpen = false,
   bookmarksCount = 0,
   highlightsCount = 0,
   novelBookmarkCounts,
@@ -1152,6 +1181,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onChangeAvailableNovelsFilters,
 }: NovelLandingProps) {
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [headerSearchQuery, setHeaderSearchQuery] = React.useState('');
+  const [isHeaderSearchOpen, setIsHeaderSearchOpen] = React.useState(false);
+  const headerSearchContainerRef = React.useRef<HTMLDivElement>(null);
+  const headerSearchInputRef = React.useRef<HTMLInputElement>(null);
   const deferredSearchQuery = React.useDeferredValue(searchQuery);
   const [internalFilters, setInternalFilters] = React.useState<AvailableNovelsFilters>(() =>
     loadAvailableNovelsFiltersLocal(user?.uid ?? null)
@@ -1235,11 +1268,27 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   } = landingSummary;
   const INITIAL_VISIBLE_CARDS = 36;
   const VISIBLE_CARDS_BATCH = 36;
+  const INITIAL_VISIBLE_GROUPS = 18;
+  const VISIBLE_GROUPS_BATCH = 18;
+  const GROUP_GRID_PREVIEW_COUNT = 3;
+  const GROUP_LIST_PREVIEW_COUNT = 6;
   const [visibleCardLimit, setVisibleCardLimit] = React.useState(INITIAL_VISIBLE_CARDS);
+  const [visibleGroupLimit, setVisibleGroupLimit] = React.useState(INITIAL_VISIBLE_GROUPS);
+  const [expandedGroupIds, setExpandedGroupIds] = React.useState<Record<string, boolean>>({});
+  const toggleGroupExpanded = React.useCallback((groupId: string) => {
+    React.startTransition(() => {
+      setExpandedGroupIds((prev) => ({
+        ...prev,
+        [groupId]: !prev[groupId],
+      }));
+    });
+  }, []);
   const loadMoreSentinelRef = React.useRef<HTMLDivElement | null>(null);
   const [coverErrorIds, setCoverErrorIds] = React.useState<Record<string, boolean>>({});
   const [goalSummary, setGoalSummary] = React.useState<ReadingGoalSummary>(() => getReadingGoalSummary());
   const [isGoalDetailsOpen, setIsGoalDetailsOpen] = React.useState(false);
+  const [goalModalAnchorEl, setGoalModalAnchorEl] = React.useState<HTMLElement | null>(null);
+  const goalStatsButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const [goalModalInitialTab, setGoalModalInitialTab] = React.useState<'overview' | 'calendar' | 'timeline' | 'sessions' | 'goal'>('overview');
   const [streakPopoverAnchor, setStreakPopoverAnchor] = React.useState<{
     top: number;
@@ -1289,6 +1338,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     if (isGoalDetailsOpen || !isActive) {
       closeStreakPopoverImmediately();
     }
+    if (!isActive) {
+      setIsHeaderSearchOpen(false);
+      setIsGoalDetailsOpen(false);
+      setGoalModalAnchorEl(null);
+      setIsImportQueueOpen(false);
+      setImportQueueAnchorEl(null);
+    }
   }, [isGoalDetailsOpen, isActive, closeStreakPopoverImmediately]);
 
   React.useEffect(() => {
@@ -1327,6 +1383,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     };
   }, []);
   const [isImportQueueOpen, setIsImportQueueOpen] = React.useState(false);
+  const [importQueueAnchorEl, setImportQueueAnchorEl] = React.useState<HTMLElement | null>(null);
   const [queuedBooksCount, setQueuedBooksCount] = React.useState<number>(() => getQueuedBooksCount(novels));
   const [readingHistoryCount, setReadingHistoryCount] = React.useState<number>(() => getReadingHistoryEntries(user?.uid).length);
   const [readingHistoryWords, setReadingHistoryWords] = React.useState<number>(() =>
@@ -1515,7 +1572,30 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         Boolean(activeEl?.isContentEditable);
 
       if (isSlash && isTypingTarget) return;
-      if (isCmdOrCtrlK && isTypingTarget && activeEl !== searchInputRef.current) return;
+      if (
+        isCmdOrCtrlK &&
+        isTypingTarget &&
+        activeEl !== searchInputRef.current &&
+        activeEl !== headerSearchInputRef.current
+      ) {
+        return;
+      }
+
+      // Desktop/tablet: focus the inline header search input directly
+      const headerInputEl = headerSearchInputRef.current;
+      if (headerInputEl && window.innerWidth >= 640) {
+        e.preventDefault();
+        setIsHeaderSearchOpen(true);
+        headerInputEl.focus();
+        headerInputEl.select();
+        return;
+      }
+
+      if (onOpenLibrarySearch) {
+        e.preventDefault();
+        onOpenLibrarySearch(headerSearchQuery.trim() || searchQuery.trim() || undefined);
+        return;
+      }
 
       const inputEl = searchInputRef.current;
       if (!inputEl) return;
@@ -1528,7 +1608,20 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
     window.addEventListener('keydown', handleLandingSearchShortcut);
     return () => window.removeEventListener('keydown', handleLandingSearchShortcut);
-  }, [isActive, isGoalDetailsOpen, isImportQueueOpen, contextMenu]);
+  }, [isActive, isGoalDetailsOpen, isImportQueueOpen, contextMenu, onOpenLibrarySearch, searchQuery, headerSearchQuery]);
+
+  // Close inline header search dropdown when clicking outside its container
+  React.useEffect(() => {
+    if (!isHeaderSearchOpen) return;
+    const handlePointerDownOutside = (e: PointerEvent) => {
+      const container = headerSearchContainerRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setIsHeaderSearchOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDownOutside);
+    return () => document.removeEventListener('pointerdown', handlePointerDownOutside);
+  }, [isHeaderSearchOpen]);
 
   const handleCardContextMenu = (e: React.MouseEvent, novel: NovelMetadata) => {
     e.preventDefault();
@@ -1581,6 +1674,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   // so every filter/search transition only reconciles the top viewport batch.
   React.useEffect(() => {
     setVisibleCardLimit(INITIAL_VISIBLE_CARDS);
+    setVisibleGroupLimit(INITIAL_VISIBLE_GROUPS);
+    setExpandedGroupIds({});
   }, [deferredSearchQuery, selectedGenre, selectedAuthor, statusFilter, sortBy, groupBy]);
 
   React.useEffect(() => {
@@ -2038,30 +2133,6 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   const totalMatchingCards = sortedNovels.length;
   const hasMoreCatalogCards = totalMatchingCards > visibleCardLimit;
 
-  React.useEffect(() => {
-    if (!isActive || !hasMoreCatalogCards) return;
-    const sentinel = loadMoreSentinelRef.current;
-    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          React.startTransition(() => {
-            setVisibleCardLimit((prev) =>
-              prev >= totalMatchingCards
-                ? prev
-                : Math.min(totalMatchingCards, prev + VISIBLE_CARDS_BATCH),
-            );
-          });
-        }
-      },
-      { rootMargin: '900px 0px' },
-    );
-
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [isActive, hasMoreCatalogCards, totalMatchingCards, visibleCardLimit]);
-
   const groupedNovels = React.useMemo(() => {
     if (groupBy === 'none') return null;
 
@@ -2199,6 +2270,51 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     return [...pinnedGroup, ...genreGroups];
   }, [groupBy, sortedNovels, pinnedNovelIds, sortBy, selectedGenre]);
 
+  const totalMatchingGroups = groupedNovels ? groupedNovels.length : 0;
+  const hasMoreCatalogGroups = Boolean(groupedNovels && totalMatchingGroups > visibleGroupLimit);
+
+  React.useEffect(() => {
+    const hasMore = groupedNovels ? hasMoreCatalogGroups : hasMoreCatalogCards;
+    if (!isActive || !hasMore) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          React.startTransition(() => {
+            if (groupedNovels) {
+              setVisibleGroupLimit((prev) =>
+                prev >= totalMatchingGroups
+                  ? prev
+                  : Math.min(totalMatchingGroups, prev + VISIBLE_GROUPS_BATCH),
+              );
+            } else {
+              setVisibleCardLimit((prev) =>
+                prev >= totalMatchingCards
+                  ? prev
+                  : Math.min(totalMatchingCards, prev + VISIBLE_CARDS_BATCH),
+              );
+            }
+          });
+        }
+      },
+      { rootMargin: '900px 0px' },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [
+    isActive,
+    groupedNovels,
+    hasMoreCatalogGroups,
+    hasMoreCatalogCards,
+    totalMatchingGroups,
+    totalMatchingCards,
+    visibleGroupLimit,
+    visibleCardLimit,
+  ]);
+
   const baseCurrentlyReadingNovels = React.useMemo(() => {
     return currentlyReadingNovelIds
       .map((id) => novels.find((n) => n.id === id))
@@ -2251,7 +2367,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
         return a.novel.title.localeCompare(b.novel.title);
       })
-      .slice(0, 3)
+      .slice(0, 5)
       .map(({ novel: itemNovel, timestamp, matchedHistory }) => {
         const activeEdition = novelActiveEdition[itemNovel.id];
         const defaultVersion: BookVersion =
@@ -2771,7 +2887,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       {/* Streamlined Top Header */}
       <header
         className={cn(
-          "border-b shrink-0 transition-colors duration-200 pt-[env(safe-area-inset-top)]",
+          "relative z-40 border-b shrink-0 transition-colors duration-200 pt-[env(safe-area-inset-top)]",
           isDarkMode
             ? "bg-[#13151a] border-[#232732] text-slate-100"
             : "bg-white border-slate-200/90 text-slate-900"
@@ -2784,22 +2900,213 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             Classic Literature
           </h1>
 
-          {/* Zone 2: Clean Single-Line Navigation Links (Desktop) */}
-          <nav
-            aria-label="Library navigation"
-            className="hidden md:flex items-center gap-6 font-sans text-sm font-medium min-w-0"
-          >
+          {/* Zone 2: Unified Top Search Bar + Clean Navigation Links */}
+          <div className="flex-1 flex items-center justify-center lg:justify-between gap-4 min-w-0 max-w-3xl">
+            {(onJumpToPassage || onOpenLibrarySearch) && (
+              <div
+                ref={headerSearchContainerRef}
+                className="relative hidden sm:block w-full max-w-[300px] lg:max-w-[360px] min-w-[200px]"
+              >
+                <div
+                  className={cn(
+                    "flex items-center gap-2 h-8 px-2.5 rounded-lg border text-xs font-sans transition-colors",
+                    isHeaderSearchOpen
+                      ? isDarkMode
+                        ? "bg-[#191511] border-amber-500/60 text-slate-100 ring-1 ring-amber-500/25"
+                        : "bg-white border-amber-700/60 text-slate-900 ring-1 ring-amber-700/15"
+                      : isDarkMode
+                        ? "bg-[#1a1d24] border-[#2b303d] text-slate-300 hover:border-amber-500/50"
+                        : "bg-slate-50 border-slate-200/90 text-slate-700 hover:border-amber-700/40 hover:bg-white"
+                  )}
+                >
+                  <SearchIcon className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                  <input
+                    ref={headerSearchInputRef}
+                    type="text"
+                    value={headerSearchQuery}
+                    onFocus={() => setIsHeaderSearchOpen(true)}
+                    onClick={() => setIsHeaderSearchOpen(true)}
+                    onChange={(e) => {
+                      setHeaderSearchQuery(e.target.value);
+                      if (!isHeaderSearchOpen) setIsHeaderSearchOpen(true);
+                    }}
+                    placeholder="Search books, characters, notes, text..."
+                    aria-label="Search books, characters, notes, companion chats, chapters, scenes, and full text"
+                    aria-expanded={isHeaderSearchOpen}
+                    aria-haspopup="listbox"
+                    className={cn(
+                      "w-full bg-transparent outline-none text-xs font-sans min-w-0",
+                      isDarkMode
+                        ? "text-slate-100 placeholder:text-slate-400"
+                        : "text-slate-900 placeholder:text-slate-500"
+                    )}
+                  />
+                  {headerSearchQuery ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeaderSearchQuery('');
+                        headerSearchInputRef.current?.focus();
+                      }}
+                      aria-label="Clear search query"
+                      className={cn(
+                        "p-0.5 rounded transition-colors cursor-pointer shrink-0",
+                        isDarkMode
+                          ? "text-slate-400 hover:text-slate-100"
+                          : "text-slate-500 hover:text-slate-900"
+                      )}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  ) : (
+                    <kbd
+                      aria-hidden="true"
+                      className={cn(
+                        "px-1.5 py-0.5 text-[10px] font-mono leading-none rounded border shrink-0",
+                        isDarkMode
+                          ? "border-[#313746] bg-[#13151a] text-slate-400"
+                          : "border-slate-200 bg-white text-slate-500"
+                      )}
+                    >
+                      /
+                    </kbd>
+                  )}
+                </div>
+
+                {/* Anchored Unified Search Results Dropdown */}
+                {isHeaderSearchOpen && (
+                  <div className="absolute left-1/2 -translate-x-1/2 lg:left-0 lg:translate-x-0 top-full mt-2 w-[min(700px,calc(100vw-2rem))] lg:w-[min(800px,calc(100vw-12rem))] z-[120]">
+                    <React.Suspense
+                      fallback={
+                        <div
+                          className={cn(
+                            "rounded-xl border shadow-2xl p-6 flex items-center justify-center gap-2 text-xs font-sans",
+                            isDarkMode
+                              ? "bg-[#15120f] border-[#2e2822] text-[#9c9284]"
+                              : "bg-[#faf8f5] border-[#e4ddd3] text-[#6f655a]"
+                          )}
+                        >
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Loading search...</span>
+                        </div>
+                      }
+                    >
+                      <LibrarySearchModal
+                        variant="inline"
+                        isOpen={isHeaderSearchOpen}
+                        onClose={() => {
+                          setIsHeaderSearchOpen(false);
+                          headerSearchInputRef.current?.blur();
+                        }}
+                        novels={novels}
+                        isDarkMode={isDarkMode}
+                        controlledQuery={headerSearchQuery}
+                        onControlledQueryChange={setHeaderSearchQuery}
+                        externalInputRef={headerSearchInputRef}
+                        highlights={highlights}
+                        bookmarks={bookmarks}
+                        recentBooks={mostRecentReadings}
+                        activeUserId={user?.uid ?? null}
+                        onSelectBook={(id) => {
+                          setIsHeaderSearchOpen(false);
+                          onSelect(id);
+                        }}
+                        onContinueReading={(novelId, version) => {
+                          setIsHeaderSearchOpen(false);
+                          if (onBeginReading) {
+                            onBeginReading(novelId, version, readerViewMode);
+                          } else {
+                            onSelect(novelId);
+                          }
+                        }}
+                        onSelectCharacter={(novelId, characterId) => {
+                          setIsHeaderSearchOpen(false);
+                          if (onSelectCharacterFromSearch) {
+                            onSelectCharacterFromSearch(novelId, characterId);
+                          } else if (onOpenDramatisPersonae) {
+                            onOpenDramatisPersonae(novelId);
+                          } else {
+                            onSelect(novelId);
+                          }
+                        }}
+                        onSelectHighlight={(highlight) => {
+                          setIsHeaderSearchOpen(false);
+                          if (onSelectHighlightFromSearch) {
+                            onSelectHighlightFromSearch(highlight);
+                          } else if (onJumpToPassage) {
+                            onJumpToPassage({
+                              novelId: highlight.novelId,
+                              version: highlight.version || 'unabridged',
+                              chapterIndex: highlight.chapterIndex,
+                              sceneIndex: highlight.sceneIndex,
+                              dialogueIndex: highlight.dialogueIndex,
+                              chapterTitle: highlight.chapterTitle,
+                              sceneTitle: highlight.sceneTitle,
+                              matchText: highlight.text,
+                            });
+                          }
+                        }}
+                        onSelectBookmark={(bookmark) => {
+                          setIsHeaderSearchOpen(false);
+                          if (onSelectBookmarkFromSearch) {
+                            onSelectBookmarkFromSearch(bookmark);
+                          } else if (onJumpToPassage) {
+                            onJumpToPassage({
+                              novelId: bookmark.novelId,
+                              version: bookmark.version || 'unabridged',
+                              chapterIndex: bookmark.chapterIndex,
+                              sceneIndex: bookmark.sceneIndex,
+                              dialogueIndex: bookmark.dialogueIndex,
+                              chapterTitle: bookmark.chapterTitle,
+                              sceneTitle: bookmark.sceneTitle,
+                              matchText: bookmark.previewText,
+                            });
+                          }
+                        }}
+                        onSelectChat={(session) => {
+                          setIsHeaderSearchOpen(false);
+                          if (onSelectChatFromSearch) {
+                            onSelectChatFromSearch(session);
+                          } else {
+                            onSelect(session.novelId);
+                          }
+                        }}
+                        onJumpToPassage={(target) => {
+                          setIsHeaderSearchOpen(false);
+                          if (onJumpToPassage) {
+                            onJumpToPassage(target);
+                          } else {
+                            onSelect(target.novelId);
+                          }
+                        }}
+                      />
+                    </React.Suspense>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <nav
+              aria-label="Library navigation"
+              className="hidden lg:flex items-center gap-5 font-sans text-sm font-medium min-w-0"
+            >
             {onOpenBookmarks && (() => {
               const totalSaved = highlightsCount + bookmarksCount;
               return (
                 <button
                   type="button"
-                  onClick={onOpenBookmarks}
+                  onClick={(e) => onOpenBookmarks(e.currentTarget)}
+                  aria-haspopup="dialog"
+                  aria-expanded={isBookmarksOpen}
                   className={cn(
                     "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
-                    isDarkMode
-                      ? "text-slate-300 hover:text-white"
-                      : "text-slate-600 hover:text-slate-950"
+                    isBookmarksOpen
+                      ? isDarkMode
+                        ? "text-amber-300"
+                        : "text-amber-800"
+                      : isDarkMode
+                        ? "text-slate-300 hover:text-white"
+                        : "text-slate-600 hover:text-slate-950"
                   )}
                   title="Open saved highlights & bookmarks"
                 >
@@ -2808,7 +3115,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     <span
                       className={cn(
                         "text-xs tabular-nums",
-                        isDarkMode ? "text-slate-500" : "text-slate-400"
+                        isBookmarksOpen
+                          ? isDarkMode ? "text-amber-300/80" : "text-amber-700"
+                          : isDarkMode ? "text-slate-500" : "text-slate-400"
                       )}
                     >
                       {totalSaved}
@@ -2821,13 +3130,18 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             {onOpenReadingHistory && (
               <button
                 type="button"
-                onClick={onOpenReadingHistory}
+                onClick={(e) => onOpenReadingHistory(e.currentTarget)}
                 aria-haspopup="dialog"
+                aria-expanded={isReadingHistoryOpen}
                 className={cn(
                   "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
-                  isDarkMode
-                    ? "text-slate-300 hover:text-white"
-                    : "text-slate-600 hover:text-slate-950"
+                  isReadingHistoryOpen
+                    ? isDarkMode
+                      ? "text-amber-300"
+                      : "text-amber-800"
+                    : isDarkMode
+                      ? "text-slate-300 hover:text-white"
+                      : "text-slate-600 hover:text-slate-950"
                 )}
                 title="View your reading history"
               >
@@ -2836,7 +3150,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <span
                     className={cn(
                       "text-xs tabular-nums",
-                      isDarkMode ? "text-slate-500" : "text-slate-400"
+                      isReadingHistoryOpen
+                        ? isDarkMode ? "text-amber-300/80" : "text-amber-700"
+                        : isDarkMode ? "text-slate-500" : "text-slate-400"
                     )}
                   >
                     {readingHistoryCount}
@@ -2847,13 +3163,27 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
             <button
               type="button"
-              onClick={() => setIsImportQueueOpen(true)}
+              onClick={(e) => {
+                const trigger = e.currentTarget;
+                if (isImportQueueOpen && importQueueAnchorEl === trigger) {
+                  setIsImportQueueOpen(false);
+                  setImportQueueAnchorEl(null);
+                  return;
+                }
+                setImportQueueAnchorEl(trigger);
+                setIsImportQueueOpen(true);
+              }}
               aria-haspopup="dialog"
+              aria-expanded={isImportQueueOpen}
               className={cn(
                 "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
-                isDarkMode
-                  ? "text-slate-300 hover:text-white"
-                  : "text-slate-600 hover:text-slate-950"
+                isImportQueueOpen
+                  ? isDarkMode
+                    ? "text-amber-300"
+                    : "text-amber-800"
+                  : isDarkMode
+                    ? "text-slate-300 hover:text-white"
+                    : "text-slate-600 hover:text-slate-950"
               )}
               title="Open import queue for upcoming books"
             >
@@ -2862,34 +3192,36 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 <span
                   className={cn(
                     "text-xs tabular-nums",
-                    isDarkMode ? "text-slate-500" : "text-slate-400"
+                    isImportQueueOpen
+                      ? isDarkMode ? "text-amber-300/80" : "text-amber-700"
+                      : isDarkMode ? "text-slate-500" : "text-slate-400"
                   )}
                 >
                   {queuedBooksCount}
                 </span>
               )}
             </button>
-
-            {onOpenCloudSync && (
-              <button
-                type="button"
-                onClick={onOpenCloudSync}
-                aria-haspopup="dialog"
-                className={cn(
-                  "inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
-                  isDarkMode
-                    ? "text-slate-300 hover:text-white"
-                    : "text-slate-600 hover:text-slate-950"
-                )}
-                title="View cloud sync status for progress, bookmarks, and highlights"
-              >
-                <span>Cloud Sync</span>
-              </button>
-            )}
-          </nav>
+            </nav>
+          </div>
 
           {/* Zone 3: Compact Utility Icons & Account */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 font-sans">
+            {onOpenLibrarySearch && (
+              <button
+                type="button"
+                onClick={() => onOpenLibrarySearch()}
+                aria-label="Search library"
+                title="Search books, chapters, scenes, and text"
+                className={cn(
+                  "sm:hidden h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
+                  isDarkMode
+                    ? "text-amber-300 hover:text-amber-200 hover:bg-white/10"
+                    : "text-amber-800 hover:text-amber-950 hover:bg-slate-100"
+                )}
+              >
+                <SearchIcon className="w-4 h-4" />
+              </button>
+            )}
             {onToggleDarkMode && (
               <button
                 type="button"
@@ -2942,10 +3274,21 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={onManageAccount || onLogout}
+                  onClick={(e) => {
+                    if (onManageAccount) {
+                      onManageAccount(e.currentTarget);
+                    } else {
+                      onLogout();
+                    }
+                  }}
+                  aria-haspopup="dialog"
+                  aria-expanded={isAuthModalOpen}
                   title={`Manage account (${user.displayName || user.email || 'Signed in'})`}
                   aria-label="Manage account"
-                  className="rounded-full shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                  className={cn(
+                    "rounded-full shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 transition-shadow",
+                    isAuthModalOpen && "ring-2 ring-amber-500/70"
+                  )}
                 >
                   {user.photoURL ? (
                     <img
@@ -2987,7 +3330,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               <Button
                 variant="default"
                 size="sm"
-                onClick={onLogin}
+                onClick={(e) => onLogin(e.currentTarget)}
+                aria-haspopup="dialog"
+                aria-expanded={isAuthModalOpen}
                 className={cn(
                   "h-8 px-3.5 text-xs font-medium rounded-md shrink-0 whitespace-nowrap cursor-pointer",
                   isDarkMode
@@ -3013,17 +3358,30 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         >
           <div className="max-w-7xl mx-auto px-4 py-2 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar font-sans text-xs">
             <button
+              ref={goalStatsButtonRef}
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                const trigger = e.currentTarget;
+                if (isGoalDetailsOpen && goalModalAnchorEl === trigger) {
+                  setIsGoalDetailsOpen(false);
+                  setGoalModalAnchorEl(null);
+                  return;
+                }
                 setGoalModalInitialTab('overview');
+                setGoalModalAnchorEl(trigger);
                 setIsGoalDetailsOpen(true);
               }}
               aria-haspopup="dialog"
+              aria-expanded={isGoalDetailsOpen}
               className={cn(
                 "inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-sm",
-                isDarkMode
-                  ? "text-slate-400 hover:text-slate-100"
-                  : "text-slate-600 hover:text-slate-950"
+                isGoalDetailsOpen
+                  ? isDarkMode
+                    ? "text-amber-300"
+                    : "text-amber-800"
+                  : isDarkMode
+                    ? "text-slate-400 hover:text-slate-100"
+                    : "text-slate-600 hover:text-slate-950"
               )}
               title="Open reading goal and streak details"
             >
@@ -3091,6 +3449,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   e.stopPropagation();
                   closeStreakPopoverImmediately();
                   setGoalModalInitialTab('calendar');
+                  setGoalModalAnchorEl(goalStatsButtonRef.current || e.currentTarget);
                   setIsGoalDetailsOpen(true);
                 }}
                 className={cn(
@@ -3143,16 +3502,22 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             </button>
 
             {/* Mobile-only quick nav links (shown inline in top bar on md+) */}
-            <div className="flex md:hidden items-center gap-4 shrink-0 pl-2">
+            <div className="flex lg:hidden items-center gap-4 shrink-0 pl-2">
               {onOpenBookmarks && (
                 <button
                   type="button"
-                  onClick={onOpenBookmarks}
+                  onClick={(e) => onOpenBookmarks(e.currentTarget)}
+                  aria-haspopup="dialog"
+                  aria-expanded={isBookmarksOpen}
                   className={cn(
                     "whitespace-nowrap font-medium transition-colors cursor-pointer",
-                    isDarkMode
-                      ? "text-slate-300 hover:text-white"
-                      : "text-slate-700 hover:text-slate-950"
+                    isBookmarksOpen
+                      ? isDarkMode
+                        ? "text-amber-300"
+                        : "text-amber-800"
+                      : isDarkMode
+                        ? "text-slate-300 hover:text-white"
+                        : "text-slate-700 hover:text-slate-950"
                   )}
                 >
                   Highlights
@@ -3164,12 +3529,18 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               {onOpenReadingHistory && (
                 <button
                   type="button"
-                  onClick={onOpenReadingHistory}
+                  onClick={(e) => onOpenReadingHistory(e.currentTarget)}
+                  aria-haspopup="dialog"
+                  aria-expanded={isReadingHistoryOpen}
                   className={cn(
                     "whitespace-nowrap font-medium transition-colors cursor-pointer",
-                    isDarkMode
-                      ? "text-slate-300 hover:text-white"
-                      : "text-slate-700 hover:text-slate-950"
+                    isReadingHistoryOpen
+                      ? isDarkMode
+                        ? "text-amber-300"
+                        : "text-amber-800"
+                      : isDarkMode
+                        ? "text-slate-300 hover:text-white"
+                        : "text-slate-700 hover:text-slate-950"
                   )}
                 >
                   History
@@ -3178,31 +3549,31 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               )}
               <button
                 type="button"
-                onClick={() => setIsImportQueueOpen(true)}
+                onClick={(e) => {
+                  const trigger = e.currentTarget;
+                  if (isImportQueueOpen && importQueueAnchorEl === trigger) {
+                    setIsImportQueueOpen(false);
+                    setImportQueueAnchorEl(null);
+                    return;
+                  }
+                  setImportQueueAnchorEl(trigger);
+                  setIsImportQueueOpen(true);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={isImportQueueOpen}
                 className={cn(
                   "whitespace-nowrap font-medium transition-colors cursor-pointer",
-                  isDarkMode
-                    ? "text-slate-300 hover:text-white"
-                    : "text-slate-700 hover:text-slate-950"
+                  isImportQueueOpen
+                    ? isDarkMode
+                      ? "text-amber-300"
+                      : "text-amber-800"
+                    : isDarkMode
+                      ? "text-slate-300 hover:text-white"
+                      : "text-slate-700 hover:text-slate-950"
                 )}
               >
                 Queue{queuedBooksCount > 0 ? ` (${queuedBooksCount})` : ''}
               </button>
-              {onOpenCloudSync && (
-                <button
-                  type="button"
-                  onClick={onOpenCloudSync}
-                  aria-haspopup="dialog"
-                  className={cn(
-                    "whitespace-nowrap font-medium transition-colors cursor-pointer",
-                    isDarkMode
-                      ? "text-slate-300 hover:text-white"
-                      : "text-slate-700 hover:text-slate-950"
-                  )}
-                >
-                  Sync
-                </button>
-              )}
             </div>
 
             {/* Session Goal Trigger + Quiet Catalog Count */}
@@ -3227,144 +3598,6 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
       {/* Novel Grid */}
       <main className="max-w-7xl mx-auto px-4 pt-4 pb-8 md:pt-5 md:pb-10">
-        {/* Slim Most Recent Reading Strip (up to 3 most recent) */}
-        {mostRecentReadings.length > 0 && (
-          <section aria-label="Most Recent" className="pb-2.5">
-            <div className="flex items-center gap-1.5 mb-1.5 px-0.5">
-              <span
-                className={cn(
-                  "text-[11px] font-sans font-semibold uppercase tracking-[0.14em]",
-                  isDarkMode ? "text-amber-400" : "text-amber-700",
-                )}
-              >
-                Most Recent
-              </span>
-            </div>
-            <div
-              className={cn(
-                "grid gap-2",
-                mostRecentReadings.length === 1
-                  ? "grid-cols-1"
-                  : mostRecentReadings.length === 2
-                    ? "grid-cols-1 md:grid-cols-2"
-                    : "grid-cols-1 md:grid-cols-3",
-              )}
-            >
-              {mostRecentReadings.map((recent) => (
-                <div
-                  key={recent.novel.id}
-                  onMouseEnter={() =>
-                    schedulePrefetch(recent.novel.id, recent.editionVersion)
-                  }
-                  onMouseLeave={cancelScheduledPrefetch}
-                  onPointerDown={() =>
-                    triggerImmediatePrefetch(recent.novel.id, recent.editionVersion)
-                  }
-                  className={cn(
-                    "rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-2 flex items-center justify-between gap-2.5 transition-colors font-sans min-w-0",
-                    isDarkMode
-                      ? "bg-[#16181e] border-[#262a34] text-slate-100"
-                      : "bg-white border-slate-200/90 text-slate-900",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelect(recent.novel.id)}
-                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded"
-                    title={`Open ${recent.novel.title}`}
-                  >
-                    <div
-                      className="relative w-6 h-9 rounded-[3px] overflow-hidden shrink-0 shadow-xs ring-1 ring-black/10 dark:ring-white/10"
-                      style={{ backgroundColor: recent.novel.accentColor }}
-                    >
-                      <div className="w-full h-full flex items-center justify-center p-0.5 text-center">
-                        <span className="text-[5px] font-serif font-bold text-white leading-tight line-clamp-2">
-                          {recent.novel.title}
-                        </span>
-                      </div>
-                      {Boolean(
-                        recent.novel.coverImage && !coverErrorIds[recent.novel.id],
-                      ) && (
-                        <LandingCoverImage
-                          src={recent.novel.coverImage}
-                          alt={recent.novel.title}
-                          priority
-                          className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
-                          onError={() =>
-                            setCoverErrorIds((prev) =>
-                              prev[recent.novel.id]
-                                ? prev
-                                : { ...prev, [recent.novel.id]: true },
-                            )
-                          }
-                        />
-                      )}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="font-serif font-bold text-xs sm:text-[13px] leading-snug truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
-                        {recent.novel.title}
-                      </div>
-                      <p
-                        className={cn(
-                          "text-[10.5px] truncate mt-0.5 tabular-nums",
-                          isDarkMode ? "text-slate-400" : "text-slate-500",
-                        )}
-                      >
-                        {recent.locationText
-                          ? `${recent.locationText} · `
-                          : `${recent.novel.author} · `}
-                        {formatRecentTimestamp(recent.timestamp)}
-                      </p>
-                      <div className="mt-1 flex items-center gap-1.5">
-                        <div
-                          className={cn(
-                            "flex-1 max-w-[76px] h-1 rounded-full overflow-hidden",
-                            isDarkMode ? "bg-[#262a33]" : "bg-slate-200/80",
-                          )}
-                        >
-                          <div
-                            className="h-full rounded-full bg-amber-500 transition-all duration-300"
-                            style={{ width: `${recent.percent}%` }}
-                          />
-                        </div>
-                        <span
-                          className={cn(
-                            "text-[10px] font-medium tabular-nums whitespace-nowrap",
-                            isDarkMode ? "text-slate-400" : "text-slate-600",
-                          )}
-                        >
-                          {recent.percent}%
-                        </span>
-                      </div>
-                    </div>
-                  </button>
-
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => {
-                      if (onBeginReading) {
-                        onBeginReading(
-                          recent.novel.id,
-                          recent.editionVersion,
-                          readerViewMode,
-                        );
-                      } else {
-                        onSelect(recent.novel.id);
-                      }
-                    }}
-                    className="h-7 px-2.5 text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Play className="w-2.5 h-2.5 fill-current shrink-0" />
-                    <span>{recent.readPages > 0 ? 'Continue' : 'Open'}</span>
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
         {/* Today's Reading Timeline */}
         {isActive && (
           <section aria-label="Today's Reading Timeline" className="pb-4">
@@ -3376,6 +3609,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 onSelectNovel={onSelect}
                 onOpenFullTimeline={() => {
                   setGoalModalInitialTab('timeline');
+                  setGoalModalAnchorEl(null);
                   setIsGoalDetailsOpen(true);
                 }}
               />
@@ -4092,9 +4326,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 ref={searchInputRef}
                 type="search"
                 enterKeyHint="search"
-                placeholder="Search novels..." 
-                title="Search novels (/ or Ctrl/Cmd+K)"
-                aria-label="Search novels"
+                placeholder="Filter catalog..." 
+                title="Filter visible catalog grid"
+                aria-label="Filter catalog grid"
                 className={cn(
                   "pl-8 pr-8 shadow-sm h-8 rounded-lg font-sans text-xs focus-visible:ring-primary focus-visible:ring-1 [&::-webkit-search-cancel-button]:hidden",
                   isDarkMode
@@ -4115,15 +4349,15 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   }
                 }}
               />
-              {searchQuery ? (
+              {searchQuery && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
                     searchInputRef.current?.focus();
                   }}
-                  title="Clear search (Esc)"
-                  aria-label="Clear novel search"
+                  title="Clear filter (Esc)"
+                  aria-label="Clear catalog filter"
                   className={cn(
                     "absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded transition-colors cursor-pointer",
                     isDarkMode
@@ -4133,18 +4367,6 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              ) : (
-                <kbd
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono leading-none rounded border",
-                    isDarkMode
-                      ? "border-[#322b24] bg-[#221d18] text-[#9c9284]"
-                      : "border-gray-300/80 bg-white/80 text-gray-500"
-                  )}
-                >
-                  /
-                </kbd>
               )}
             </div>
 
@@ -4527,32 +4749,28 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           };
 
           if (groupedNovels) {
-            let visibleGroups = groupedNovels;
-            if (hasMoreCatalogCards) {
-              let remainingBudget = visibleCardLimit;
-              const slicedGroups: typeof groupedNovels = [];
-              for (const group of groupedNovels) {
-                if (remainingBudget <= 0) break;
-                if (group.novels.length <= remainingBudget) {
-                  slicedGroups.push(group);
-                  remainingBudget -= group.novels.length;
-                } else {
-                  slicedGroups.push({
-                    ...group,
-                    novels: group.novels.slice(0, remainingBudget),
-                  });
-                  remainingBudget = 0;
-                }
-              }
-              visibleGroups = slicedGroups;
-            }
+            const previewLimit =
+              catalogViewMode === 'list' ? GROUP_LIST_PREVIEW_COUNT : GROUP_GRID_PREVIEW_COUNT;
+            const visibleGroups = hasMoreCatalogGroups
+              ? groupedNovels.slice(0, visibleGroupLimit)
+              : groupedNovels;
+
+            const remainingGroupsCount = totalMatchingGroups - visibleGroupLimit;
+            const nextGroupsBatch = Math.min(VISIBLE_GROUPS_BATCH, remainingGroupsCount);
 
             return (
               <>
-                <div className="space-y-8">
+                <div className="space-y-7">
                   {visibleGroups.map((group) => {
-                    const fullGroup = groupedNovels.find((g) => g.id === group.id);
-                    const totalGroupCount = fullGroup ? fullGroup.novels.length : group.novels.length;
+                    const totalGroupCount = group.novels.length;
+                    const isExpanded = Boolean(expandedGroupIds[group.id]);
+                    const isExpandable = totalGroupCount > previewLimit;
+                    const displayedNovels =
+                      isExpandable && !isExpanded
+                        ? group.novels.slice(0, previewLimit)
+                        : group.novels;
+                    const hiddenCount = totalGroupCount - displayedNovels.length;
+
                     return (
                       <section key={group.id} aria-label={group.label}>
                         <div className="flex items-center gap-2.5 mb-3">
@@ -4589,13 +4807,108 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             "h-px flex-1",
                             isDarkMode ? "bg-[#2e2822]" : "bg-gray-200/80"
                           )} />
+                          {isExpandable && (
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleGroupExpanded(group.id)}
+                              className={cn(
+                                "inline-flex items-center gap-1 text-xs font-sans font-medium shrink-0 px-2 py-0.5 rounded-md transition-colors cursor-pointer",
+                                isDarkMode
+                                  ? "text-amber-300/90 hover:text-amber-200 hover:bg-[#241f1b]"
+                                  : "text-amber-800 hover:text-amber-950 hover:bg-amber-50",
+                              )}
+                            >
+                              <span>
+                                {isExpanded
+                                  ? 'Show less'
+                                  : `Show ${hiddenCount} more`}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                         </div>
-                        {renderNovelsCollection(group.novels)}
+                        {renderNovelsCollection(displayedNovels)}
+                        {isExpandable && isExpanded && totalGroupCount > previewLimit + 6 && (
+                          <div className="mt-2.5 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => toggleGroupExpanded(group.id)}
+                              className={cn(
+                                "inline-flex items-center gap-1 text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors cursor-pointer",
+                                isDarkMode
+                                  ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
+                                  : "text-gray-600 hover:text-gray-900 hover:bg-gray-100",
+                              )}
+                            >
+                              <span>Collapse {group.label}</span>
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </section>
                     );
                   })}
                 </div>
-                {renderLoadMoreFooter()}
+                {hasMoreCatalogGroups && (
+                  <div className="mt-6 flex flex-col items-center gap-2.5">
+                    <div ref={loadMoreSentinelRef} className="h-1 w-full" aria-hidden="true" />
+                    <p
+                      className={cn(
+                        "text-xs font-sans tabular-nums",
+                        isDarkMode ? "text-[#9c9284]" : "text-gray-500",
+                      )}
+                    >
+                      Showing {visibleGroups.length} of {totalMatchingGroups} groups
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          React.startTransition(() => {
+                            setVisibleGroupLimit((prev) =>
+                              Math.min(totalMatchingGroups, prev + VISIBLE_GROUPS_BATCH),
+                            );
+                          })
+                        }
+                        className={cn(
+                          "text-xs font-sans h-8 px-4 rounded-lg",
+                          isDarkMode
+                            ? "bg-[#1b1714] border-[#322b24] text-[#ece6dd] hover:bg-[#241f1b]"
+                            : "bg-white border-gray-200 text-gray-800 hover:bg-gray-50",
+                        )}
+                      >
+                        Show {nextGroupsBatch} more groups
+                      </Button>
+                      {remainingGroupsCount > VISIBLE_GROUPS_BATCH && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() =>
+                            React.startTransition(() => {
+                              setVisibleGroupLimit(totalMatchingGroups);
+                            })
+                          }
+                          className={cn(
+                            "text-xs font-sans h-8 px-3 rounded-lg",
+                            isDarkMode
+                              ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
+                              : "text-gray-600 hover:text-gray-900 hover:bg-gray-100",
+                          )}
+                        >
+                          Show all ({remainingGroupsCount} remaining)
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             );
           }
@@ -4727,6 +5040,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     onClick={() => {
                       closeStreakPopoverImmediately();
                       setGoalModalInitialTab('calendar');
+                      setGoalModalAnchorEl(goalStatsButtonRef.current);
                       setIsGoalDetailsOpen(true);
                     }}
                     className={cn(
@@ -4772,13 +5086,18 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         <React.Suspense fallback={null}>
           <GoalStreakModal
             isOpen={isGoalDetailsOpen}
-            onClose={() => setIsGoalDetailsOpen(false)}
+            onClose={() => {
+              setIsGoalDetailsOpen(false);
+              setGoalModalAnchorEl(null);
+            }}
             user={user}
             isDarkMode={isDarkMode}
             novels={novels}
             totalPagesRead={totalPagesRead}
             initialTab={goalModalInitialTab}
             onSelectNovel={onSelect}
+            anchorEl={goalModalAnchorEl}
+            anchorAlign="left"
           />
         </React.Suspense>
       )}
@@ -4787,12 +5106,22 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         <React.Suspense fallback={null}>
           <ImportQueueModal
             isOpen={isImportQueueOpen}
-            onClose={() => setIsImportQueueOpen(false)}
+            onClose={() => {
+              setIsImportQueueOpen(false);
+              setImportQueueAnchorEl(null);
+            }}
             user={user}
-            onLogin={onLogin}
+            onLogin={() => onLogin(null)}
             isDarkMode={isDarkMode}
             novels={novels}
+            allCatalogNovels={allCatalogNovels}
+            archivedNovelIds={archivedNovelIds}
+            onBookArchiveChanged={onBookArchiveChanged}
             onSelectNovel={onSelect}
+            onBookImported={onBookImported}
+            onBookDeleted={onBookDeleted}
+            anchorEl={importQueueAnchorEl}
+            anchorAlign="right"
           />
         </React.Suspense>
       )}

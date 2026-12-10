@@ -346,6 +346,36 @@ service cloud.firestore {
               data.updatedAt is number && data.updatedAt >= data.createdAt;
     }
 
+    function isValidImportedNovel(data, novelId) {
+      return data.keys().hasAll(['id', 'metadata', 'storageMode', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'metadata', 'characters', 'shortOverview', 'pageCounts', 'storageMode', 'dataVersion', 'greatestBooksScore', 'greatestAuthorScore', 'characterCount', 'chapterCount', 'abridgedChapterCount', 'wordCount', 'importedByUid', 'createdAt', 'updatedAt']) &&
+             data.id == novelId &&
+             isValidId(data.id) &&
+             data.storageMode in ['s3', 'firestore'] &&
+             (!('dataVersion' in data) || (data.dataVersion is string && data.dataVersion.size() <= 64)) &&
+             (!('greatestBooksScore' in data) || (data.greatestBooksScore is number && data.greatestBooksScore >= 1 && data.greatestBooksScore <= 100)) &&
+             (!('greatestAuthorScore' in data) || (data.greatestAuthorScore is number && data.greatestAuthorScore >= 1 && data.greatestAuthorScore <= 100)) &&
+             data.metadata is map &&
+             data.metadata.keys().hasAll(['id', 'title', 'author', 'year', 'description', 'coverImage', 'accentColor']) &&
+             data.metadata.id == novelId &&
+             data.metadata.title is string && data.metadata.title.size() >= 1 && data.metadata.title.size() <= 240 &&
+             data.metadata.author is string && data.metadata.author.size() >= 1 && data.metadata.author.size() <= 180 &&
+             data.metadata.year is string && data.metadata.year.size() <= 40 &&
+             data.metadata.description is string && data.metadata.description.size() <= 2000 &&
+             data.metadata.coverImage is string && data.metadata.coverImage.size() <= 600 &&
+             data.metadata.accentColor is string && data.metadata.accentColor.size() <= 40 &&
+             (!('shortOverview' in data) || (data.shortOverview is string && data.shortOverview.size() <= 300)) &&
+             (!('pageCounts' in data) || (data.pageCounts is map && data.pageCounts.total is number && data.pageCounts.total >= 0 && data.pageCounts.total <= 200000)) &&
+             (!('characters' in data) || data.characters is map) &&
+             (!('characterCount' in data) || (data.characterCount is number && data.characterCount >= 0 && data.characterCount <= 5000)) &&
+             (!('chapterCount' in data) || (data.chapterCount is number && data.chapterCount >= 0 && data.chapterCount <= 2000)) &&
+             (!('abridgedChapterCount' in data) || (data.abridgedChapterCount is number && data.abridgedChapterCount >= 0 && data.abridgedChapterCount <= 2000)) &&
+             (!('wordCount' in data) || (data.wordCount is number && data.wordCount >= 0 && data.wordCount <= 5000000)) &&
+             (!('importedByUid' in data) || (data.importedByUid is string && data.importedByUid.size() >= 1 && data.importedByUid.size() <= 128 && data.importedByUid == request.auth.uid)) &&
+             (!('createdAt' in data) || isValidDateString(data.createdAt)) &&
+             isValidDateString(data.updatedAt);
+    }
+
     function isValidImportQueueItem(data, itemId) {
       return data.keys().hasAll(['id', 'title', 'author', 'priority', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
              data.keys().hasOnly(['id', 'title', 'author', 'year', 'genre', 'priority', 'status', 'sourceUrl', 'notes', 'createdByUid', 'importedNovelId', 'createdAt', 'updatedAt']) &&
@@ -356,7 +386,7 @@ service cloud.firestore {
              (!('year' in data) || (data.year is string && data.year.size() <= 40)) &&
              (!('genre' in data) || (data.genre is string && data.genre.size() <= 80)) &&
              data.priority in ['high', 'normal', 'low'] &&
-             data.status in ['queued', 'in_progress', 'imported'] &&
+             data.status in ['queued', 'in_progress', 'imported', 'archived'] &&
              (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 600 && (data.sourceUrl.size() == 0 || data.sourceUrl.matches('^https?://.+')))) &&
              (!('notes' in data) || (data.notes is string && data.notes.size() <= 1500)) &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
@@ -500,8 +530,8 @@ service cloud.firestore {
     }
 
     match /importQueue/{itemId} {
-      allow get: if isValidId(itemId) && (resource == null || resource.data.status in ['queued', 'in_progress', 'imported']);
-      allow list: if resource.data.status in ['queued', 'in_progress', 'imported'];
+      allow get: if isValidId(itemId) && (resource == null || resource.data.status in ['queued', 'in_progress', 'imported', 'archived']);
+      allow list: if resource.data.status in ['queued', 'in_progress', 'imported', 'archived'];
       allow create: if isAuthenticated() &&
                       request.auth.token.email_verified == true &&
                       isValidId(itemId) &&
@@ -518,7 +548,9 @@ service cloud.firestore {
                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'author', 'year', 'genre', 'priority', 'status', 'sourceUrl', 'notes', 'importedNovelId', 'updatedAt']) &&
                       (
                         isAdmin() ||
-                        (resource.data.createdByUid == request.auth.uid && resource.data.status != 'imported')
+                        (resource.data.createdByUid == request.auth.uid && resource.data.status != 'imported' && resource.data.status != 'archived' && request.resource.data.status in ['queued', 'in_progress']) ||
+                        (resource.data.createdByUid == request.auth.uid && resource.data.status == 'imported' && request.resource.data.status == 'archived' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                        (resource.data.createdByUid == request.auth.uid && resource.data.status == 'archived' && request.resource.data.status == 'imported' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt']))
                       );
       allow delete: if isAuthenticated() &&
                       request.auth.token.email_verified == true &&
@@ -546,9 +578,19 @@ service cloud.firestore {
       allow write: if isAdmin() && isValidVoiceConfig(request.resource.data, novelId);
     }
 
-    match /imported_novels/{document=**} {
-      allow read: if true;
-      allow write: if isAdmin();
+    match /imported_novels/{novelId} {
+      allow get: if isValidId(novelId);
+      allow list: if resource.data.storageMode in ['s3', 'firestore'];
+      allow create: if isAdmin() && isValidId(novelId) && isValidImportedNovel(request.resource.data, novelId);
+      allow update: if isAdmin() && isValidId(novelId) && isValidImportedNovel(request.resource.data, novelId) && request.resource.data.id == resource.data.id;
+      allow delete: if isAdmin() && isValidId(novelId);
+
+      match /chapters/{chapterId} {
+        allow get: if isValidId(novelId) && isValidId(chapterId);
+        allow list: if isAdmin() || resource.data.id >= 0;
+        allow create, update: if isAdmin() && isValidId(novelId) && isValidId(chapterId) && request.resource.data.id is number && request.resource.data.title is string && request.resource.data.title.size() <= 300;
+        allow delete: if isAdmin() && isValidId(novelId) && isValidId(chapterId);
+      }
     }
 
     // Default deny

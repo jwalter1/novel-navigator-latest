@@ -40,6 +40,7 @@ import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsServ
 import { NovelMetadata } from '../types';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import type { QuoteSharePayload } from '../lib/quoteImageGenerator';
+import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 
 interface BookmarksHighlightsModalProps {
   isOpen: boolean;
@@ -67,6 +68,8 @@ interface BookmarksHighlightsModalProps {
   onSyncCloud?: () => Promise<void>;
   canSyncCloud?: boolean;
   onShareQuoteImage?: (payload: QuoteSharePayload) => void;
+  anchorEl?: HTMLElement | null;
+  anchorAlign?: AnchoredDropdownAlign;
 }
 
 export function BookmarksHighlightsModal({
@@ -93,6 +96,8 @@ export function BookmarksHighlightsModal({
   onSyncCloud,
   canSyncCloud = false,
   onShareQuoteImage,
+  anchorEl = null,
+  anchorAlign = 'center',
 }: BookmarksHighlightsModalProps) {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1110,28 +1115,16 @@ export function BookmarksHighlightsModal({
     );
   };
 
-  return (
-    <motion.div
-      initial={{ opacity: 0, scale: 0.96 }}
-      animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: 0.96 }}
+  const cardContent = (
+    <Card
       className={cn(
-        'fixed inset-0 z-[100] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm',
-        isMaximized && 'modal-maximized-backdrop',
+        anchorEl
+          ? 'w-full p-3.5 sm:p-4 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-full min-h-0'
+          : 'max-w-3xl w-full p-3.5 sm:p-4 md:p-5 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-[min(90vh,var(--modal-safe-max-h))]',
+        isMaximized && 'modal-maximized-panel',
       )}
-      onPointerDown={(e) => e.stopPropagation()}
-      onPointerUp={(e) => e.stopPropagation()}
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchEnd={(e) => e.stopPropagation()}
-      onClick={onClose}
+      onClick={(e) => e.stopPropagation()}
     >
-      <Card
-        className={cn(
-          'max-w-3xl w-full p-3.5 sm:p-4 md:p-5 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-[min(90vh,var(--modal-safe-max-h))]',
-          isMaximized && 'modal-maximized-panel',
-        )}
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header with Tabs */}
         <div className="flex justify-between items-center mb-2.5 border-b border-[#e2d8cb] dark:border-[#352c23] pb-2 shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3.5 flex-wrap">
@@ -2487,6 +2480,41 @@ export function BookmarksHighlightsModal({
           Close
         </Button>
       </Card>
+  );
+
+  if (anchorEl) {
+    return (
+      <AnchoredDropdownPortal
+        isOpen={isOpen}
+        anchorEl={anchorEl}
+        onClose={onClose}
+        preferredWidth={780}
+        align={anchorAlign}
+        maxHeightPx={700}
+        isMaximized={isMaximized}
+        ariaLabel="Highlights and Bookmarks"
+      >
+        {cardContent}
+      </AnchoredDropdownPortal>
+    );
+  }
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, scale: 0.96 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.96 }}
+      className={cn(
+        'fixed inset-0 z-[100] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm',
+        isMaximized && 'modal-maximized-backdrop',
+      )}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      onClick={onClose}
+    >
+      {cardContent}
     </motion.div>
   );
 }

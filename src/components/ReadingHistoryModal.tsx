@@ -35,6 +35,7 @@ import {
 } from '../services/adminUsersService';
 import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 
 export interface ReadingHistoryJumpTarget {
   novelId: string;
@@ -62,6 +63,8 @@ interface ReadingHistoryModalProps {
   initialTargetUid?: string | null;
   onRefreshUsers?: () => Promise<void> | void;
   onJumpToDialogue: (target: ReadingHistoryJumpTarget) => void;
+  anchorEl?: HTMLElement | null;
+  anchorAlign?: AnchoredDropdownAlign;
 }
 
 interface ConsecutiveDialogGroup {
@@ -343,6 +346,8 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
   initialTargetUid = null,
   onRefreshUsers,
   onJumpToDialogue,
+  anchorEl = null,
+  anchorAlign = 'right',
 }) => {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const prefersReducedMotion = useReducedMotion();
@@ -944,48 +949,19 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
     onClose();
   };
 
-  return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
-          className={cn(
-            'fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-3 lg:p-5 sm:pt-[max(1rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] bg-black/65 backdrop-blur-sm',
-            isMaximized && 'modal-maximized-backdrop',
-          )}
-          onClick={onClose}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reading-history-title"
-        >
-          <motion.div
-            initial={
-              prefersReducedMotion
-                ? { opacity: 0 }
-                : { opacity: 0, y: 12, scale: 0.985 }
-            }
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={
-              prefersReducedMotion
-                ? { opacity: 0 }
-                : { opacity: 0, y: 8, scale: 0.985 }
-            }
-            transition={{
-              duration: prefersReducedMotion ? 0 : 0.18,
-              ease: [0.16, 1, 0.3, 1],
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className={cn(
-              'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
-              isDarkMode
-                ? 'bg-[#15171c] border-[#2b2f3a] text-slate-100'
-                : 'bg-[#fcfcfb] border-slate-200 text-slate-900',
-              isMaximized && 'modal-maximized-panel',
-            )}
-          >
+  const panelBody = (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        anchorEl
+          ? 'w-full h-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden min-h-0'
+          : 'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
+        isDarkMode
+          ? 'bg-[#15171c] border-[#2b2f3a] text-slate-100'
+          : 'bg-[#fcfcfb] border-slate-200 text-slate-900',
+        isMaximized && 'modal-maximized-panel',
+      )}
+    >
             {/* Header */}
             <div
               className={cn(
@@ -2595,6 +2571,69 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 </div>
               )}
             </div>
+    </div>
+  );
+
+  if (anchorEl) {
+    return (
+      <AnimatePresence>
+        {isOpen && (
+          <AnchoredDropdownPortal
+            isOpen={isOpen}
+            anchorEl={anchorEl}
+            onClose={onClose}
+            preferredWidth={960}
+            align={anchorAlign}
+            maxHeightPx={720}
+            isMaximized={isMaximized}
+            ariaLabelledBy="reading-history-title"
+          >
+            {panelBody}
+          </AnchoredDropdownPortal>
+        )}
+      </AnimatePresence>
+    );
+  }
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: prefersReducedMotion ? 0 : 0.16 }}
+          className={cn(
+            'fixed inset-0 z-[120] flex items-end sm:items-center justify-center p-0 sm:p-3 lg:p-5 sm:pt-[max(1rem,calc(env(safe-area-inset-top)+0.75rem))] sm:pb-[max(1rem,calc(env(safe-area-inset-bottom)+0.75rem))] bg-black/65 backdrop-blur-sm',
+            isMaximized && 'modal-maximized-backdrop',
+          )}
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reading-history-title"
+        >
+          <motion.div
+            initial={
+              prefersReducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 12, scale: 0.985 }
+            }
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={
+              prefersReducedMotion
+                ? { opacity: 0 }
+                : { opacity: 0, y: 8, scale: 0.985 }
+            }
+            transition={{
+              duration: prefersReducedMotion ? 0 : 0.18,
+              ease: [0.16, 1, 0.3, 1],
+            }}
+            className={cn(
+              'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col min-h-0',
+              isMaximized && 'modal-maximized-panel',
+            )}
+          >
+            {panelBody}
           </motion.div>
         </motion.div>
       )}
