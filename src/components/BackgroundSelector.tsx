@@ -277,9 +277,7 @@ export function BackgroundSelector({
     if (bg.includes('http') || bg.startsWith('/api/')) return sanitizeS3Url(bg);
 
     const s3Specific = allS3Assets.find(
-      (a) =>
-        a.key === `backgrounds/fallbacks/${novelId}/${bg}.jpg` ||
-        a.key === `backgrounds/fallbacks/${novelId}/${bg}.png`
+      (a) => a.key === `backgrounds/fallbacks/${novelId}/${bg}.jpg`
     )?.url;
     if (s3Specific) return s3Specific;
     
@@ -290,9 +288,7 @@ export function BackgroundSelector({
     
     // Fallback to default for this novel (prefer live S3 fallback)
     const s3Default = allS3Assets.find(
-      (a) =>
-        a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
-        a.key === `backgrounds/fallbacks/${novelId}/default.png`
+      (a) => a.key === `backgrounds/fallbacks/${novelId}/default.jpg`
     )?.url;
     if (s3Default) return s3Default;
     if (theme && theme['default']) return theme['default'];
@@ -303,7 +299,7 @@ export function BackgroundSelector({
     if (coverFallback) return coverFallback;
     
     // Last resort local path
-    return `/images/backgrounds/${bg}.png`;
+    return `/images/backgrounds/${bg}.jpg`;
   };
 
   const getBackgroundSourceLabel = (source: string) => {
@@ -341,9 +337,7 @@ export function BackgroundSelector({
       const theme = NOVEL_THEMES[novelId];
       const defaultThemedUrl =
         allS3Assets.find(
-          (a) =>
-            a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
-            a.key === `backgrounds/fallbacks/${novelId}/default.png`
+          (a) => a.key === `backgrounds/fallbacks/${novelId}/default.jpg`
         )?.url ||
         theme?.['default'];
       if (defaultThemedUrl && !target.src.includes(defaultThemedUrl)) {
@@ -463,13 +457,13 @@ export function BackgroundSelector({
       
       let s3Key = '';
       if (scope === 'scene') {
-        s3Key = `novels/${novelId}/scenes/${assetFilter}/${sKey}.png`;
+        s3Key = `novels/${novelId}/scenes/${assetFilter}/${sKey}.jpg`;
       } else {
-        s3Key = `novels/${novelId}/pages/${assetFilter}/${pKey}.png`;
+        s3Key = `novels/${novelId}/pages/${assetFilter}/${pKey}.jpg`;
       }
 
       // 1. Update metadata with history (Backs up the CURRENT image if it exists)
-      const metaKey = s3Key.replace('.png', '.json');
+      const metaKey = s3Key.replace(/\.jpg$/i, '.json');
       await uploadMetadataWithHistory(
         metaKey,
         {
@@ -487,7 +481,7 @@ export function BackgroundSelector({
       // 2. Overwrite with the restored image
       if (entry.base64) {
         // Old format: Restore from base64
-        finalUrl = await uploadToS3(s3Key, entry.base64, entry.contentType || 'image/png');
+        finalUrl = await uploadToS3(s3Key, entry.base64, entry.contentType || 'image/jpeg');
       } else if (entry.key) {
         // New format: Restore by copying from history key back to active key
         const { exists } = await checkS3Exists(entry.key);
@@ -616,11 +610,11 @@ export function BackgroundSelector({
       const { sceneKey, pageKey } = getDeterministicKeys();
 
       if (scope === 'scene') {
-        const s3Key = `novels/${novelId}/scenes/${assetFilter}/${sceneKey}.png`;
+        const s3Key = `novels/${novelId}/scenes/${assetFilter}/${sceneKey}.jpg`;
         
         // 1. Save prompt metadata with history backup (Archives current image before overwrite)
         try {
-          const metaKey = s3Key.replace('.png', '.json');
+          const metaKey = s3Key.replace(/\.jpg$/i, '.json');
           await uploadMetadataWithHistory(
             metaKey, 
             { 
@@ -646,11 +640,11 @@ export function BackgroundSelector({
         onGenerate(sceneKey, url);
         setImageRefreshKey(Date.now());
       } else {
-        const s3Key = `novels/${novelId}/pages/${assetFilter}/${pageKey}.png`;
+        const s3Key = `novels/${novelId}/pages/${assetFilter}/${pageKey}.jpg`;
 
         // 1. Save prompt metadata with history backup (Archives current image before overwrite)
         try {
-          const metaKey = s3Key.replace('.png', '.json');
+          const metaKey = s3Key.replace(/\.jpg$/i, '.json');
           await uploadMetadataWithHistory(
             metaKey, 
             { 
@@ -1590,7 +1584,7 @@ export function BackgroundSelector({
               )}
 
               {selectedScene && metadata?.history?.map((entry: any, hIdx: number) => {
-              const imgSrc = entry.base64 ? `data:${entry.contentType || 'image/png'};base64,${entry.base64}` : entry.url;
+              const imgSrc = entry.base64 ? `data:${entry.contentType || 'image/jpeg'};base64,${entry.base64}` : entry.url;
               return (
                 <div 
                   key={`history-${hIdx}`}

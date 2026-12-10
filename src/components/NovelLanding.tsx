@@ -3654,6 +3654,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         highlights={highlights}
                         bookmarks={bookmarks}
                         recentBooks={mostRecentReadings}
+                        currentlyReadingNovelIds={currentlyReadingNovelIds}
+                        onToggleCurrentlyReading={onToggleCurrentlyReading}
                         activeUserId={user?.uid ?? null}
                         onSelectBook={(id) => {
                           setIsHeaderSearchOpen(false);

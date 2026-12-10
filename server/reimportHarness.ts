@@ -6,7 +6,7 @@
  *
  *  1. `captureReimportSnapshot()` — audits an existing book in S3 before any destructive
  *     action: cover/thumbnail presence, bespoke S3 thematic background plates & keys,
- *     character sprites (`novels/<id>/sprites/<charId>.png`), existing characters & valid
+ *     character sprites (`novels/<id>/sprites/<charId>.jpg`), existing characters & valid
  *     ElevenLabs voice assignments, curated metadata/premise/scores, and stale asset counts.
  *  2. `parseSourceWithAdaptiveValidation()` — spec-driven API source-structure parser:
  *     evaluates the heuristic split, and if needed calls `gemini-4-hydrogen` to emit a
@@ -33,7 +33,58 @@ import {
   loadCatalogBundleFromS3,
   type CatalogStoreDeps,
 } from "./catalogStore.ts";
-import { AUDITED_GENRES_SET } from "./importHarness.ts";
+import {
+  AUDITED_GENRES_SET,
+  PUBLIC_DOMAIN_SOURCE_PRIORITY,
+  SHARED_HARNESS_STAGE_ORDER,
+  SPRITE_BATCH_SIZE,
+  VOICE_REGISTRY_S3_KEY,
+  buildCharacterSpritePrompt,
+  checkLiveImportPrereqs,
+  computeCharacterSpeakingCounts,
+  critiqueCoverWithVision,
+  generateCharacterSpriteWithGemini,
+  isStandardEbooksUrl,
+  matchAndAuditElevenLabsVoices,
+  optimizeCoverWithImageMagick,
+  optimizeSpriteWithImageMagick,
+  resolveNextHarnessStage,
+  selectSpriteTargetCharacterIds,
+  syncVoiceAssignmentsToS3Registry,
+  validateBookDraft,
+  type HarnessPipelineStage,
+  type PublicDomainSourceArchive,
+} from "./importHarness.ts";
+
+/**
+ * Re-export the shared core harness primitives from `server/importHarness.ts`.
+ * Any correction, validator update, stage addition (such as character sprite generation),
+ * source-priority update (Standard Ebooks EPUB first), cover QA fix, or voice-matching
+ * improvement made to the Import Harness is automatically inherited by the Reimport Harness
+ * through this single shared source of truth.
+ */
+export {
+  AUDITED_GENRES_SET,
+  PUBLIC_DOMAIN_SOURCE_PRIORITY,
+  SHARED_HARNESS_STAGE_ORDER,
+  SPRITE_BATCH_SIZE,
+  VOICE_REGISTRY_S3_KEY,
+  buildCharacterSpritePrompt,
+  checkLiveImportPrereqs,
+  computeCharacterSpeakingCounts,
+  critiqueCoverWithVision,
+  generateCharacterSpriteWithGemini,
+  isStandardEbooksUrl,
+  matchAndAuditElevenLabsVoices,
+  optimizeCoverWithImageMagick,
+  optimizeSpriteWithImageMagick,
+  resolveNextHarnessStage,
+  selectSpriteTargetCharacterIds,
+  syncVoiceAssignmentsToS3Registry,
+  validateBookDraft,
+  type HarnessPipelineStage,
+  type PublicDomainSourceArchive,
+};
 
 /** Hard cap on automatic source-structure reparse retries when source validation fails. */
 export const MAX_SOURCE_PARSE_ROUNDS = 2;
@@ -267,7 +318,6 @@ export async function captureReimportSnapshot(params: {
     themesResult,
     existingCharsGz,
     coverJpgHead,
-    coverPngHead,
     thumbHead,
     fallbackPlateKeys,
     novelPrefixKeys,
@@ -280,7 +330,6 @@ export async function captureReimportSnapshot(params: {
       `novel-data/${novelId}/characters.json.gz`,
     ),
     headS3Object(s3Client, bucket, `covers/${novelId}.jpg`),
-    headS3Object(s3Client, bucket, `covers/${novelId}.png`),
     headS3Object(s3Client, bucket, `covers/thumbs/${novelId}.jpg`),
     listS3Keys(s3Client, bucket, `backgrounds/fallbacks/${novelId}/`).catch(() => []),
     listS3Keys(s3Client, bucket, `novels/${novelId}/`).catch(() => []),
@@ -328,7 +377,7 @@ export async function captureReimportSnapshot(params: {
     ? { ...themesPayload.novelThemes[novelId] }
     : {};
   const s3PlateFiles = fallbackPlateKeys.filter((k) =>
-    /\.(?:jpg|jpeg|png|webp)$/i.test(k),
+    /\.(?:jpg|jpeg)$/i.test(k),
   );
   const bespokeThemeKeys: string[] = [];
   const coverFallbackThemeKeys: string[] = [];
@@ -347,7 +396,7 @@ export async function captureReimportSnapshot(params: {
   }
   // Also discover any S3 plates under backgrounds/fallbacks/<novelId>/ that might not yet be wired in themeMap
   for (const plateKey of s3PlateFiles) {
-    const match = plateKey.match(/^backgrounds\/fallbacks\/[^/]+\/([^/]+)\.(?:jpg|jpeg|png|webp)$/i);
+    const match = plateKey.match(/^backgrounds\/fallbacks\/[^/]+\/([^/]+)\.(?:jpg|jpeg)$/i);
     if (match) {
       const k = match[1];
       if (k && k !== "default" && !bespokeThemeKeys.includes(k)) {
@@ -364,7 +413,7 @@ export async function captureReimportSnapshot(params: {
   const assignmentFiles: string[] = [];
   for (const key of novelPrefixKeys) {
     if (key.includes("/sprites/")) {
-      const m = key.match(/\/sprites\/([^/]+)\.png$/i);
+      const m = key.match(/\/sprites\/([^/]+)\.jpg$/i);
       if (m) spriteCharIds.add(m[1]);
     } else if (key.includes("/backgrounds/")) {
       sceneBackgroundCount += 1;
@@ -398,13 +447,9 @@ export async function captureReimportSnapshot(params: {
   }
   const orphanSpriteIds = Array.from(spriteCharIds).filter((cid) => !characters[cid]);
 
-  const coverExists = coverJpgHead.exists || coverPngHead.exists;
-  const coverKey = coverJpgHead.exists
-    ? `covers/${novelId}.jpg`
-    : coverPngHead.exists
-      ? `covers/${novelId}.png`
-      : null;
-  const coverBytes = coverJpgHead.exists ? coverJpgHead.bytes : coverPngHead.bytes;
+  const coverExists = coverJpgHead.exists;
+  const coverKey = coverJpgHead.exists ? `covers/${novelId}.jpg` : null;
+  const coverBytes = coverJpgHead.bytes;
 
   return {
     capturedAt: new Date().toISOString(),
@@ -582,22 +627,49 @@ function buildSourceStructureOutline(lines: string[]): string {
     if (lines[i].trim()) closingLines.push(formatLine(i));
   }
 
-  const candidateHeadings: string[] = [];
-  const headingCueRe =
-    /^(?:CHAPTER|CHAP\.?|BOOK|PART|ACT|SCENE|CANTO|LETTER|STAVE|SECTION|PROLOGUE|EPILOGUE|INTRODUCTION|PREFACE|BOOK\s+[IVXLCDM\d]+|[IVXLCDM]{1,7}\.?|\d{1,3}\.?)\b/i;
+  const primaryCandidates: Array<{ lineIdx: number; text: string }> = [];
+  const secondaryCandidates: Array<{ lineIdx: number; text: string }> = [];
+
+  const labeledHeadingRe =
+    /^(?:CHAPTER|CHAP\.?|BOOK|PART|ACT|SCENE|CANTO|LETTER|STAVE|SECTION|PROLOGUE|EPILOGUE|INTRODUCTION|PREFACE)\b/i;
+  const strictStandaloneRomanRe =
+    /^(?:M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))\.?$/;
+  const strictStandaloneNumberRe = /^\d{1,3}\.?$/;
+  const numberedTitledHeadingRe =
+    /^(?:(?:M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3}))|\d{1,3})(?:\.|\s*[—–:-])\s+\S/;
 
   for (let i = 0; i < totalLines; i++) {
     const trimmed = lines[i].trim();
     if (!trimmed || trimmed.length > 95) continue;
     const prevBlank = i === 0 || !lines[i - 1].trim();
     const nextBlank = i === totalLines - 1 || !lines[i + 1].trim();
+
+    const isLabeledHeading = labeledHeadingRe.test(trimmed);
+    const isStandaloneRoman =
+      trimmed.length <= 10 &&
+      strictStandaloneRomanRe.test(trimmed) &&
+      prevBlank &&
+      nextBlank;
+    const isStandaloneNumber =
+      strictStandaloneNumberRe.test(trimmed) && prevBlank && nextBlank;
+    const isNumberedTitledHeading =
+      prevBlank &&
+      trimmed.length <= 80 &&
+      numberedTitledHeadingRe.test(trimmed) &&
+      !(trimmed.length > 45 && /[.?!]["'”’]?$/.test(trimmed));
+
+    const isPrimaryHeading =
+      isLabeledHeading ||
+      isStandaloneRoman ||
+      isStandaloneNumber ||
+      isNumberedTitledHeading;
+
     const isAllCaps =
       trimmed.length >= 3 &&
       trimmed.length <= 75 &&
       /[A-Z]/.test(trimmed) &&
       trimmed === trimmed.toUpperCase() &&
       !/[.?!,;]$/.test(trimmed);
-    const isHeadingLike = headingCueRe.test(trimmed);
     const isIsolatedShortTitle =
       prevBlank &&
       nextBlank &&
@@ -606,7 +678,7 @@ function buildSourceStructureOutline(lines: string[]): string {
       !/[.?!,;:"']$/.test(trimmed) &&
       !/^\[/.test(trimmed);
 
-    if (isHeadingLike || (prevBlank && isAllCaps) || isIsolatedShortTitle) {
+    if (isPrimaryHeading || (prevBlank && isAllCaps) || isIsolatedShortTitle) {
       // Peek at the next non-empty line so Gemini can distinguish TOC entries from real chapter bodies
       let nextSnippet = "";
       for (let j = i + 1; j < Math.min(totalLines, i + 5); j++) {
@@ -616,27 +688,49 @@ function buildSourceStructureOutline(lines: string[]): string {
           break;
         }
       }
-      candidateHeadings.push(
-        `L${i + 1}: ${trimmed}${nextSnippet ? `   [next: ${nextSnippet}]` : ""}`,
+      const formatted = `L${i + 1}: ${trimmed}${nextSnippet ? `   [next: ${nextSnippet}]` : ""}`;
+      if (isPrimaryHeading) {
+        primaryCandidates.push({ lineIdx: i, text: formatted });
+      } else {
+        secondaryCandidates.push({ lineIdx: i, text: formatted });
+      }
+    }
+  }
+
+  // Always preserve primary structural headings (chapters/acts/Roman numerals) before subsampling secondary cues
+  const maxCandidates = 220;
+  let keptPrimary = primaryCandidates;
+  if (primaryCandidates.length > maxCandidates) {
+    const step = primaryCandidates.length / maxCandidates;
+    keptPrimary = Array.from(
+      { length: maxCandidates },
+      (_, k) => primaryCandidates[Math.floor(k * step)],
+    );
+  }
+  const remainingSlots = Math.max(0, maxCandidates - keptPrimary.length);
+  let keptSecondary: Array<{ lineIdx: number; text: string }> = [];
+  if (remainingSlots > 0 && secondaryCandidates.length > 0) {
+    if (secondaryCandidates.length <= remainingSlots) {
+      keptSecondary = secondaryCandidates;
+    } else {
+      const step = secondaryCandidates.length / remainingSlots;
+      keptSecondary = Array.from(
+        { length: remainingSlots },
+        (_, k) => secondaryCandidates[Math.floor(k * step)],
       );
     }
   }
 
-  // Evenly subsample if there are > 220 candidate lines so prompt stays fast & cheap
-  let selectedCandidates = candidateHeadings;
-  if (candidateHeadings.length > 220) {
-    const step = candidateHeadings.length / 220;
-    selectedCandidates = [];
-    for (let k = 0; k < 220; k++) {
-      selectedCandidates.push(candidateHeadings[Math.floor(k * step)]);
-    }
-  }
+  const totalFound = primaryCandidates.length + secondaryCandidates.length;
+  const selectedCandidates = [...keptPrimary, ...keptSecondary]
+    .sort((a, b) => a.lineIdx - b.lineIdx)
+    .map((c) => c.text);
 
   return [
     `TOTAL_LINES: ${totalLines}`,
     `\n--- OPENING LINES ---`,
     openingLines.slice(0, 75).join("\n"),
-    `\n--- CANDIDATE HEADING LINES (${selectedCandidates.length} of ${candidateHeadings.length}) ---`,
+    `\n--- CANDIDATE HEADING LINES (${selectedCandidates.length} of ${totalFound}) ---`,
     selectedCandidates.join("\n"),
     `\n--- CLOSING LINES ---`,
     closingLines.slice(-60).join("\n"),

@@ -228,7 +228,7 @@ async function main() {
     const k = item.key || '';
     if (k.includes('/sprites/')) {
       spriteKeys.push(k);
-      const match = k.match(/\/sprites\/([^/]+)\.png$/i);
+      const match = k.match(/\/sprites\/([^/]+)\.jpg$/i);
       if (match) spriteCharIds.add(match[1]);
     } else if (k.includes('/backgrounds/')) {
       sceneBackgroundKeys.push(k);

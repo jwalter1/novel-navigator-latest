@@ -55,16 +55,16 @@ This skill is tailored to **Google Antigravity** (remote Linux VM or local works
 ## 1. Copyright Verification, Content Safety & Source Acquisition
 
 1. **Public Domain Works** (published before 1930 in the US, or verified public-domain translations):
-   - Follow strict format priority starting with **Project Gutenberg** (`https://www.gutenberg.org/` or official mirrors such as `gutenberg.pglaf.org` if HTTP `503`):
-     1. **Raw UTF-8 `.txt` first** (`/cache/epub/<ID>/pg<ID>.txt` or `/files/<ID>/<ID>-0.txt`) — cleanest paragraph recovery, zero HTML/footnote tag noise.
-     2. **HTML second** (Gutenberg HTML, MIT Shakespeare `https://shakespeare.mit.edu/<play>/full.html`) — helpful for verse plays, multi-speaker drama, or heavily footnoted editions.
-     3. **EPUB last** (e.g., Standard Ebooks `.epub?source=download`, stripping `noteref` tags, `\ufeff`, `\u200a`).
-   - Strip Gutenberg header/footer banners, `[Illustration: ...]` blocks, ASCII tables, inline `[N]` footnote markers + indented editorial footnote blocks, and `_italics_` markers while preserving **100% verbatim prose/verse** in `unabridged.json.gz`.
-   - **Gutenberg Parsing Guardrails**:
+   - Follow strict source priority starting with **Standard Ebooks** (`https://standardebooks.org/`):
+     1. **Standard Ebooks EPUB first** (`https://standardebooks.org/ebooks?query=<title+author>` → `/ebooks/<author>/<title>/downloads/<author>_<title>.epub?source=download`, following `<meta http-equiv="refresh" ... ?download-token=...>`) — proofread modern typography, zero Gutenberg header/footer boilerplate, and clean EPUB 3 semantic tags (`epub:type="bodymatter"`, `role="doc-chapter"`, `<hgroup>`, `toc.xhtml`, OPF metadata) parsed accurately via `server/epubParser.ts` (`parseEpubBuffer()`, stripping `noteref`/`pagebreak`/`<figure>`, `\ufeff`, `\u200a`).
+     2. **Project Gutenberg raw UTF-8 `.txt` second** (`/cache/epub/<ID>/pg<ID>.txt` or `/files/<ID>/<ID>-0.txt`, falling back to mirror `gutenberg.pglaf.org` on HTTP `503`), or clean public-domain editions from **Wikisource** / **Internet Archive** when Standard Ebooks does not carry the title.
+     3. **HTML third** (MIT Shakespeare `https://shakespeare.mit.edu/<play>/full.html`, Gutenberg HTML) when neither Standard Ebooks EPUB nor clean `.txt` is available, or as a fallback for verse plays / multi-speaker drama where explicit HTML tags clarify speakers.
+   - When falling back to Project Gutenberg `.txt`, strip Gutenberg header/footer banners, `[Illustration: ...]` blocks, ASCII tables, inline `[N]` footnote markers + indented editorial footnote blocks, and `_italics_` markers while preserving **100% verbatim prose/verse** in `unabridged.json.gz`.
+   - **Gutenberg Fallback Guardrails**:
      - `www.gutenberg.org` frequently returns HTTP `503` in cloud VMs—fall back directly to `https://gutenberg.pglaf.org/cache/epub/<ID>/pg<ID>.txt`.
      - Match chapter/part headings with explicit newline boundaries (e.g., `\nChapter I\n`, allowing optional footnote markers `(?:\[\d+\])?`) rather than bare substrings like `find("Chapter I")`, strip trailing indented `CONTENTS` blocks placed after `THE END.`, and always print/verify the **first and last dialogue lines** of every parsed edition against the source text.
-2. **User-Supplied Local Text**:
-   - Check `/home/antigravity/upload/` or workspace files; parse `.txt`/HTML before `.epub`.
+2. **User-Supplied Local Text / EPUB**:
+   - Check `/home/antigravity/upload/` or workspace files; parse `.epub` semantically via `server/epubParser.ts` or `.txt`/`.html` directly.
 3. **Copyrighted Post-1930 Works (without user-supplied text)**:
    - **Never** fabricate verbatim quotes or claim an adaptation is verbatim text.
    - Author an **original dramatized visual-novel adaptation** with an explicit `Editorial Note:` as the very first `'narrator'` line in **both** `unabridged.json.gz` and `abridged.json.gz`, plus clear disclosure in `src/data/novels/metadata.ts`.

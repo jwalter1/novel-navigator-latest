@@ -87,9 +87,9 @@ export function ImageGenerator({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            key: `novels/${novelId}/backgrounds/${category}.png`,
+            key: `novels/${novelId}/backgrounds/${category}.jpg`,
             base64Data,
-            contentType: 'image/png',
+            contentType: 'image/jpeg',
           }),
         });
         if (s3Res.ok) {

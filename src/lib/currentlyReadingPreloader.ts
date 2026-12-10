@@ -232,11 +232,13 @@ export async function fetchNovelAssetMetadata(
       );
 
       for (const item of filteredItems) {
-        if (item.key.includes("/sprites/") && item.key.endsWith(".png")) {
+        if (item.key.includes("/sprites/") && item.key.toLowerCase().endsWith(".jpg")) {
           const filename = item.key.split("/").pop();
           if (filename) {
-            const charId = filename.replace(".png", "");
-            s3Sprites[charId] = item.url;
+            const charId = filename.replace(/\.jpg$/i, "");
+            if (charId && charId !== "narrator") {
+              s3Sprites[charId] = item.url;
+            }
           }
         }
       }

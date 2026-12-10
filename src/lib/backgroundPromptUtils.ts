@@ -230,7 +230,7 @@ export async function distillVisualPromptWithAI(
 
 /**
  * Resolves chapter/scene/page context from a deterministic S3 asset key
- * (e.g. `novels/the-castle/scenes/unabridged/the-castle-c3-s1.png` or `.../the-castle-c5-s2-4.png`).
+ * (e.g. `novels/the-castle/scenes/unabridged/the-castle-c3-s1.jpg` or `.../the-castle-c5-s2-4.jpg`).
  */
 export function resolveAssetContextFromKey(
   assetKey: string,
@@ -242,7 +242,7 @@ export function resolveAssetContextFromKey(
   scope: 'chapter' | 'scene' | 'page';
 } | null {
   if (!novelData || !assetKey) return null;
-  const filename = assetKey.split('/').pop()?.replace(/\.(png|jpg|jpeg|webp)$/i, '') || '';
+  const filename = assetKey.split('/').pop()?.replace(/\.(jpg|jpeg)$/i, '') || '';
 
   const pageMatch = filename.match(/-c(\d+)-s(\d+)-(\d+)$/i);
   if (pageMatch) {

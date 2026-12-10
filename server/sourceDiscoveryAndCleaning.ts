@@ -1,13 +1,12 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
-import { lookupSuggestedCatalogScores } from "./importHarness.ts";
+import {
+  PUBLIC_DOMAIN_SOURCE_PRIORITY,
+  lookupSuggestedCatalogScores,
+  type PublicDomainSourceArchive,
+} from "./importHarness.ts";
 import { ADAPTATION_BOUNDS } from "../src/lib/importCostEstimator.ts";
 
-export type DiscoverySourceArchive =
-  | "standard_ebooks"
-  | "gutenberg"
-  | "internet_archive"
-  | "wikisource"
-  | "web_search";
+export type DiscoverySourceArchive = PublicDomainSourceArchive;
 
 export interface DiscoveredBookSource {
   id: string;
@@ -143,8 +142,8 @@ async function searchStandardEbooks(query: string): Promise<DiscoveredBookSource
         sourceLabel: "Standard Ebooks",
         format: "epub",
         textUrl: epubUrl,
-        qualityBadge: "Curated Clean EPUB",
-        notes: "Proofread typography, zero Gutenberg headers, clean chapter markup.",
+        qualityBadge: "Preferred · Semantic EPUB",
+        notes: "Proofread typography, semantic EPUB 3 chapters, zero Gutenberg boilerplate.",
       });
       if (results.length >= 6) break;
     }
@@ -452,9 +451,16 @@ export async function searchMultiArchiveSources(params: {
     web = await searchPublicDomainViaGeminiWebSearch(params.gAI, q);
   }
 
-  // Strictly follow import-book source format priority:
-  // Raw plain-text (.txt, Project Gutenberg) FIRST -> HTML/Wikisource -> Internet Archive -> EPUB (Standard Ebooks) LAST -> Web
-  const combined = [...gutenberg, ...wikisource, ...archive, ...standard, ...web];
+  // Strictly follow shared import/reimport harness priority (PUBLIC_DOMAIN_SOURCE_PRIORITY):
+  // Standard Ebooks EPUB FIRST (semantic chapter spine) -> Project Gutenberg (.txt) -> Wikisource -> Internet Archive -> Web
+  const byArchive: Record<DiscoverySourceArchive, DiscoveredBookSource[]> = {
+    standard_ebooks: standard,
+    gutenberg,
+    wikisource,
+    internet_archive: archive,
+    web_search: web,
+  };
+  const combined = PUBLIC_DOMAIN_SOURCE_PRIORITY.flatMap((source) => byArchive[source] || []);
 
   return {
     results: combined,
@@ -706,6 +712,18 @@ export function deepCleanBookSource(
         if (headingBurst <= 1 && runningOffset > 250) {
           bodyStartCharOffset = runningOffset;
           break;
+        }
+      } else if (sawFrontMatterNoise && /^I\.?$/.test(trimmed)) {
+        // Standalone uppercase Roman numeral "I" surrounded by blank lines after a Table of Contents
+        const prevBlank = i === 0 || !lines[i - 1].trim();
+        const nextBlank = i === lines.length - 1 || !lines[i + 1].trim();
+        if (prevBlank && nextBlank && runningOffset > 80) {
+          const lookahead = searchWindow.slice(runningOffset + lines[i].length, runningOffset + lines[i].length + 500);
+          const romanBurst = (lookahead.match(/^\s*(?:II|III|IV|V)\.?\s*$/gm) || []).length;
+          if (romanBurst === 0) {
+            bodyStartCharOffset = runningOffset;
+            break;
+          }
         }
       }
       runningOffset += lines[i].length + 1;

@@ -4418,10 +4418,12 @@ Keep the response concise and formatted with markdown.`;
               const filename = item.key.split("/").pop();
               if (!filename) continue;
 
-              if (filename.endsWith(".png")) {
+              if (filename.toLowerCase().endsWith(".jpg")) {
                 if (!filename.includes("_hist_")) {
-                  const charId = filename.replace(".png", "");
-                  s3Sprites[charId] = item.url;
+                  const charId = filename.replace(/\.jpg$/i, "");
+                  if (charId && charId !== "narrator") {
+                    s3Sprites[charId] = item.url;
+                  }
                 }
               } else if (filename.endsWith("_history.json")) {
                 // Just record that history exists, don't fetch content eagerly
@@ -7315,28 +7317,65 @@ Keep the response concise and formatted with markdown.`;
 
       setGeneratedSprites((prev) => ({ ...prev, [charId]: finalUrl }));
 
-      // Patch assignments.json
+      // Patch assignments.json (bootstraps valid skeleton with novelId if 404)
       try {
         const assignmentsKey = getAssignmentsKey(selectedNovelId, assetFilter);
+        let data: any = {
+          novelId: selectedNovelId,
+          sprites: {},
+          chapters: {},
+          scenes: {},
+          pages: {},
+          backgrounds: {},
+          chapters_abridged: {},
+          chapters_unabridged: {},
+          scenes_abridged: {},
+          scenes_unabridged: {},
+          pages_abridged: {},
+          pages_unabridged: {},
+        };
         const res = await fetch(
           `/api/s3/get?key=${encodeURIComponent(assignmentsKey)}&t=${Date.now()}`,
         );
         if (res.ok) {
-          const data = await res.json();
-          if (data) {
-            if (!data.sprites) data.sprites = {};
-
-            // Store the clean URL in assignments.json (no timestamp)
-            const cleanUrl = url.split("?")[0].split("&t=")[0];
-            data.sprites[charId] = cleanUrl;
-            data.updatedAt = new Date().toISOString();
-
-            await uploadMetadata(assignmentsKey, data);
-            console.log(
-              `[AssetManager] Persisted sprite assignment for ${charId} to assignments.json`,
-            );
+          const parsed = await res.json();
+          if (parsed && typeof parsed === "object") {
+            data = { ...data, ...parsed };
           }
         }
+        data.novelId = selectedNovelId;
+        if (!data.sprites || typeof data.sprites !== "object") {
+          data.sprites = {};
+        }
+
+        // Preserve ?key=... on /api/s3/get URLs while stripping only cache-busting params
+        let cleanUrl = url;
+        if (!url.startsWith("data:") && !url.startsWith("blob:")) {
+          try {
+            const parsedUrl = new URL(url, window.location.origin);
+            parsedUrl.searchParams.delete("t");
+            parsedUrl.searchParams.delete("v");
+            parsedUrl.searchParams.delete("assetVersion");
+            cleanUrl = url.startsWith("/")
+              ? `${parsedUrl.pathname}${parsedUrl.search}`
+              : parsedUrl.toString();
+          } catch {
+            cleanUrl = url
+              .replace(/([?&])(t|v|assetVersion)=[^&]*(&?)/g, (_, p1, _k, p3) =>
+                p1 === "?" && p3 ? "?" : p3 ? p1 : "",
+              )
+              .replace(/[?&]$/, "");
+          }
+        }
+        if (charId && charId !== "narrator") {
+          data.sprites[charId] = cleanUrl;
+        }
+        data.updatedAt = new Date().toISOString();
+
+        await uploadMetadata(assignmentsKey, data);
+        console.log(
+          `[AssetManager] Persisted sprite assignment for ${charId} to assignments.json`,
+        );
       } catch (err) {
         console.warn("Failed to persist sprite assignment:", err);
       }
@@ -7400,7 +7439,7 @@ Keep the response concise and formatted with markdown.`;
       const base64EncodeString = await generateImage(prompt, { aspectRatio: "3:4" });
 
       if (base64EncodeString) {
-        const localImageUrl = `data:image/png;base64,${base64EncodeString}`;
+        const localImageUrl = `data:image/jpeg;base64,${base64EncodeString}`;
 
         // Fast feedback with local URL
         setGeneratedSprites((prev) => ({ ...prev, [charId]: localImageUrl }));
@@ -7412,9 +7451,9 @@ Keep the response concise and formatted with markdown.`;
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              key: `novels/${selectedNovelId}/sprites/${charId}.png`,
+              key: `novels/${selectedNovelId}/sprites/${charId}.jpg`,
               base64Data: base64EncodeString,
-              contentType: "image/png",
+              contentType: "image/jpeg",
             }),
           });
           if (s3Res.ok) {
@@ -7578,7 +7617,7 @@ Keep the response concise and formatted with markdown.`;
             `Checking S3 for sprite: ${charId} (Novel: ${effectNovelId})`,
           );
           const response = await fetch(
-            `/api/s3/exists?key=novels/${effectNovelId}/sprites/${charId}.png`,
+            `/api/s3/exists?key=novels/${effectNovelId}/sprites/${charId}.jpg`,
           );
           if (cancelled || selectedNovelIdRef.current !== effectNovelId) return;
 
@@ -11501,9 +11540,7 @@ Keep the response concise and formatted with markdown.`;
                     ? allS3Assets.find(
                         (a) =>
                           a.key ===
-                            `backgrounds/fallbacks/${selectedNovelId}/default.jpg` ||
-                          a.key ===
-                            `backgrounds/fallbacks/${selectedNovelId}/default.png`,
+                          `backgrounds/fallbacks/${selectedNovelId}/default.jpg`,
                       )?.url || getLoadedNovelThemes()?.[selectedNovelId]?.["default"]
                     : null;
                   const coverFallbackUrl = novel?.metadata
@@ -16230,9 +16267,9 @@ Keep the response concise and formatted with markdown.`;
                                           "Content-Type": "application/json",
                                         },
                                         body: JSON.stringify({
-                                          key: `novels/${selectedNovelId}/sprites/${currentCharacter.id}.png`,
+                                          key: `novels/${selectedNovelId}/sprites/${currentCharacter.id}.jpg`,
                                           base64Data,
-                                          contentType: "image/png",
+                                          contentType: "image/jpeg",
                                         }),
                                       },
                                     );
@@ -17132,6 +17169,8 @@ Keep the response concise and formatted with markdown.`;
               initialQuery={librarySearchInitialQuery}
               highlights={highlights}
               bookmarks={bookmarks}
+              currentlyReadingNovelIds={currentlyReadingNovelIds}
+              onToggleCurrentlyReading={toggleCurrentlyReading}
               activeUserId={user?.uid ?? null}
               onSelectBook={(id) => {
                 if (!selectedNovelId) {

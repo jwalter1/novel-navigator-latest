@@ -5,6 +5,7 @@ import {
   X,
   CornerDownLeft,
   BookOpen,
+  BookOpenCheck,
   BookMarked,
   Clapperboard,
   FileText,
@@ -184,6 +185,8 @@ interface LibrarySearchModalProps {
   initialQuery?: string;
   onSelectBook: (novelId: string) => void;
   onContinueReading?: (novelId: string, version: BookVersion) => void;
+  currentlyReadingNovelIds?: string[];
+  onToggleCurrentlyReading?: (novelId: string) => void;
   onJumpToPassage: (target: LibraryPassageJumpTarget) => void;
   highlights?: Highlight[];
   bookmarks?: Bookmark[];
@@ -722,6 +725,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   initialQuery = '',
   onSelectBook,
   onContinueReading,
+  currentlyReadingNovelIds,
+  onToggleCurrentlyReading,
   onJumpToPassage,
   highlights: highlightsProp,
   bookmarks: bookmarksProp,
@@ -739,6 +744,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   externalInputRef,
 }) => {
   const isInline = variant === 'inline';
+  const currentlyReadingSet = useMemo(
+    () => new Set(currentlyReadingNovelIds ?? []),
+    [currentlyReadingNovelIds],
+  );
   const isControlled = typeof controlledQuery === 'string';
   const isTabControlled = typeof controlledTab === 'string';
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen && !isInline);
@@ -3395,20 +3404,61 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                   </div>
                                 </button>
 
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleActivateItem({
-                                      type: 'recent',
-                                      key: entry.key,
-                                      item: recent,
-                                    })
-                                  }
-                                  className="h-7 px-2.5 text-[11px] font-sans font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                                >
-                                  <Play className="w-2.5 h-2.5 fill-current shrink-0" />
-                                  <span>{recent.readPages > 0 ? 'Continue' : 'Open'}</span>
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {onToggleCurrentlyReading && (() => {
+                                    const isCurrentlyReading = currentlyReadingSet.has(recent.novel.id);
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onToggleCurrentlyReading(recent.novel.id);
+                                        }}
+                                        aria-label={
+                                          isCurrentlyReading
+                                            ? `Remove ${recent.novel.title} from Currently Reading`
+                                            : `Add ${recent.novel.title} to Currently Reading`
+                                        }
+                                        aria-pressed={isCurrentlyReading}
+                                        title={
+                                          isCurrentlyReading
+                                            ? 'Currently Reading (click to remove)'
+                                            : 'Set as Currently Reading'
+                                        }
+                                        className={cn(
+                                          'h-7 w-7 rounded-md inline-flex items-center justify-center border transition-colors cursor-pointer shrink-0',
+                                          isCurrentlyReading
+                                            ? isDarkMode
+                                              ? 'text-amber-300 bg-amber-500/15 border-amber-500/35 hover:bg-amber-500/25'
+                                              : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
+                                            : isDarkMode
+                                              ? 'text-[#968c7f] border-transparent hover:text-[#f2ece4] hover:bg-[#2a241e] hover:border-[#3b332b]'
+                                              : 'text-[#776d61] border-transparent hover:text-[#1c1814] hover:bg-[#efeae2] hover:border-[#dfd7cb]',
+                                        )}
+                                      >
+                                        {isCurrentlyReading ? (
+                                          <BookOpenCheck className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <BookOpen className="w-3.5 h-3.5" />
+                                        )}
+                                      </button>
+                                    );
+                                  })()}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleActivateItem({
+                                        type: 'recent',
+                                        key: entry.key,
+                                        item: recent,
+                                      })
+                                    }
+                                    className="h-7 px-2.5 text-[11px] font-sans font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                                  >
+                                    <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                                    <span>{recent.readPages > 0 ? 'Continue' : 'Open'}</span>
+                                  </button>
+                                </div>
                               </div>
                             );
                           }
@@ -3571,6 +3621,45 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                               </button>
 
                               <div className="flex items-center gap-1 shrink-0">
+                                {sel.kind === 'book' && onToggleCurrentlyReading && (() => {
+                                  const isCurrentlyReading = currentlyReadingSet.has(sel.novelId);
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onToggleCurrentlyReading(sel.novelId);
+                                      }}
+                                      aria-label={
+                                        isCurrentlyReading
+                                          ? `Remove ${sel.title} from Currently Reading`
+                                          : `Add ${sel.title} to Currently Reading`
+                                      }
+                                      aria-pressed={isCurrentlyReading}
+                                      title={
+                                        isCurrentlyReading
+                                          ? 'Currently Reading (click to remove)'
+                                          : 'Set as Currently Reading'
+                                      }
+                                      className={cn(
+                                        'p-1 rounded-md border transition-colors cursor-pointer',
+                                        isCurrentlyReading
+                                          ? isDarkMode
+                                            ? 'text-amber-300 bg-amber-500/15 border-amber-500/35 hover:bg-amber-500/25'
+                                            : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
+                                          : isDarkMode
+                                            ? 'text-[#8e8477] border-transparent hover:text-[#ece6dd] hover:bg-[#2a241e]'
+                                            : 'text-[#776d61] border-transparent hover:text-[#1c1814] hover:bg-[#efeae2]',
+                                      )}
+                                    >
+                                      {isCurrentlyReading ? (
+                                        <BookOpenCheck className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <BookOpen className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  );
+                                })()}
                                 {entry.removable && (
                                   <button
                                     type="button"
@@ -3946,15 +4035,14 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   const key = `book:${book.id}`;
                   const idx = indexByKey.get(key) ?? -1;
                   const isActive = idx === activeIndex;
+                  const isCurrentlyReading = currentlyReadingSet.has(book.id);
                   return (
-                    <button
+                    <div
                       key={key}
-                      type="button"
                       data-result-index={idx}
                       onMouseEnter={() => idx >= 0 && setActiveIndex(idx)}
-                      onClick={() => handleActivateItem({ type: 'book', key, book })}
                       className={cn(
-                        'w-full text-left rounded-lg border p-2.5 transition-colors cursor-pointer flex gap-3 items-center group',
+                        'w-full rounded-lg border p-2.5 transition-colors flex gap-2.5 items-center group',
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
@@ -3964,49 +4052,97 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                             : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
-                      {renderBookThumb(book.id)}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline gap-2 flex-wrap">
-                          <span
-                            className={cn(
-                              'font-serif font-semibold text-sm',
-                              isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
-                            )}
-                          >
-                            {renderPlainHighlight(book.title, highlightQuery, isDarkMode)}
-                          </span>
-                          <span
-                            className={cn(
-                              'text-xs font-sans',
-                              isDarkMode ? 'text-[#9c9284]' : 'text-[#6e6459]',
-                            )}
-                          >
-                            {renderPlainHighlight(book.author, highlightQuery, isDarkMode)}
-                            {book.year ? ` · ${book.year}` : ''}
-                          </span>
+                      <button
+                        type="button"
+                        onClick={() => handleActivateItem({ type: 'book', key, book })}
+                        className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none"
+                      >
+                        {renderBookThumb(book.id)}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline gap-2 flex-wrap">
+                            <span
+                              className={cn(
+                                'font-serif font-semibold text-sm',
+                                isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
+                              )}
+                            >
+                              {renderPlainHighlight(book.title, highlightQuery, isDarkMode)}
+                            </span>
+                            <span
+                              className={cn(
+                                'text-xs font-sans',
+                                isDarkMode ? 'text-[#9c9284]' : 'text-[#6e6459]',
+                              )}
+                            >
+                              {renderPlainHighlight(book.author, highlightQuery, isDarkMode)}
+                              {book.year ? ` · ${book.year}` : ''}
+                            </span>
+                          </div>
+                          {book.description && (
+                            <p
+                              className={cn(
+                                'text-xs font-sans line-clamp-1 mt-0.5',
+                                isDarkMode ? 'text-[#8e8477]' : 'text-[#6f655a]',
+                              )}
+                            >
+                              {book.description}
+                            </p>
+                          )}
                         </div>
-                        {book.description && (
-                          <p
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onToggleCurrentlyReading && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleCurrentlyReading(book.id);
+                            }}
+                            aria-label={
+                              isCurrentlyReading
+                                ? `Remove ${book.title} from Currently Reading`
+                                : `Set ${book.title} as Currently Reading`
+                            }
+                            aria-pressed={isCurrentlyReading}
+                            title={
+                              isCurrentlyReading
+                                ? 'Currently Reading (click to remove)'
+                                : 'Set as Currently Reading'
+                            }
                             className={cn(
-                              'text-xs font-sans line-clamp-1 mt-0.5',
-                              isDarkMode ? 'text-[#8e8477]' : 'text-[#6f655a]',
+                              'h-7 px-2 rounded-md border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                              isCurrentlyReading
+                                ? isDarkMode
+                                  ? 'text-amber-300 bg-amber-500/15 border-amber-500/35 hover:bg-amber-500/25'
+                                  : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
+                                : isDarkMode
+                                  ? 'text-[#a29789] border-[#332c25] bg-[#1e1a15]/70 hover:text-[#f2ece4] hover:border-[#4b4238] hover:bg-[#2a241e]'
+                                  : 'text-[#6e6459] border-[#e2d9cc] bg-[#faf7f2] hover:text-[#1c1814] hover:border-[#cfc4b6] hover:bg-[#efeae2]',
                             )}
                           >
-                            {book.description}
-                          </p>
+                            {isCurrentlyReading ? (
+                              <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span className="hidden sm:inline">
+                              {isCurrentlyReading ? 'Reading' : 'Currently Reading'}
+                            </span>
+                          </button>
                         )}
+                        <ArrowRight
+                          className={cn(
+                            'w-3.5 h-3.5 shrink-0 transition-transform pointer-events-none',
+                            isActive
+                              ? isDarkMode
+                                ? 'text-amber-300 translate-x-0.5'
+                                : 'text-amber-800 translate-x-0.5'
+                              : 'opacity-0 group-hover:opacity-60',
+                          )}
+                        />
                       </div>
-                      <ArrowRight
-                        className={cn(
-                          'w-3.5 h-3.5 shrink-0 transition-transform',
-                          isActive
-                            ? isDarkMode
-                              ? 'text-amber-300 translate-x-0.5'
-                              : 'text-amber-800 translate-x-0.5'
-                            : 'opacity-0 group-hover:opacity-60',
-                        )}
-                      />
-                    </button>
+                    </div>
                   );
                 };
 

@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Cloud,
   ExternalLink,
+  Layers,
   ListPlus,
   Loader2,
   LogIn,
@@ -87,8 +88,19 @@ import {
   subscribeCatalogHydration,
 } from '../lib/catalogDataLoader';
 
+import {
+  buildBatchQueueItemFromImportQueue,
+  buildBatchQueueItemFromReimport,
+  type BatchImportMode,
+  type BatchQueueItem,
+} from '../lib/batchImportUtils';
+
 const LazyBookImporterTab = React.lazy(() =>
   import('./BookImporterTab').then((m) => ({ default: m.BookImporterTab })),
+);
+
+const LazyBatchImportRunner = React.lazy(() =>
+  import('./BatchImportRunner').then((m) => ({ default: m.BatchImportRunner })),
 );
 
 interface ImportQueueModalProps {
@@ -159,6 +171,13 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const isAdmin = user?.email === 'jwalter1@gmail.com';
   const [isImporterOpen, setIsImporterOpen] = useState(false);
   const [importerDraft, setImporterDraft] = useState<BookImportDraft | null>(null);
+  const [batchRunnerConfig, setBatchRunnerConfig] = useState<{
+    mode: BatchImportMode;
+    items: BatchQueueItem[];
+  } | null>(null);
+  const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(() => new Set());
+  const [selectedReimportIds, setSelectedReimportIds] = useState<Set<string>>(() => new Set());
   const [items, setItems] = useState<ImportQueueItem[]>(() => getImportQueueItems());
   const [syncState, setSyncState] = useState(() => getImportQueueSyncState());
   const [activeTab, setActiveTab] = useState<'queued' | 'reimport' | 'imported' | 'author' | 'list'>('queued');
@@ -245,6 +264,10 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     if (!isOpen) {
       setIsImporterOpen(false);
       setImporterDraft(null);
+      setBatchRunnerConfig(null);
+      setIsBatchRunning(false);
+      setSelectedImportIds(new Set());
+      setSelectedReimportIds(new Set());
       setIsAddFormOpen(false);
       setIsReimportAddOpen(false);
       setReimportAddQuery('');
@@ -816,6 +839,103 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     setIsImporterOpen(true);
   };
 
+  const selectableQueuedEntries = useMemo(
+    () =>
+      activeTab === 'queued'
+        ? filteredEntries.filter((e) => !e.isImported && !e.isArchived)
+        : [],
+    [activeTab, filteredEntries],
+  );
+
+  const selectedQueuedEntries = useMemo(
+    () => selectableQueuedEntries.filter((e) => selectedImportIds.has(e.item.id)),
+    [selectableQueuedEntries, selectedImportIds],
+  );
+
+  const selectableReimportEntries = useMemo(
+    () =>
+      filteredReimportEntries.filter(
+        (e): e is typeof e & { novel: NovelMetadata } => Boolean(e.novel),
+      ),
+    [filteredReimportEntries],
+  );
+
+  const pendingReimportVisibleEntries = useMemo(
+    () => selectableReimportEntries.filter((e) => !e.entry.reimportedAt),
+    [selectableReimportEntries],
+  );
+
+  const selectedReimportEntries = useMemo(
+    () => selectableReimportEntries.filter((e) => selectedReimportIds.has(e.novel.id)),
+    [selectableReimportEntries, selectedReimportIds],
+  );
+
+  const toggleSelectImportId = (id: string) => {
+    setSelectedImportIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectTopImportIds = (limit: number) => {
+    setSelectedImportIds(
+      new Set(selectableQueuedEntries.slice(0, limit).map((e) => e.item.id)),
+    );
+  };
+
+  const handleLaunchBatchImport = (entriesOverride?: typeof selectableQueuedEntries) => {
+    const sourceEntries =
+      entriesOverride && entriesOverride.length > 0
+        ? entriesOverride
+        : selectedQueuedEntries.length > 0
+          ? selectedQueuedEntries
+          : selectableQueuedEntries.slice(0, 5);
+    if (sourceEntries.length === 0) return;
+    const batchItems = sourceEntries.map((e) => buildBatchQueueItemFromImportQueue(e.item));
+    setIsImporterOpen(false);
+    setImporterDraft(null);
+    setBatchRunnerConfig({ mode: 'import', items: batchItems });
+  };
+
+  const toggleSelectReimportId = (novelId: string) => {
+    setSelectedReimportIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(novelId)) next.delete(novelId);
+      else next.add(novelId);
+      return next;
+    });
+  };
+
+  const selectTopReimportIds = (limit: number) => {
+    const pool =
+      pendingReimportVisibleEntries.length > 0
+        ? pendingReimportVisibleEntries
+        : selectableReimportEntries;
+    setSelectedReimportIds(new Set(pool.slice(0, limit).map((e) => e.novel.id)));
+  };
+
+  const handleLaunchBatchReimport = (entriesOverride?: typeof selectableReimportEntries) => {
+    const fallbackPool =
+      pendingReimportVisibleEntries.length > 0
+        ? pendingReimportVisibleEntries
+        : selectableReimportEntries;
+    const sourceEntries =
+      entriesOverride && entriesOverride.length > 0
+        ? entriesOverride
+        : selectedReimportEntries.length > 0
+          ? selectedReimportEntries
+          : fallbackPool.slice(0, 5);
+    if (sourceEntries.length === 0) return;
+    const batchItems = sourceEntries.map((e) =>
+      buildBatchQueueItemFromReimport(e.entry, e.novel),
+    );
+    setIsImporterOpen(false);
+    setImporterDraft(null);
+    setBatchRunnerConfig({ mode: 'reimport', items: batchItems });
+  };
+
   const handleAddBookToReimport = async (novel: NovelMetadata) => {
     setFeedbackError(null);
     setBusyReimportId(novel.id);
@@ -869,7 +989,140 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       : 'bg-white border-[#dcd4c7] text-[#1a1a1a] placeholder:text-[#8c8376]',
   );
 
-  const shellContent = isImporterOpen ? (
+  const isExpandedPanelOpen = isImporterOpen || Boolean(batchRunnerConfig);
+
+  const shellContent = batchRunnerConfig ? (
+    <div
+      className={cn(
+        anchorEl
+          ? 'relative w-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans min-h-0'
+          : 'relative z-10 w-full max-w-5xl max-h-[min(90vh,var(--modal-safe-max-h))] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans',
+        surfaceBg,
+        isMaximized && 'modal-maximized-panel',
+      )}
+    >
+      {/* Batch Runner Header */}
+      <div
+        className={cn(
+          'px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
+          isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
+        )}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isBatchRunning}
+            title={
+              isBatchRunning
+                ? 'Pause the active batch before returning to the queue'
+                : 'Return to Import Queue'
+            }
+            onClick={() => {
+              setBatchRunnerConfig(null);
+              setIsBatchRunning(false);
+              setSelectedImportIds(new Set());
+              setSelectedReimportIds(new Set());
+              void syncImportQueueFromCloud({ force: true });
+              refreshReimportQueue(true);
+            }}
+            className={cn(
+              'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer disabled:opacity-45',
+              isDarkMode
+                ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
+                : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+            )}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Queue</span>
+          </Button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              {batchRunnerConfig.mode === 'reimport' ? (
+                <RefreshCw className="w-4 h-4 text-amber-500 shrink-0" />
+              ) : (
+                <Layers className="w-4 h-4 text-amber-500 shrink-0" />
+              )}
+              <h2
+                id="import-queue-title"
+                className="font-serif font-bold text-base sm:text-lg tracking-tight leading-none truncate"
+              >
+                {batchRunnerConfig.mode === 'reimport'
+                  ? 'Batch Reimport Queue'
+                  : 'Batch Import Queue'}
+              </h2>
+            </div>
+            <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
+              {batchRunnerConfig.mode === 'reimport'
+                ? 'Sequential clean reimport with asset preservation, resumable S3 checkpoints & Firebase sync'
+                : 'Sequential archive discovery, source cleaning, S3 checkpoints & automatic or reviewed publish'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ModalMaximizeButton
+            isMaximized={isMaximized}
+            onToggle={toggleMaximize}
+            className={cn(
+              'p-1.5 rounded-lg transition-colors',
+              isDarkMode
+                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+            )}
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Batch Runner"
+            className={cn(
+              'p-1.5 rounded-lg transition-colors cursor-pointer',
+              isDarkMode
+                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+            )}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Embedded Batch Import / Reimport Runner */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 custom-scrollbar">
+        <React.Suspense
+          fallback={
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#8b7355]">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              <span>Loading Batch Runner…</span>
+            </div>
+          }
+        >
+          <LazyBatchImportRunner
+            mode={batchRunnerConfig.mode}
+            initialItems={batchRunnerConfig.items}
+            isDarkMode={isDarkMode}
+            onRunningChange={setIsBatchRunning}
+            onBookImported={async (record) => {
+              await onBookImported?.(record);
+              void syncImportQueueFromCloud({ force: true });
+              refreshReimportQueue(true);
+            }}
+            onOpenNovel={(importedId) => {
+              onClose();
+              onSelectNovel(importedId);
+            }}
+            onOpenInSingleImporter={(draft) => {
+              setBatchRunnerConfig(null);
+              setIsBatchRunning(false);
+              setImporterDraft(draft);
+              setIsImporterOpen(true);
+            }}
+          />
+        </React.Suspense>
+      </div>
+    </div>
+  ) : isImporterOpen ? (
     <div
       className={cn(
         anchorEl
@@ -1640,6 +1893,91 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   </div>
                 )}
 
+                {/* Admin Batch Reimport Selection Toolbar */}
+                {isAdmin && selectableReimportEntries.length > 0 && (
+                  <div
+                    className={cn(
+                      'px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0',
+                      isDarkMode
+                        ? 'bg-[#171410] border-[#2a241e]'
+                        : 'bg-[#f8f5ee] border-[#e6e0d5]',
+                    )}
+                  >
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <span className={cn('text-[11px] font-medium tabular-nums mr-1', mutedText)}>
+                        {selectedReimportEntries.length > 0
+                          ? `${selectedReimportEntries.length} selected`
+                          : 'Batch select:'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => selectTopReimportIds(3)}
+                        className={cn(
+                          'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                          isDarkMode
+                            ? 'bg-[#231e19] text-[#d5ccc0] hover:bg-[#2d2720]'
+                            : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                        )}
+                      >
+                        Top 3
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectTopReimportIds(5)}
+                        className={cn(
+                          'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                          isDarkMode
+                            ? 'bg-[#231e19] text-[#d5ccc0] hover:bg-[#2d2720]'
+                            : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                        )}
+                      >
+                        Top 5
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pool =
+                            pendingReimportVisibleEntries.length > 0
+                              ? pendingReimportVisibleEntries
+                              : selectableReimportEntries;
+                          setSelectedReimportIds(new Set(pool.map((e) => e.novel.id)));
+                        }}
+                        className={cn(
+                          'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                          isDarkMode
+                            ? 'bg-[#231e19] text-[#d5ccc0] hover:bg-[#2d2720]'
+                            : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                        )}
+                      >
+                        All ({pendingReimportVisibleEntries.length > 0 ? pendingReimportVisibleEntries.length : selectableReimportEntries.length})
+                      </button>
+                      {selectedReimportEntries.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReimportIds(new Set())}
+                          className={cn('px-1.5 py-0.5 text-[11px] cursor-pointer hover:underline', mutedText)}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => handleLaunchBatchReimport()}
+                      className="h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1.5 whitespace-nowrap cursor-pointer bg-amber-600 hover:bg-amber-700 text-white"
+                    >
+                      <Layers className="w-3 h-3" />
+                      <span>
+                        {selectedReimportEntries.length > 0
+                          ? `Batch Reimport (${selectedReimportEntries.length})`
+                          : `Batch Reimport Top ${Math.min(5, pendingReimportVisibleEntries.length > 0 ? pendingReimportVisibleEntries.length : selectableReimportEntries.length)}`}
+                      </span>
+                    </Button>
+                  </div>
+                )}
+
                 <div className="flex-1 overflow-y-auto px-5 py-3">
                   {filteredReimportEntries.length === 0 ? (
                     <div className="py-12 px-4 text-center max-w-md mx-auto">
@@ -1662,6 +2000,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         const isDone = Boolean(entry.reimportedAt);
                         const isBusy = busyReimportId === novel.id;
                         const isConfirmingDismiss = confirmDismissReimportId === novel.id;
+                        const isSelected = selectedReimportIds.has(novel.id);
                         const severityColor =
                           entry.severity === 'critical'
                             ? isDarkMode
@@ -1676,11 +2015,21 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         return (
                           <li key={novel.id} className="py-3.5 flex flex-col gap-2">
                             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
-                                  <h3 className="font-serif font-bold text-[15px] leading-snug">
-                                    {novel.title}
-                                  </h3>
+                              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                {isAdmin && (
+                                  <input
+                                    type="checkbox"
+                                    checked={isSelected}
+                                    onChange={() => toggleSelectReimportId(novel.id)}
+                                    aria-label={`Select ${novel.title} for batch reimport`}
+                                    className="mt-1 h-3.5 w-3.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
+                                    <h3 className="font-serif font-bold text-[15px] leading-snug">
+                                      {novel.title}
+                                    </h3>
                                   {novel.year && (
                                     <span className={cn('text-xs tabular-nums', mutedText)}>
                                       {novel.year}
@@ -1729,6 +2078,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                 >
                                   {entry.reason}
                                 </p>
+                              </div>
                               </div>
 
                               <div className="flex items-center flex-wrap gap-1.5 shrink-0">
@@ -1852,6 +2202,86 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 </div>
               )}
 
+              {activeTab === 'queued' && isAdmin && selectableQueuedEntries.length > 0 && (
+                <div
+                  className={cn(
+                    'px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0',
+                    subtleBg,
+                  )}
+                >
+                  <div className="flex items-center flex-wrap gap-1.5">
+                    <span className={cn('text-[11px] font-medium tabular-nums mr-1', mutedText)}>
+                      {selectedQueuedEntries.length > 0
+                        ? `${selectedQueuedEntries.length} selected`
+                        : 'Batch select:'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => selectTopImportIds(3)}
+                      className={cn(
+                        'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                        isDarkMode
+                          ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
+                          : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                      )}
+                    >
+                      Top 3
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectTopImportIds(5)}
+                      className={cn(
+                        'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                        isDarkMode
+                          ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
+                          : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                      )}
+                    >
+                      Top 5
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedImportIds(
+                          new Set(selectableQueuedEntries.map((e) => e.item.id)),
+                        )
+                      }
+                      className={cn(
+                        'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                        isDarkMode
+                          ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
+                          : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                      )}
+                    >
+                      All ({selectableQueuedEntries.length})
+                    </button>
+                    {selectedQueuedEntries.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedImportIds(new Set())}
+                        className={cn('px-1.5 py-0.5 text-[11px] cursor-pointer hover:underline', mutedText)}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleLaunchBatchImport()}
+                    className="h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1.5 whitespace-nowrap cursor-pointer bg-[#8b7355] hover:bg-[#735e44] text-white"
+                  >
+                    <Layers className="w-3 h-3" />
+                    <span>
+                      {selectedQueuedEntries.length > 0
+                        ? `Batch Import (${selectedQueuedEntries.length})`
+                        : `Batch Import Top ${Math.min(5, selectableQueuedEntries.length)}`}
+                    </span>
+                  </Button>
+                </div>
+              )}
+
               <div className="flex-1 overflow-y-auto px-5 py-3">
               {!syncState.ready && items.length === 0 ? (
                 <div className={cn('py-14 flex flex-col items-center justify-center gap-2 text-xs', mutedText)}>
@@ -1932,14 +2362,27 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                           : 'text-amber-800 font-semibold'
                         : mutedText;
 
+                    const canBatchSelect = activeTab === 'queued' && isAdmin && !isImported && !isArchived;
+                    const isSelectedForImport = canBatchSelect && selectedImportIds.has(item.id);
+
                     return (
                       <li key={item.id} className="py-3.5 flex flex-col gap-2">
                         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
-                              <h3 className="font-serif font-bold text-[15px] leading-snug">
-                                {item.title}
-                              </h3>
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            {canBatchSelect && (
+                              <input
+                                type="checkbox"
+                                checked={isSelectedForImport}
+                                onChange={() => toggleSelectImportId(item.id)}
+                                aria-label={`Select ${item.title} for batch import`}
+                                className="mt-1 h-3.5 w-3.5 rounded accent-amber-600 cursor-pointer shrink-0"
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5">
+                                <h3 className="font-serif font-bold text-[15px] leading-snug">
+                                  {item.title}
+                                </h3>
                               {item.year && (
                                 <span className={cn('text-xs tabular-nums', mutedText)}>
                                   {item.year}
@@ -2032,6 +2475,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                 <span className="truncate max-w-md">{safeHref}</span>
                               </a>
                             )}
+                          </div>
                           </div>
 
                           {/* Row Actions */}
@@ -2281,9 +2725,9 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             isOpen={isOpen}
             anchorEl={anchorEl}
             onClose={onClose}
-            preferredWidth={isImporterOpen ? 980 : 780}
+            preferredWidth={isExpandedPanelOpen ? 980 : 780}
             align={anchorAlign}
-            maxHeightPx={isImporterOpen ? 820 : 700}
+            maxHeightPx={isExpandedPanelOpen ? 820 : 700}
             isMaximized={isMaximized}
             ariaLabelledBy="import-queue-title"
           >
@@ -2324,7 +2768,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             transition={{ duration: prefersReducedMotion ? 0 : 0.18, ease: 'easeOut' }}
             className={cn(
               'relative z-10 w-full flex flex-col min-h-0',
-              isImporterOpen
+              isExpandedPanelOpen
                 ? 'max-w-5xl max-h-[min(90vh,var(--modal-safe-max-h))]'
                 : 'max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))]',
               isMaximized && 'modal-maximized-panel',

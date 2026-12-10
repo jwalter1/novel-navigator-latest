@@ -337,7 +337,7 @@ export async function apiFetch(
             );
           }
         }
-        // For /images/covers/* paths, Express has a .jpg -> .png S3 fallback; fall through on 403/404.
+        // For /images/covers/* paths, Express has an S3 covers/*.jpg fallback; fall through on 403/404.
         const isCoverFallbackPath =
           rawUrl.includes("/images/covers/") &&
           (cdnResponse.status === 404 || cdnResponse.status === 403);

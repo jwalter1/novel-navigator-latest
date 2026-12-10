@@ -220,7 +220,7 @@ export function resolveSceneBackground(
     const deterministicPageKey = hasIndices ? getDeterministicPageKey(novelId, chapterIndex, sceneIndex, dialogueIdx) : null;
     if (deterministicPageKey && state.assets) {
       const match = state.assets.find(a => {
-        if (!a.key.includes(deterministicPageKey + '.png')) return false;
+        if (!a.key.includes(deterministicPageKey + '.jpg')) return false;
         if (state.assetFilter === "unabridged" && a.key.includes("/abridged/") && !a.key.includes("/unabridged/")) return false;
         if (state.assetFilter !== "unabridged" && a.key.includes("/unabridged/")) return false;
         return true;
@@ -233,8 +233,8 @@ export function resolveSceneBackground(
   
   if (deterministicSceneKey && state.assets) {
     const match = state.assets.find(a => {
-      if (!a.key.includes(deterministicSceneKey + '.png')) return false;
-      if (a.key.match(/-\d+\.png$/)) return false;
+      if (!a.key.includes(deterministicSceneKey + '.jpg')) return false;
+      if (a.key.match(/-\d+\.jpg$/i)) return false;
       if (state.assetFilter === "unabridged" && a.key.includes("/abridged/") && !a.key.includes("/unabridged/")) return false;
       if (state.assetFilter !== "unabridged" && a.key.includes("/unabridged/")) return false;
       return true;
@@ -247,9 +247,9 @@ export function resolveSceneBackground(
   if (deterministicChapterKey && state.assets) {
     const match = state.assets.find(a => {
       // Ensure exact key match with extension
-      if (!a.key.includes(deterministicChapterKey + '.png')) return false;
+      if (!a.key.includes(deterministicChapterKey + '.jpg')) return false;
       // Ensure it's not a more specific asset (like a scene or page containing this chapter key)
-      if (a.key.match(/-s\d/) || a.key.match(/-\d+\.png$/)) return false;
+      if (a.key.match(/-s\d/) || a.key.match(/-\d+\.jpg$/i)) return false;
       
       if (state.assetFilter === "unabridged" && a.key.includes("/abridged/") && !a.key.includes("/unabridged/")) return false;
       if (state.assetFilter !== "unabridged" && a.key.includes("/unabridged/")) return false;
@@ -265,7 +265,7 @@ export function resolveSceneBackground(
   if (category.includes('%2F')) {
     category = decodeURIComponent(category);
   }
-  category = category.split('/').pop()?.replace(/\.(png|jpg|jpeg|webp)$/i, '') || category;
+  category = category.split('/').pop()?.replace(/\.(jpg|jpeg)$/i, '') || category;
 
   // Explicit category override from assignments.json takes priority over static fallbacks
   if (category && globalBackgroundOverrides[category]) {
@@ -289,9 +289,7 @@ export function resolveSceneBackground(
       state.assets!.find(
         (a) =>
           a.key === `backgrounds/fallbacks/${normalizedNovelId}/${fallbackKey}.jpg` ||
-          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.jpg` ||
-          a.key === `backgrounds/fallbacks/${normalizedNovelId}/${fallbackKey}.png` ||
-          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.png`,
+          a.key === `backgrounds/fallbacks/${novelId}/${fallbackKey}.jpg`,
       );
 
     if (category !== 'default') {
@@ -328,9 +326,7 @@ export function resolveSceneBackground(
       const s3DefaultFallback = state.assets.find(
         (a) =>
           a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.jpg` ||
-          a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
-          a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.png` ||
-          a.key === `backgrounds/fallbacks/${novelId}/default.png`,
+          a.key === `backgrounds/fallbacks/${novelId}/default.jpg`,
       );
       if (s3DefaultFallback) {
         return { url: addVersion(s3DefaultFallback.url), source: 'THEMATIC_FALLBACK', key: category === 'default' ? 'default' : category };
@@ -349,9 +345,7 @@ export function resolveSceneBackground(
     const s3DefaultFallback = state.assets.find(
       (a) =>
         a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.jpg` ||
-        a.key === `backgrounds/fallbacks/${novelId}/default.jpg` ||
-        a.key === `backgrounds/fallbacks/${normalizedNovelId}/default.png` ||
-        a.key === `backgrounds/fallbacks/${novelId}/default.png`,
+        a.key === `backgrounds/fallbacks/${novelId}/default.jpg`,
     );
     if (s3DefaultFallback) {
       return { url: addVersion(s3DefaultFallback.url), source: 'THEMATIC_FALLBACK', key: 'default' };
@@ -374,7 +368,7 @@ export function resolveSceneBackground(
   }
 
   // Final fallback for non-catalog entries without a cover
-  const fallbackUrl = `/images/backgrounds/${category}.png`;
+  const fallbackUrl = `/images/backgrounds/${category}.jpg`;
   return { url: addVersion(fallbackUrl), source: 'LOCAL_FALLBACK', key: category };
 }
 

@@ -12,7 +12,6 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import JSZip from "jszip";
 import type { Chapter, Character, NovelMetadata, Scene } from "../src/types.ts";
 import type { NovelPageCountInfo } from "../src/data/novelPageCounts.ts";
 import type { ImportedCatalogRecord } from "../src/lib/dynamicCatalog.ts";
@@ -55,15 +54,21 @@ import { generateTwoPartBookEmbeddings } from "../src/db/bookRecommendations.ts"
 import { requireAdminMiddleware } from "./authAndQuota.ts";
 import {
   checkLiveImportPrereqs,
+  computeCharacterSpeakingCounts,
   type CoverCriticResult,
   critiqueCoverWithVision,
   detectRecommendedBookMode,
+  generateCharacterSpriteWithGemini,
+  type HarnessPipelineStage,
   type ImportValidationReport,
   lookupSuggestedCatalogScores,
   matchAndAuditElevenLabsVoices,
   optimizeCoverWithImageMagick,
+  resolveNextHarnessStage,
   resolvePreservedBookPremise,
   screenBookContentSafety,
+  selectSpriteTargetCharacterIds,
+  SPRITE_BATCH_SIZE,
   syncVoiceAssignmentsToS3Registry,
   validateBookDraft,
   VOICE_REGISTRY_S3_KEY,
@@ -90,10 +95,12 @@ import {
   MAX_SOURCE_PARSE_ROUNDS,
   normalizeReimportPreservationOptions,
   parseSourceWithAdaptiveValidation,
+  validateSourceSplit,
   type AdaptiveSourceParseResult,
   type ReimportPreservationOptions,
   type ReimportSnapshot,
 } from "./reimportHarness.ts";
+import { parseEpubBuffer, type ParsedEpubBook } from "./epubParser.ts";
 
 const AUDITED_GENRES = [
   "Literary Fiction",
@@ -156,6 +163,7 @@ const MAX_REPAIR_ROUNDS = 2;
 
 const SAFE_JOB_ID_RE = /^imp_[a-z0-9_]{6,48}$/;
 const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{1,80}$/;
+const SAFE_CHAR_ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 
 export interface BookImportPipelineDeps {
   getGenAI: () => GoogleGenAI | null;
@@ -182,14 +190,15 @@ interface CachedAnalysisEntry {
   createdAt: number;
   rawText: string;
   uncleanedRawText?: string;
+  epubBuffer?: Buffer;
   sourceUrl?: string;
-  headerHints?: { title?: string; author?: string };
+  headerHints?: { title?: string; author?: string; year?: string };
   adaptationSynopsis?: string;
   chapters: RawSplitChapter[];
   metrics: AnalyzedBookMetrics;
   sourceParsingNotes?: string;
   sourceParseReport?: {
-    method: "heuristic" | "adaptive_llm";
+    method: "epub_semantic" | "heuristic" | "adaptive_llm";
     roundsUsed: number;
     maxRounds: number;
     passed: boolean;
@@ -214,6 +223,8 @@ export interface ImportReviewCharacterSummary {
   isMain: boolean;
   voiceId?: string;
   voiceName?: string;
+  hasSpriteDraft?: boolean;
+  hasExistingSprite?: boolean;
 }
 
 export interface ImportReviewDraft {
@@ -234,6 +245,9 @@ export interface ImportReviewDraft {
   hasCoverDraft: boolean;
   coverRevision: number;
   coverCritic: CoverCriticResult | null;
+  spriteRevision?: number;
+  spritesGeneratedCount?: number;
+  spritesPreservedCount?: number;
   voiceAuditSummary: string | null;
   validationReport: ImportValidationReport | null;
   characters: ImportReviewCharacterSummary[];
@@ -268,6 +282,8 @@ export interface ImportJobSnapshot {
     record: ImportedCatalogRecord;
     s3Keys: string[];
     coverGenerated: boolean;
+    spritesGenerated?: number;
+    spritesPreserved?: number;
     voicesAssigned: number;
     voiceRegistrySynced: boolean;
     searchIndexed: boolean;
@@ -290,6 +306,7 @@ interface ScratchPlanState {
     | "abridged"
     | "validate"
     | "cover"
+    | "sprites"
     | "voices"
     | "awaiting_review"
     | "publishing"
@@ -331,7 +348,7 @@ interface ScratchPlanState {
   chapterTitles: Record<number, string>;
   adaptationContinuity?: Record<number, string>;
 
-  // Harness / Cover / Voice QA telemetry
+  // Harness / Cover / Sprite / Voice QA telemetry
   validationReport: ImportValidationReport | null;
   repairedChapterIds: number[];
   repairRoundsUsed: number;
@@ -339,6 +356,11 @@ interface ScratchPlanState {
   hasCoverDraft: boolean;
   coverRevision: number;
   coverCritic: CoverCriticResult | null;
+  spriteTargetIds?: string[];
+  generatedSpriteIds?: string[];
+  skippedExistingSpriteIds?: string[];
+  spriteFailedIds?: string[];
+  spriteRevision?: number;
   voicesAssigned: number;
   voiceAuditSummary: string | null;
 
@@ -542,9 +564,35 @@ async function fetchSafePublicBookBufferOnce(
       );
     }
 
+    const buffer = Buffer.from(arrayBuf);
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+
+    // Standard Ebooks (and similar archives) serve a lightweight HTML download interstitial with
+    // <meta http-equiv="refresh" content="0; url=...?download-token=..." /> before handing off the .epub binary.
+    const looksLikeHtmlInterstitialForEpub =
+      hop < maxRedirects &&
+      (contentType.includes("html") || contentType.includes("xhtml")) &&
+      buffer.byteLength < 120_000 &&
+      (/\.epub(?:$|\?)/i.test(safeUrl.toString()) ||
+        /standardebooks\.org\/ebooks\/.+\/downloads\//i.test(safeUrl.toString()));
+
+    if (looksLikeHtmlInterstitialForEpub) {
+      const htmlSnippet = buffer.toString("utf8");
+      const metaRefreshMatch = htmlSnippet.match(
+        /<meta\b[^>]*http-equiv\s*=\s*["']refresh["'][^>]*content\s*=\s*["'][^"']*url\s*=\s*([^"';\s]+)["']/i,
+      );
+      if (metaRefreshMatch?.[1]) {
+        const nextUrl = new URL(metaRefreshMatch[1], safeUrl).toString();
+        if (nextUrl !== safeUrl.toString()) {
+          currentUrl = nextUrl;
+          continue;
+        }
+      }
+    }
+
     return {
-      buffer: Buffer.from(arrayBuf),
-      contentType: (response.headers.get("content-type") || "").toLowerCase(),
+      buffer,
+      contentType,
       finalUrl: safeUrl.toString(),
     };
   }
@@ -614,55 +662,6 @@ function htmlToPlainText(html: string): string {
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-
-async function epubBufferToPlainText(buffer: Buffer): Promise<string> {
-  const zip = await JSZip.loadAsync(buffer);
-  const allEntries = Object.keys(zip.files).filter((name) => !zip.files[name].dir);
-
-  let orderedHtmlPaths: string[] = [];
-  const opfPath = allEntries.find((name) => /\.opf$/i.test(name));
-  if (opfPath) {
-    const opfXml = await zip.files[opfPath].async("string");
-    const opfDir = opfPath.includes("/") ? opfPath.slice(0, opfPath.lastIndexOf("/") + 1) : "";
-    const manifestMap = new Map<string, string>();
-    const itemRegex = /<item\b[^>]*>/gi;
-    let itemMatch: RegExpExecArray | null;
-    while ((itemMatch = itemRegex.exec(opfXml)) !== null) {
-      const tag = itemMatch[0];
-      const idMatch = tag.match(/\bid\s*=\s*["']([^"']+)["']/i);
-      const hrefMatch = tag.match(/\bhref\s*=\s*["']([^"']+)["']/i);
-      if (idMatch && hrefMatch) {
-        manifestMap.set(idMatch[1], decodeURIComponent(hrefMatch[1]));
-      }
-    }
-    const spineRegex = /<itemref\b[^>]*\bidref\s*=\s*["']([^"']+)["'][^>]*>/gi;
-    let spineMatch: RegExpExecArray | null;
-    while ((spineMatch = spineRegex.exec(opfXml)) !== null) {
-      const relHref = manifestMap.get(spineMatch[1]);
-      if (!relHref) continue;
-      const fullPath = `${opfDir}${relHref}`.replace(/^\//, "");
-      if (zip.files[fullPath] && /\.(?:xhtml|html|htm)$/i.test(fullPath)) {
-        orderedHtmlPaths.push(fullPath);
-      }
-    }
-  }
-
-  if (orderedHtmlPaths.length === 0) {
-    orderedHtmlPaths = allEntries
-      .filter((name) => /\.(?:xhtml|html|htm)$/i.test(name))
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  }
-
-  const sections: string[] = [];
-  for (const entryPath of orderedHtmlPaths) {
-    const rawHtml = await zip.files[entryPath].async("string");
-    const plain = htmlToPlainText(rawHtml);
-    if (plain.length >= 60) {
-      sections.push(plain);
-    }
-  }
-  return sections.join("\n\n");
 }
 
 function stripGutenbergBoilerplate(raw: string): string {
@@ -736,6 +735,68 @@ function cleanNumeralFreeHeading(rawHeading: string, fallbackIndex: number): str
   return literaryMovements[fallbackIndex % literaryMovements.length];
 }
 
+const STRICT_UPPERCASE_ROMAN_RE =
+  /^(M{0,3})(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$/;
+
+function parseStrictRomanNumeral(raw: string): number | null {
+  const token = raw.trim().replace(/\.$/, "");
+  if (!token || token.length > 10 || !STRICT_UPPERCASE_ROMAN_RE.test(token)) {
+    return null;
+  }
+  const values: Record<string, number> = {
+    I: 1,
+    V: 5,
+    X: 10,
+    L: 50,
+    C: 100,
+    D: 500,
+    M: 1000,
+  };
+  let total = 0;
+  for (let i = 0; i < token.length; i++) {
+    const cur = values[token[i]];
+    const next = i + 1 < token.length ? values[token[i + 1]] : 0;
+    total += cur < next ? -cur : cur;
+  }
+  return total >= 1 && total <= 200 ? total : null;
+}
+
+function isPlausibleSequentialNumbering(numbers: number[]): boolean {
+  if (numbers.length < 2) return false;
+  if (numbers[0] > 2) return false;
+  let progressiveSteps = 0;
+  for (let i = 1; i < numbers.length; i++) {
+    const prev = numbers[i - 1];
+    const cur = numbers[i];
+    if (cur === prev + 1 || cur === 1 || (cur > prev && cur <= prev + 2)) {
+      progressiveSteps += 1;
+    }
+  }
+  return progressiveSteps / (numbers.length - 1) >= 0.7;
+}
+
+function buildChaptersFromHeadings(
+  lines: string[],
+  realHeadings: Array<{ lineIdx: number; rawTitle: string }>,
+): RawSplitChapter[] {
+  const chapters: RawSplitChapter[] = [];
+  for (let i = 0; i < realHeadings.length; i++) {
+    const start = realHeadings[i].lineIdx;
+    const end =
+      i + 1 < realHeadings.length ? realHeadings[i + 1].lineIdx : lines.length;
+    const chunkText = lines.slice(start, end).join("\n").trim();
+    if (chunkText.length < 120) continue;
+    chapters.push({
+      index: chapters.length + 1,
+      title: cleanNumeralFreeHeading(realHeadings[i].rawTitle, chapters.length),
+      text: chunkText,
+      wordCount: countWords(chunkText),
+      charCount: chunkText.length,
+    });
+  }
+  return chapters;
+}
+
 function splitBookTextIntoChaptersWithMeta(cleanText: string): {
   chapters: RawSplitChapter[];
   usedSyntheticChunking: boolean;
@@ -779,21 +840,115 @@ function splitBookTextIntoChaptersWithMeta(cleanText: string): {
   }
 
   if (realHeadings.length >= 2) {
-    const chapters: RawSplitChapter[] = [];
-    for (let i = 0; i < realHeadings.length; i++) {
-      const start = realHeadings[i].lineIdx;
-      const end =
-        i + 1 < realHeadings.length ? realHeadings[i + 1].lineIdx : lines.length;
-      const chunkText = lines.slice(start, end).join("\n").trim();
-      if (chunkText.length < 120) continue;
-      chapters.push({
-        index: chapters.length + 1,
-        title: cleanNumeralFreeHeading(realHeadings[i].rawTitle, chapters.length),
-        text: chunkText,
-        wordCount: countWords(chunkText),
-        charCount: chunkText.length,
-      });
+    const chapters = buildChaptersFromHeadings(lines, realHeadings);
+    if (chapters.length >= 2) {
+      return { chapters, usedSyntheticChunking: false };
     }
+  }
+
+  // Pass 2: Standalone uppercase Roman numeral headings (e.g., "I", "II", "III", ..., "IX", or "I. Title")
+  // Common across Project Gutenberg novels such as The Great Gatsby, Heart of Darkness, The Sun Also Rises.
+  const romanCandidates: Array<{ lineIdx: number; rawTitle: string; num: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.length > 90) continue;
+    const prevBlank = i === 0 || !lines[i - 1].trim();
+    const nextBlank = i === lines.length - 1 || !lines[i + 1].trim();
+    if (!prevBlank) continue;
+
+    // Bare uppercase Roman numeral on an isolated line ("I", "II", "III", "IV.", etc.)
+    const bareNum = parseStrictRomanNumeral(trimmed);
+    if (bareNum !== null && nextBlank) {
+      romanCandidates.push({ lineIdx: i, rawTitle: trimmed, num: bareNum });
+      continue;
+    }
+
+    // Uppercase Roman numeral + punctuation + short title ("I. The Arrival", "IV — East Egg")
+    const titledMatch = trimmed.match(/^([IVXLCDM]{1,7})(?:\.|\s*[—–:-])\s+(.{2,75})$/);
+    if (titledMatch) {
+      const titledNum = parseStrictRomanNumeral(titledMatch[1]);
+      const rest = titledMatch[2].trim();
+      if (
+        titledNum !== null &&
+        nextBlank &&
+        !/[.!?]["'”’]?$/.test(rest)
+      ) {
+        romanCandidates.push({ lineIdx: i, rawTitle: rest, num: titledNum });
+      }
+    }
+  }
+
+  const realRomanHeadings: Array<{ lineIdx: number; rawTitle: string; num: number }> = [];
+  for (let i = 0; i < romanCandidates.length; i++) {
+    const cur = romanCandidates[i];
+    const nextLineIdx =
+      i + 1 < romanCandidates.length ? romanCandidates[i + 1].lineIdx : lines.length;
+    const bodyText = lines
+      .slice(cur.lineIdx + 1, nextLineIdx)
+      .join("\n")
+      .trim();
+    if (bodyText.length >= 350) {
+      realRomanHeadings.push(cur);
+    }
+  }
+
+  if (
+    realRomanHeadings.length >= 2 &&
+    isPlausibleSequentialNumbering(realRomanHeadings.map((h) => h.num))
+  ) {
+    const chapters = buildChaptersFromHeadings(lines, realRomanHeadings);
+    if (chapters.length >= 2) {
+      return { chapters, usedSyntheticChunking: false };
+    }
+  }
+
+  // Pass 3: Standalone sequential numbered headings ("1", "2", "3" or "1. Title") surrounded by blank lines
+  const numericCandidates: Array<{ lineIdx: number; rawTitle: string; num: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.length > 90) continue;
+    const prevBlank = i === 0 || !lines[i - 1].trim();
+    const nextBlank = i === lines.length - 1 || !lines[i + 1].trim();
+    if (!prevBlank || !nextBlank) continue;
+
+    const bareMatch = trimmed.match(/^(\d{1,3})\.?$/);
+    if (bareMatch) {
+      const num = Number.parseInt(bareMatch[1], 10);
+      if (num >= 1 && num <= 200) {
+        numericCandidates.push({ lineIdx: i, rawTitle: trimmed, num });
+        continue;
+      }
+    }
+
+    const titledMatch = trimmed.match(/^(\d{1,3})(?:\.|\s*[—–:-])\s+(.{2,75})$/);
+    if (titledMatch) {
+      const num = Number.parseInt(titledMatch[1], 10);
+      const rest = titledMatch[2].trim();
+      if (num >= 1 && num <= 200 && !/[.!?]["'”’]?$/.test(rest)) {
+        numericCandidates.push({ lineIdx: i, rawTitle: rest, num });
+      }
+    }
+  }
+
+  const realNumericHeadings: Array<{ lineIdx: number; rawTitle: string; num: number }> = [];
+  for (let i = 0; i < numericCandidates.length; i++) {
+    const cur = numericCandidates[i];
+    const nextLineIdx =
+      i + 1 < numericCandidates.length ? numericCandidates[i + 1].lineIdx : lines.length;
+    const bodyText = lines
+      .slice(cur.lineIdx + 1, nextLineIdx)
+      .join("\n")
+      .trim();
+    if (bodyText.length >= 350) {
+      realNumericHeadings.push(cur);
+    }
+  }
+
+  if (
+    realNumericHeadings.length >= 2 &&
+    isPlausibleSequentialNumbering(realNumericHeadings.map((h) => h.num))
+  ) {
+    const chapters = buildChaptersFromHeadings(lines, realNumericHeadings);
     if (chapters.length >= 2) {
       return { chapters, usedSyntheticChunking: false };
     }
@@ -1064,6 +1219,12 @@ async function buildSnapshotFromPlan(
   includeCharactersForReview = false,
 ): Promise<ImportJobSnapshot> {
   let charSummaries: ImportReviewCharacterSummary[] = [];
+  const generatedSpriteSet = new Set(plan.generatedSpriteIds || []);
+  const existingSpriteSet = new Set(
+    plan.isReimport && plan.reimportOptions?.preserveSpritesAndCharacterIds !== false
+      ? plan.preservedSpriteIds || []
+      : [],
+  );
   if (
     includeCharactersForReview &&
     client &&
@@ -1071,6 +1232,7 @@ async function buildSnapshotFromPlan(
     (plan.status === "awaiting_review" ||
       plan.stage === "awaiting_review" ||
       plan.stage === "voices" ||
+      plan.stage === "sprites" ||
       plan.stage === "cover")
   ) {
     const chars = await s3ReadJson<Record<string, Character>>(
@@ -1086,6 +1248,8 @@ async function buildSnapshotFromPlan(
         isMain: Boolean(c.isMain),
         voiceId: c.voiceId,
         voiceName: c.voiceName,
+        hasSpriteDraft: generatedSpriteSet.has(c.id),
+        hasExistingSprite: existingSpriteSet.has(c.id),
       }));
     }
   }
@@ -1115,6 +1279,9 @@ async function buildSnapshotFromPlan(
           hasCoverDraft: plan.hasCoverDraft,
           coverRevision: plan.coverRevision,
           coverCritic: plan.coverCritic,
+          spriteRevision: plan.spriteRevision || 0,
+          spritesGeneratedCount: (plan.generatedSpriteIds || []).length,
+          spritesPreservedCount: (plan.skippedExistingSpriteIds || []).length,
           voiceAuditSummary: plan.voiceAuditSummary,
           validationReport: plan.validationReport,
           characters: charSummaries,
@@ -1552,7 +1719,6 @@ async function cleanExistingBookAssets(
     if (cleanCover) {
       const coverKeys = [
         `covers/${novelId}.jpg`,
-        `covers/${novelId}.png`,
         `covers/thumbs/${novelId}.jpg`,
       ];
       for (const key of coverKeys) {
@@ -1775,23 +1941,16 @@ function resolveNextStageAfter(
   current: ScratchPlanState["stage"],
   options: ImportPipelineOptions,
 ): ScratchPlanState["stage"] {
-  const pipelineOrder: Array<{ stage: ScratchPlanState["stage"]; enabled: boolean }> = [
-    { stage: "metadata", enabled: true },
-    { stage: "characters", enabled: true },
-    { stage: "unabridged", enabled: true },
-    { stage: "abridged", enabled: options.includeAbridged },
-    { stage: "validate", enabled: options.runValidationHarness },
-    { stage: "cover", enabled: options.generateCover },
-    { stage: "voices", enabled: options.autoAssignVoices },
-    { stage: options.pauseForReview ? "awaiting_review" : "publishing", enabled: true },
-  ];
-  const idx = pipelineOrder.findIndex((p) => p.stage === current);
-  for (let i = idx + 1; i < pipelineOrder.length; i++) {
-    if (pipelineOrder[i].enabled) {
-      return pipelineOrder[i].stage;
-    }
-  }
-  return options.pauseForReview ? "awaiting_review" : "publishing";
+  const mappedCurrent: HarnessPipelineStage =
+    current === "awaiting_review"
+      ? "review"
+      : current === "publishing" || current === "completed" || current === "failed" || current === "cancelled"
+        ? "publish"
+        : current;
+  const next = resolveNextHarnessStage(mappedCurrent, options);
+  if (next === "review") return "awaiting_review";
+  if (next === "publish") return "publishing";
+  return next;
 }
 
 function dialogueItemSchema(includeModernText: boolean) {
@@ -3205,9 +3364,11 @@ ${summaryInput}`,
       plan.stageLabel =
         plan.stage === "cover"
           ? "Generating cover art & running vision critic"
-          : plan.stage === "voices"
-            ? "Matching & auditing ElevenLabs voices"
-            : "Preparing review draft";
+          : plan.stage === "sprites"
+            ? "Generating & optimizing 3:4 character portrait sprites"
+            : plan.stage === "voices"
+              ? "Matching & auditing ElevenLabs voices"
+              : "Preparing review draft";
       await saveScratchPlan(s3Client, bucket, plan);
       return {
         job: await buildSnapshotFromPlan(s3Client, bucket, plan),
@@ -3222,7 +3383,7 @@ ${summaryInput}`,
       plan.stageLabel = plan.options.runCoverCritic
         ? "Generating cover art, running vision QA & ImageMagick optimization"
         : "Generating & optimizing 3:4 cover art";
-      plan.progressPercent = 83;
+      plan.progressPercent = 82;
 
       try {
         await generateAndCritiqueDraftCover({
@@ -3239,7 +3400,185 @@ ${summaryInput}`,
       }
 
       plan.stage = resolveNextStageAfter("cover", plan.options);
-      plan.progressPercent = 86;
+      plan.progressPercent = 84;
+      plan.stageLabel =
+        plan.stage === "sprites"
+          ? "Generating & optimizing 3:4 character portrait sprites"
+          : plan.stage === "voices"
+            ? "Matching & auditing ElevenLabs voices"
+            : "Preparing pre-publish review";
+      await saveScratchPlan(s3Client, bucket, plan);
+      return {
+        job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+        hasMoreSteps: true,
+      };
+    }
+
+    // ------------------------------------------------------------------
+    // STAGE 6b: Resumable Character Portrait Sprite Generation (Shared by Import & Reimport)
+    // ------------------------------------------------------------------
+    if (plan.stage === "sprites") {
+      const characters = await s3ReadJson<Record<string, Character>>(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "characters.json"),
+      );
+
+      if (!characters) {
+        plan.stage = resolveNextStageAfter("sprites", plan.options);
+        plan.progressPercent = 87;
+        plan.stageLabel =
+          plan.stage === "voices"
+            ? "Matching & auditing ElevenLabs voices"
+            : "Preparing pre-publish review";
+        await saveScratchPlan(s3Client, bucket, plan);
+        return {
+          job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+          hasMoreSteps: true,
+        };
+      }
+
+      if (!Array.isArray(plan.spriteTargetIds)) {
+        const stagedChapters: Chapter[] = [];
+        for (const chIdx of plan.completedChapterIndices || []) {
+          const ch = await s3ReadJson<Chapter>(
+            s3Client,
+            bucket,
+            scratchKey(jobId, `chapters/${chapterFileName(chIdx)}`),
+          ).catch(() => null);
+          if (ch) stagedChapters.push(ch);
+        }
+        const speakingCounts = computeCharacterSpeakingCounts(stagedChapters);
+        const preserveExistingSprites = Boolean(
+          plan.isReimport && plan.reimportOptions?.preserveSpritesAndCharacterIds !== false,
+        );
+        const selection = selectSpriteTargetCharacterIds(characters, {
+          existingSpriteIds: plan.preservedSpriteIds || [],
+          preserveExistingSprites,
+          speakingCounts,
+        });
+        plan.spriteTargetIds = selection.targetIds;
+        plan.skippedExistingSpriteIds = selection.skippedExistingIds;
+        plan.generatedSpriteIds = plan.generatedSpriteIds || [];
+        plan.spriteFailedIds = plan.spriteFailedIds || [];
+        plan.spriteRevision = plan.spriteRevision || 0;
+
+        appendPlanLog(
+          plan,
+          selection.targetIds.length > 0
+            ? `Sprite stage queued ${selection.targetIds.length} portrait(s) to generate${selection.skippedExistingIds.length > 0 ? ` (${selection.skippedExistingIds.length} existing S3 sprite(s) preserved at $0)` : ""} out of ${selection.eligibleCount} cast member(s).`
+            : `Sprite stage: all ${selection.skippedExistingIds.length} selected cast sprite(s) already exist in S3 — preserved at $0.`,
+        );
+      }
+
+      const generatedSet = new Set(plan.generatedSpriteIds || []);
+      const failedSet = new Set(plan.spriteFailedIds || []);
+      const targetIds = plan.spriteTargetIds || [];
+      const remaining = targetIds.filter(
+        (id) => !generatedSet.has(id) && !failedSet.has(id),
+      );
+
+      if (remaining.length > 0) {
+        const batch = remaining.slice(0, SPRITE_BATCH_SIZE);
+        const doneBefore = generatedSet.size + failedSet.size;
+        plan.stageLabel = `Generating character sprites (${doneBefore + 1}–${doneBefore + batch.length} of ${targetIds.length})`;
+
+        for (const charId of batch) {
+          const char = characters[charId];
+          if (!char) {
+            failedSet.add(charId);
+            continue;
+          }
+          try {
+            const generated = await generateCharacterSpriteWithGemini({
+              gAI,
+              title: plan.title,
+              stylePrompt: plan.stylePrompt,
+              character: char,
+            });
+            const jpgKey = scratchKey(jobId, `sprites/${charId}.jpg`);
+            const metaKey = scratchKey(jobId, `sprites/${charId}.json`);
+            const metaBuf = Buffer.from(
+              JSON.stringify(
+                {
+                  prompt: generated.prompt,
+                  generatedAt: new Date().toISOString(),
+                  novelId: plan.novelId,
+                  charId,
+                },
+                null,
+                2,
+              ),
+              "utf8",
+            );
+
+            await Promise.all([
+              s3Client.send(
+                new PutObjectCommand({
+                  Bucket: bucket,
+                  Key: jpgKey,
+                  Body: generated.buffer,
+                  ContentType: generated.contentType,
+                  CacheControl: "no-cache",
+                }),
+              ),
+              s3Client.send(
+                new PutObjectCommand({
+                  Bucket: bucket,
+                  Key: metaKey,
+                  Body: metaBuf,
+                  ContentType: "application/json",
+                  CacheControl: "no-cache",
+                }),
+              ),
+            ]);
+
+            generatedSet.add(charId);
+            plan.spriteRevision = (plan.spriteRevision || 0) + 1;
+            plan.actualUsage.imageCount += 1;
+            plan.actualUsage.s3PutCount += 2;
+            plan.actualUsage.s3BytesUploaded += generated.buffer.length + metaBuf.length;
+            plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+            appendPlanLog(
+              plan,
+              `Staged 3:4 portrait sprite for "${char.name}" (${Math.round(generated.buffer.length / 1024)} KB PNG${generated.optimizedByImageMagick ? ", ImageMagick optimized" : ""}).`,
+            );
+          } catch (spriteErr: any) {
+            failedSet.add(charId);
+            appendPlanLog(
+              plan,
+              `Sprite warning for "${char.name}" (${charId}): ${spriteErr?.message || "generation failed"} (retryable in Review Gate).`,
+            );
+          }
+        }
+
+        plan.generatedSpriteIds = Array.from(generatedSet);
+        plan.spriteFailedIds = Array.from(failedSet);
+      }
+
+      const stillRemaining = targetIds.filter(
+        (id) => !generatedSet.has(id) && !failedSet.has(id),
+      );
+
+      if (stillRemaining.length > 0) {
+        const completedCount = generatedSet.size + failedSet.size;
+        const frac = targetIds.length > 0 ? completedCount / targetIds.length : 1;
+        plan.progressPercent = Math.min(86, 84 + Math.round(frac * 2));
+        plan.stageLabel = `Generated ${completedCount}/${targetIds.length} character sprites`;
+        await saveScratchPlan(s3Client, bucket, plan);
+        return {
+          job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+          hasMoreSteps: true,
+        };
+      }
+
+      appendPlanLog(
+        plan,
+        `Character sprites stage finished: ${generatedSet.size} staged${(plan.skippedExistingSpriteIds || []).length > 0 ? `, ${(plan.skippedExistingSpriteIds || []).length} preserved` : ""}${failedSet.size > 0 ? `, ${failedSet.size} skipped/retryable` : ""}.`,
+      );
+
+      plan.stage = resolveNextStageAfter("sprites", plan.options);
+      plan.progressPercent = 87;
       plan.stageLabel =
         plan.stage === "voices"
           ? "Matching & auditing ElevenLabs voices"
@@ -3707,6 +4046,122 @@ async function publishScratchJobAtomically(
     }
   }
 
+  // 4c. Promote Staged Character Portrait Sprites from S3 Scratch -> Production S3 + assignments.json
+  // Runs after selective reimport cleanup so newly merged `sprites` bindings are always preserved.
+  let spritesGenerated = 0;
+  const spritesPreserved = (plan.skippedExistingSpriteIds || []).length;
+  const stagedSpriteIds = Array.from(new Set(plan.generatedSpriteIds || [])).filter((id) =>
+    SAFE_CHAR_ID_RE.test(id),
+  );
+  if (stagedSpriteIds.length > 0) {
+    const promotedSpriteUrls: Record<string, string> = {};
+    for (const charId of stagedSpriteIds) {
+      try {
+        const [jpgBuf, metaBuf] = await Promise.all([
+          s3ReadBuffer(s3Client, bucket, scratchKey(jobId, `sprites/${charId}.jpg`)),
+          s3ReadBuffer(s3Client, bucket, scratchKey(jobId, `sprites/${charId}.json`)),
+        ]);
+        if (!jpgBuf) continue;
+
+        const destJpgKey = `novels/${plan.novelId}/sprites/${charId}.jpg`;
+        const destMetaKey = `novels/${plan.novelId}/sprites/${charId}.json`;
+
+        await s3Client.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: destJpgKey,
+            Body: jpgBuf,
+            ContentType: "image/jpeg",
+            CacheControl: "public, max-age=2592000",
+          }),
+        );
+        s3Keys.push(destJpgKey);
+        plan.actualUsage.s3PutCount += 1;
+        plan.actualUsage.s3BytesUploaded += jpgBuf.length;
+
+        if (metaBuf) {
+          await s3Client.send(
+            new PutObjectCommand({
+              Bucket: bucket,
+              Key: destMetaKey,
+              Body: metaBuf,
+              ContentType: "application/json",
+              CacheControl: "no-cache",
+            }),
+          );
+          s3Keys.push(destMetaKey);
+          plan.actualUsage.s3PutCount += 1;
+          plan.actualUsage.s3BytesUploaded += metaBuf.length;
+        }
+
+        promotedSpriteUrls[charId] = `/api/s3/get?key=${encodeURIComponent(destJpgKey)}`;
+        spritesGenerated += 1;
+      } catch (spritePromErr: any) {
+        appendPlanLog(
+          plan,
+          `Sprite promote warning for "${charId}": ${spritePromErr?.message || "S3 error"}`,
+        );
+      }
+    }
+
+    if (spritesGenerated > 0) {
+      const assignmentKey = `novels/${plan.novelId}/assignments.json`;
+      try {
+        const existingAssignments =
+          (await s3ReadJson<Record<string, any>>(s3Client, bucket, assignmentKey).catch(() => null)) ||
+          {};
+        const existingSprites =
+          existingAssignments.sprites && typeof existingAssignments.sprites === "object"
+            ? { ...existingAssignments.sprites }
+            : {};
+        delete existingSprites.narrator;
+        const mergedAssignments = {
+          chapters: {},
+          scenes: {},
+          pages: {},
+          backgrounds: {},
+          chapters_abridged: {},
+          chapters_unabridged: {},
+          scenes_abridged: {},
+          scenes_unabridged: {},
+          pages_abridged: {},
+          pages_unabridged: {},
+          ...existingAssignments,
+          novelId: plan.novelId,
+          sprites: {
+            ...existingSprites,
+            ...promotedSpriteUrls,
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        const assignmentsBuf = Buffer.from(JSON.stringify(mergedAssignments, null, 2), "utf8");
+        await s3Client.send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: assignmentKey,
+            Body: assignmentsBuf,
+            ContentType: "application/json",
+            CacheControl: "no-cache",
+          }),
+        );
+        s3Keys.push(assignmentKey);
+        plan.actualUsage.s3PutCount += 1;
+        plan.actualUsage.s3BytesUploaded += assignmentsBuf.length;
+        plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+        deps.invalidateNovelAssetsBundleCache?.(plan.novelId);
+        appendPlanLog(
+          plan,
+          `Promoted ${spritesGenerated} character portrait sprite(s) to S3 & merged bindings into ${assignmentKey}${spritesPreserved > 0 ? ` (${spritesPreserved} existing sprite(s) preserved)` : ""}.`,
+        );
+      } catch (assignErr: any) {
+        appendPlanLog(
+          plan,
+          `Sprite assignments.json update warning: ${assignErr?.message || "S3 error"}`,
+        );
+      }
+    }
+  }
+
   // 5. Cloud SQL Unified Search & Optional Semantic Embeddings
   let searchIndexed = false;
   let embeddingsGenerated = 0;
@@ -3840,6 +4295,8 @@ async function publishScratchJobAtomically(
       record: catalogRecord,
       s3Keys,
       coverGenerated,
+      spritesGenerated,
+      spritesPreserved,
       voicesAssigned,
       voiceRegistrySynced,
       searchIndexed,
@@ -4309,7 +4766,7 @@ export function registerBookImportRoutes(
   });
 
   // Admin: Multi-Archive Public-Domain Source Discovery
-  // (Project Gutenberg, Wikisource, Internet Archive, Standard Ebooks, optional Gemini Web Search)
+  // (Standard Ebooks EPUB first, Project Gutenberg, Wikisource, Internet Archive, optional Gemini Web Search)
   app.get("/api/import/search-sources", requireAdminMiddleware, async (req: Request, res: Response) => {
     try {
       const q = String(req.query.q || "").trim();
@@ -4428,9 +4885,11 @@ export function registerBookImportRoutes(
       let cleanText = "";
       let cleaningReport: SourceCleaningReport | null = null;
       let chapters: RawSplitChapter[] = [];
-      let headerHints: { title?: string; author?: string } = {};
+      let headerHints: { title?: string; author?: string; year?: string } = {};
       let sourceParsingNotes = "";
       let sourceParseReport: CachedAnalysisEntry["sourceParseReport"] = undefined;
+      let cachedEpubBuffer: Buffer | undefined = undefined;
+      let parsedEpub: ParsedEpubBook | null = null;
 
       if (adaptationMode === true) {
         sourceKind = "adaptation";
@@ -4470,11 +4929,20 @@ export function registerBookImportRoutes(
             ? analysisCache.get(recleanToken.trim())
             : undefined;
 
-        if (cachedReclean && cachedReclean.uncleanedRawText) {
-          extractedRaw = cachedReclean.uncleanedRawText;
+        if (cachedReclean && (cachedReclean.epubBuffer || cachedReclean.uncleanedRawText)) {
           sourceKind = cachedReclean.metrics.sourceKind;
           resolvedUrl = cachedReclean.sourceUrl;
           headerHints = cachedReclean.headerHints || {};
+          if (cachedReclean.epubBuffer) {
+            cachedEpubBuffer = cachedReclean.epubBuffer;
+            parsedEpub = await parseEpubBuffer(cachedReclean.epubBuffer, {
+              stripFrontBackMatter: normalizedCleaningOptions.stripFrontBackMatter,
+              cleanHeadingTitle: cleanNumeralFreeHeading,
+            });
+            extractedRaw = parsedEpub.fullRawText;
+          } else {
+            extractedRaw = cachedReclean.uncleanedRawText || "";
+          }
         } else if (typeof sourceUrl === "string" && sourceUrl.trim()) {
           sourceKind = "url";
           const trimmedUrl = sourceUrl.trim();
@@ -4502,7 +4970,12 @@ export function registerBookImportRoutes(
               fetched.contentType.includes("epub") ||
               /\.epub(?:$|\?)/i.test(resolvedUrl)
             ) {
-              extractedRaw = await epubBufferToPlainText(fetched.buffer);
+              cachedEpubBuffer = fetched.buffer;
+              parsedEpub = await parseEpubBuffer(fetched.buffer, {
+                stripFrontBackMatter: normalizedCleaningOptions.stripFrontBackMatter,
+                cleanHeadingTitle: cleanNumeralFreeHeading,
+              });
+              extractedRaw = parsedEpub.fullRawText;
             } else if (
               fetched.contentType.includes("html") ||
               /\.html?(?:$|\?)/i.test(resolvedUrl)
@@ -4521,7 +4994,12 @@ export function registerBookImportRoutes(
               error: "Uploaded EPUB exceeds 6 MB size limit.",
             });
           }
-          extractedRaw = await epubBufferToPlainText(buf);
+          cachedEpubBuffer = buf;
+          parsedEpub = await parseEpubBuffer(buf, {
+            stripFrontBackMatter: normalizedCleaningOptions.stripFrontBackMatter,
+            cleanHeadingTitle: cleanNumeralFreeHeading,
+          });
+          extractedRaw = parsedEpub.fullRawText;
         } else if (typeof rawText === "string" && rawText.trim()) {
           sourceKind = fileName ? "file" : "paste";
           if (Buffer.byteLength(rawText, "utf8") > MAX_SOURCE_BYTES) {
@@ -4542,56 +5020,130 @@ export function registerBookImportRoutes(
           });
         }
 
-        const extractedHints = extractGutenbergHeaderHints(extractedRaw);
-        headerHints = {
-          title: headerHints.title || extractedHints.title,
-          author: headerHints.author || extractedHints.author,
-        };
-        const cleaned = deepCleanBookSource(extractedRaw, normalizedCleaningOptions);
-        cleanText = cleaned.cleanedText;
-        cleaningReport = cleaned.report;
-
-        if (cleanText.length < 300) {
-          return res.status(400).json({
-            success: false,
-            error:
-              "Cleaned book text is too short (fewer than 300 characters). Try relaxing your Start/End markers or disabling Front/Back Matter stripping.",
-          });
+        if (parsedEpub) {
+          headerHints = {
+            title: headerHints.title || parsedEpub.metadata.title,
+            author: headerHints.author || parsedEpub.metadata.author,
+            year: headerHints.year || parsedEpub.metadata.year,
+          };
+        } else {
+          const extractedHints = extractGutenbergHeaderHints(extractedRaw);
+          headerHints = {
+            title: headerHints.title || extractedHints.title,
+            author: headerHints.author || extractedHints.author,
+            year: headerHints.year,
+          };
         }
-        const splitMeta = splitBookTextIntoChaptersWithMeta(cleanText);
-        chapters = splitMeta.chapters;
 
-        const useAdaptiveParser =
-          req.body?.useAdaptiveSourceParser !== false &&
-          req.body?.reimportOptions?.useAdaptiveSourceParser !== false;
-        const adaptiveResult: AdaptiveSourceParseResult = await parseSourceWithAdaptiveValidation({
-          gAI: deps.getGenAI(),
-          title:
-            (typeof titleHint === "string" && titleHint.trim()) ||
-            headerHints.title ||
-            "Untitled Work",
-          author:
-            (typeof authorHint === "string" && authorHint.trim()) ||
-            headerHints.author ||
-            "Unknown Author",
-          sourceText: cleanText,
-          heuristicChapters: chapters,
-          usedSyntheticChunking: splitMeta.usedSyntheticChunking,
-          reimportReason: typeof req.body?.reimportReason === "string" ? req.body.reimportReason : null,
-          useAdaptiveSourceParser: useAdaptiveParser,
-        });
-        chapters = adaptiveResult.chapters;
-        cleanText = adaptiveResult.cleanedBodyText;
-        sourceParsingNotes = adaptiveResult.parsingNotes;
-        sourceParseReport = {
-          method: adaptiveResult.method,
-          roundsUsed: adaptiveResult.roundsUsed,
-          maxRounds: adaptiveResult.maxRounds,
-          passed: adaptiveResult.validation.passed,
-          score: adaptiveResult.validation.score,
-          errors: adaptiveResult.validation.errors,
-          warnings: adaptiveResult.validation.warnings,
-        };
+        const hasCustomMarkers = Boolean(
+          normalizedCleaningOptions.startMarker || normalizedCleaningOptions.endMarker,
+        );
+
+        if (parsedEpub && parsedEpub.usedSemanticChapters && !hasCustomMarkers) {
+          chapters = parsedEpub.chapters.map((ch) => ({
+            index: ch.index,
+            title: ch.title,
+            text: ch.text,
+            wordCount: ch.wordCount,
+            charCount: ch.charCount,
+          }));
+          cleanText = parsedEpub.plainText;
+
+          if (cleanText.length < 300) {
+            return res.status(400).json({
+              success: false,
+              error:
+                "Cleaned EPUB text is too short (fewer than 300 characters). Try disabling Front/Back Matter stripping.",
+            });
+          }
+
+          const trimmedTotal = Math.max(0, parsedEpub.fullRawText.length - cleanText.length);
+          const openingCompact = cleanText.slice(0, 260).replace(/\s+/g, " ").trim();
+          const closingCompact = cleanText.slice(-260).replace(/\s+/g, " ").trim();
+          cleaningReport = {
+            originalCharCount: parsedEpub.fullRawText.length,
+            cleanedCharCount: cleanText.length,
+            frontMatterCharsTrimmed: trimmedTotal,
+            backMatterCharsTrimmed: 0,
+            ocrFixesApplied: 0,
+            illustrationTagsRemoved: 0,
+            runningHeadersRemoved: parsedEpub.stats.skippedSpineFiles,
+            openingSnippet: openingCompact,
+            closingSnippet: closingCompact,
+            appliedStartMarker: null,
+            appliedEndMarker: null,
+          };
+
+          const epubValidation = validateSourceSplit({
+            sourceText: cleanText,
+            chapters,
+            usedSyntheticChunking: false,
+          });
+          sourceParsingNotes = `Parsed directly from ${
+            parsedEpub.metadata.isStandardEbooks ? "Standard Ebooks" : "EPUB"
+          } semantic spine (${chapters.length} chapters extracted, ${
+            parsedEpub.stats.skippedSpineFiles
+          } front/back-matter sections skipped).`;
+          sourceParseReport = {
+            method: "epub_semantic",
+            roundsUsed: 0,
+            maxRounds: MAX_SOURCE_PARSE_ROUNDS,
+            passed: epubValidation.passed,
+            score: epubValidation.score,
+            errors: epubValidation.errors,
+            warnings: epubValidation.warnings,
+          };
+        } else {
+          const textToClean =
+            parsedEpub && normalizedCleaningOptions.stripFrontBackMatter && !hasCustomMarkers
+              ? parsedEpub.plainText
+              : extractedRaw;
+          const cleaned = deepCleanBookSource(textToClean, normalizedCleaningOptions);
+          cleanText = cleaned.cleanedText;
+          cleaningReport = cleaned.report;
+
+          if (cleanText.length < 300) {
+            return res.status(400).json({
+              success: false,
+              error:
+                "Cleaned book text is too short (fewer than 300 characters). Try relaxing your Start/End markers or disabling Front/Back Matter stripping.",
+            });
+          }
+          const splitMeta = splitBookTextIntoChaptersWithMeta(cleanText);
+          chapters = splitMeta.chapters;
+
+          const useAdaptiveParser =
+            req.body?.useAdaptiveSourceParser !== false &&
+            req.body?.reimportOptions?.useAdaptiveSourceParser !== false;
+          const adaptiveResult: AdaptiveSourceParseResult = await parseSourceWithAdaptiveValidation({
+            gAI: deps.getGenAI(),
+            title:
+              (typeof titleHint === "string" && titleHint.trim()) ||
+              headerHints.title ||
+              "Untitled Work",
+            author:
+              (typeof authorHint === "string" && authorHint.trim()) ||
+              headerHints.author ||
+              "Unknown Author",
+            sourceText: cleanText,
+            heuristicChapters: chapters,
+            usedSyntheticChunking: splitMeta.usedSyntheticChunking,
+            reimportReason: typeof req.body?.reimportReason === "string" ? req.body.reimportReason : null,
+            useAdaptiveSourceParser: useAdaptiveParser,
+          });
+          chapters = adaptiveResult.chapters;
+          cleanText = adaptiveResult.cleanedBodyText;
+          sourceParsingNotes = adaptiveResult.parsingNotes;
+          sourceParseReport = {
+            method: adaptiveResult.method,
+            roundsUsed: adaptiveResult.roundsUsed,
+            maxRounds: adaptiveResult.maxRounds,
+            passed: adaptiveResult.validation.passed,
+            score: adaptiveResult.validation.score,
+            errors: adaptiveResult.validation.errors,
+            warnings: adaptiveResult.validation.warnings,
+          };
+        }
       }
 
       const title =
@@ -4604,7 +5156,10 @@ export function registerBookImportRoutes(
         (typeof authorHint === "string" && authorHint.trim()) ||
         headerHints.author ||
         "Unknown Author";
-      const year = typeof yearHint === "string" ? yearHint.trim() : "";
+      const year =
+        (typeof yearHint === "string" && yearHint.trim()) ||
+        headerHints.year ||
+        "";
 
       // Content safety screening
       const safety = screenBookContentSafety({
@@ -4683,6 +5238,7 @@ export function registerBookImportRoutes(
         includeAbridged: options?.includeAbridged !== false,
         generateCover: options?.generateCover !== false,
         runCoverCritic: options?.runCoverCritic !== false,
+        generateSprites: options?.generateSprites !== false,
         autoAssignVoices: options?.autoAssignVoices !== false,
         runValidationHarness: options?.runValidationHarness !== false,
         pauseForReview: options?.pauseForReview !== false,
@@ -4703,6 +5259,7 @@ export function registerBookImportRoutes(
         createdAt: Date.now(),
         rawText: sourceKind === "adaptation" ? "" : cleanText,
         uncleanedRawText: sourceKind === "adaptation" ? undefined : extractedRaw,
+        epubBuffer: sourceKind === "adaptation" ? undefined : cachedEpubBuffer,
         sourceUrl: resolvedUrl,
         headerHints,
         adaptationSynopsis: sourceKind === "adaptation" ? cleanText : undefined,
@@ -4864,6 +5421,7 @@ export function registerBookImportRoutes(
         includeAbridged: options?.includeAbridged !== false,
         generateCover: preserveExistingCover ? false : options?.generateCover !== false,
         runCoverCritic: preserveExistingCover ? false : options?.runCoverCritic !== false,
+        generateSprites: options?.generateSprites !== false,
         autoAssignVoices: options?.autoAssignVoices !== false,
         runValidationHarness: options?.runValidationHarness !== false,
         pauseForReview: options?.pauseForReview !== false,
@@ -4880,7 +5438,15 @@ export function registerBookImportRoutes(
           ? entry.chapters.slice(0, normalizedOptions.maxChapters)
           : entry.chapters;
 
-      const estimate = estimateImportCost(entry.metrics, normalizedOptions);
+      const estimate = estimateImportCost(entry.metrics, normalizedOptions, {
+        existingSpriteCount:
+          reimportMode && reimportOptions?.preserveSpritesAndCharacterIds !== false
+            ? reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0
+            : 0,
+        preserveExistingSprites: Boolean(
+          reimportMode && reimportOptions?.preserveSpritesAndCharacterIds !== false,
+        ),
+      });
       const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
       const existingMeta =
         reimportMode && reimportOptions?.preserveMetadata ? reimportSnapshot?.metadata || null : null;
@@ -5249,6 +5815,159 @@ export function registerBookImportRoutes(
         return res.status(500).json({
           success: false,
           error: err?.message || "Failed to regenerate cover",
+        });
+      }
+    },
+  );
+
+  // Admin: Preview staged character sprite from S3 scratch (falls back to preserved live S3 sprite in reimport mode)
+  app.get(
+    "/api/import/jobs/:jobId/sprite-preview/:charId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      const charId = String(req.params.charId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId) || !SAFE_CHAR_ID_RE.test(charId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID or character ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "S3 not configured" });
+      }
+      try {
+        let buf = await s3ReadBuffer(s3Client, bucket, scratchKey(jobId, `sprites/${charId}.jpg`));
+        if (!buf) {
+          const plan = await loadScratchPlan(s3Client, bucket, jobId);
+          if (plan && SAFE_NOVEL_ID_RE.test(plan.novelId)) {
+            buf = await s3ReadBuffer(
+              s3Client,
+              bucket,
+              `novels/${plan.novelId}/sprites/${charId}.jpg`,
+            );
+          }
+        }
+        if (!buf) {
+          return res.status(404).json({ success: false, error: "Character sprite not found" });
+        }
+        res.setHeader("Content-Type", "image/jpeg");
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).send(buf);
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to fetch sprite preview",
+        });
+      }
+    },
+  );
+
+  // Admin: Generate or regenerate a single character sprite draft inside Review Gate
+  app.post(
+    "/api/import/jobs/:jobId/regenerate-sprite/:charId",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      const charId = String(req.params.charId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId) || !SAFE_CHAR_ID_RE.test(charId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID or character ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      const gAI = deps.getGenAI();
+      if (!s3Client || !bucket || !gAI) {
+        return res.status(503).json({ success: false, error: "S3 or Gemini not configured" });
+      }
+      try {
+        const plan = await loadScratchPlan(s3Client, bucket, jobId);
+        if (!plan) {
+          return res.status(404).json({ success: false, error: "Import draft not found" });
+        }
+        const characters = await s3ReadJson<Record<string, Character>>(
+          s3Client,
+          bucket,
+          scratchKey(jobId, "characters.json"),
+        );
+        const char = characters?.[charId];
+        if (!char) {
+          return res.status(404).json({ success: false, error: `Character "${charId}" not found in draft` });
+        }
+
+        const customPromptNote =
+          typeof req.body?.customPromptNote === "string"
+            ? req.body.customPromptNote.trim().slice(0, 400)
+            : undefined;
+
+        const generated = await generateCharacterSpriteWithGemini({
+          gAI,
+          title: plan.title,
+          stylePrompt: plan.stylePrompt,
+          character: char,
+          customPromptNote,
+        });
+
+        const jpgKey = scratchKey(jobId, `sprites/${charId}.jpg`);
+        const metaKey = scratchKey(jobId, `sprites/${charId}.json`);
+        const metaBuf = Buffer.from(
+          JSON.stringify(
+            {
+              prompt: generated.prompt,
+              generatedAt: new Date().toISOString(),
+              novelId: plan.novelId,
+              charId,
+            },
+            null,
+            2,
+          ),
+          "utf8",
+        );
+
+        await Promise.all([
+          s3Client.send(
+            new PutObjectCommand({
+              Bucket: bucket,
+              Key: jpgKey,
+              Body: generated.buffer,
+              ContentType: generated.contentType,
+              CacheControl: "no-cache",
+            }),
+          ),
+          s3Client.send(
+            new PutObjectCommand({
+              Bucket: bucket,
+              Key: metaKey,
+              Body: metaBuf,
+              ContentType: "application/json",
+              CacheControl: "no-cache",
+            }),
+          ),
+        ]);
+
+        const genSet = new Set(plan.generatedSpriteIds || []);
+        genSet.add(charId);
+        plan.generatedSpriteIds = Array.from(genSet);
+        plan.spriteFailedIds = (plan.spriteFailedIds || []).filter((id) => id !== charId);
+        plan.skippedExistingSpriteIds = (plan.skippedExistingSpriteIds || []).filter(
+          (id) => id !== charId,
+        );
+        plan.spriteRevision = (plan.spriteRevision || 0) + 1;
+        plan.actualUsage.imageCount += 1;
+        plan.actualUsage.s3PutCount += 2;
+        plan.actualUsage.s3BytesUploaded += generated.buffer.length + metaBuf.length;
+        plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+
+        appendPlanLog(
+          plan,
+          `Regenerated 3:4 portrait sprite for "${char.name}" in Review Gate (${Math.round(generated.buffer.length / 1024)} KB PNG).`,
+        );
+
+        await saveScratchPlan(s3Client, bucket, plan);
+        const snap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
+        return res.json({ success: true, job: snap });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to regenerate character sprite",
         });
       }
     },

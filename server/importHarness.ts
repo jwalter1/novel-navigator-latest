@@ -14,6 +14,7 @@ import type { Chapter, Character } from "../src/types.ts";
 import {
   ADAPTATION_BOUNDS,
   type ImportBookMode,
+  type ImportPipelineOptions,
 } from "../src/lib/importCostEstimator.ts";
 import { getGreatestBooksScoreForBook } from "../src/data/greatestBooksScores.ts";
 import { getGreatestAuthorScore } from "../src/data/greatestAuthorsScores.ts";
@@ -27,11 +28,92 @@ import {
   assignBestElevenLabsVoicesForNovel,
   type ElevenLabsLibraryVoice,
 } from "../src/lib/voiceMatcher.ts";
+import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
 import { DEFAULT_NARRATOR_VOICE } from "../src/data/voiceAssignments.ts";
 
 const execFileAsync = promisify(execFile);
 
 export const VOICE_REGISTRY_S3_KEY = "metadata/all_voice_assignments.json";
+export const SPRITE_BATCH_SIZE = 2;
+
+export type HarnessPipelineStage =
+  | "metadata"
+  | "characters"
+  | "unabridged"
+  | "abridged"
+  | "validate"
+  | "cover"
+  | "sprites"
+  | "voices"
+  | "review"
+  | "publish";
+
+/**
+ * Single source of truth for the ordered import/reimport harness stages.
+ * Both the New Book Import Harness and Asset-Preserving Reimport Harness advance
+ * through this exact sequence so any fix or stage addition automatically propagates.
+ */
+export const SHARED_HARNESS_STAGE_ORDER: readonly HarnessPipelineStage[] = [
+  "metadata",
+  "characters",
+  "unabridged",
+  "abridged",
+  "validate",
+  "cover",
+  "sprites",
+  "voices",
+  "review",
+  "publish",
+] as const;
+
+/**
+ * Single source of truth for public-domain archive discovery & source selection priority
+ * across both the Import Harness and Reimport Harness:
+ *   1. Standard Ebooks EPUB (parsed semantically via server/epubParser.ts)
+ *   2. Project Gutenberg raw UTF-8 .txt
+ *   3. Wikisource full text
+ *   4. Internet Archive (EPUB / OCR .txt)
+ *   5. Grounded Web Search fallback
+ */
+export const PUBLIC_DOMAIN_SOURCE_PRIORITY = [
+  "standard_ebooks",
+  "gutenberg",
+  "wikisource",
+  "internet_archive",
+  "web_search",
+] as const;
+
+export type PublicDomainSourceArchive =
+  (typeof PUBLIC_DOMAIN_SOURCE_PRIORITY)[number];
+
+export function isStandardEbooksUrl(url?: string | null): boolean {
+  const trimmed = String(url || "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return /(^|\.)standardebooks\.org$/i.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveNextHarnessStage(
+  afterStage: HarnessPipelineStage,
+  options: ImportPipelineOptions,
+): HarnessPipelineStage {
+  const startIdx = SHARED_HARNESS_STAGE_ORDER.indexOf(afterStage);
+  for (let i = startIdx + 1; i < SHARED_HARNESS_STAGE_ORDER.length; i++) {
+    const candidate = SHARED_HARNESS_STAGE_ORDER[i];
+    if (candidate === "abridged" && !options.includeAbridged) continue;
+    if (candidate === "validate" && !options.runValidationHarness) continue;
+    if (candidate === "cover" && !options.generateCover) continue;
+    if (candidate === "sprites" && !options.generateSprites) continue;
+    if (candidate === "voices" && !options.autoAssignVoices) continue;
+    if (candidate === "review" && !options.pauseForReview) continue;
+    return candidate;
+  }
+  return "publish";
+}
 
 export const NUMERAL_PATTERN =
   /\d|\b(Chapter\s+(One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve)|I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)\b/;
@@ -1037,6 +1119,212 @@ export async function optimizeCoverWithImageMagick(
       fs.unlink(tmpThumb).catch(() => {}),
     ]);
   }
+}
+
+// ============================================================================
+// Character Portrait Sprite Selection, Generation & ImageMagick Optimization
+// (Shared single source of truth for both New Book Import & Reimport Harnesses)
+// ============================================================================
+
+export function computeCharacterSpeakingCounts(
+  chapters: Chapter[],
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const ch of chapters) {
+    for (const sc of ch.scenes || []) {
+      for (const line of sc.dialogue || []) {
+        const sp = String(line.characterId || "").trim();
+        if (!sp || sp === "narrator") continue;
+        counts[sp] = (counts[sp] || 0) + 1;
+      }
+    }
+  }
+  return counts;
+}
+
+export function selectSpriteTargetCharacterIds(
+  characters: Record<string, Character>,
+  options?: {
+    existingSpriteIds?: string[];
+    preserveExistingSprites?: boolean;
+    speakingCounts?: Record<string, number>;
+  },
+): {
+  targetIds: string[];
+  skippedExistingIds: string[];
+  eligibleCount: number;
+} {
+  const existingSet = new Set(
+    (options?.existingSpriteIds || []).map((id) => String(id || "").trim()).filter(Boolean),
+  );
+  const preserveExisting = options?.preserveExistingSprites === true;
+  const speakingCounts = options?.speakingCounts || {};
+
+  const eligible = Object.values(characters).filter((ch) => {
+    if (!ch || !ch.id) return false;
+    const id = ch.id.trim();
+    if (!id || id === "narrator") return false;
+    return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(id);
+  });
+
+  // Prioritize main characters and highest speaking frequency first in resumable batches,
+  // with no artificial cap so the entire non-narrator cast receives portraits.
+  eligible.sort((a, b) => {
+    const mainDiff = Number(Boolean(b.isMain)) - Number(Boolean(a.isMain));
+    if (mainDiff !== 0) return mainDiff;
+    const countDiff = (speakingCounts[b.id] || 0) - (speakingCounts[a.id] || 0);
+    if (countDiff !== 0) return countDiff;
+    return a.id.localeCompare(b.id);
+  });
+
+  const targetIds: string[] = [];
+  const skippedExistingIds: string[] = [];
+
+  for (const char of eligible) {
+    if (preserveExisting && existingSet.has(char.id)) {
+      skippedExistingIds.push(char.id);
+    } else {
+      targetIds.push(char.id);
+    }
+  }
+
+  return {
+    targetIds,
+    skippedExistingIds,
+    eligibleCount: eligible.length,
+  };
+}
+
+export function buildCharacterSpritePrompt(
+  character: Character,
+  title: string,
+  stylePrompt: string,
+  customPromptNote?: string,
+): string {
+  const subjectDescription =
+    character.visualDescription?.trim() ||
+    `${character.name} from the novel "${title}"${character.description ? `, ${character.description}` : ""}`;
+  const cleanStyle = (stylePrompt || "Classic literary book illustration style, rich painterly detail, atmospheric lighting.").trim();
+  const extraNote = customPromptNote?.trim()
+    ? ` Additional art direction: ${customPromptNote.trim()}.`
+    : "";
+
+  const rawPrompt = [
+    `High-quality character portrait illustration of ${subjectDescription}.`,
+    cleanStyle,
+    "Centered head-and-shoulders to waist literary portrait against a clean, soft neutral atmospheric backdrop, expressive face, period-authentic attire, crisp silhouette, no text, no labels, no watermarks, no borders or frames.",
+    extraNote,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return sanitizeVisualPrompt(rawPrompt);
+}
+
+export async function optimizeSpriteWithImageMagick(
+  rawBuffer: Buffer,
+): Promise<{
+  buffer: Buffer;
+  contentType: string;
+  optimizedByImageMagick: boolean;
+}> {
+  const token = crypto.randomBytes(8).toString("hex");
+  const tmpDir = os.tmpdir();
+  const tmpIn = path.join(tmpDir, `book-sprite-in-${token}.img`);
+  const tmpOut = path.join(tmpDir, `book-sprite-out-${token}.jpg`);
+
+  try {
+    await fs.writeFile(tmpIn, rawBuffer);
+    await execFileAsync(
+      "convert",
+      [
+        tmpIn,
+        "-resize",
+        "600x800>",
+        "-strip",
+        "-sampling-factor",
+        "4:2:0",
+        "-interlace",
+        "Plane",
+        "-quality",
+        "82",
+        tmpOut,
+      ],
+      { timeout: 20_000 },
+    );
+    const buffer = await fs.readFile(tmpOut);
+    return {
+      buffer,
+      contentType: "image/jpeg",
+      optimizedByImageMagick: true,
+    };
+  } catch {
+    return {
+      buffer: rawBuffer,
+      contentType: "image/jpeg",
+      optimizedByImageMagick: false,
+    };
+  } finally {
+    await Promise.all([
+      fs.unlink(tmpIn).catch(() => {}),
+      fs.unlink(tmpOut).catch(() => {}),
+    ]);
+  }
+}
+
+export async function generateCharacterSpriteWithGemini(params: {
+  gAI: GoogleGenAI;
+  title: string;
+  stylePrompt: string;
+  character: Character;
+  customPromptNote?: string;
+}): Promise<{
+  buffer: Buffer;
+  contentType: string;
+  prompt: string;
+  optimizedByImageMagick: boolean;
+}> {
+  const prompt = buildCharacterSpritePrompt(
+    params.character,
+    params.title,
+    params.stylePrompt,
+    params.customPromptNote,
+  );
+
+  const response: any = await params.gAI.models.generateContent({
+    model: "gemini-3.1-flash-lite-image",
+    contents: { parts: [{ text: prompt }] },
+    config: {
+      responseModalities: ["IMAGE"],
+      imageConfig: { aspectRatio: "3:4" },
+    } as any,
+  });
+
+  const parts: any[] = response?.candidates?.[0]?.content?.parts || [];
+  let base64Image = "";
+  for (const part of parts) {
+    if (part?.thought) continue;
+    if (part?.inlineData?.data) {
+      base64Image = part.inlineData.data;
+      break;
+    }
+  }
+
+  if (!base64Image) {
+    throw new Error(
+      `Gemini returned no image bytes for character sprite "${params.character.id}".`,
+    );
+  }
+
+  const rawBuffer = Buffer.from(base64Image, "base64");
+  const optimized = await optimizeSpriteWithImageMagick(rawBuffer);
+
+  return {
+    buffer: optimized.buffer,
+    contentType: optimized.contentType,
+    prompt,
+    optimizedByImageMagick: optimized.optimizedByImageMagick,
+  };
 }
 
 // ============================================================================

@@ -46,11 +46,13 @@ import {
   type DiscoveredBookSource,
   type DiscoverySourceArchive,
   fetchImportCoverPreviewBlobUrl,
+  fetchImportSpritePreviewBlobUrl,
   fetchReimportSnapshot,
   getBookImportJob,
   listBookImportJobs,
   publishBookImportJob,
   regenerateImportCover,
+  regenerateImportSprite,
   type ReimportPreservationOptions,
   type ReimportSnapshotSummary,
   researchBookAdaptation,
@@ -79,6 +81,7 @@ import {
 import { updateImportQueueItem } from "../services/importQueueService";
 
 export interface BookImportDraft {
+  jobId?: string;
   novelId?: string;
   isReimport?: boolean;
   reimportReason?: string;
@@ -248,6 +251,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     includeAbridged: true,
     generateCover: true,
     runCoverCritic: true,
+    generateSprites: true,
     autoAssignVoices: true,
     runValidationHarness: true,
     pauseForReview: true,
@@ -284,6 +288,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
   const [customCoverNote, setCustomCoverNote] = useState("");
   const [isRegeneratingCover, setIsRegeneratingCover] = useState(false);
+  const [spritePreviewUrls, setSpritePreviewUrls] = useState<Record<string, string>>({});
+  const [regeneratingSpriteCharId, setRegeneratingSpriteCharId] = useState<string | null>(null);
   const [isSavingReview, setIsSavingReview] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
@@ -376,9 +382,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   useEffect(() => {
     void refreshCloudBooks(false);
     void refreshScratchJobs().then((jobs) => {
+      if (initialDraft?.jobId) return;
       const reviewReady = jobs.find((j) => j.status === "awaiting_review");
       if (reviewReady) {
-        setActiveJob(reviewReady);
+        setActiveJob((prev) => prev ?? reviewReady);
         hydrateReviewFields(reviewReady);
       }
     });
@@ -457,18 +464,27 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     }
 
     const parsedYear = Number.parseInt(String(initialDraft.year || "").replace(/[^0-9]/g, ""), 10);
+    const hasStandardEbooksSourceUrl = Boolean(
+      initialDraft.sourceUrl &&
+        /^https?:\/\/(?:[^/]+\.)?standardebooks\.org\//i.test(initialDraft.sourceUrl.trim()),
+    );
+    if (initialDraft.sourceUrl) {
+      setSourceUrl(initialDraft.sourceUrl);
+    }
+
     if (initialDraft.recommendedBookMode === "editorial_adaptation") {
       setSourceMode("adaptation");
-    } else if (initialDraft.sourceUrl) {
+    } else if (hasStandardEbooksSourceUrl) {
       setSourceMode("url");
-      setSourceUrl(initialDraft.sourceUrl);
     } else if (
       !initialDraft.recommendedBookMode &&
+      !initialDraft.sourceUrl &&
       Number.isFinite(parsedYear) &&
       parsedYear >= 1931
     ) {
       setSourceMode("adaptation");
     } else if (initialDraft.title) {
+      // Always search Standard Ebooks first even if the queue item carries a Gutenberg fallback URL
       setSourceMode("search");
       const q = initialDraft.author
         ? `${initialDraft.title} ${initialDraft.author}`
@@ -482,9 +498,19 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         })
         .catch(() => {})
         .finally(() => setIsSearching(false));
+    } else if (initialDraft.sourceUrl) {
+      setSourceMode("url");
+    }
+    if (initialDraft.jobId) {
+      void getBookImportJob(initialDraft.jobId)
+        .then((job) => {
+          setActiveJob(job);
+          hydrateReviewFields(job);
+        })
+        .catch(() => {});
     }
     onClearInitialDraft?.();
-  }, [initialDraft, onClearInitialDraft]);
+  }, [initialDraft, onClearInitialDraft, hydrateReviewFields]);
 
   // Fetch read-only S3 Reimport Preservation Snapshot whenever Reimport Harness mode activates
   useEffect(() => {
@@ -527,11 +553,79 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     };
   }, [isReimportMode, reimportTargetNovelId]);
 
-  // Live recalculated cost estimate whenever options change
+  // Load staged or preserved character sprite previews when entering Review Gate
+  useEffect(() => {
+    let active = true;
+    const jobId = activeJob?.jobId;
+    const reviewChars = activeJob?.reviewDraft?.characters || [];
+
+    const previewableIds = reviewChars
+      .filter((ch) => ch.id !== "narrator" && (ch.hasSpriteDraft || ch.hasExistingSprite))
+      .map((ch) => ch.id);
+
+    if (!jobId || previewableIds.length === 0) {
+      setSpritePreviewUrls((prev) => {
+        Object.values(prev).forEach((u) => URL.revokeObjectURL(u));
+        return {};
+      });
+      return;
+    }
+
+    const createdUrls: string[] = [];
+    void Promise.all(
+      previewableIds.map(async (charId) => {
+        const url = await fetchImportSpritePreviewBlobUrl(jobId, charId).catch(() => null);
+        if (url) createdUrls.push(url);
+        return [charId, url] as const;
+      }),
+    ).then((pairs) => {
+      if (!active) {
+        createdUrls.forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
+      const nextMap: Record<string, string> = {};
+      for (const [charId, url] of pairs) {
+        if (url) nextMap[charId] = url;
+      }
+      setSpritePreviewUrls((prev) => {
+        Object.values(prev).forEach((u) => URL.revokeObjectURL(u));
+        return nextMap;
+      });
+    });
+
+    return () => {
+      active = false;
+      createdUrls.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [
+    activeJob?.jobId,
+    activeJob?.reviewDraft?.spriteRevision,
+    activeJob?.reviewDraft?.characters?.length,
+  ]);
+
+  // Live recalculated cost estimate whenever options or reimport snapshot change
   const liveEstimate = useMemo(() => {
     if (!analysis) return null;
-    return estimateImportCost(analysis.metrics, options);
-  }, [analysis, options]);
+    return estimateImportCost(analysis.metrics, options, {
+      existingSpriteCount:
+        isReimportMode && reimportOptions.preserveSpritesAndCharacterIds
+          ? reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0
+          : 0,
+      preserveExistingSprites: Boolean(
+        isReimportMode && reimportOptions.preserveSpritesAndCharacterIds,
+      ),
+      estimatedCastSize:
+        isReimportMode && reimportSnapshot && reimportSnapshot.characterCount > 0
+          ? Math.max(1, reimportSnapshot.characterCount - 1)
+          : undefined,
+    });
+  }, [
+    analysis,
+    options,
+    isReimportMode,
+    reimportOptions.preserveSpritesAndCharacterIds,
+    reimportSnapshot,
+  ]);
 
   // Chunked Resumable Step Runner (survives Cloud Run timeouts & restarts)
   const driveJobSteps = useCallback(
@@ -945,6 +1039,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       setErrorMessage(err?.message || "Failed to regenerate cover.");
     } finally {
       setIsRegeneratingCover(false);
+    }
+  };
+
+  const handleRegenerateSprite = async (charId: string) => {
+    if (!activeJob) return;
+    setRegeneratingSpriteCharId(charId);
+    setErrorMessage(null);
+    try {
+      const updated = await regenerateImportSprite(activeJob.jobId, charId);
+      setActiveJob(updated);
+      hydrateReviewFields(updated);
+    } catch (err: any) {
+      setErrorMessage(err?.message || `Failed to regenerate sprite for ${charId}.`);
+    } finally {
+      setRegeneratingSpriteCharId(null);
     }
   };
 
@@ -1803,38 +1912,106 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     </div>
                   </div>
 
-                  {/* Character Voice Cast & Audit */}
+                  {/* Character Sprites & Voice Cast Audit */}
                   {activeJob.reviewDraft.characters.length > 0 && (
                     <div className="pt-2 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
                           <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
-                          Voice Cast ({activeJob.reviewDraft.characters.length})
+                          Cast Sprites &amp; Voices ({activeJob.reviewDraft.characters.length})
+                          {((activeJob.reviewDraft.spritesGeneratedCount || 0) > 0 ||
+                            (activeJob.reviewDraft.spritesPreservedCount || 0) > 0) && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#f4efe4] dark:bg-[#2a241d] text-[#6b5d4d] dark:text-[#b7aa99]">
+                              {activeJob.reviewDraft.spritesGeneratedCount || 0} staged
+                              {(activeJob.reviewDraft.spritesPreservedCount || 0) > 0
+                                ? ` · ${activeJob.reviewDraft.spritesPreservedCount} preserved`
+                                : ""}
+                            </span>
+                          )}
                         </span>
                         {activeJob.reviewDraft.voiceAuditSummary && (
-                          <span className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b] truncate max-w-[65%]">
+                          <span className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b] truncate max-w-[60%]">
                             {activeJob.reviewDraft.voiceAuditSummary}
                           </span>
                         )}
                       </div>
-                      <div className="max-h-40 overflow-y-auto divide-y divide-[#ebe3d4] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded custom-scrollbar">
+                      <div className="max-h-56 overflow-y-auto divide-y divide-[#ebe3d4] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded custom-scrollbar">
                         {activeJob.reviewDraft.characters.map((ch) => {
                           const entry = reviewVoices[ch.id] || {
                             voiceId: ch.voiceId || "",
                             voiceName: ch.voiceName || "",
                           };
+                          const spriteUrl = spritePreviewUrls[ch.id];
+                          const isNarrator = ch.id === "narrator";
+                          const isRegenThis = regeneratingSpriteCharId === ch.id;
                           return (
                             <div
                               key={ch.id}
                               className="px-2.5 py-1.5 grid grid-cols-12 gap-2 items-center text-xs"
                             >
-                              <div className="col-span-4 truncate">
-                                <span className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
-                                  {ch.name}
-                                </span>{" "}
-                                <span className="text-[10px] text-[#8b7355]">
-                                  ({ch.gender[0].toUpperCase()})
-                                </span>
+                              <div className="col-span-5 flex items-center gap-2 min-w-0">
+                                {!isNarrator && (
+                                  <div className="w-8 h-10 rounded overflow-hidden shrink-0 border border-[#d4c5b0] dark:border-[#352c23] bg-[#f4efe4] dark:bg-[#211c18] flex items-center justify-center">
+                                    {spriteUrl ? (
+                                      <img
+                                        src={spriteUrl}
+                                        alt={ch.name}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <span className="text-[10px] font-bold text-[#8b7355]">
+                                        {ch.name.slice(0, 1).toUpperCase()}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate">
+                                    <span className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                                      {ch.name}
+                                    </span>{" "}
+                                    <span className="text-[10px] text-[#8b7355]">
+                                      ({ch.gender[0].toUpperCase()})
+                                    </span>
+                                  </div>
+                                  {!isNarrator && (
+                                    <div className="flex items-center gap-1.5 mt-0.5">
+                                      <span
+                                        className={cn(
+                                          "text-[10px] font-medium",
+                                          ch.hasSpriteDraft
+                                            ? "text-emerald-700 dark:text-emerald-400"
+                                            : ch.hasExistingSprite
+                                              ? "text-sky-700 dark:text-sky-400"
+                                              : "text-[#8b7355]",
+                                        )}
+                                      >
+                                        {ch.hasSpriteDraft
+                                          ? "Staged"
+                                          : ch.hasExistingSprite
+                                            ? "Preserved"
+                                            : "No sprite"}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(regeneratingSpriteCharId)}
+                                        onClick={() => void handleRegenerateSprite(ch.id)}
+                                        className="text-[10px] text-[#8b7355] hover:text-[#2c241a] dark:hover:text-[#f5efe6] underline disabled:opacity-50 inline-flex items-center gap-0.5 cursor-pointer"
+                                      >
+                                        {isRegenThis ? (
+                                          <>
+                                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                            Generating...
+                                          </>
+                                        ) : ch.hasSpriteDraft || ch.hasExistingSprite ? (
+                                          "Regen"
+                                        ) : (
+                                          "Generate"
+                                        )}
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                               <input
                                 type="text"
@@ -1846,7 +2023,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                   }))
                                 }
                                 placeholder="Voice Name"
-                                className="col-span-4 h-7 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-[11px]"
+                                className="col-span-3 h-7 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-[11px]"
                               />
                               <input
                                 type="text"
@@ -1919,6 +2096,18 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <span>
                 Cover: <strong>{activeJob.result.coverGenerated ? "Optimized JPEG + Thumb" : "Fallback"}</strong>
               </span>
+              {((activeJob.result.spritesGenerated || 0) > 0 ||
+                (activeJob.result.spritesPreserved || 0) > 0) && (
+                <span>
+                  Sprites:{" "}
+                  <strong>
+                    {activeJob.result.spritesGenerated || 0} generated
+                    {(activeJob.result.spritesPreserved || 0) > 0
+                      ? ` · ${activeJob.result.spritesPreserved} preserved`
+                      : ""}
+                  </strong>
+                </span>
+              )}
               <span>
                 Voices:{" "}
                 <strong>
@@ -2128,7 +2317,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 type="url"
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
-                placeholder="https://www.gutenberg.org/cache/epub/120/pg120.txt (supports .txt, .html, .epub)"
+                placeholder="https://standardebooks.org/ebooks/.../downloads/....epub?source=download (supports .epub, .txt, .html)"
                 className="flex-1 h-10 px-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
               />
               <Button
@@ -2153,8 +2342,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </Button>
             </div>
             <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f]">
-              Fetches public-domain <code>.txt</code>, <code>.html</code>, or <code>.epub</code>{" "}
-              directly on the server, auto-detects Early Modern verse vs. prose, and calculates
+              Fetches public-domain <code>.epub</code> (Standard Ebooks semantic chapters),{" "}
+              <code>.txt</code>, or <code>.html</code> directly on the server, auto-detects Early Modern verse vs. prose, and calculates
               exact costs before any AI call is made.
             </p>
           </div>
@@ -2585,9 +2774,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
                   <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
                     Parser:{" "}
-                    {analysis.sourceParseReport.method === "adaptive_llm"
-                      ? "Adaptive Spec LLM"
-                      : "Heuristic"}
+                    {analysis.sourceParseReport.method === "epub_semantic"
+                      ? "EPUB Semantic Spine"
+                      : analysis.sourceParseReport.method === "adaptive_llm"
+                        ? "Adaptive Spec LLM"
+                        : "Heuristic"}
                   </span>
                   <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
                     Score: {analysis.sourceParseReport.score}/100
@@ -2902,6 +3093,30 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 </div>
                 <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
                   Checks spelling/borders; auto-shaves or regenerates defects.
+                </p>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+              <input
+                type="checkbox"
+                checked={Boolean(options.generateSprites)}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, generateSprites: e.target.checked }))
+                }
+                className="mt-0.5 accent-[#8b7355]"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Character Portrait Sprites (Full Cast)
+                </div>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  {isReimportMode &&
+                  reimportOptions.preserveSpritesAndCharacterIds &&
+                  (reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0) > 0
+                    ? `Preserves ${reimportSnapshot?.characterAudit.spriteCharacterIds.length} existing S3 sprite(s) at $0; generates 3:4 portraits for all missing/new cast.`
+                    : "Generates 3:4 literary portraits for every non-narrator character ($0.039 each), optimizes JPEGs & binds assignments."}
                 </p>
               </div>
             </label>

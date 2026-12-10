@@ -278,7 +278,7 @@ export const DEFAULT_REIMPORT_PRESERVATION_OPTIONS: ReimportPreservationOptions 
 };
 
 export interface SourceParseReport {
-  method: "heuristic" | "adaptive_llm";
+  method: "epub_semantic" | "heuristic" | "adaptive_llm";
   roundsUsed: number;
   maxRounds: number;
   passed: boolean;
@@ -394,6 +394,8 @@ export interface ImportReviewCharacterSummary {
   isMain: boolean;
   voiceId?: string;
   voiceName?: string;
+  hasSpriteDraft?: boolean;
+  hasExistingSprite?: boolean;
 }
 
 export interface ImportReviewDraft {
@@ -414,6 +416,9 @@ export interface ImportReviewDraft {
   hasCoverDraft: boolean;
   coverRevision: number;
   coverCritic: CoverCriticResult | null;
+  spriteRevision?: number;
+  spritesGeneratedCount?: number;
+  spritesPreservedCount?: number;
   voiceAuditSummary: string | null;
   validationReport: ImportValidationReport | null;
   characters: ImportReviewCharacterSummary[];
@@ -448,6 +453,8 @@ export interface ClientImportJobSnapshot {
     record: ImportedCatalogRecord;
     s3Keys: string[];
     coverGenerated: boolean;
+    spritesGenerated?: number;
+    spritesPreserved?: number;
     voicesAssigned: number;
     voiceRegistrySynced: boolean;
     searchIndexed: boolean;
@@ -659,6 +666,38 @@ export async function regenerateImportCover(
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.success) {
     throw new Error(data?.error || "Failed to regenerate cover");
+  }
+  return data.job as ClientImportJobSnapshot;
+}
+
+export async function fetchImportSpritePreviewBlobUrl(
+  jobId: string,
+  charId: string,
+): Promise<string | null> {
+  const res = await fetch(
+    `/api/import/jobs/${encodeURIComponent(jobId)}/sprite-preview/${encodeURIComponent(charId)}`,
+  );
+  if (!res.ok) return null;
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}
+
+export async function regenerateImportSprite(
+  jobId: string,
+  charId: string,
+  customPromptNote?: string,
+): Promise<ClientImportJobSnapshot> {
+  const res = await fetch(
+    `/api/import/jobs/${encodeURIComponent(jobId)}/regenerate-sprite/${encodeURIComponent(charId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ customPromptNote: customPromptNote || "" }),
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to regenerate character sprite");
   }
   return data.job as ClientImportJobSnapshot;
 }

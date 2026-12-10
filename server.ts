@@ -1285,6 +1285,7 @@ async function startServer() {
     const assignmentSprites = rawAssignments?.sprites
       ? filterNonHistoryRecordServer(rawAssignments.sprites)
       : {};
+    delete assignmentSprites.narrator;
     const voiceIdOverrides: Record<string, string> = {};
     if (rawAssignments?.voices && typeof rawAssignments.voices === "object") {
       for (const [charId, cfg] of Object.entries(rawAssignments.voices as Record<string, any>)) {
@@ -1300,11 +1301,13 @@ async function startServer() {
 
     const s3Sprites: Record<string, string> = {};
     for (const item of filteredItems) {
-      if (item.key.includes("/sprites/") && item.key.endsWith(".png")) {
+      if (item.key.includes("/sprites/") && item.key.toLowerCase().endsWith(".jpg")) {
         const filename = item.key.split("/").pop();
         if (filename) {
-          const charId = filename.replace(".png", "");
-          s3Sprites[charId] = item.url;
+          const charId = filename.replace(/\.jpg$/i, "");
+          if (charId && charId !== "narrator") {
+            s3Sprites[charId] = item.url;
+          }
         }
       }
     }
@@ -1390,8 +1393,7 @@ async function startServer() {
                 chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
               }
               const buf = Buffer.concat(chunks);
-              const contentType =
-                response.ContentType || (s3Key.endsWith(".jpg") || s3Key.endsWith(".jpeg") ? "image/jpeg" : "image/png");
+              const contentType = response.ContentType || "image/jpeg";
               const entry = setCachedS3Cover(s3Key, buf, contentType);
               res.removeHeader("Pragma");
               res.removeHeader("Expires");
@@ -1418,7 +1420,7 @@ async function startServer() {
       );
       if (coverThumbMatch) {
         const slug = coverThumbMatch[1];
-        for (const ext of ["jpg", "jpeg", "png", "webp"]) {
+        for (const ext of ["jpg", "jpeg"]) {
           const fullLocalPath = path.join(staticMediaDir, "images", "covers", `${slug}.${ext}`);
           if (fs.existsSync(fullLocalPath)) {
             res.removeHeader("Pragma");
@@ -1428,25 +1430,25 @@ async function startServer() {
             return res.sendFile(fullLocalPath);
           }
         }
-        if (await tryServeCoverFromS3([`covers/thumbs/${slug}.jpg`, `covers/${slug}.jpg`, `covers/${slug}.png`])) {
+        if (await tryServeCoverFromS3([`covers/thumbs/${slug}.jpg`, `covers/${slug}.jpg`])) {
           return;
         }
       }
 
-      // Fallback 2: serve missing local cover art from S3 (prefer optimized progressive JPEG over legacy PNG)
+      // Fallback 2: serve missing local cover art from S3 (JPEG only)
       const coverMatch = req.path.match(
-        /^\/covers\/([a-z0-9._-]+)\.(?:jpg|jpeg|png|webp)$/i,
+        /^\/covers\/([a-z0-9._-]+)\.(?:jpg|jpeg)$/i,
       );
       if (coverMatch) {
         const slug = coverMatch[1];
-        if (await tryServeCoverFromS3([`covers/${slug}.jpg`, `covers/${slug}.png`])) {
+        if (await tryServeCoverFromS3([`covers/${slug}.jpg`])) {
           return;
         }
       }
 
       // Fallback 3: serve scene backgrounds directly from S3 when not bundled on local disk
       const bgMatch = req.path.match(
-        /^\/backgrounds\/([a-z0-9-]+)\/([a-z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i,
+        /^\/backgrounds\/([a-z0-9-]+)\/([a-z0-9._-]+\.(?:jpg|jpeg))$/i,
       );
       if (bgMatch) {
         const client = getS3Client();
@@ -1730,7 +1732,7 @@ async function startServer() {
         const localPath = path.join(s3LocalDir, key);
         if (fs.existsSync(localPath)) {
           if (key.endsWith('.json')) res.setHeader('Content-Type', 'application/json');
-          else res.setHeader('Content-Type', 'image/png');
+          else res.setHeader('Content-Type', 'image/jpeg');
           return res.sendFile(localPath);
         }
         return res.status(404).json({ error: "Object not found" });
@@ -1742,7 +1744,7 @@ async function startServer() {
         const localPath = path.join(s3LocalDir, key);
         if (fs.existsSync(localPath)) {
           const buffer = fs.readFileSync(localPath);
-          const contentType = key.endsWith('.json') ? 'application/json' : 'image/png';
+          const contentType = key.endsWith('.json') ? 'application/json' : 'image/jpeg';
           return res.json({
             base64: buffer.toString('base64'),
             contentType
@@ -1829,7 +1831,7 @@ async function startServer() {
           allItems = allItems.concat(getLocalFiles(s3LocalDir, pref));
         });
 
-        const imageExtensions = [".png", ".jpg", ".jpeg", ".webp"];
+        const imageExtensions = [".jpg", ".jpeg"];
         const assignments: any = {
           ...existingAssignments,
           sprites: {}, chapters: {}, scenes: {}, pages: {}, backgrounds: {},
@@ -1846,7 +1848,7 @@ async function startServer() {
           const isImage = imageExtensions.some((ext) => filename.toLowerCase().endsWith(ext));
           if (!isImage || filename.includes("_hist_")) return;
 
-          const normalizedName = filename.replace(/\.(png|jpg|jpeg|webp)$/i, "");
+          const normalizedName = filename.replace(/\.(jpg|jpeg)$/i, "");
           const isUnabridged = lowerKey.includes("/unabridged/");
           const isAbridged = lowerKey.includes("/abridged/") && !isUnabridged;
 
@@ -1898,10 +1900,10 @@ async function startServer() {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      const filePath = path.join(dir, `${category}.png`);
+      const filePath = path.join(dir, `${category}.jpg`);
       fs.writeFileSync(filePath, buffer);
       console.log(`Saved image: ${filePath}`);
-      res.json({ success: true, path: `/images/backgrounds/${category}.png` });
+      res.json({ success: true, path: `/images/backgrounds/${category}.jpg` });
     } catch (error) {
       console.error("Error saving image:", error);
       res.status(400).json({ error: "Failed to save image" });
@@ -2011,9 +2013,50 @@ async function startServer() {
     }
   });
 
-  // S3 Upload Route
+  // Helper: convert & optimize any uploaded image buffer into progressive JPEG
+  async function convertImageBufferToOptimizedJpeg(
+    rawBuffer: Buffer,
+    keyStr: string,
+  ): Promise<Buffer> {
+    const token = crypto.randomBytes(8).toString("hex");
+    const tmpIn = path.join(os.tmpdir(), `s3-upload-in-${token}.img`);
+    const tmpOut = path.join(os.tmpdir(), `s3-upload-out-${token}.jpg`);
+    const isSprite = keyStr.toLowerCase().includes("/sprites/");
+    const resizeTarget = isSprite ? "600x800>" : "1440x900>";
+    try {
+      await fs.promises.writeFile(tmpIn, rawBuffer);
+      await execFileAsync(
+        "convert",
+        [
+          tmpIn,
+          "-resize",
+          resizeTarget,
+          "-strip",
+          "-sampling-factor",
+          "4:2:0",
+          "-interlace",
+          "Plane",
+          "-quality",
+          "82",
+          tmpOut,
+        ],
+        { timeout: 25_000 },
+      );
+      return await fs.promises.readFile(tmpOut);
+    } catch (convErr) {
+      console.warn(`[S3 Upload] ImageMagick JPEG optimize fallback for ${keyStr}:`, convErr);
+      return rawBuffer;
+    } finally {
+      await Promise.all([
+        fs.promises.unlink(tmpIn).catch(() => {}),
+        fs.promises.unlink(tmpOut).catch(() => {}),
+      ]);
+    }
+  }
+
+  // S3 Upload Route (normalizes all uploaded images to optimized progressive JPEG)
   app.post("/api/s3/upload", async (req, res) => {
-    const { key, base64Data, contentType } = req.body;
+    const { key: rawKey, base64Data, contentType } = req.body;
     const client = getS3Client();
     const bucket = process.env.AWS_S3_BUCKET_NAME;
 
@@ -2022,24 +2065,38 @@ async function startServer() {
     }
 
     try {
-      const buffer = Buffer.from(base64Data, 'base64');
+      let key = String(rawKey || "");
+      let buffer: Buffer = Buffer.from(base64Data, "base64");
+      let finalContentType = contentType || "image/jpeg";
+      const isImageUpload =
+        /\.(jpg|jpeg|png|webp)$/i.test(key) ||
+        String(finalContentType).toLowerCase().startsWith("image/");
+
+      if (isImageUpload) {
+        if (/\.(png|jpeg|webp)$/i.test(key)) {
+          key = key.replace(/\.(png|jpeg|webp)$/i, ".jpg");
+        }
+        buffer = await convertImageBufferToOptimizedJpeg(buffer, key);
+        finalContentType = "image/jpeg";
+      }
+
       const command = new PutObjectCommand({
         Bucket: bucket,
         Key: key,
         Body: buffer,
-        ContentType: contentType || 'application/octet-stream',
-        CacheControl: getS3ObjectCacheControl(String(key || ''), false),
+        ContentType: finalContentType,
+        CacheControl: getS3ObjectCacheControl(key, false),
       });
 
       await client.send(command);
-      if (typeof key === 'string' && key.startsWith('covers/')) {
+      if (key.startsWith("covers/")) {
         invalidateS3CoverCache(key);
       }
-      if (typeof key === 'string') {
+      if (key) {
         invalidateNovelAssetsBundleCache(key);
       }
       const proxyUrl = `/api/s3/get?key=${encodeURIComponent(key)}`;
-      res.json({ success: true, url: proxyUrl });
+      res.json({ success: true, url: proxyUrl, key });
     } catch (error) {
       console.error("S3 Upload failed:", error);
       res.status(400).json({ error: "S3 upload failed" });
@@ -2289,7 +2346,6 @@ async function startServer() {
         throw new Error("No image data returned from Gemini image model");
       }
 
-      const s3Key = `covers/${novelId}.png`;
       const client = getS3Client();
       const bucket = process.env.AWS_S3_BUCKET_NAME;
       const rawBuffer = Buffer.from(base64Data, 'base64');
@@ -2298,20 +2354,20 @@ async function startServer() {
       const coversDir = path.join(staticMediaDir, 'images', 'covers');
       const thumbsDir = path.join(coversDir, 'thumbs');
       fs.mkdirSync(thumbsDir, { recursive: true });
-      const tmpPngPath = path.join(coversDir, `.tmp-${novelId}-${Date.now()}.png`);
+      const tmpInPath = path.join(coversDir, `.tmp-${novelId}-${Date.now()}.img`);
       const localJpgPath = path.join(coversDir, `${novelId}.jpg`);
       const localThumbPath = path.join(thumbsDir, `${novelId}.jpg`);
-      let coverUrl = `/images/covers/${novelId}.jpg`;
+      const coverUrl = `/images/covers/${novelId}.jpg`;
 
       try {
-        fs.writeFileSync(tmpPngPath, rawBuffer);
+        fs.writeFileSync(tmpInPath, rawBuffer);
         await execFileAsync('convert', [
-          tmpPngPath,
+          tmpInPath,
           '-resize', '440x616>',
           '-strip',
           '-sampling-factor', '4:2:0',
           '-interlace', 'Plane',
-          '-quality', '72',
+          '-quality', '78',
           localJpgPath,
         ]);
         await execFileAsync('convert', [
@@ -2320,31 +2376,22 @@ async function startServer() {
           '-strip',
           '-sampling-factor', '4:2:0',
           '-interlace', 'Plane',
-          '-quality', '70',
+          '-quality', '72',
           localThumbPath,
         ]);
       } catch (optErr) {
-        console.warn(`[Cover Gen] ImageMagick optimize failed for ${novelId}, writing PNG fallback:`, optErr);
-        fs.writeFileSync(path.join(coversDir, `${novelId}.png`), rawBuffer);
-        coverUrl = `/images/covers/${novelId}.png`;
+        console.warn(`[Cover Gen] ImageMagick optimize failed for ${novelId}, writing raw JPEG fallback:`, optErr);
+        fs.writeFileSync(localJpgPath, rawBuffer);
       } finally {
         try {
-          if (fs.existsSync(tmpPngPath)) fs.unlinkSync(tmpPngPath);
+          if (fs.existsSync(tmpInPath)) fs.unlinkSync(tmpInPath);
         } catch {
           // Ignore cleanup errors
         }
       }
 
       if (client && bucket) {
-        const uploads: Promise<unknown>[] = [
-          client.send(new PutObjectCommand({
-            Bucket: bucket,
-            Key: s3Key,
-            Body: rawBuffer,
-            ContentType: 'image/png',
-            CacheControl: 'public, max-age=2592000',
-          })),
-        ];
+        const uploads: Promise<unknown>[] = [];
         if (fs.existsSync(localJpgPath)) {
           uploads.push(
             client.send(new PutObjectCommand({
@@ -2506,7 +2553,7 @@ async function startServer() {
     }
 
     // 2. Try deterministic local cover art files inside static-media/images/covers/
-    const exts = ["jpg", "jpeg", "png", "webp"];
+    const exts = ["jpg", "jpeg"];
     for (const ext of exts) {
       const candidate = path.resolve(coversRoot, `${novelId}.${ext}`);
       if (!candidate.startsWith(coversRoot + path.sep)) continue;
@@ -2521,10 +2568,8 @@ async function startServer() {
 
     // 3. Try deterministic S3 cover keys
     const s3Candidates = [
-      `covers/${novelId}.png`,
       `covers/${novelId}.jpg`,
       `covers/${novelId}.jpeg`,
-      `covers/${novelId}.webp`,
     ];
     for (const s3Key of s3Candidates) {
       const buf = await readS3BufferIfSafe(client, bucket, s3Key);
@@ -2788,7 +2833,7 @@ async function startServer() {
       const results = await Promise.allSettled(prefixes.map(p => listS3(p)));
       const allItems = results.map(r => r.status === 'fulfilled' ? r.value : []).flat();
 
-      const imageExtensions = [".png", ".jpg", ".jpeg", ".webp"];
+      const imageExtensions = [".jpg", ".jpeg"];
       const assignments: any = {
         ...existingAssignments,
         sprites: {}, chapters: {}, scenes: {}, pages: {}, backgrounds: {},
@@ -2806,7 +2851,7 @@ async function startServer() {
         const isImage = imageExtensions.some((ext) => filename.toLowerCase().endsWith(ext));
         if (!isImage || filename.includes("_hist_")) return;
 
-        const normalizedName = filename.replace(/\.(png|jpg|jpeg|webp)$/i, "");
+        const normalizedName = filename.replace(/\.(jpg|jpeg)$/i, "");
         const isUnabridged = lowerKey.includes("/unabridged/");
         const isAbridged = lowerKey.includes("/abridged/") && !isUnabridged;
 
@@ -2936,7 +2981,7 @@ async function startServer() {
           chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
         }
         const buffer = Buffer.concat(chunks);
-        const contentType = response.ContentType || 'image/png';
+        const contentType = response.ContentType || 'image/jpeg';
         const entry = setCachedS3Cover(keyStr, buffer, contentType);
 
         res.removeHeader('Pragma');
@@ -4074,7 +4119,7 @@ Return the single most likely correctly spelled book title (just the title, no e
         const fullPath = path.join(dirPath, entry.name);
         if (entry.isDirectory()) {
           visit(fullPath);
-        } else if (entry.isFile() && /\.(?:jpg|jpeg|png|webp)$/i.test(entry.name)) {
+        } else if (entry.isFile() && /\.(?:jpg|jpeg)$/i.test(entry.name)) {
           results.push(fullPath);
         }
       }
@@ -4086,8 +4131,7 @@ Return the single most likely correctly spelled book title (just the title, no e
   const getImageMimeType = (fileName: string): string => {
     const ext = path.extname(fileName).toLowerCase();
     if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
-    if (ext === ".webp") return "image/webp";
-    return "image/png";
+    return "image/jpeg";
   };
 
   // Companion Insights Route
@@ -6962,7 +7006,8 @@ self.addEventListener("activate", (event) => {
           const keysToDelete: string[] = [];
           for (const charId of pruneOrphanSpriteIds) {
             keysToDelete.push(
-              `novels/${novelId}/sprites/${charId}.png`,
+              `novels/${novelId}/sprites/${charId}.jpg`,
+              `novels/${novelId}/sprites/${charId}.json`,
               `novels/${novelId}/sprites/${charId}_history.json`,
             );
           }
@@ -6977,6 +7022,59 @@ self.addEventListener("activate", (event) => {
               ),
             );
             deletedOrphanSpriteKeys.push(...batch);
+          }
+
+          // Also purge pruned sprite IDs from assignments.json
+          const pruneSet = new Set(pruneOrphanSpriteIds);
+          const assignmentKeyCandidates = [
+            `novels/${novelId}/assignments.json`,
+            `novels/${novelId}/unabridged/assignments.json`,
+            `novels/${novelId}/abridged/assignments.json`,
+          ];
+          for (const assignmentKey of assignmentKeyCandidates) {
+            try {
+              const objRes = await sendS3WithRetry(() =>
+                client.send(new GetObjectCommand({ Bucket: bucket, Key: assignmentKey })),
+              );
+              const rawText = await objRes.Body?.transformToString("utf-8");
+              if (!rawText) continue;
+              const parsed = JSON.parse(rawText);
+              if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+              if (parsed.sprites && typeof parsed.sprites === "object") {
+                let mutated = false;
+                const nextSprites = { ...parsed.sprites };
+                for (const id of pruneSet) {
+                  if (id in nextSprites) {
+                    delete nextSprites[id];
+                    mutated = true;
+                  }
+                }
+                if (mutated) {
+                  const nextAssignments = {
+                    ...parsed,
+                    novelId: parsed.novelId || novelId,
+                    sprites: nextSprites,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  await sendS3WithRetry(() =>
+                    client.send(
+                      new PutObjectCommand({
+                        Bucket: bucket,
+                        Key: assignmentKey,
+                        Body: Buffer.from(JSON.stringify(nextAssignments, null, 2), "utf8"),
+                        ContentType: "application/json",
+                        CacheControl: "no-cache",
+                      }),
+                    ),
+                  );
+                  assignmentsSanitized = true;
+                }
+              }
+            } catch (err: any) {
+              if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+                console.warn(`[Import IPC] Failed to prune sprite bindings in ${assignmentKey}:`, err?.message || err);
+              }
+            }
           }
         }
 
@@ -7000,70 +7098,6 @@ self.addEventListener("activate", (event) => {
       } catch (err: any) {
         console.error(`[Import IPC] Selective reimport cleanup failed for ${novelId}:`, err);
         res.status(500).json({ error: "REIMPORT_CLEANUP_FAILED", message: err?.message || "Failed to clean stale assets." });
-      }
-    });
-
-    internalImportApp.post("/internal/s3/delete-replaced-png-backdrops", async (req, res) => {
-      const client = getS3Client();
-      const bucket = process.env.AWS_S3_BUCKET_NAME;
-      if (!client || !bucket) {
-        res.status(503).json({
-          error: "S3_NOT_CONFIGURED",
-          message: "Real AWS S3 credentials are required.",
-        });
-        return;
-      }
-      const rawKeys = Array.isArray(req.body?.keys) ? req.body.keys : [];
-      const validPngKeys: string[] = rawKeys.filter(
-        (k: unknown): k is string =>
-          typeof k === "string" &&
-          /^backgrounds\/fallbacks\/[a-z0-9._-]+\/[a-z0-9._-]+\.png$/i.test(k) &&
-          !k.includes(".."),
-      );
-      if (validPngKeys.length === 0) {
-        res.status(400).json({ error: "INVALID_KEYS", message: "No valid backgrounds/fallbacks/*.png keys provided." });
-        return;
-      }
-      try {
-        // Safety gate: list all existing .jpg keys under backgrounds/fallbacks/ and ONLY delete PNGs whose .jpg counterpart exists
-        const existingJpgKeys = new Set<string>();
-        let token: string | undefined;
-        do {
-          const listRes = await sendS3WithRetry(() =>
-            client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: "backgrounds/fallbacks/", ContinuationToken: token })),
-          );
-          for (const item of listRes.Contents || []) {
-            if (item.Key && item.Key.toLowerCase().endsWith(".jpg") && (item.Size || 0) > 1024) {
-              existingJpgKeys.add(item.Key);
-            }
-          }
-          token = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
-        } while (token);
-
-        const safeToDelete = validPngKeys.filter((pngKey) =>
-          existingJpgKeys.has(pngKey.replace(/\.png$/i, ".jpg")),
-        );
-        const skippedMissingJpg = validPngKeys.filter(
-          (pngKey) => !existingJpgKeys.has(pngKey.replace(/\.png$/i, ".jpg")),
-        );
-
-        let deleted = 0;
-        for (let i = 0; i < safeToDelete.length; i += 100) {
-          const batch = safeToDelete.slice(i, i + 100);
-          await sendS3WithRetry(() =>
-            client.send(
-              new DeleteObjectsCommand({
-                Bucket: bucket,
-                Delete: { Objects: batch.map((Key) => ({ Key })), Quiet: true },
-              }),
-            ),
-          );
-          deleted += batch.length;
-        }
-        res.json({ success: true, requested: validPngKeys.length, deleted, skippedMissingJpg });
-      } catch (err: any) {
-        console.error("[Import IPC] Delete replaced PNG backdrops failed:", err);
-        res.status(500).json({ error: "S3_DELETE_FAILED", message: err?.message || "Failed to delete PNG backdrops." });
       }
     });
 

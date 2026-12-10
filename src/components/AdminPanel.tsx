@@ -111,6 +111,7 @@ import {
   distillVisualPromptWithAI,
   resolveAssetContextFromKey,
 } from "../lib/backgroundPromptUtils";
+import { sanitizeVisualPrompt } from "../lib/visualPromptSanitizer";
 import { CachedAsset } from "./CachedAsset";
 import { NOVEL_THEMES } from "../data/thematicBackgrounds";
 import { loadNovelThemes } from "../lib/thematicBackgroundsLoader";
@@ -797,7 +798,7 @@ export function AdminPanel({
       selectedSceneIdx,
       selectedPageIdx,
     );
-    const s3Path = `novels/${novelId}/pages/${assetFilter}/${pageKey}.png`;
+    const s3Path = `novels/${novelId}/pages/${assetFilter}/${pageKey}.jpg`;
 
     setIsGenerating(true);
     setRegeneratingKeys((prev) => ({ ...prev, [pageKey]: true }));
@@ -810,7 +811,7 @@ export function AdminPanel({
       await deleteFromCache("backgrounds", assetUrl);
 
       try {
-        const metaKey = s3Path.replace(".png", ".json");
+        const metaKey = s3Path.replace(/\.jpg$/i, ".json");
         await uploadMetadataWithHistory(
           metaKey,
           { prompt, generatedAt: new Date().toISOString(), novelId },
@@ -903,7 +904,20 @@ export function AdminPanel({
     async (mutator: (data: any) => void) => {
       if (!novelId) return;
       const assignmentsKey = getAssignmentsKey(novelId, assetFilter);
-      let data: any = {};
+      let data: any = {
+        novelId,
+        sprites: {},
+        chapters: {},
+        scenes: {},
+        pages: {},
+        backgrounds: {},
+        chapters_abridged: {},
+        chapters_unabridged: {},
+        scenes_abridged: {},
+        scenes_unabridged: {},
+        pages_abridged: {},
+        pages_unabridged: {},
+      };
       try {
         const res = await fetch(
           `/api/s3/get?key=${encodeURIComponent(assignmentsKey)}&t=${Date.now()}`,
@@ -911,12 +925,13 @@ export function AdminPanel({
         if (res.ok) {
           const parsed = await res.json();
           if (parsed && typeof parsed === "object") {
-            data = parsed;
+            data = { ...data, ...parsed };
           }
         }
       } catch (e) {
         console.warn("Could not read existing assignments.json:", e);
       }
+      data.novelId = novelId;
       mutator(data);
       data.updatedAt = new Date().toISOString();
       await uploadMetadata(assignmentsKey, data);
@@ -1136,7 +1151,7 @@ export function AdminPanel({
       }
 
       if (key.includes("/fallbacks/")) {
-        const filename = key.split("/").pop()?.replace(".png", "") || "";
+        const filename = key.split("/").pop()?.replace(/\.(jpg|jpeg)$/i, "") || "";
         return filename
           .replace(/_/g, " ")
           .split(" ")
@@ -1164,7 +1179,7 @@ export function AdminPanel({
   const displayedAssets = useMemo(() => {
     if (chapterFilter === "all") return assets;
     // Match "cX" preceded by a boundary (start, dash, underscore) and followed by one (dash, dot, underscore).
-    // This allows c1.png, novel-c1.png, etc.
+    // This allows c1.jpg, novel-c1.jpg, etc.
     const regex = new RegExp(`(^|[-_])c${chapterFilter}([-._])`);
     return assets.filter((asset) => regex.test(asset.key.toLowerCase()));
   }, [assets, chapterFilter]);
@@ -1186,10 +1201,10 @@ export function AdminPanel({
       );
       const items = results.flat();
 
-      // Filter only PNG images and exclude history JSONs and history PNGs
+      // Filter only JPEG images and exclude history JSONs and history backups
       const filteredItems = items.filter(
         (item) =>
-          item.key.toLowerCase().endsWith(".png") &&
+          item.key.toLowerCase().endsWith(".jpg") &&
           (item.key.toLowerCase().includes("/sprites/") ||
             item.key.toLowerCase().includes("/sprite/") ||
             item.key.toLowerCase().includes("/characters/")) &&
@@ -1254,7 +1269,7 @@ export function AdminPanel({
       const allItems = await getAllNovelAssets();
 
       // Filter out non-image assets, history backups, and exclude sprites (which have their own tab)
-      const imageExtensions = [".png", ".jpg", ".jpeg", ".webp"];
+      const imageExtensions = [".jpg", ".jpeg"];
       let filteredItems = allItems.filter(
         (item) =>
           imageExtensions.some((ext) => item.key.toLowerCase().endsWith(ext)) &&
@@ -1312,9 +1327,7 @@ export function AdminPanel({
       if (reqId !== fallbackCountReqRef.current) return;
       const existingKeys = new Set(existingItems.map((item) => item.key));
       const missing = themeFallbackKeys.filter(
-        (key) =>
-          !existingKeys.has(`backgrounds/fallbacks/${novelId}/${key}.png`) &&
-          !existingKeys.has(`backgrounds/fallbacks/${novelId}/${key}.jpg`),
+        (key) => !existingKeys.has(`backgrounds/fallbacks/${novelId}/${key}.jpg`),
       ).length;
       setMissingFallbackCount(missing);
     } catch (error) {
@@ -2018,9 +2031,26 @@ export function AdminPanel({
 
       const novelTitle = metadata?.title || "Novel";
 
+      const isSpriteKey =
+        assetKey.toLowerCase().includes("/sprites/") ||
+        assetKey.toLowerCase().includes("/sprite/");
+
       let prompt = "";
 
-      if (resolvedContext?.scene) {
+      if (isSpriteKey) {
+        const charId =
+          assetKey
+            .split("/")
+            .pop()
+            ?.replace(/\.(png|jpg|jpeg|webp)$/i, "") || "";
+        const char = novelData?.characters?.[charId];
+        const subjectDescription =
+          char?.visualDescription?.trim() ||
+          `${char?.name || charId.replace(/_/g, " ")} from the novel "${novelTitle}"${char?.description ? `, ${char.description}` : ""}`;
+        prompt = sanitizeVisualPrompt(
+          `High-quality character portrait illustration of ${subjectDescription}. ${stylePrompt} Centered head-and-shoulders to waist literary portrait against a clean, soft neutral atmospheric backdrop, expressive face, period-authentic attire, crisp silhouette, no text, no labels, no watermarks, no borders or frames.`,
+        );
+      } else if (resolvedContext?.scene) {
         prompt = await distillVisualPromptWithAI({
           novelId,
           novelTitle,
@@ -2035,7 +2065,7 @@ export function AdminPanel({
       } else if (assetKey.includes("/fallbacks/")) {
         const parts = assetKey.split("/");
         const filename = parts[parts.length - 1]
-          .replace(".png", "")
+          .replace(/\.(jpg|jpeg)$/i, "")
           .replace(/_/g, " ");
         prompt = `Atmospheric scene setting: ${filename} from "${novelTitle}". ${stylePrompt}`;
       } else {
@@ -2046,87 +2076,73 @@ export function AdminPanel({
             .pop()
             ?.split("_")
             .pop()
-            ?.replace(".png", "")
+            ?.replace(/\.(jpg|jpeg)$/i, "")
             .replace(/_/g, " ") || "a background scene";
         prompt = `From "${novelTitle}": ${filename}. ${stylePrompt}`;
       }
 
       console.log(`Regenerating ${assetKey} with prompt:`, prompt);
-      const base64 = await generateImage(prompt);
+      const base64 = await generateImage(
+        prompt,
+        isSpriteKey ? { aspectRatio: "3:4" } : undefined,
+      );
       await uploadToS3(assetKey, base64);
       const s3Url = `/api/s3/get?key=${encodeURIComponent(assetKey)}`;
 
-      // Patch assignments.json to ensure persistence
+      // Patch assignments.json to ensure persistence (bootstraps with novelId if missing)
       try {
-        const assignmentsKey = getAssignmentsKey(
-          novelId,
-          bookVersions[novelId] || "abridged",
-        );
-        const res = await fetch(
-          `/api/s3/get?key=${encodeURIComponent(assignmentsKey)}&t=${Date.now()}`,
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (data) {
-            let changed = false;
-            const filename = assetKey.split("/").pop() || "";
-            const charId = filename.replace(".png", "");
-            const lowerKey = assetKey.toLowerCase();
+        await patchNovelAssignmentsJson((data) => {
+          const filename = assetKey.split("/").pop() || "";
+          const charId = filename.replace(/\.(jpg|jpeg)$/i, "");
+          const lowerKey = assetKey.toLowerCase();
 
-            if (lowerKey.includes("/sprites/")) {
-              if (!data.sprites) data.sprites = {};
+          if (lowerKey.includes("/sprites/")) {
+            if (!data.sprites || typeof data.sprites !== "object") data.sprites = {};
+            if (charId && charId !== "narrator") {
               data.sprites[charId] = s3Url;
-              changed = true;
-            } else if (lowerKey.includes("/chapters/")) {
-              if (!data.chapters) data.chapters = {};
-              const chKey = filename.replace(/\.(png|jpg|jpeg|webp)$/i, "");
-              data.chapters[chKey] = s3Url;
-              changed = true;
-            } else if (
-              lowerKey.includes("/backgrounds/") ||
-              lowerKey.includes("/scenes/")
-            ) {
-              if (!data.backgrounds) data.backgrounds = {};
-              const bgKey = filename.replace(/\.(png|jpg|jpeg|webp)$/i, "");
-              data.backgrounds[bgKey] = s3Url;
-              changed = true;
             }
-
-            if (changed) {
-              data.updatedAt = new Date().toISOString();
-              await uploadMetadata(assignmentsKey, data);
-              console.log(
-                `[AssetManager] Patched assignments.json for ${assetKey}`,
-              );
-            }
+          } else if (lowerKey.includes("/chapters/")) {
+            if (!data.chapters || typeof data.chapters !== "object") data.chapters = {};
+            const chKey = filename.replace(/\.(jpg|jpeg)$/i, "");
+            data.chapters[chKey] = s3Url;
+          } else if (
+            lowerKey.includes("/backgrounds/") ||
+            lowerKey.includes("/scenes/")
+          ) {
+            if (!data.backgrounds || typeof data.backgrounds !== "object") data.backgrounds = {};
+            const bgKey = filename.replace(/\.(jpg|jpeg)$/i, "");
+            data.backgrounds[bgKey] = s3Url;
           }
-        }
+        });
+        console.log(
+          `[AssetManager] Patched assignments.json for ${assetKey}`,
+        );
       } catch (ae) {
         console.warn("Failed to patch assignments during regeneration:", ae);
       }
 
       // Clear IndexedDB cache for this asset
-      const isSpriteKey =
-        assetKey.toLowerCase().includes("/sprites/") ||
-        assetKey.toLowerCase().includes("/sprite/");
       const storeName = isSpriteKey ? "sprites" : "backgrounds";
       const assetUrl = `/api/s3/get?key=${encodeURIComponent(assetKey)}`;
       await deleteFromCache(storeName as any, assetUrl);
 
       if (isSpriteKey) {
-        const charIdMatch = assetKey.split("/").pop()?.replace(".png", "");
+        const charIdMatch = assetKey.split("/").pop()?.replace(/\.(jpg|jpeg)$/i, "");
         if (charIdMatch) await deleteFromCache("sprites", charIdMatch);
       }
 
       // Save prompt metadata
       try {
-        const metaKey = assetKey.replace(".png", ".json");
+        const metaKey = assetKey.replace(/\.(jpg|jpeg)$/i, ".json");
         await uploadMetadataWithHistory(
           metaKey,
           {
             prompt,
             generatedAt: new Date().toISOString(),
             novelId,
+            ...(isSpriteKey
+              ? { charId: assetKey.split("/").pop()?.replace(/\.(jpg|jpeg)$/i, "") }
+              : {}),
           },
           assetKey, // backup the PREVIOUS image
         );
@@ -2136,7 +2152,11 @@ export function AdminPanel({
 
       // Force refresh the image in the UI by appending a cache buster or re-fetching
       onUpdateAssetVersion(Date.now());
-      await fetchAssets();
+      if (isSpriteKey) {
+        await Promise.all([fetchSprites(), loadPanelAssignments()]);
+      } else {
+        await Promise.all([fetchAssets(), loadPanelAssignments()]);
+      }
     } catch (error: any) {
       console.error("Regeneration failed:", error);
       alert(
@@ -2260,15 +2280,11 @@ export function AdminPanel({
       }
       const key = keys[i];
       const jpgPath = `backgrounds/fallbacks/${novelId}/${key}.jpg`;
-      const pngPath = `backgrounds/fallbacks/${novelId}/${key}.png`;
 
       try {
-        const [{ exists: jpgExists }, { exists: pngExists }] = await Promise.all([
-          checkS3Exists(jpgPath),
-          checkS3Exists(pngPath),
-        ]);
-        if (jpgExists || pngExists) {
-          confirmedPaths.set(key, jpgExists ? jpgPath : pngPath);
+        const { exists: jpgExists } = await checkS3Exists(jpgPath);
+        if (jpgExists) {
+          confirmedPaths.set(key, jpgPath);
           setResults((prev) =>
             prev.map((r) => (r.key === key ? { ...r, status: "skipped" } : r)),
           );
@@ -2278,7 +2294,7 @@ export function AdminPanel({
         console.warn(`Existence check failed for ${key}`);
       }
 
-      const s3Path = pngPath;
+      const s3Path = jpgPath;
       let retries = 3;
       let delay = 2000;
       let success = false;
@@ -2295,7 +2311,7 @@ export function AdminPanel({
 
           // Save prompt metadata
           try {
-            const metaKey = s3Path.replace(/\.(png|jpg)$/i, ".json");
+            const metaKey = s3Path.replace(/\.jpg$/i, ".json");
             await uploadMetadata(metaKey, {
               prompt,
               generatedAt: new Date().toISOString(),
@@ -2425,7 +2441,7 @@ export function AdminPanel({
         !!resolvedChapterOverrides[deterministicChapterKey];
 
       if (overwriteBatchExisting || !hasAssignment) {
-        const s3Path = `novels/${novelId}/chapters/${assetFilter}/${deterministicChapterKey}.png`;
+        const s3Path = `novels/${novelId}/chapters/${assetFilter}/${deterministicChapterKey}.jpg`;
         const exists = allAssets.some((a) => a.key === s3Path);
         if (exists && !overwriteBatchExisting) {
           newChapterOverrides[deterministicChapterKey] =
@@ -2525,14 +2541,14 @@ export function AdminPanel({
             })
           : `From ${novelTitle}, ${chapter.title}. ${globalStylePrompt}`;
 
-        const s3Path = `novels/${novelId}/chapters/${assetFilter}/${key}.png`;
+        const s3Path = `novels/${novelId}/chapters/${assetFilter}/${key}.jpg`;
         const base64 = await generateImage(prompt, { signal });
         await uploadToS3(s3Path, base64);
 
         const assetUrl = `/api/s3/get?key=${encodeURIComponent(s3Path)}`;
 
         try {
-          const metaKey = s3Path.replace(".png", ".json");
+          const metaKey = s3Path.replace(/\.jpg$/i, ".json");
           await uploadMetadataWithHistory(
             metaKey,
             { prompt, generatedAt: new Date().toISOString(), novelId },
@@ -2730,7 +2746,7 @@ export function AdminPanel({
 
       // Deterministic key for the scene
       const sceneKey = getDeterministicSceneKey(novelId, item.cIdx, item.sIdx);
-      const s3Path = `novels/${novelId}/scenes/${assetFilter}/${sceneKey}.png`;
+      const s3Path = `novels/${novelId}/scenes/${assetFilter}/${sceneKey}.jpg`;
 
       while (retries > 0 && !success && !signal.aborted) {
         try {
@@ -2742,7 +2758,7 @@ export function AdminPanel({
           await deleteFromCache("backgrounds", assetUrl);
 
           try {
-            const metaKey = s3Path.replace(".png", ".json");
+            const metaKey = s3Path.replace(/\.jpg$/i, ".json");
             await uploadMetadataWithHistory(
               metaKey,
               {
@@ -3014,7 +3030,7 @@ export function AdminPanel({
         page.sIdx,
         page.pIdx,
       );
-      const s3Path = `novels/${novelId}/pages/${assetFilter}/${pageKey}.png`;
+      const s3Path = `novels/${novelId}/pages/${assetFilter}/${pageKey}.jpg`;
 
       while (retries > 0 && !success && !signal.aborted) {
         try {
@@ -3029,7 +3045,7 @@ export function AdminPanel({
           await deleteFromCache(store, assetUrl);
 
           try {
-            const metaKey = s3Path.replace(".png", ".json");
+            const metaKey = s3Path.replace(/\.jpg$/i, ".json");
             await uploadMetadataWithHistory(
               metaKey,
               {
@@ -3192,7 +3208,7 @@ export function AdminPanel({
           assigningTo.category
             .split("/")
             .pop()
-            ?.replace(/\.(png|jpg|jpeg|webp)$/i, "") || assigningTo.category;
+            ?.replace(/\.(jpg|jpeg)$/i, "") || assigningTo.category;
 
         setPanelAssignments((prev) =>
           prev.novelId === novelId && prev.assetFilter === assetFilter
@@ -3296,9 +3312,9 @@ export function AdminPanel({
       console.log(`Deleting asset and associated metadata: ${key}`);
       await deleteS3Object(key);
 
-      // Also attempt to delete metadata if it's a PNG
-      if (key.endsWith(".png")) {
-        const metaKey = key.replace(".png", ".json");
+      // Also attempt to delete metadata if it's a JPEG image
+      if (/\.(jpg|jpeg)$/i.test(key)) {
+        const metaKey = key.replace(/\.(jpg|jpeg)$/i, ".json");
         try {
           await deleteS3Object(metaKey);
         } catch (e) {
@@ -3322,7 +3338,7 @@ export function AdminPanel({
 
       // If it's a sprite, also try to delete by its character ID key if we can derive it
       if (isSprite) {
-        const charIdMatch = key.split("/").pop()?.replace(".png", "");
+        const charIdMatch = key.split("/").pop()?.replace(/\.(jpg|jpeg)$/i, "");
         if (charIdMatch) {
           await deleteFromCache("sprites", charIdMatch);
         }
@@ -3350,6 +3366,7 @@ export function AdminPanel({
                 chapters: stripDeletedUrl(prev.overrides.chapters),
                 backgrounds: stripDeletedUrl(prev.overrides.backgrounds),
               },
+              sprites: stripDeletedUrl(prev.sprites),
             }
           : prev,
       );
@@ -3360,6 +3377,9 @@ export function AdminPanel({
       onSetBackgroundOverrides(stripDeletedUrl);
 
       try {
+        const deletedSpriteCharId = isSprite
+          ? key.split("/").pop()?.replace(/\.(jpg|jpeg)$/i, "") || ""
+          : "";
         await patchNovelAssignmentsJson((data) => {
           const purge = (obj: any) => {
             if (!obj || typeof obj !== "object") return;
@@ -3372,6 +3392,10 @@ export function AdminPanel({
               }
             });
           };
+          purge(data.sprites);
+          if (deletedSpriteCharId && data.sprites && typeof data.sprites === "object") {
+            delete data.sprites[deletedSpriteCharId];
+          }
           purge(data.pages);
           purge(data.pages_abridged);
           purge(data.pages_unabridged);
@@ -3408,7 +3432,7 @@ export function AdminPanel({
   };
 
   const handleViewMetadata = async (assetKey: string) => {
-    const metaKey = assetKey.replace(".png", ".json");
+    const metaKey = assetKey.replace(/\.(jpg|jpeg)$/i, ".json");
     setIsFetchingMetadata(true);
     setMetadataViewKey(assetKey);
     try {
@@ -3431,7 +3455,9 @@ export function AdminPanel({
       return;
     }
 
-    const characters = Object.entries(novelData.characters);
+    const characters = Object.entries(novelData.characters).filter(
+      ([id]) => id && id !== "narrator",
+    );
     if (overwrite) {
       setSpriteBatchConfirm({
         overwrite: true,
@@ -3460,7 +3486,7 @@ export function AdminPanel({
       }
 
       const missingCharacters = characters.filter(
-        ([charId]) => !existingSet.has(`novels/${novelId}/sprites/${charId}.png`),
+        ([charId]) => !existingSet.has(`novels/${novelId}/sprites/${charId}.jpg`),
       );
 
       if (missingCharacters.length === 0) {
@@ -3515,9 +3541,11 @@ export function AdminPanel({
       metadata?.stylePrompt ||
       "Detailed line art style, period-accurate clothing, neutral background.";
 
-    const characters = Object.entries(novelData.characters);
+    const characters = Object.entries(novelData.characters).filter(
+      ([id]) => id && id !== "narrator",
+    );
     console.log(
-      `Starting batch generation for ${characters.length} characters`,
+      `Starting batch generation for ${characters.length} non-narrator characters`,
     );
 
     setIsGeneratingSprites(true);
@@ -3541,7 +3569,7 @@ export function AdminPanel({
         }
 
         const [charId, char]: [string, any] = characters[i];
-        const s3Path = `novels/${novelId}/sprites/${charId}.png`;
+        const s3Path = `novels/${novelId}/sprites/${charId}.jpg`;
 
         if (!overwrite) {
           try {
@@ -3563,7 +3591,9 @@ export function AdminPanel({
         const subjectDescription = char.visualDescription
           ? char.visualDescription
           : `${char.name} from the novel "${novelData.metadata.title}", ${char.description || ""}`;
-        const prompt = `A high-quality character portrait illustration of ${subjectDescription}. ${bookStyle} Clean neutral background, no text, no watermarks.`;
+        const prompt = sanitizeVisualPrompt(
+          `High-quality character portrait illustration of ${subjectDescription}. ${bookStyle} Centered head-and-shoulders to waist literary portrait against a clean, soft neutral atmospheric backdrop, expressive face, period-authentic attire, crisp silhouette, no text, no labels, no watermarks, no borders or frames.`,
+        );
 
         let retries = 3;
         let delay = 2000;
@@ -3578,24 +3608,15 @@ export function AdminPanel({
             await uploadToS3(s3Path, base64);
             const s3Url = `/api/s3/get?key=${encodeURIComponent(s3Path)}`;
 
-            // Patch assignments.json in batch
+            // Patch assignments.json in batch (bootstraps valid assignments.json with novelId if 404)
             try {
-              const assignmentsKey = getAssignmentsKey(
-                novelId,
-                bookVersions[novelId] || "abridged",
-              );
-              const res = await fetch(
-                `/api/s3/get?key=${encodeURIComponent(assignmentsKey)}&t=${Date.now()}`,
-              );
-              if (res.ok) {
-                const data = await res.json();
-                if (data) {
-                  if (!data.sprites) data.sprites = {};
-                  data.sprites[charId] = s3Url;
-                  data.updatedAt = new Date().toISOString();
-                  await uploadMetadata(assignmentsKey, data);
+              await patchNovelAssignmentsJson((data) => {
+                if (!data.sprites || typeof data.sprites !== "object") {
+                  data.sprites = {};
                 }
-              }
+                data.sprites[charId] = s3Url;
+                delete data.sprites.narrator;
+              });
             } catch (ae) {
               console.warn(
                 `Failed to patch assignments for batch sprite ${charId}:`,
@@ -3609,7 +3630,7 @@ export function AdminPanel({
             await deleteFromCache("sprites", charId);
 
             try {
-              const localImageUrl = `data:image/png;base64,${base64}`;
+              const localImageUrl = `data:image/jpeg;base64,${base64}`;
               const spriteBlob = await fetch(localImageUrl).then((r) =>
                 r.blob(),
               );
@@ -3620,7 +3641,7 @@ export function AdminPanel({
             }
 
             try {
-              const metaKey = s3Path.replace(".png", ".json");
+              const metaKey = s3Path.replace(/\.jpg$/i, ".json");
               await uploadMetadata(metaKey, {
                 prompt,
                 generatedAt: new Date().toISOString(),
@@ -3680,7 +3701,7 @@ export function AdminPanel({
       onUpdateAssetVersion(Date.now());
       clearVoiceConfigCache(novelId);
 
-      fetchSprites();
+      await Promise.all([fetchSprites(), loadPanelAssignments()]);
       console.log("Batch generation complete, caches cleared");
     }
   };
@@ -3699,28 +3720,45 @@ export function AdminPanel({
         const base64 = (event.target?.result as string).split(",")[1];
         let s3Path = "";
         if (type === "background") {
-          s3Path = `novels/${novelId}/manual/${Date.now()}_${file.name}`;
+          const safeBase = file.name
+            .replace(/\.[^/.]+$/, "")
+            .replace(/[^a-zA-Z0-9_-]/g, "_");
+          s3Path = `novels/${novelId}/manual/${Date.now()}_${safeBase}.jpg`;
         } else {
           // For sprites, try to identify character name from filename if possible, or use a manual prefix
           const charName = file.name
             .split(".")[0]
             .replace(/[^a-zA-Z0-9]/g, "_")
             .toLowerCase();
-          s3Path = `novels/${novelId}/sprites/${charName}.png`;
+          s3Path = `novels/${novelId}/sprites/${charName}.jpg`;
         }
         await uploadToS3(s3Path, base64);
 
-        // Clear cache
+        // Clear cache & bind uploaded sprite in assignments.json
         const assetUrl = `/api/s3/get?key=${encodeURIComponent(s3Path)}`;
         const store = type === "sprite" ? "sprites" : "backgrounds";
         await deleteFromCache(store, assetUrl);
         if (type === "sprite") {
-          const charName = s3Path.split("/").pop()?.replace(".png", "");
-          if (charName) await deleteFromCache("sprites", charName);
+          const charName = s3Path.split("/").pop()?.replace(/\.jpg$/i, "");
+          if (charName) {
+            await deleteFromCache("sprites", charName);
+            if (charName !== "narrator") {
+              try {
+                await patchNovelAssignmentsJson((data) => {
+                  if (!data.sprites || typeof data.sprites !== "object") {
+                    data.sprites = {};
+                  }
+                  data.sprites[charName] = assetUrl;
+                });
+              } catch (ae) {
+                console.warn(`Failed to patch assignments for uploaded sprite ${charName}:`, ae);
+              }
+            }
+          }
         }
 
         if (type === "background") await fetchAssets();
-        else await fetchSprites();
+        else await Promise.all([fetchSprites(), loadPanelAssignments()]);
         onUpdateAssetVersion(Date.now());
       };
       reader.readAsDataURL(file);
@@ -5895,7 +5933,7 @@ export function AdminPanel({
                   id="sprite-upload"
                   className="hidden"
                   onChange={(e) => handleFileUpload(e, "sprite")}
-                  accept="image/png"
+                  accept="image/jpeg,.jpg,.jpeg"
                 />
                 <label
                   htmlFor="sprite-upload"
@@ -5982,7 +6020,7 @@ export function AdminPanel({
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                     {sprites.map((sprite) => {
                       const charId =
-                        sprite.key.split("/").pop()?.replace(".png", "") || "";
+                        sprite.key.split("/").pop()?.replace(/\.jpg$/i, "") || "";
                       const charName =
                         novelData?.characters[charId]?.name ||
                         charId.charAt(0).toUpperCase() + charId.slice(1);
@@ -6003,6 +6041,21 @@ export function AdminPanel({
                             store="sprites"
                           />
                           <div className="absolute inset-0 bg-black/20 sm:bg-black/40 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex flex-col items-end justify-start p-2 gap-2">
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRegenerateAsset(sprite.key);
+                              }}
+                              disabled={Boolean(regeneratingKeys[sprite.key])}
+                              className="bg-amber-600 text-white p-2 sm:p-1.5 hover:bg-amber-700 shadow-lg disabled:opacity-60"
+                              title="Regenerate 3:4 Portrait"
+                            >
+                              {regeneratingKeys[sprite.key] ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              )}
+                            </button>
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -6672,7 +6725,7 @@ export function AdminPanel({
                           ? selectedSceneData.background
                               .split("%2F")
                               .pop()
-                              ?.replace(".png", "")
+                              ?.replace(/\.(jpg|jpeg)$/i, "")
                           : selectedSceneData.background
                         )?.replace(/_/g, " ")}
                       </p>

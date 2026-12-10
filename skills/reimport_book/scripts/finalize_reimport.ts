@@ -258,7 +258,7 @@ async function main() {
         : [];
     const seen = new Set<string>();
     for (const item of items) {
-      const match = (item.key || '').match(/\/sprites\/([^/]+)\.png$/i);
+      const match = (item.key || '').match(/\/sprites\/([^/]+)\.jpg$/i);
       if (match && !characters[match[1]]) {
         seen.add(match[1]);
       }

@@ -39,7 +39,7 @@ export async function generateImage(prompt: string, options: { aspectRatio?: "1:
   }
 }
 
-export async function uploadToS3(key: string, base64Data: string, contentType: string = 'image/png'): Promise<string> {
+export async function uploadToS3(key: string, base64Data: string, contentType: string = 'image/jpeg'): Promise<string> {
   const res = await fetch('/api/s3/upload', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -155,7 +155,7 @@ export async function uploadMetadataWithHistory(key: string, newData: any, image
         }
 
         const timestamp = Date.now();
-        const extension = imageToBackupKey.split('.').pop() || 'png';
+        const extension = imageToBackupKey.split('.').pop() || 'jpg';
         const historyImageKey = imageToBackupKey.replace(`.${extension}`, `_hist_${timestamp}.${extension}`);
         
         // Use server-side copy to avoid downloading/uploading large base64 data

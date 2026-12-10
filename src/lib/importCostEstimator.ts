@@ -30,12 +30,19 @@ export interface ImportPipelineOptions {
   includeAbridged: boolean;
   generateCover: boolean;
   runCoverCritic: boolean;
+  generateSprites?: boolean;
   autoAssignVoices: boolean;
   runValidationHarness: boolean;
   pauseForReview: boolean;
   indexForSearch: boolean;
   generateEmbeddings: boolean;
   maxChapters?: number | null;
+}
+
+export interface ImportCostEstimateContext {
+  existingSpriteCount?: number;
+  preserveExistingSprites?: boolean;
+  estimatedCastSize?: number;
 }
 
 export interface AnalyzedBookMetrics {
@@ -113,6 +120,8 @@ export const IMPORT_PRICING_RATES = {
   textOutputPerMillionUsd: 2.50,
   // gemini-3.1-flash-lite-image (1 generated 3:4 cover illustration)
   coverImagePerImageUsd: 0.039,
+  // gemini-3.1-flash-lite-image (1 generated 3:4 character portrait sprite)
+  spriteImagePerImageUsd: 0.039,
   // gemini-embedding-2
   embeddingPerMillionUsd: 0.15,
   // AWS S3 Standard (PUT requests + 1 month storage)
@@ -128,6 +137,7 @@ const MAX_CHAPTER_CHUNK_CHARS = 18_000;
 export function estimateImportCost(
   metrics: AnalyzedBookMetrics,
   options: ImportPipelineOptions,
+  context?: ImportCostEstimateContext,
 ): ImportCostEstimate {
   const effectiveChapterCount =
     options.maxChapters && options.maxChapters > 0
@@ -323,7 +333,44 @@ export function estimateImportCost(
       : 'Uses clean typographic cover fallback until you generate one.',
   });
 
-  // 7. ElevenLabs Voice Library matching + LLM Quality Audit + Global Registry Sync
+  // 7. Optional Character Portrait Sprites (Uncapped full cast; reimport-aware preserves existing S3 sprites at $0)
+  const spritesEnabled = options.generateSprites === true;
+  const estimatedCastSize =
+    typeof context?.estimatedCastSize === 'number' && context.estimatedCastSize > 0
+      ? Math.round(context.estimatedCastSize)
+      : Math.max(6, Math.round(effectiveChapterCount * 0.75));
+  const existingSpriteCount =
+    context?.preserveExistingSprites && typeof context.existingSpriteCount === 'number'
+      ? Math.max(0, Math.round(context.existingSpriteCount))
+      : 0;
+  const estimatedSpritesToGenerate = spritesEnabled
+    ? Math.max(0, estimatedCastSize - existingSpriteCount)
+    : 0;
+  const spritesUsd =
+    estimatedSpritesToGenerate * IMPORT_PRICING_RATES.spriteImagePerImageUsd;
+
+  lineItems.push({
+    id: 'sprites',
+    label: 'Character Portrait Sprites',
+    provider: 'Gemini',
+    modelOrResource: 'gemini-3.1-flash-lite-image',
+    enabled: spritesEnabled,
+    unitsLabel: !spritesEnabled
+      ? 'Skipped'
+      : existingSpriteCount > 0 && estimatedSpritesToGenerate === 0
+        ? `0 new (${existingSpriteCount} preserved)`
+        : existingSpriteCount > 0
+          ? `~${estimatedSpritesToGenerate} new (${existingSpriteCount} preserved)`
+          : `~${estimatedSpritesToGenerate} portraits (full cast)`,
+    estimatedUsd: spritesUsd,
+    notes: !spritesEnabled
+      ? 'Skip sprite generation during import (can generate anytime from Character Sprites tab).'
+      : existingSpriteCount > 0
+        ? 'Preserves existing S3 sprites ($0) and generates 3:4 portraits for all missing or newly discovered non-narrator characters.'
+        : 'Generates 3:4 literary portraits for all non-narrator characters, optimizes to 600×800 JPEG, and binds them in S3 assignments.',
+  });
+
+  // 8. ElevenLabs Voice Library matching + LLM Quality Audit + Global Registry Sync
   const voiceAuditInputTokens = options.autoAssignVoices ? 1_800 : 0;
   const voiceAuditOutputTokens = options.autoAssignVoices ? 450 : 0;
   const voiceAuditUsd = options.autoAssignVoices
@@ -343,7 +390,7 @@ export function estimateImportCost(
     notes: 'Matches voices ($0 TTS credits), filters novelty/mismatched picks & syncs global S3 voice registry.',
   });
 
-  // 8. Optional Search & Semantic Embeddings
+  // 9. Optional Search & Semantic Embeddings
   const embeddingTokens =
     options.indexForSearch && options.generateEmbeddings
       ? Math.ceil(
@@ -375,7 +422,7 @@ export function estimateImportCost(
       : 'Skip automatic indexing (can re-index anytime).',
   });
 
-  // 9. AWS S3 Scratch Staging + Production Assets & Firebase Catalog Metadata
+  // 10. AWS S3 Scratch Staging + Production Assets & Firebase Catalog Metadata
   const estimatedJsonGzKb = Math.max(
     12,
     Math.ceil(
@@ -388,9 +435,18 @@ export function estimateImportCost(
     ),
   );
   const estimatedCoverKb = options.generateCover ? 95 : 0; // Optimized 600x900 q78 + 200x300 q72 JPEGs
-  const estimatedS3StorageKb = estimatedJsonGzKb + estimatedCoverKb;
-  const scratchPuts = 4 + effectiveChapterCount * (options.includeAbridged ? 2 : 1);
-  const prodPuts = 4 + (options.includeAbridged ? 1 : 0) + (options.generateCover ? 2 : 0) + (options.autoAssignVoices ? 1 : 0);
+  const estimatedSpritesKb = estimatedSpritesToGenerate * 80; // ~80 KB per optimized 600x800 progressive JPEG
+  const estimatedS3StorageKb = estimatedJsonGzKb + estimatedCoverKb + estimatedSpritesKb;
+  const scratchPuts =
+    4 +
+    effectiveChapterCount * (options.includeAbridged ? 2 : 1) +
+    estimatedSpritesToGenerate * 2;
+  const prodPuts =
+    4 +
+    (options.includeAbridged ? 1 : 0) +
+    (options.generateCover ? 2 : 0) +
+    (estimatedSpritesToGenerate > 0 ? estimatedSpritesToGenerate * 2 + 1 : 0) +
+    (options.autoAssignVoices ? 1 : 0);
   const totalS3Puts = scratchPuts + prodPuts;
   const s3MonthlyUsd = (estimatedS3StorageKb / (1024 * 1024)) * IMPORT_PRICING_RATES.s3StoragePerGbMonthUsd;
   const s3PutUsd = (totalS3Puts / 1000) * IMPORT_PRICING_RATES.s3PutPerThousandUsd;
@@ -402,7 +458,7 @@ export function estimateImportCost(
     provider: 'AWS S3',
     modelOrResource: 'S3 Scratch + LRU + Firestore',
     enabled: true,
-    unitsLabel: `~${estimatedS3StorageKb >= 1024 ? `${(estimatedS3StorageKb / 1024).toFixed(2)} MB` : `${estimatedS3StorageKb} KB`} gz · ${totalS3Puts} PUTs`,
+    unitsLabel: `~${estimatedS3StorageKb >= 1024 ? `${(estimatedS3StorageKb / 1024).toFixed(2)} MB` : `${estimatedS3StorageKb} KB`} · ${totalS3Puts} PUTs`,
     estimatedUsd: infraUsd,
     notes: 'Resumable S3 scratch checkpoints cleaned on publish + pre-warmed LRU + 1 Firestore doc.',
   });
@@ -422,6 +478,7 @@ export function estimateImportCost(
         (options.includeAbridged ? Math.max(4, effectiveChapterCount * 2.2) : 0) +
         (options.runValidationHarness ? expectedRepairs * 6 : 0) +
         (options.generateCover ? (options.runCoverCritic ? 14 : 9) : 0) +
+        estimatedSpritesToGenerate * 6 +
         (options.autoAssignVoices ? 5 : 0) +
         (options.indexForSearch ? 5 + (options.generateEmbeddings ? Math.ceil(effectiveWordCount / 15_000) * 3 : 0) : 0),
     ),
