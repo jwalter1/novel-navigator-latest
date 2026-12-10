@@ -11,7 +11,29 @@ declare global {
   var _postgresPoolClosing: Promise<void> | undefined;
 }
 
+function getNeonConnectionString(): string {
+  const raw =
+    process.env['NEON_DATABASE_URL']?.trim() ||
+    process.env['DATABASE_URL']?.trim() ||
+    '';
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+      return '';
+    }
+    return raw;
+  } catch {
+    return '';
+  }
+}
+
+export function isNeonConfigured(): boolean {
+  return Boolean(getNeonConnectionString());
+}
+
 export function isSqlConfigured(): boolean {
+  if (isNeonConfigured()) return true;
   return Boolean(
     process.env['SQL_HOST'] &&
       process.env['SQL_USER'] &&
@@ -37,7 +59,7 @@ export function isTooManyConnectionsError(error: unknown): boolean {
 }
 
 /**
- * Runs a SQL operation with brief exponential backoff when Cloud SQL transiently
+ * Runs a SQL operation with brief exponential backoff when PostgreSQL transiently
  * reports 53300 (too many connections) during revision rollovers or dev restarts.
  */
 export async function withSqlConnectionRetry<T>(
@@ -59,31 +81,47 @@ export async function withSqlConnectionRetry<T>(
   }
 }
 
-function resolvePoolMax(): number {
+function resolvePoolMax(usingNeon: boolean): number {
   const parsed = Number.parseInt(process.env['SQL_POOL_MAX'] || '', 10);
-  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 10) {
+  const upperBound = usingNeon ? 20 : 10;
+  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= upperBound) {
     return parsed;
   }
-  // Keep per-process footprint tiny (default 2) so Cloud SQL Developer edition
-  // never hits max_connections across dev, preview, and Cloud Run revisions.
-  return 2;
+  // Neon routes through managed PgBouncer, so 5 concurrent clients are safe;
+  // Cloud SQL Developer edition uses a tight per-process cap (2).
+  return usingNeon ? 5 : 2;
 }
 
 export const createPool = () => {
   if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
-      max: resolvePoolMax(),
-      min: 0,
-      idleTimeoutMillis: 1500,
-      connectionTimeoutMillis: 15000,
-      statement_timeout: 25000,
-      query_timeout: 25000,
-      allowExitOnIdle: true,
-    });
+    const neonConnectionString = getNeonConnectionString();
+    if (neonConnectionString) {
+      global._postgresPool = new Pool({
+        connectionString: neonConnectionString,
+        ssl: { rejectUnauthorized: true },
+        max: resolvePoolMax(true),
+        min: 0,
+        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: 15000,
+        statement_timeout: 25000,
+        query_timeout: 25000,
+        allowExitOnIdle: true,
+      });
+    } else {
+      global._postgresPool = new Pool({
+        host: process.env['SQL_HOST'],
+        user: process.env['SQL_USER'],
+        password: process.env['SQL_PASSWORD'],
+        database: process.env['SQL_DB_NAME'],
+        max: resolvePoolMax(false),
+        min: 0,
+        idleTimeoutMillis: 1500,
+        connectionTimeoutMillis: 15000,
+        statement_timeout: 25000,
+        query_timeout: 25000,
+        allowExitOnIdle: true,
+      });
+    }
 
     global._postgresPool.on('error', (err) => {
       console.error('Unexpected error on idle SQL pool client:', err?.message || err);

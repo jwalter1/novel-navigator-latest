@@ -463,6 +463,7 @@ export async function startBookImportJob(payload: {
   greatestAuthorScore?: number | null;
   goodreadsRating?: number | null;
   goodreadsUrl?: string;
+  shortOverview?: string;
   isReimport?: boolean;
   options: ImportPipelineOptions;
 }): Promise<ClientImportJobSnapshot> {

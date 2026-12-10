@@ -2,7 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp } from 'lucide-react';
-import { NovelMetadata, BookVersion } from '../types';
+import { Novel, NovelMetadata, BookVersion } from '../types';
 import { User } from '../firebase';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -14,7 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getNovelData, prefetchNovelData, NOVELS_METADATA } from '../data/bookData';
+import { getCachedNovelData, getNovelData, prefetchNovelData, NOVELS_METADATA } from '../data/bookData';
 import { cn } from '@/lib/utils';
 import {
   getLandingProgressSummary,
@@ -48,8 +48,30 @@ import {
 } from '../services/readingHistoryService';
 import { PWAInstallButton } from './PWAInstallButton';
 
-import type { LibraryPassageJumpTarget } from './LibrarySearchModal';
+import type { LibraryPassageJumpTarget, UnifiedSearchTab } from './LibrarySearchModal';
 import type { BookChatSession, Bookmark, Highlight } from '../services/cacheService';
+
+const HEADER_SEARCH_TAB_LABELS: Record<UnifiedSearchTab, string> = {
+  all: 'All',
+  books: 'Books',
+  characters: 'Characters',
+  chapters: 'Chapters',
+  scenes: 'Scenes',
+  text: 'Full Text',
+  saved: 'Saved',
+  companion: 'Companion',
+};
+
+const HEADER_SEARCH_TAB_PLACEHOLDERS: Record<UnifiedSearchTab, string> = {
+  all: 'Search books, characters, notes, text...',
+  books: 'Search books...',
+  characters: 'Search characters...',
+  chapters: 'Search chapters...',
+  scenes: 'Search scenes...',
+  text: 'Search full text & quotes...',
+  saved: 'Search saved highlights & bookmarks...',
+  companion: 'Search Companion chats...',
+};
 
 const GoalStreakModal = React.lazy(() =>
   import('./GoalStreakModal').then((m) => ({ default: m.GoalStreakModal })),
@@ -1169,6 +1191,113 @@ function formatLastReadLabel(timestamp: number): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+function formatContextTimestamp(timestamp?: number): string {
+  if (!timestamp || timestamp <= 0) return '';
+  const date = new Date(timestamp);
+  const now = new Date();
+  const timeStr = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / 86400000);
+  if (diffDays === 0) return `Today, ${timeStr}`;
+  if (diffDays === 1) return `Yesterday, ${timeStr}`;
+  const sameYear = date.getFullYear() === now.getFullYear();
+  const dateStr = date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    ...(sameYear ? {} : { year: 'numeric' }),
+  });
+  return `${dateStr}, ${timeStr}`;
+}
+
+interface EntryPassageContext {
+  before?: { speaker?: string; text: string };
+  current?: { speaker?: string; text: string };
+  after?: { speaker?: string; text: string };
+}
+
+interface HoveredEntryContextTarget {
+  source: 'highlights' | 'history';
+  itemId: string;
+  novelId: string;
+  novelTitle?: string;
+  novelAuthor?: string;
+  version: BookVersion;
+  chapterIndex: number;
+  sceneIndex: number;
+  dialogueIndex: number;
+  chapterTitle?: string;
+  sceneTitle?: string;
+  speakerName?: string;
+  entryText: string;
+  isHighlightQuote: boolean;
+  note?: string;
+  aiInsight?: string;
+  tags?: string[];
+  timestamp?: number;
+  rowRect: { top: number; bottom: number; left: number; right: number; height: number };
+}
+
+function extractPassageContextFromNovel(
+  novelData: Novel | null,
+  chapterIndex: number,
+  sceneIndex: number,
+  dialogueIndex: number,
+): EntryPassageContext | null {
+  if (!novelData) return null;
+  const chapter = novelData.chapters?.[chapterIndex];
+  const scene = chapter?.scenes?.[sceneIndex];
+  const lines = scene?.dialogue;
+  if (!Array.isArray(lines) || lines.length === 0) return null;
+
+  const resolveSpeaker = (characterId?: string): string | undefined => {
+    if (!characterId || characterId === 'narrator') return undefined;
+    return novelData.characters?.[characterId]?.name || undefined;
+  };
+
+  const formatLine = (idx: number): { speaker?: string; text: string } | undefined => {
+    if (idx < 0 || idx >= lines.length) return undefined;
+    const line = lines[idx];
+    const trimmed = typeof line?.text === 'string' ? line.text.trim() : '';
+    if (!trimmed) return undefined;
+    return { speaker: resolveSpeaker(line.characterId), text: trimmed };
+  };
+
+  const current = formatLine(dialogueIndex);
+  const before = formatLine(dialogueIndex - 1);
+  const after = formatLine(dialogueIndex + 1);
+  if (!current && !before && !after) return null;
+  return { before, current, after };
+}
+
+function renderHighlightedContextText(
+  fullText: string,
+  highlightText: string,
+  isDarkMode: boolean,
+): React.ReactNode {
+  const needle = highlightText.trim();
+  const markClass = cn(
+    'rounded-xs px-0.5',
+    isDarkMode
+      ? 'bg-amber-500/25 text-amber-100'
+      : 'bg-amber-200/80 text-[#1f1b16]',
+  );
+  if (!needle || needle.length >= fullText.length) {
+    return <mark className={markClass}>{fullText}</mark>;
+  }
+  const matchIdx = fullText.toLowerCase().indexOf(needle.toLowerCase());
+  if (matchIdx === -1) {
+    return fullText;
+  }
+  return (
+    <>
+      {fullText.slice(0, matchIdx)}
+      <mark className={markClass}>{fullText.slice(matchIdx, matchIdx + needle.length)}</mark>
+      {fullText.slice(matchIdx + needle.length)}
+    </>
+  );
+}
+
 const EMPTY_STRING_ARRAY: string[] = [];
 
 export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function NovelLanding({
@@ -1226,6 +1355,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 }: NovelLandingProps) {
   const [searchQuery, setSearchQuery] = React.useState('');
   const [headerSearchQuery, setHeaderSearchQuery] = React.useState('');
+  const [headerSearchTab, setHeaderSearchTab] = React.useState<UnifiedSearchTab>('all');
   const [isHeaderSearchOpen, setIsHeaderSearchOpen] = React.useState(false);
   const headerSearchContainerRef = React.useRef<HTMLDivElement>(null);
   const headerSearchInputRef = React.useRef<HTMLInputElement>(null);
@@ -1393,6 +1523,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     bottom: number;
     width: number;
   } | null>(null);
+  const highlightsButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const highlightsTooltipRef = React.useRef<HTMLDivElement | null>(null);
   const highlightsCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightsLastPointerTypeRef = React.useRef<string>('mouse');
@@ -1403,9 +1534,52 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     bottom: number;
     width: number;
   } | null>(null);
+  const historyButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const historyTooltipRef = React.useRef<HTMLDivElement | null>(null);
   const historyCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const historyLastPointerTypeRef = React.useRef<string>('mouse');
+
+  const [hoveredEntryContext, setHoveredEntryContext] =
+    React.useState<HoveredEntryContextTarget | null>(null);
+  const [contextNovelLoadVersion, setContextNovelLoadVersion] = React.useState(0);
+
+  const novelLookupById = React.useMemo(() => {
+    const map = new Map<string, NovelMetadata>();
+    for (const n of allCatalogNovels || []) {
+      map.set(n.id, n);
+    }
+    for (const n of novels) {
+      map.set(n.id, n);
+    }
+    return map;
+  }, [allCatalogNovels, novels]);
+
+  React.useEffect(() => {
+    setHoveredEntryContext((prev) => {
+      if (!prev) return null;
+      if (prev.source === 'highlights' && !highlightsTooltipAnchor) return null;
+      if (prev.source === 'history' && !historyTooltipAnchor) return null;
+      return prev;
+    });
+  }, [highlightsTooltipAnchor, historyTooltipAnchor]);
+
+  React.useEffect(() => {
+    if (!hoveredEntryContext) return;
+    const { novelId, version } = hoveredEntryContext;
+    if (getCachedNovelData(novelId, version)) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void getNovelData(novelId, version).then((loaded) => {
+        if (!cancelled && loaded) {
+          setContextNovelLoadVersion((v) => v + 1);
+        }
+      });
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [hoveredEntryContext?.novelId, hoveredEntryContext?.version]);
 
   const cancelStreakPopoverClose = React.useCallback(() => {
     if (streakCloseTimerRef.current !== null) {
@@ -3362,6 +3536,27 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 >
                   <SearchIcon className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                  {headerSearchTab !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setHeaderSearchTab('all');
+                        headerSearchInputRef.current?.focus();
+                      }}
+                      title={`Searching ${HEADER_SEARCH_TAB_LABELS[headerSearchTab]} only — click to search all`}
+                      aria-label={`Remove ${HEADER_SEARCH_TAB_LABELS[headerSearchTab]} search scope`}
+                      className={cn(
+                        "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 transition-colors cursor-pointer border",
+                        isDarkMode
+                          ? "bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25"
+                          : "bg-amber-50 border-amber-300/80 text-amber-900 hover:bg-amber-100/80"
+                      )}
+                    >
+                      <span>{HEADER_SEARCH_TAB_LABELS[headerSearchTab]}</span>
+                      <X className="w-2.5 h-2.5 opacity-75" />
+                    </button>
+                  )}
                   <input
                     ref={headerSearchInputRef}
                     type="text"
@@ -3372,8 +3567,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       setHeaderSearchQuery(e.target.value);
                       if (!isHeaderSearchOpen) setIsHeaderSearchOpen(true);
                     }}
-                    placeholder="Search books, characters, notes, text..."
-                    aria-label="Search books, characters, notes, companion chats, chapters, scenes, and full text"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Backspace' && !headerSearchQuery && headerSearchTab !== 'all') {
+                        e.preventDefault();
+                        setHeaderSearchTab('all');
+                      }
+                    }}
+                    placeholder={HEADER_SEARCH_TAB_PLACEHOLDERS[headerSearchTab]}
+                    aria-label={HEADER_SEARCH_TAB_PLACEHOLDERS[headerSearchTab]}
                     aria-expanded={isHeaderSearchOpen}
                     aria-haspopup="listbox"
                     className={cn(
@@ -3444,6 +3645,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         isDarkMode={isDarkMode}
                         controlledQuery={headerSearchQuery}
                         onControlledQueryChange={setHeaderSearchQuery}
+                        controlledTab={headerSearchTab}
+                        onControlledTabChange={setHeaderSearchTab}
                         externalInputRef={headerSearchInputRef}
                         highlights={highlights}
                         bookmarks={bookmarks}
@@ -3932,6 +4135,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             >
               {onOpenBookmarks && (
                 <button
+                  ref={highlightsButtonRef}
                   type="button"
                   onPointerDown={(e) => {
                     highlightsLastPointerTypeRef.current = e.pointerType;
@@ -3967,6 +4171,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               )}
               {onOpenReadingHistory && (
                 <button
+                  ref={historyButtonRef}
                   type="button"
                   onPointerDown={(e) => {
                     historyLastPointerTypeRef.current = e.pointerType;
@@ -5940,7 +6145,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   highlightsTooltipAnchor.bottom + 8,
                   Math.max(12, viewportHeight - 240),
                 );
-            const maxListHeight = Math.min(320, Math.max(160, Math.round(viewportHeight - top - 24)));
+            const maxListHeight = Math.min(320, Math.max(160, Math.round(viewportHeight - top - 56)));
 
             return (
               <div
@@ -5971,7 +6176,42 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 />
                 <div
+                  className={cn(
+                    'px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
+                    isDarkMode
+                      ? 'border-[#2c251e] bg-[#16120f]/80'
+                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                  )}
+                >
+                  <span className="text-[11px] font-sans font-semibold truncate">
+                    Highlights
+                  </span>
+                  {onOpenBookmarks && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeHighlightsTooltipImmediately();
+                        onOpenBookmarks(highlightsButtonRef.current);
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-0.5 text-[11px] font-sans font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-sm',
+                        isDarkMode
+                          ? 'text-amber-300 hover:text-amber-200'
+                          : 'text-amber-800 hover:text-amber-950',
+                      )}
+                    >
+                      <span>Open</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                <div
                   style={{ maxHeight: `${maxListHeight}px` }}
+                  onScroll={() =>
+                    setHoveredEntryContext((prev) =>
+                      prev?.source === 'highlights' ? null : prev,
+                    )
+                  }
                   className="p-1.5 overflow-y-auto"
                 >
                   {recentHighlightTooltipItems.length === 0 ? (
@@ -5985,29 +6225,92 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     </p>
                   ) : (
                     <ul className="space-y-0.5">
-                      {recentHighlightTooltipItems.map((item) => (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              closeHighlightsTooltipImmediately();
-                              if (item.kind === 'highlight') {
-                                onSelectHighlightFromSearch?.(item.highlight);
-                              } else {
-                                onSelectBookmarkFromSearch?.(item.bookmark);
+                      {recentHighlightTooltipItems.map((item) => {
+                        const isItemHovered =
+                          hoveredEntryContext?.source === 'highlights' &&
+                          hoveredEntryContext.itemId === item.id;
+                        const record =
+                          item.kind === 'highlight' ? item.highlight : item.bookmark;
+                        const openRowContext = (el: HTMLElement) => {
+                          cancelHighlightsTooltipClose();
+                          const r = el.getBoundingClientRect();
+                          setHoveredEntryContext({
+                            source: 'highlights',
+                            itemId: item.id,
+                            novelId: record.novelId,
+                            version: record.version || 'unabridged',
+                            chapterIndex: record.chapterIndex,
+                            sceneIndex: record.sceneIndex,
+                            dialogueIndex: record.dialogueIndex,
+                            chapterTitle: record.chapterTitle,
+                            sceneTitle: record.sceneTitle,
+                            entryText: item.text,
+                            isHighlightQuote: item.kind === 'highlight',
+                            note: record.note,
+                            aiInsight:
+                              item.kind === 'highlight' ? item.highlight.aiInsight : undefined,
+                            tags: record.tags,
+                            timestamp: record.updatedAt || record.timestamp,
+                            rowRect: {
+                              top: r.top,
+                              bottom: r.bottom,
+                              left: r.left,
+                              right: r.right,
+                              height: r.height,
+                            },
+                          });
+                        };
+                        return (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              onMouseEnter={(e) => openRowContext(e.currentTarget)}
+                              onFocus={(e) => openRowContext(e.currentTarget)}
+                              onMouseLeave={() =>
+                                setHoveredEntryContext((prev) =>
+                                  prev?.itemId === item.id ? null : prev,
+                                )
                               }
-                            }}
-                            className={cn(
-                              'w-full text-left px-2.5 py-2 rounded-lg font-serif text-[13px] leading-snug transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
-                              isDarkMode
-                                ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
-                                : 'text-[#1f1b16] hover:bg-[#efe8dc] hover:text-amber-950',
-                            )}
-                          >
-                            <span className="line-clamp-2">{item.text}</span>
-                          </button>
-                        </li>
-                      ))}
+                              onBlur={() =>
+                                setHoveredEntryContext((prev) =>
+                                  prev?.itemId === item.id ? null : prev,
+                                )
+                              }
+                              onClick={() => {
+                                setHoveredEntryContext(null);
+                                closeHighlightsTooltipImmediately();
+                                if (item.kind === 'highlight') {
+                                  onSelectHighlightFromSearch?.(item.highlight);
+                                } else {
+                                  onSelectBookmarkFromSearch?.(item.bookmark);
+                                }
+                              }}
+                              className={cn(
+                                'group w-full flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-lg font-serif text-[13px] leading-snug transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+                                isItemHovered
+                                  ? isDarkMode
+                                    ? 'bg-[#26201a] text-amber-100'
+                                    : 'bg-[#efe8dc] text-amber-950'
+                                  : isDarkMode
+                                    ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
+                                    : 'text-[#1f1b16] hover:bg-[#efe8dc] hover:text-amber-950',
+                              )}
+                            >
+                              <span className="line-clamp-2 flex-1 min-w-0">{item.text}</span>
+                              <ChevronRight
+                                aria-hidden="true"
+                                className={cn(
+                                  'w-3.5 h-3.5 shrink-0 transition-opacity',
+                                  isItemHovered
+                                    ? 'opacity-80'
+                                    : 'opacity-0 group-hover:opacity-75 group-focus-visible:opacity-75',
+                                  isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                                )}
+                              />
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -6040,7 +6343,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   historyTooltipAnchor.bottom + 8,
                   Math.max(12, viewportHeight - 240),
                 );
-            const maxListHeight = Math.min(320, Math.max(160, Math.round(viewportHeight - top - 24)));
+            const maxListHeight = Math.min(320, Math.max(160, Math.round(viewportHeight - top - 56)));
 
             return (
               <div
@@ -6071,7 +6374,42 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 />
                 <div
+                  className={cn(
+                    'px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
+                    isDarkMode
+                      ? 'border-[#2c251e] bg-[#16120f]/80'
+                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                  )}
+                >
+                  <span className="text-[11px] font-sans font-semibold truncate">
+                    History
+                  </span>
+                  {onOpenReadingHistory && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeHistoryTooltipImmediately();
+                        onOpenReadingHistory(historyButtonRef.current);
+                      }}
+                      className={cn(
+                        'inline-flex items-center gap-0.5 text-[11px] font-sans font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-sm',
+                        isDarkMode
+                          ? 'text-amber-300 hover:text-amber-200'
+                          : 'text-amber-800 hover:text-amber-950',
+                      )}
+                    >
+                      <span>Open</span>
+                      <ChevronRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                <div
                   style={{ maxHeight: `${maxListHeight}px` }}
+                  onScroll={() =>
+                    setHoveredEntryContext((prev) =>
+                      prev?.source === 'history' ? null : prev,
+                    )
+                  }
                   className="p-1.5 overflow-y-auto"
                 >
                   {recentHistoryEntries.length === 0 ? (
@@ -6085,35 +6423,382 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     </p>
                   ) : (
                     <ul className="space-y-0.5">
-                      {recentHistoryEntries.map((entry) => (
-                        <li key={entry.id}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              closeHistoryTooltipImmediately();
-                              onJumpToPassage?.({
-                                novelId: entry.novelId,
-                                version: entry.version,
-                                chapterIndex: entry.chapterIndex,
-                                sceneIndex: entry.sceneIndex,
-                                dialogueIndex: entry.dialogueIndex,
-                                chapterTitle: entry.chapterTitle || '',
-                                sceneTitle: entry.sceneTitle || '',
-                                matchText: entry.text,
-                              });
-                            }}
-                            className={cn(
-                              'w-full text-left px-2.5 py-2 rounded-lg font-serif text-[13px] leading-snug transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
-                              isDarkMode
-                                ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
-                                : 'text-[#1f1b16] hover:bg-[#efe8dc] hover:text-amber-950',
-                            )}
-                          >
-                            <span className="line-clamp-2">{entry.text.trim()}</span>
-                          </button>
-                        </li>
-                      ))}
+                      {recentHistoryEntries.map((entry) => {
+                        const isEntryHovered =
+                          hoveredEntryContext?.source === 'history' &&
+                          hoveredEntryContext.itemId === entry.id;
+                        const openRowContext = (el: HTMLElement) => {
+                          cancelHistoryTooltipClose();
+                          const r = el.getBoundingClientRect();
+                          setHoveredEntryContext({
+                            source: 'history',
+                            itemId: entry.id,
+                            novelId: entry.novelId,
+                            novelTitle: entry.novelTitle,
+                            novelAuthor: entry.novelAuthor,
+                            version: entry.version,
+                            chapterIndex: entry.chapterIndex,
+                            sceneIndex: entry.sceneIndex,
+                            dialogueIndex: entry.dialogueIndex,
+                            chapterTitle: entry.chapterTitle,
+                            sceneTitle: entry.sceneTitle,
+                            speakerName: entry.speakerName,
+                            entryText: entry.text.trim(),
+                            isHighlightQuote: false,
+                            timestamp: entry.readAt,
+                            rowRect: {
+                              top: r.top,
+                              bottom: r.bottom,
+                              left: r.left,
+                              right: r.right,
+                              height: r.height,
+                            },
+                          });
+                        };
+                        return (
+                          <li key={entry.id}>
+                            <button
+                              type="button"
+                              onMouseEnter={(e) => openRowContext(e.currentTarget)}
+                              onFocus={(e) => openRowContext(e.currentTarget)}
+                              onMouseLeave={() =>
+                                setHoveredEntryContext((prev) =>
+                                  prev?.itemId === entry.id ? null : prev,
+                                )
+                              }
+                              onBlur={() =>
+                                setHoveredEntryContext((prev) =>
+                                  prev?.itemId === entry.id ? null : prev,
+                                )
+                              }
+                              onClick={() => {
+                                setHoveredEntryContext(null);
+                                closeHistoryTooltipImmediately();
+                                onJumpToPassage?.({
+                                  novelId: entry.novelId,
+                                  version: entry.version,
+                                  chapterIndex: entry.chapterIndex,
+                                  sceneIndex: entry.sceneIndex,
+                                  dialogueIndex: entry.dialogueIndex,
+                                  chapterTitle: entry.chapterTitle || '',
+                                  sceneTitle: entry.sceneTitle || '',
+                                  matchText: entry.text,
+                                });
+                              }}
+                              className={cn(
+                                'group w-full flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-lg font-serif text-[13px] leading-snug transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+                                isEntryHovered
+                                  ? isDarkMode
+                                    ? 'bg-[#26201a] text-amber-100'
+                                    : 'bg-[#efe8dc] text-amber-950'
+                                  : isDarkMode
+                                    ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
+                                    : 'text-[#1f1b16] hover:bg-[#efe8dc] hover:text-amber-950',
+                              )}
+                            >
+                              <span className="line-clamp-2 flex-1 min-w-0">
+                                {entry.text.trim()}
+                              </span>
+                              <ChevronRight
+                                aria-hidden="true"
+                                className={cn(
+                                  'w-3.5 h-3.5 shrink-0 transition-opacity',
+                                  isEntryHovered
+                                    ? 'opacity-80'
+                                    : 'opacity-0 group-hover:opacity-75 group-focus-visible:opacity-75',
+                                  isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                                )}
+                              />
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
+                  )}
+                </div>
+              </div>
+            );
+          })(),
+          document.body,
+        )}
+
+      {hoveredEntryContext &&
+        typeof document !== 'undefined' &&
+        ((hoveredEntryContext.source === 'highlights' &&
+          highlightsTooltipAnchor &&
+          !isBookmarksOpen) ||
+          (hoveredEntryContext.source === 'history' &&
+            historyTooltipAnchor &&
+            !isReadingHistoryOpen)) &&
+        createPortal(
+          (() => {
+            void contextNovelLoadVersion;
+            const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+            const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+            const parentRect =
+              (hoveredEntryContext.source === 'highlights'
+                ? highlightsTooltipRef.current
+                : historyTooltipRef.current
+              )?.getBoundingClientRect() || hoveredEntryContext.rowRect;
+            const gap = 8;
+            const margin = 12;
+            const idealWidth = 320;
+            const minSideWidth = 220;
+            const spaceRight = Math.floor(viewportWidth - parentRect.right - gap - margin);
+            const spaceLeft = Math.floor(parentRect.left - gap - margin);
+
+            let contextWidth: number;
+            let left: number;
+            let top: number;
+            const estimatedHeight = 260;
+
+            if (spaceRight >= idealWidth) {
+              contextWidth = idealWidth;
+              left = parentRect.right + gap;
+              top = Math.max(
+                margin,
+                Math.min(
+                  hoveredEntryContext.rowRect.top - 10,
+                  viewportHeight - estimatedHeight - margin,
+                ),
+              );
+            } else if (spaceLeft >= idealWidth) {
+              contextWidth = idealWidth;
+              left = parentRect.left - gap - contextWidth;
+              top = Math.max(
+                margin,
+                Math.min(
+                  hoveredEntryContext.rowRect.top - 10,
+                  viewportHeight - estimatedHeight - margin,
+                ),
+              );
+            } else if (spaceRight >= minSideWidth || spaceLeft >= minSideWidth) {
+              if (spaceRight >= spaceLeft) {
+                contextWidth = Math.min(idealWidth, spaceRight);
+                left = parentRect.right + gap;
+              } else {
+                contextWidth = Math.min(idealWidth, spaceLeft);
+                left = parentRect.left - gap - contextWidth;
+              }
+              top = Math.max(
+                margin,
+                Math.min(
+                  hoveredEntryContext.rowRect.top - 10,
+                  viewportHeight - estimatedHeight - margin,
+                ),
+              );
+            } else {
+              // Narrow viewport: place cleanly below (or above) the parent tooltip so it never overlaps it
+              contextWidth = Math.min(
+                Math.max(240, Math.round(parentRect.right - parentRect.left)),
+                viewportWidth - margin * 2,
+              );
+              left = Math.max(
+                margin,
+                Math.min(parentRect.left, viewportWidth - contextWidth - margin),
+              );
+              const spaceBelowParent = viewportHeight - parentRect.bottom - gap - margin;
+              if (spaceBelowParent >= 160 || spaceBelowParent >= parentRect.top - margin) {
+                top = parentRect.bottom + gap;
+              } else {
+                top = Math.max(margin, parentRect.top - gap - estimatedHeight);
+              }
+            }
+            const maxContextHeight = Math.max(150, Math.round(viewportHeight - top - margin));
+
+            const meta = novelLookupById.get(hoveredEntryContext.novelId);
+            const bookTitle = meta?.title || hoveredEntryContext.novelTitle || 'Unknown work';
+            const bookAuthor = meta?.author || hoveredEntryContext.novelAuthor || '';
+            const coverImage = meta?.coverImage;
+            const accentColor = meta?.accentColor || '#5c4b37';
+            const cachedNovel = getCachedNovelData(
+              hoveredEntryContext.novelId,
+              hoveredEntryContext.version,
+            );
+            const passageContext = extractPassageContextFromNovel(
+              cachedNovel,
+              hoveredEntryContext.chapterIndex,
+              hoveredEntryContext.sceneIndex,
+              hoveredEntryContext.dialogueIndex,
+            );
+            const chapterLabel =
+              hoveredEntryContext.chapterTitle?.trim() ||
+              cachedNovel?.chapters?.[hoveredEntryContext.chapterIndex]?.title ||
+              `Chapter ${hoveredEntryContext.chapterIndex + 1}`;
+            const sceneLabel =
+              hoveredEntryContext.sceneTitle?.trim() ||
+              cachedNovel?.chapters?.[hoveredEntryContext.chapterIndex]?.scenes?.[
+                hoveredEntryContext.sceneIndex
+              ]?.title ||
+              '';
+            const currentSpeaker =
+              passageContext?.current?.speaker || hoveredEntryContext.speakerName;
+            const currentFullText =
+              passageContext?.current?.text || hoveredEntryContext.entryText;
+            const timestampLabel = formatContextTimestamp(hoveredEntryContext.timestamp);
+
+            return (
+              <div
+                role="tooltip"
+                aria-label="Passage context"
+                style={{
+                  position: 'fixed',
+                  top: `${Math.round(top)}px`,
+                  left: `${Math.round(left)}px`,
+                  width: `${Math.round(contextWidth)}px`,
+                  maxHeight: `${maxContextHeight}px`,
+                  zIndex: 135,
+                }}
+                className={cn(
+                  'pointer-events-none rounded-xl border shadow-2xl overflow-hidden flex flex-col',
+                  isDarkMode
+                    ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
+                    : 'bg-[#fbf9f5]/98 border-[#d8cebe] text-[#1f1b16] backdrop-blur-md',
+                )}
+              >
+                {/* Book & Location Header */}
+                <div
+                  className={cn(
+                    'px-3 py-2.5 border-b flex items-start gap-2.5 shrink-0',
+                    isDarkMode
+                      ? 'border-[#2c251e] bg-[#16120f]/85'
+                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                  )}
+                >
+                  <div
+                    className="relative w-7 aspect-[2/3] rounded overflow-hidden shrink-0 shadow-xs ring-1 ring-black/15 dark:ring-white/10 mt-0.5"
+                    style={{ backgroundColor: accentColor }}
+                  >
+                    {coverImage ? (
+                      <img
+                        src={coverImage}
+                        alt=""
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <BookOpen className="w-3.5 h-3.5 text-white/85" />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-serif font-bold text-xs leading-snug truncate">
+                      {bookTitle}
+                    </div>
+                    {bookAuthor && (
+                      <div
+                        className={cn(
+                          'text-[11px] font-sans truncate',
+                          isDarkMode ? 'text-[#a39889]' : 'text-[#665c50]',
+                        )}
+                      >
+                        {bookAuthor}
+                      </div>
+                    )}
+                    <div
+                      className={cn(
+                        'mt-1 text-[10.5px] font-sans leading-snug line-clamp-2',
+                        isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
+                      )}
+                    >
+                      {chapterLabel}
+                      {sceneLabel && sceneLabel !== chapterLabel ? ` · ${sceneLabel}` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Surrounding Passage Context */}
+                <div className="px-3 py-2.5 space-y-2 overflow-hidden">
+                  {passageContext?.before && (
+                    <p
+                      className={cn(
+                        'font-serif text-[11.5px] leading-relaxed line-clamp-2',
+                        isDarkMode ? 'text-[#8c8173]' : 'text-[#786d5f]',
+                      )}
+                    >
+                      {passageContext.before.speaker && (
+                        <span className="font-sans text-[10px] font-semibold uppercase tracking-wide mr-1.5 opacity-80">
+                          {passageContext.before.speaker}
+                        </span>
+                      )}
+                      {passageContext.before.text}
+                    </p>
+                  )}
+
+                  <div
+                    className={cn(
+                      'pl-2.5 border-l-2 font-serif text-[12.5px] leading-relaxed',
+                      isDarkMode
+                        ? 'border-amber-400/70 text-[#f3ede4]'
+                        : 'border-amber-700/75 text-[#1f1b16]',
+                    )}
+                  >
+                    {currentSpeaker && (
+                      <div
+                        className={cn(
+                          'font-sans text-[10px] font-semibold uppercase tracking-wide mb-0.5',
+                          isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
+                        )}
+                      >
+                        {currentSpeaker}
+                      </div>
+                    )}
+                    <p className="line-clamp-5">
+                      {hoveredEntryContext.isHighlightQuote
+                        ? renderHighlightedContextText(
+                            currentFullText,
+                            hoveredEntryContext.entryText,
+                            isDarkMode,
+                          )
+                        : currentFullText}
+                    </p>
+                  </div>
+
+                  {passageContext?.after && (
+                    <p
+                      className={cn(
+                        'font-serif text-[11.5px] leading-relaxed line-clamp-2',
+                        isDarkMode ? 'text-[#8c8173]' : 'text-[#786d5f]',
+                      )}
+                    >
+                      {passageContext.after.speaker && (
+                        <span className="font-sans text-[10px] font-semibold uppercase tracking-wide mr-1.5 opacity-80">
+                          {passageContext.after.speaker}
+                        </span>
+                      )}
+                      {passageContext.after.text}
+                    </p>
+                  )}
+
+                  {(hoveredEntryContext.note || hoveredEntryContext.aiInsight) && (
+                    <div
+                      className={cn(
+                        'pt-1.5 border-t text-[11px] font-sans leading-snug line-clamp-3',
+                        isDarkMode
+                          ? 'border-[#2c251e] text-[#c7bdb0]'
+                          : 'border-[#e8e0d3] text-[#4a4238]',
+                      )}
+                    >
+                      {hoveredEntryContext.note || hoveredEntryContext.aiInsight}
+                    </div>
+                  )}
+
+                  {(timestampLabel || (hoveredEntryContext.tags && hoveredEntryContext.tags.length > 0)) && (
+                    <div
+                      className={cn(
+                        'pt-1 flex items-center justify-between gap-2 text-[10px] font-sans',
+                        isDarkMode ? 'text-[#8d8275]' : 'text-[#6e6459]',
+                      )}
+                    >
+                      <span className="truncate">
+                        {hoveredEntryContext.tags && hoveredEntryContext.tags.length > 0
+                          ? hoveredEntryContext.tags.slice(0, 3).map((t) => `#${t}`).join('  ')
+                          : ''}
+                      </span>
+                      {timestampLabel && (
+                        <span className="shrink-0 tabular-nums">{timestampLabel}</span>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

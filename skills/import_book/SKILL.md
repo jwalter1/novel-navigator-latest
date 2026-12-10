@@ -174,7 +174,7 @@ Append a `NovelMetadata` entry to `NOVELS_METADATA`:
 - Always set `allowedVersions: ['unabridged', 'abridged']` (unless single-edition) and **`hideChapterNumbering: true`**.
 - **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy below—never invent a one-book genre:
   - `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`
-- **Curated Book Premise (`src/data/novelShortOverviews.ts`)**: Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS` — a crisp, evocative **~10–15 word** high-concept standalone premise with **no character names, no author names, and no award/edition/adaptation boilerplate** (enforced by `validate_book.ts`).
+- **Curated Book Premise (`src/data/novelShortOverviews.ts`)**: Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS`. **Preserve existing premises first**: reuse a meaningful (non-boilerplate) premise verbatim from the Firestore queue item (`next_queued_book.ts` `premise` / `notes`), an existing `NOVEL_SHORT_OVERVIEWS['<book-id>']` entry (on reimports), or `src/data/greatestBooksListPremises.ts` (trimming or polishing only if needed to meet `validate_book.ts`'s 7–22 word and zero-boilerplate rules). Only author a brand-new ~10–15 word standalone premise (no character names, no author names, no award/edition boilerplate) when none already exists.
 
 --------------------------------------------------------------------------------
 

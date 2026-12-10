@@ -510,7 +510,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
       if (!q) return list;
       return list.filter((b) =>
         normalizeDropdownSearch(
-          `${b.title} ${b.author} ${b.year || ''} ${b.genre || ''} ${b.notes || ''}`,
+          `${b.title} ${b.author} ${b.year || ''} ${b.genre || ''} ${b.notes || ''} ${b.listNote || ''}`,
         ).includes(q),
       );
     },
@@ -1081,6 +1081,9 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                         if (book.genre) {
                           metaParts.push(book.genre);
                         }
+                        if (book.listNote) {
+                          metaParts.push(book.listNote);
+                        }
                         metaParts.push('Not imported');
 
                         return (
@@ -1248,6 +1251,12 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                                   <span>{book.genre}</span>
                                 </>
                               )}
+                              {book.listNote && (
+                                <>
+                                  <span className="opacity-45">·</span>
+                                  <span>{book.listNote}</span>
+                                </>
+                              )}
                               <span className="opacity-45">·</span>
                               <span
                                 className={
@@ -1259,6 +1268,16 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                                 In queue
                               </span>
                             </div>
+                            {book.notes && (
+                              <p
+                                className={cn(
+                                  'text-xs mt-1 leading-relaxed line-clamp-2',
+                                  mutedText,
+                                )}
+                              >
+                                {book.notes}
+                              </p>
+                            )}
                           </div>
                         </li>
                       ))}
@@ -1347,6 +1366,12 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                                     <span>{book.genre}</span>
                                   </>
                                 )}
+                                {book.listNote && (
+                                  <>
+                                    <span className="opacity-45">·</span>
+                                    <span>{book.listNote}</span>
+                                  </>
+                                )}
                                 <span className="opacity-45">·</span>
                                 <span
                                   className={
@@ -1358,6 +1383,16 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                                   Imported
                                 </span>
                               </div>
+                              {book.notes && (
+                                <p
+                                  className={cn(
+                                    'text-xs mt-1 leading-relaxed line-clamp-2',
+                                    mutedText,
+                                  )}
+                                >
+                                  {book.notes}
+                                </p>
+                              )}
                             </div>
                           </div>
 

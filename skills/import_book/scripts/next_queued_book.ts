@@ -10,6 +10,11 @@ import {
   compareImportQueueItems,
   findMatchingLibraryNovel,
 } from "../../../src/services/importQueueService";
+import {
+  cleanImportQueueNote,
+  isMeaningfulImportQueueNote,
+} from "../../../src/data/novelShortOverviews";
+import { lookupGreatestBooksListPremise } from "../../../src/data/greatestBooksListPremises";
 
 const PERMANENTLY_REMOVED_IDS = new Set<string>(REMOVED_IMPORT_QUEUE_IDS);
 
@@ -23,6 +28,7 @@ interface QueuedBook {
   status: "queued" | "in_progress" | "imported";
   sourceUrl: string;
   notes: string;
+  premise?: string;
   importedNovelId?: string;
   createdAt: number;
   updatedAt: number;
@@ -130,6 +136,10 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
 
     const author = str("author");
     const notes = str("notes");
+    const cleanedNote = cleanImportQueueNote(notes);
+    const premise =
+      (isMeaningfulImportQueueNote(cleanedNote) ? cleanedNote : undefined) ??
+      lookupGreatestBooksListPremise(title, author);
     const importedNovelId = str("importedNovelId") || undefined;
     const id = str("id") || String(d.name || "").split("/").pop() || "";
     items.push({
@@ -142,6 +152,7 @@ async function fetchImportQueueFromFirestore(): Promise<QueuedBook[]> {
       status,
       sourceUrl: str("sourceUrl"),
       notes,
+      ...(premise ? { premise } : {}),
       importedNovelId,
       createdAt: num("createdAt"),
       updatedAt: num("updatedAt"),
@@ -310,7 +321,8 @@ async function main() {
       `${marker} [${scoreTag} | ${item.priority.toUpperCase()} | ${item.status}] "${item.title}" by ${item.author || "Unknown"}${item.year ? ` (${item.year})` : ""}${item.genre ? ` — ${item.genre}` : ""}`,
     );
     if (item.sourceUrl) console.log(`         Source: ${item.sourceUrl}`);
-    if (item.notes) console.log(`         Notes: ${item.notes}`);
+    if (item.premise) console.log(`         Premise: ${item.premise}`);
+    if (item.notes && item.notes !== item.premise) console.log(`         Notes: ${item.notes}`);
   });
 }
 

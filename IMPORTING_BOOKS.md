@@ -76,7 +76,7 @@ Append a `NovelMetadata` object to `NOVELS_METADATA`:
 - Include `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, **`hideChapterNumbering: true`**, and `importedAt`.
 - Assign genres strictly from the existing audited 25-genre taxonomy (zero singleton genres):
   `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
-- Add a crisp **~10–15 word** standalone premise (free of character/author names or award/edition boilerplate) to `NOVEL_SHORT_OVERVIEWS` in `src/data/novelShortOverviews.ts`.
+- Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS` in `src/data/novelShortOverviews.ts`, **preserving** any meaningful (non-boilerplate) premise already on the import queue item (`next_queued_book.ts`), in `src/data/greatestBooksListPremises.ts`, or in `NOVEL_SHORT_OVERVIEWS` (for reimports); only author a new ~10–15 word standalone premise when none exists.
 
 ---
 

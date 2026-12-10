@@ -65,7 +65,12 @@ import { getGreatestAuthorScore } from '../data/greatestAuthorsScores';
 import { REIMPORT_CANDIDATE_SEEDS } from '../data/reimportQueueSeed';
 import { ImportQueueAuthorBrowser } from './ImportQueueAuthorBrowser';
 import { ImportQueueListBrowser } from './ImportQueueListBrowser';
-import { cleanImportQueueNote } from '../data/novelShortOverviews';
+import {
+  cleanImportQueueNote,
+  getQuickBookOverview,
+  isMeaningfulImportQueueNote,
+} from '../data/novelShortOverviews';
+import { lookupGreatestBooksListPremise } from '../data/greatestBooksListPremises';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 import type { BookImportDraft } from './BookImporterTab';
 import type { ImportedCatalogRecord } from '../lib/dynamicCatalog';
@@ -735,6 +740,12 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       year: novel.year,
       goodreadsRating: novel.goodreadsRating,
       goodreadsUrl: novel.goodreadsUrl,
+      shortOverview:
+        (novel.id !== 'hugo-and-nebula-masters'
+          ? getQuickBookOverview(novel.id, novel.description)
+          : undefined) ||
+        lookupGreatestBooksListPremise(novel.title, novel.author) ||
+        undefined,
       greatestBooksScore: getGreatestBooksScoreForBook({
         importedNovelId: novel.id,
         title: novel.title,
@@ -1973,11 +1984,18 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                 type="button"
                                 size="sm"
                                 onClick={() => {
+                                  const cleanedQueueNote = cleanImportQueueNote(item.notes);
+                                  const preservedPremise =
+                                    (isMeaningfulImportQueueNote(cleanedQueueNote)
+                                      ? cleanedQueueNote
+                                      : undefined) ??
+                                    lookupGreatestBooksListPremise(item.title, item.author);
                                   setImporterDraft({
                                     title: item.title,
                                     author: item.author,
                                     year: item.year,
                                     sourceUrl: item.sourceUrl,
+                                    shortOverview: preservedPremise,
                                     queueItemId: item.id,
                                   });
                                   setIsImporterOpen(true);

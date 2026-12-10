@@ -59,6 +59,7 @@ import {
   lookupSuggestedCatalogScores,
   matchAndAuditElevenLabsVoices,
   optimizeCoverWithImageMagick,
+  resolvePreservedBookPremise,
   screenBookContentSafety,
   syncVoiceAssignmentsToS3Registry,
   validateBookDraft,
@@ -2354,15 +2355,17 @@ async function executeOneImportStep(
       );
       const metaSample = (source?.rawText || source?.adaptationSynopsis || "").slice(0, 7500);
 
+      const existingPremise = plan.shortOverview.trim();
+
       const metaResp = await callGeminiWithRetry(() =>
         gAI.models.generateContent({
           model: "gemini-4-hydrogen",
           contents: `Produce rich literary catalog metadata as JSON for this book.
 Known hints: Title="${plan.title}", Author="${plan.author}", Year="${plan.year || ""}", Mode="${plan.options.bookMode}".
-Rules:
+${existingPremise ? `Preserved Premise (keep consistent with this): "${existingPremise}"\n` : ""}Rules:
 - genre MUST contain 1 to 3 values strictly chosen from: ${AUDITED_GENRES.join(", ")}.
 - mood should contain 3 to 4 evocative one-word literary moods (e.g. Atmospheric, Melancholic, Witty, Suspenseful).
-- shortOverview MUST be a crisp 10–15 word standalone premise with NO character names, NO author name, and NO edition boilerplate.
+- shortOverview MUST be a crisp 10–15 word standalone premise with NO character names, NO author name, and NO edition boilerplate.${existingPremise ? " Preserve the provided premise verbatim unless it contains boilerplate." : ""}
 - stylePrompt should describe the visual art style, historical period, lighting, and painterly aesthetic for book illustrations.
 - accentColor must be a rich dark-friendly hex color (e.g. "#3d5a73").
 - culture must be one of: british, american, russian, french, german, spanish, irish, indian, classical, european.
@@ -2415,8 +2418,10 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
       plan.title = (plan.title || metaJson.title || "Untitled Work").trim();
       plan.author = (plan.author || metaJson.author || "Unknown Author").trim();
       plan.year = (plan.year || metaJson.year || "Classic").trim();
-      plan.description = String(metaJson.description || metaJson.shortOverview || "").trim().slice(0, 1800);
-      plan.shortOverview = String(metaJson.shortOverview || "").trim().slice(0, 280);
+      plan.description = String(metaJson.description || existingPremise || metaJson.shortOverview || "").trim().slice(0, 1800);
+      plan.shortOverview = (
+        existingPremise || String(metaJson.shortOverview || "").trim()
+      ).slice(0, 280);
       plan.stylePrompt = String(metaJson.stylePrompt || "").trim().slice(0, 800);
       plan.accentColor =
         typeof metaJson.accentColor === "string" && /^#[0-9a-f]{6}$/i.test(metaJson.accentColor.trim())
@@ -4301,6 +4306,7 @@ export function registerBookImportRoutes(
         greatestAuthorScore,
         goodreadsRating,
         goodreadsUrl,
+        shortOverview,
         isReimport,
         options,
       } = req.body || {};
@@ -4384,6 +4390,13 @@ export function registerBookImportRoutes(
           ? goodreadsUrl.trim().slice(0, 400)
           : "";
 
+      const preservedPremise = resolvePreservedBookPremise({
+        novelId,
+        title: finalTitle,
+        author: finalAuthor,
+        candidatePremise: typeof shortOverview === "string" ? shortOverview : undefined,
+      });
+
       const plan: ScratchPlanState = {
         version: 2,
         jobId,
@@ -4419,7 +4432,7 @@ export function registerBookImportRoutes(
         author: finalAuthor,
         year: (typeof year === "string" && year.trim()) || entry.metrics.year || "",
         description: "",
-        shortOverview: "",
+        shortOverview: preservedPremise.premise,
         stylePrompt: "",
         accentColor: "#5c4d3c",
         culture: (typeof culture === "string" && culture.trim().toLowerCase()) || "british",
@@ -4448,6 +4461,13 @@ export function registerBookImportRoutes(
         appendPlanLog(
           plan,
           `Reimport clean-out complete for "${novelId}": removed ${cleanSummary.deletedS3Count} S3 objects (datasets, assignments, audio/fallbacks${normalizedOptions.generateCover ? ", covers" : ""}), ${cleanSummary.deletedScratchJobs} stale scratch jobs${cleanSummary.voiceRegistryCleaned ? ", voice registry entry" : ""}${cleanSummary.searchIndexCleaned ? ", search index rows" : ""}, and server LRU caches.`,
+        );
+      }
+
+      if (preservedPremise.premise) {
+        appendPlanLog(
+          plan,
+          `Preserved existing premise (${preservedPremise.source}): "${preservedPremise.premise}"`,
         );
       }
 

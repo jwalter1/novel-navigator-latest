@@ -37,7 +37,11 @@ import {
 import { renderPrivacyPolicyHtml } from "./server/privacyPolicyHtml.ts";
 import { renderSupportPageHtml } from "./server/supportPageHtml.ts";
 import { renderMarketingPageHtml } from "./server/marketingPageHtml.ts";
-import { closeSqlPool, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
+import { closeSqlPool, isNeonConfigured, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
+import {
+  bootstrapSearchDatabaseSchema,
+  rebuildSearchVocabulary,
+} from "./src/db/bootstrapSearchSchema.ts";
 import {
   getSearchIndexStatus,
   searchLibraryPassages,
@@ -6314,12 +6318,36 @@ self.addEventListener("activate", (event) => {
       try {
         const status = await getSearchIndexStatus();
         res.json({
+          provider: isNeonConfigured() ? "neon" : "cloudsql",
           status,
           job: getReindexJobSnapshot(),
           embeddingJob: getEmbeddingJobSnapshot(),
         });
       } catch (err: any) {
-        res.status(500).json({ error: err?.message || "Failed to load status" });
+        res.status(500).json({
+          provider: isNeonConfigured() ? "neon" : "cloudsql",
+          error: err?.message || "Failed to load status",
+        });
+      }
+    });
+    internalImportApp.post("/internal/search-index/bootstrap", async (_req, res) => {
+      try {
+        const result = await bootstrapSearchDatabaseSchema();
+        res.json({ ok: true, ...result });
+      } catch (err: any) {
+        res.status(500).json({
+          ok: false,
+          provider: isNeonConfigured() ? "neon" : "cloudsql",
+          error: err?.message || String(err),
+        });
+      }
+    });
+    internalImportApp.post("/internal/search-index/rebuild-vocab", async (_req, res) => {
+      try {
+        const result = await rebuildSearchVocabulary();
+        res.json({ ok: true, ...result });
+      } catch (err: any) {
+        res.status(500).json({ ok: false, error: err?.message || String(err) });
       }
     });
     internalImportApp.post("/internal/search-index/reindex", async (req, res) => {

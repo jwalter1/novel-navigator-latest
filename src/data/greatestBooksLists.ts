@@ -1,5 +1,11 @@
 import { NovelMetadata } from '../types';
 import { lookupGreatestBooksEntry } from './greatestBooksScores';
+import { lookupGreatestBooksListPremise } from './greatestBooksListPremises';
+import {
+  cleanImportQueueNote,
+  getQuickBookOverview,
+  isMeaningfulImportQueueNote,
+} from './novelShortOverviews';
 import {
   findDuplicateQueueItem,
   findMatchingLibraryNovel,
@@ -53,6 +59,7 @@ export interface UnifiedListBook {
   year?: string;
   genre?: string;
   notes?: string;
+  listNote?: string;
   status: ListBookStatus;
   greatestBooksScore: number | null;
   matchedNovel?: NovelMetadata | null;
@@ -922,6 +929,29 @@ export function resolveGreatestBooksListEntries(params: {
 
     const key = `${list.id}:${entry.rank}:${normalizeBookComparisonKey(entry.title)}:${normalizeBookComparisonKey(entry.author)}`;
 
+    const cleanedQueueNote = cleanImportQueueNote(matchedQueueItem?.notes);
+    const novelOverview =
+      matchedNovel && matchedNovel.id !== 'hugo-and-nebula-masters'
+        ? getQuickBookOverview(matchedNovel.id, matchedNovel.description)
+        : undefined;
+    const curatedPremise = lookupGreatestBooksListPremise(entry.title, entry.author);
+    const cleanedEntryNote = cleanImportQueueNote(entry.notes);
+
+    const resolvedPremise =
+      (isMeaningfulImportQueueNote(cleanedQueueNote) ? cleanedQueueNote : undefined) ??
+      (novelOverview || undefined) ??
+      curatedPremise ??
+      (isMeaningfulImportQueueNote(cleanedEntryNote) ? cleanedEntryNote : undefined) ??
+      (cleanedEntryNote || undefined);
+
+    const normalizedListNote = cleanedEntryNote
+      ? cleanedEntryNote.replace(/\.+$/, '').trim()
+      : undefined;
+    const listNote =
+      normalizedListNote && normalizedListNote !== resolvedPremise?.replace(/\.+$/, '').trim()
+        ? normalizedListNote
+        : undefined;
+
     return {
       key,
       rank: entry.rank,
@@ -929,7 +959,8 @@ export function resolveGreatestBooksListEntries(params: {
       author: entry.author,
       year: entry.year,
       genre: entry.genre,
-      notes: entry.notes,
+      notes: resolvedPremise,
+      ...(listNote ? { listNote } : {}),
       status,
       greatestBooksScore: scoreLookup.score,
       matchedNovel,

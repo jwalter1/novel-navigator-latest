@@ -196,8 +196,64 @@ interface LibrarySearchModalProps {
   variant?: 'modal' | 'inline';
   controlledQuery?: string;
   onControlledQueryChange?: (nextQuery: string) => void;
+  controlledTab?: UnifiedSearchTab;
+  onControlledTabChange?: (nextTab: UnifiedSearchTab) => void;
   externalInputRef?: React.RefObject<HTMLInputElement | null>;
 }
+
+type ServerSearchScope = 'all' | 'characters' | 'chapters' | 'scenes' | 'text';
+
+function getServerScopeForTab(tab: UnifiedSearchTab): ServerSearchScope | null {
+  if (
+    tab === 'all' ||
+    tab === 'characters' ||
+    tab === 'chapters' ||
+    tab === 'scenes' ||
+    tab === 'text'
+  ) {
+    return tab;
+  }
+  return null;
+}
+
+function buildSearchKey(
+  trimmedQuery: string,
+  author: string,
+  novelId: string,
+  exact: boolean,
+): string {
+  return `${trimmedQuery}\0${author}\0${novelId}\0${exact ? '1' : '0'}`;
+}
+
+const SEARCH_TAB_LABELS: Record<UnifiedSearchTab, string> = {
+  all: 'All',
+  books: 'Books',
+  characters: 'Characters',
+  chapters: 'Chapters',
+  scenes: 'Scenes',
+  text: 'Full Text',
+  saved: 'Saved',
+  companion: 'Companion',
+};
+
+const SEARCH_TAB_PLACEHOLDERS: Record<UnifiedSearchTab, string> = {
+  all: 'Search books, characters, notes, chats, scenes, or quotes...',
+  books: 'Search books by title, author, genre, or year...',
+  characters: 'Search characters by name, traits, or relationships...',
+  chapters: 'Search chapter titles or numbers...',
+  scenes: 'Search scene titles or settings...',
+  text: 'Search quotes, themes, or passages across full text...',
+  saved: 'Search your highlights, notes, tags, and bookmarks...',
+  companion: 'Search your AI Reading Companion conversations...',
+};
+
+const SEARCH_TAB_LOADING_LABELS: Record<ServerSearchScope, string> = {
+  all: 'Searching across the library...',
+  characters: 'Searching characters...',
+  chapters: 'Searching chapters...',
+  scenes: 'Searching scenes...',
+  text: 'Searching full text...',
+};
 
 type FlatNavItem =
   | { type: 'recent'; key: string; item: LibraryRecentBookItem }
@@ -210,12 +266,46 @@ type FlatNavItem =
   | { type: 'scene'; key: string; item: LibrarySectionResultItem }
   | { type: 'passage'; key: string; item: LibrarySearchResultItem };
 
-const EXAMPLE_QUERIES: Array<{ label: string; query: string }> = [
-  { label: 'Pride and Prejudice', query: 'Pride and Prejudice' },
-  { label: 'Captain Ahab', query: 'Captain Ahab' },
-  { label: '"white whale"', query: '"white whale"' },
-  { label: 'unrequited love at a lavish party', query: 'unrequited love at a lavish party' },
-];
+const EXAMPLE_QUERIES_BY_TAB: Record<UnifiedSearchTab, Array<{ label: string; query: string }>> = {
+  all: [
+    { label: 'Pride and Prejudice', query: 'Pride and Prejudice' },
+    { label: 'Captain Ahab', query: 'Captain Ahab' },
+    { label: '"white whale"', query: '"white whale"' },
+    { label: 'unrequited love at a lavish party', query: 'unrequited love at a lavish party' },
+  ],
+  books: [
+    { label: 'Pride and Prejudice', query: 'Pride and Prejudice' },
+    { label: 'Herman Melville', query: 'Herman Melville' },
+    { label: 'Gothic', query: 'Gothic' },
+    { label: '1813', query: '1813' },
+  ],
+  characters: [
+    { label: 'Captain Ahab', query: 'Captain Ahab' },
+    { label: 'Elizabeth Bennet', query: 'Elizabeth Bennet' },
+    { label: 'Sherlock Holmes', query: 'Sherlock Holmes' },
+    { label: 'Heathcliff', query: 'Heathcliff' },
+  ],
+  chapters: [
+    { label: 'Loomings', query: 'Loomings' },
+    { label: 'Chapter 1', query: 'Chapter 1' },
+    { label: 'Epilogue', query: 'Epilogue' },
+    { label: 'Letter', query: 'Letter' },
+  ],
+  scenes: [
+    { label: 'Quarter-Deck', query: 'Quarter-Deck' },
+    { label: 'Pemberley', query: 'Pemberley' },
+    { label: 'Baker Street', query: 'Baker Street' },
+    { label: 'Storm', query: 'Storm' },
+  ],
+  text: [
+    { label: '"Call me Ishmael"', query: '"Call me Ishmael"' },
+    { label: '"white whale"', query: '"white whale"' },
+    { label: 'unrequited love at a lavish party', query: 'unrequited love at a lavish party' },
+    { label: 'revenge and obsession', query: 'revenge and obsession' },
+  ],
+  saved: [],
+  companion: [],
+};
 
 const CHARACTER_FIELD_LABELS: Record<LibraryCharacterResultItem['matchedField'], string> = {
   name: 'Character',
@@ -644,10 +734,13 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   variant = 'modal',
   controlledQuery,
   onControlledQueryChange,
+  controlledTab,
+  onControlledTabChange,
   externalInputRef,
 }) => {
   const isInline = variant === 'inline';
   const isControlled = typeof controlledQuery === 'string';
+  const isTabControlled = typeof controlledTab === 'string';
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen && !isInline);
   const [internalQuery, setInternalQuery] = useState(initialQuery);
   const query = isControlled ? controlledQuery : internalQuery;
@@ -662,7 +755,18 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     [isControlled, onControlledQueryChange],
   );
   const [skipAutoCorrectForQuery, setSkipAutoCorrectForQuery] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<UnifiedSearchTab>('all');
+  const [internalTab, setInternalTab] = useState<UnifiedSearchTab>('all');
+  const activeTab: UnifiedSearchTab = isTabControlled ? controlledTab : internalTab;
+  const setActiveTab = useCallback(
+    (next: UnifiedSearchTab) => {
+      if (isTabControlled) {
+        onControlledTabChange?.(next);
+      } else {
+        setInternalTab(next);
+      }
+    },
+    [isTabControlled, onControlledTabChange],
+  );
   const [selectedAuthor, setSelectedAuthor] = useState('');
   const [selectedNovelId, setSelectedNovelId] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -695,7 +799,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const [activePassageMode, setActivePassageMode] = useState<SearchModeOption>('keyword');
 
   const [indexedBookCount, setIndexedBookCount] = useState<number | null>(null);
-  const [lastCompletedQuery, setLastCompletedQuery] = useState('');
+  const [fetchedScopesKey, setFetchedScopesKey] = useState('');
+  const [fetchedScopes, setFetchedScopes] = useState<ReadonlySet<ServerSearchScope>>(
+    () => new Set(),
+  );
   const [isLoading, setIsLoading] = useState(false);
   const [isEnhancingSemantic, setIsEnhancingSemantic] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
@@ -708,8 +815,35 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const semanticAbortRef = useRef<AbortController | null>(null);
   const semanticTimerRef = useRef<number | null>(null);
   const searchGenerationRef = useRef(0);
+  const fetchedSearchKeyRef = useRef('');
+  const fetchedScopesRef = useRef<Set<ServerSearchScope>>(new Set());
+  const charactersLenRef = useRef(0);
+  const hasMoreCharactersRef = useRef(false);
+  const chaptersLenRef = useRef(0);
+  const hasMoreChaptersRef = useRef(false);
+  const scenesLenRef = useRef(0);
+  const hasMoreScenesRef = useRef(false);
   const warmedRef = useRef(false);
   const backdropPointerDownRef = useRef(false);
+
+  const trimmedQuery = query.trim();
+  const exactOverride = skipAutoCorrectForQuery === trimmedQuery && trimmedQuery.length >= 2;
+  const currentSearchKey =
+    trimmedQuery.length >= 2
+      ? buildSearchKey(trimmedQuery, selectedAuthor, selectedNovelId, exactOverride)
+      : '';
+  const activeServerScope = getServerScopeForTab(activeTab);
+  const hasAllScopeForCurrentKey =
+    Boolean(currentSearchKey) &&
+    fetchedScopesKey === currentSearchKey &&
+    fetchedScopes.has('all');
+
+  const shouldMatchBooks =
+    activeTab === 'all' || activeTab === 'books' || hasAllScopeForCurrentKey;
+  const shouldMatchSaved =
+    activeTab === 'all' || activeTab === 'saved' || hasAllScopeForCurrentKey;
+  const shouldMatchChats =
+    activeTab === 'all' || activeTab === 'companion' || hasAllScopeForCurrentKey;
 
   const novelById = useMemo(() => {
     const map = new Map<string, NovelMetadata>();
@@ -736,7 +870,9 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
 
   // Instant client-side book matches (0ms latency, accent-insensitive + 1-edit typo tolerance)
   const matchedBooks = useMemo(() => {
-    const baseQuery = autoCorrectedFrom && effectiveQuery ? effectiveQuery : query;
+    if (!shouldMatchBooks) return [];
+    const baseQuery =
+      activeTab === 'all' && autoCorrectedFrom && effectiveQuery ? effectiveQuery : query;
     const clean = foldAccents(
       baseQuery
         .replace(/[\u201C\u201D"]/g, '')
@@ -758,12 +894,22 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     scored.sort((a, b) => b.score - a.score || a.book.title.localeCompare(b.book.title));
     return scored.map((s) => s.book);
-  }, [novels, query, autoCorrectedFrom, effectiveQuery, selectedAuthor, selectedNovelId]);
+  }, [
+    shouldMatchBooks,
+    activeTab,
+    novels,
+    query,
+    autoCorrectedFrom,
+    effectiveQuery,
+    selectedAuthor,
+    selectedNovelId,
+  ]);
 
   const effectiveHighlights = highlightsProp ?? fallbackHighlights;
   const effectiveBookmarks = bookmarksProp ?? fallbackBookmarks;
 
   const matchedSaved = useMemo(() => {
+    if (!shouldMatchSaved) return [];
     const direct = searchPersonalSavedItems({
       query,
       highlights: effectiveHighlights,
@@ -772,7 +918,13 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       novelIdFilter: selectedNovelId || undefined,
       authorFilter: selectedAuthor || undefined,
     });
-    if (direct.length > 0 || !autoCorrectedFrom || !effectiveQuery || effectiveQuery === query) {
+    if (
+      direct.length > 0 ||
+      activeTab !== 'all' ||
+      !autoCorrectedFrom ||
+      !effectiveQuery ||
+      effectiveQuery === query
+    ) {
       return direct;
     }
     return searchPersonalSavedItems({
@@ -784,6 +936,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       authorFilter: selectedAuthor || undefined,
     });
   }, [
+    shouldMatchSaved,
+    activeTab,
     query,
     autoCorrectedFrom,
     effectiveQuery,
@@ -795,6 +949,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   ]);
 
   const matchedChats = useMemo(() => {
+    if (!shouldMatchChats) return [];
     const direct = searchCompanionChats({
       query,
       chats: bookChats,
@@ -802,7 +957,13 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       novelIdFilter: selectedNovelId || undefined,
       authorFilter: selectedAuthor || undefined,
     });
-    if (direct.length > 0 || !autoCorrectedFrom || !effectiveQuery || effectiveQuery === query) {
+    if (
+      direct.length > 0 ||
+      activeTab !== 'all' ||
+      !autoCorrectedFrom ||
+      !effectiveQuery ||
+      effectiveQuery === query
+    ) {
       return direct;
     }
     return searchCompanionChats({
@@ -813,6 +974,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       authorFilter: selectedAuthor || undefined,
     });
   }, [
+    shouldMatchChats,
+    activeTab,
     query,
     autoCorrectedFrom,
     effectiveQuery,
@@ -910,18 +1073,47 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     setIsEnhancingSemantic(false);
   }, []);
 
+  const clearServerResults = useCallback(() => {
+    charactersLenRef.current = 0;
+    hasMoreCharactersRef.current = false;
+    chaptersLenRef.current = 0;
+    hasMoreChaptersRef.current = false;
+    scenesLenRef.current = 0;
+    hasMoreScenesRef.current = false;
+    setCharacters([]);
+    setTotalCharacters(0);
+    setHasMoreCharacters(false);
+    setChapters([]);
+    setTotalChapters(0);
+    setHasMoreChapters(false);
+    setScenes([]);
+    setTotalScenes(0);
+    setHasMoreScenes(false);
+    setPassages([]);
+    setTotalPassages(0);
+    setTotalPassagesCapped(false);
+    setHasMorePassages(false);
+    setDidYouMean(null);
+    setAutoCorrectedFrom(null);
+    setEffectiveQuery('');
+    setExpandedTerms([]);
+    setActivePassageMode('keyword');
+    setErrorMsg(null);
+  }, []);
+
   const executeServerSearch = useCallback(
     async (
       searchText: string,
       opts: {
         mode: SearchModeOption;
-        scope: 'all' | 'characters' | 'chapters' | 'scenes' | 'text';
+        scope: ServerSearchScope;
         author: string;
         novelId: string;
         offset: number;
         append: boolean;
         exact?: boolean;
         progressiveSemantic?: boolean;
+        searchKey?: string;
       },
     ) => {
       const trimmed = searchText.trim();
@@ -929,31 +1121,18 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         searchGenerationRef.current += 1;
         abortControllerRef.current?.abort();
         cancelSemanticStage();
-        setCharacters([]);
-        setTotalCharacters(0);
-        setHasMoreCharacters(false);
-        setChapters([]);
-        setTotalChapters(0);
-        setHasMoreChapters(false);
-        setScenes([]);
-        setTotalScenes(0);
-        setHasMoreScenes(false);
-        setPassages([]);
-        setTotalPassages(0);
-        setTotalPassagesCapped(false);
-        setHasMorePassages(false);
-        setDidYouMean(null);
-        setAutoCorrectedFrom(null);
-        setEffectiveQuery('');
-        setExpandedTerms([]);
-        setActivePassageMode('keyword');
-        setLastCompletedQuery('');
-        setErrorMsg(null);
+        fetchedSearchKeyRef.current = '';
+        fetchedScopesRef.current = new Set();
+        setFetchedScopesKey('');
+        setFetchedScopes(new Set());
+        clearServerResults();
         setIsLoading(false);
         setIsLoadingMore(false);
         return;
       }
 
+      const resolvedKey =
+        opts.searchKey ?? buildSearchKey(trimmed, opts.author, opts.novelId, Boolean(opts.exact));
       const generation = opts.append ? searchGenerationRef.current : ++searchGenerationRef.current;
       if (!opts.append) {
         cancelSemanticStage();
@@ -1011,27 +1190,44 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
 
         if (opts.scope === 'all' || opts.scope === 'characters') {
           const incomingChars = Array.isArray(data.characters) ? data.characters : [];
-          setCharacters((prev) =>
-            opts.append && opts.scope === 'characters' ? [...prev, ...incomingChars] : incomingChars,
-          );
+          setCharacters((prev) => {
+            const next =
+              opts.append && opts.scope === 'characters'
+                ? [...prev, ...incomingChars]
+                : incomingChars;
+            charactersLenRef.current = next.length;
+            return next;
+          });
           setTotalCharacters(Number(data.totalCharacters) || 0);
-          setHasMoreCharacters(Boolean(data.hasMoreCharacters));
+          const nextHasMoreChars = Boolean(data.hasMoreCharacters);
+          hasMoreCharactersRef.current = nextHasMoreChars;
+          setHasMoreCharacters(nextHasMoreChars);
         }
 
         if (opts.scope === 'all' || opts.scope === 'chapters') {
-          setChapters((prev) =>
-            opts.append && opts.scope === 'chapters' ? [...prev, ...data.chapters] : data.chapters,
-          );
+          setChapters((prev) => {
+            const next =
+              opts.append && opts.scope === 'chapters' ? [...prev, ...data.chapters] : data.chapters;
+            chaptersLenRef.current = next.length;
+            return next;
+          });
           setTotalChapters(data.totalChapters);
-          setHasMoreChapters(Boolean(data.hasMoreChapters));
+          const nextHasMoreChapters = Boolean(data.hasMoreChapters);
+          hasMoreChaptersRef.current = nextHasMoreChapters;
+          setHasMoreChapters(nextHasMoreChapters);
         }
 
         if (opts.scope === 'all' || opts.scope === 'scenes') {
-          setScenes((prev) =>
-            opts.append && opts.scope === 'scenes' ? [...prev, ...data.scenes] : data.scenes,
-          );
+          setScenes((prev) => {
+            const next =
+              opts.append && opts.scope === 'scenes' ? [...prev, ...data.scenes] : data.scenes;
+            scenesLenRef.current = next.length;
+            return next;
+          });
           setTotalScenes(data.totalScenes);
-          setHasMoreScenes(Boolean(data.hasMoreScenes));
+          const nextHasMoreScenes = Boolean(data.hasMoreScenes);
+          hasMoreScenesRef.current = nextHasMoreScenes;
+          setHasMoreScenes(nextHasMoreScenes);
         }
 
         if (opts.scope === 'all' || opts.scope === 'text') {
@@ -1052,19 +1248,29 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
           setDidYouMean(data.didYouMean || null);
           setAutoCorrectedFrom(data.autoCorrectedFrom || null);
           setEffectiveQuery(data.effectiveQuery || data.query);
-          setExpandedTerms(Array.isArray(data.expandedTerms) ? data.expandedTerms : []);
+          if (opts.scope === 'all' || opts.scope === 'text') {
+            setExpandedTerms(Array.isArray(data.expandedTerms) ? data.expandedTerms : []);
+          }
           setActiveIndex(0);
           listRef.current?.scrollTo({ top: 0 });
         }
 
         setIndexedBookCount(data.indexedBookCount);
-        setLastCompletedQuery(data.query);
+        if (fetchedSearchKeyRef.current !== resolvedKey) {
+          fetchedSearchKeyRef.current = resolvedKey;
+          fetchedScopesRef.current = new Set([opts.scope]);
+        } else {
+          fetchedScopesRef.current = new Set(fetchedScopesRef.current);
+          fetchedScopesRef.current.add(opts.scope);
+        }
+        setFetchedScopesKey(resolvedKey);
+        setFetchedScopes(new Set(fetchedScopesRef.current));
 
-        // Stage 2: Seamlessly blend in semantic + literary query expansion results
+        // Stage 2: Seamlessly blend in semantic + literary query expansion results for All or Full Text scope
         if (
           opts.progressiveSemantic &&
           !opts.append &&
-          opts.scope === 'all' &&
+          (opts.scope === 'all' || opts.scope === 'text') &&
           opts.mode === 'keyword' &&
           shouldRunSemanticStage(trimmed, Boolean(opts.exact))
         ) {
@@ -1144,65 +1350,102 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         }
       }
     },
-    [cancelSemanticStage],
+    [cancelSemanticStage, clearServerResults],
   );
 
-  // Debounced unified progressive hybrid search whenever query or filters change
+  // Scoped debounced search: runs ONLY for the selected tab's item type (and fetches on demand when switching tabs)
   useEffect(() => {
     if (!isOpen) return;
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
+    if (trimmedQuery.length < 2) {
       searchGenerationRef.current += 1;
       abortControllerRef.current?.abort();
       cancelSemanticStage();
-      setCharacters([]);
-      setTotalCharacters(0);
-      setHasMoreCharacters(false);
-      setChapters([]);
-      setTotalChapters(0);
-      setHasMoreChapters(false);
-      setScenes([]);
-      setTotalScenes(0);
-      setHasMoreScenes(false);
-      setPassages([]);
-      setTotalPassages(0);
-      setTotalPassagesCapped(false);
-      setHasMorePassages(false);
-      setDidYouMean(null);
-      setAutoCorrectedFrom(null);
-      setEffectiveQuery('');
-      setExpandedTerms([]);
-      setActivePassageMode('keyword');
-      setLastCompletedQuery('');
-      setErrorMsg(null);
+      fetchedSearchKeyRef.current = '';
+      fetchedScopesRef.current = new Set();
+      setFetchedScopesKey('');
+      setFetchedScopes(new Set());
+      clearServerResults();
       setIsLoading(false);
+      setIsLoadingMore(false);
       return;
     }
 
-    const exactOverride = skipAutoCorrectForQuery === trimmed;
+    const keyChanged = fetchedSearchKeyRef.current !== currentSearchKey;
+    if (keyChanged) {
+      fetchedSearchKeyRef.current = currentSearchKey;
+      fetchedScopesRef.current = new Set();
+      setFetchedScopesKey(currentSearchKey);
+      setFetchedScopes(new Set());
+      clearServerResults();
+    }
 
-    const handle = window.setTimeout(() => {
-      void executeServerSearch(trimmed, {
+    // Client-only tabs (Books, Saved, Companion) never hit the search backend
+    if (activeServerScope === null) {
+      searchGenerationRef.current += 1;
+      abortControllerRef.current?.abort();
+      cancelSemanticStage();
+      setErrorMsg(null);
+      setIsLoading(false);
+      setIsLoadingMore(false);
+      return;
+    }
+
+    // Check whether the active tab's server scope is already satisfied for currentSearchKey
+    const fetched = fetchedScopesRef.current;
+    const isScopeAlreadyLoaded = (() => {
+      if (fetched.has(activeServerScope)) return true;
+      if (activeServerScope === 'all') return false;
+      if (!fetched.has('all')) return false;
+      if (activeServerScope === 'text') return true;
+      if (activeServerScope === 'characters') {
+        return !hasMoreCharactersRef.current || charactersLenRef.current >= PAGE_SIZE;
+      }
+      if (activeServerScope === 'chapters') {
+        return !hasMoreChaptersRef.current || chaptersLenRef.current >= PAGE_SIZE;
+      }
+      if (activeServerScope === 'scenes') {
+        return !hasMoreScenesRef.current || scenesLenRef.current >= PAGE_SIZE;
+      }
+      return false;
+    })();
+
+    if (isScopeAlreadyLoaded) {
+      return;
+    }
+
+    const runSearch = () => {
+      void executeServerSearch(trimmedQuery, {
         mode: 'keyword',
-        scope: 'all',
+        scope: activeServerScope,
         author: selectedAuthor,
         novelId: selectedNovelId,
         offset: 0,
         append: false,
         exact: exactOverride,
-        progressiveSemantic: true,
+        progressiveSemantic: activeServerScope === 'all' || activeServerScope === 'text',
+        searchKey: currentSearchKey,
       });
-    }, 240);
+    };
 
+    // Debounce while typing/filtering, but fetch immediately when switching tabs on an existing query
+    if (!keyChanged) {
+      runSearch();
+      return;
+    }
+
+    const handle = window.setTimeout(runSearch, 240);
     return () => window.clearTimeout(handle);
   }, [
     isOpen,
-    query,
+    trimmedQuery,
+    currentSearchKey,
+    activeServerScope,
     selectedAuthor,
     selectedNovelId,
-    skipAutoCorrectForQuery,
+    exactOverride,
     executeServerSearch,
     cancelSemanticStage,
+    clearServerResults,
   ]);
 
   const handleSwitchTab = useCallback(
@@ -1210,55 +1453,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       setActiveTab(nextTab);
       setActiveIndex(0);
       listRef.current?.scrollTo({ top: 0 });
-
-      const trimmed = query.trim();
-      if (trimmed.length < 2) return;
-
-      if (nextTab === 'characters' && hasMoreCharacters && characters.length < PAGE_SIZE) {
-        void executeServerSearch(trimmed, {
-          mode: 'keyword',
-          scope: 'characters',
-          author: selectedAuthor,
-          novelId: selectedNovelId,
-          offset: 0,
-          append: false,
-          exact: skipAutoCorrectForQuery === trimmed,
-        });
-      } else if (nextTab === 'chapters' && hasMoreChapters && chapters.length < PAGE_SIZE) {
-        void executeServerSearch(trimmed, {
-          mode: 'keyword',
-          scope: 'chapters',
-          author: selectedAuthor,
-          novelId: selectedNovelId,
-          offset: 0,
-          append: false,
-          exact: skipAutoCorrectForQuery === trimmed,
-        });
-      } else if (nextTab === 'scenes' && hasMoreScenes && scenes.length < PAGE_SIZE) {
-        void executeServerSearch(trimmed, {
-          mode: 'keyword',
-          scope: 'scenes',
-          author: selectedAuthor,
-          novelId: selectedNovelId,
-          offset: 0,
-          append: false,
-          exact: skipAutoCorrectForQuery === trimmed,
-        });
-      }
     },
-    [
-      query,
-      hasMoreCharacters,
-      characters.length,
-      hasMoreChapters,
-      chapters.length,
-      hasMoreScenes,
-      scenes.length,
-      selectedAuthor,
-      selectedNovelId,
-      skipAutoCorrectForQuery,
-      executeServerSearch,
-    ],
+    [setActiveTab],
   );
 
   useEffect(() => {
@@ -2528,46 +2724,85 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     totalScenes +
     totalPassages;
   const hasAnyResults = flatItems.length > 0;
-  const highlightQuery = effectiveQuery || query;
+  const highlightQuery = activeServerScope !== null && effectiveQuery ? effectiveQuery : query;
 
-  const isSearchActive = query.trim().length >= 2;
+  const isSearchActive = trimmedQuery.length >= 2;
+  const hasServerScopeForCurrentKey = (scope: Exclude<ServerSearchScope, 'all'>) =>
+    Boolean(currentSearchKey) &&
+    fetchedScopesKey === currentSearchKey &&
+    (fetchedScopes.has('all') || fetchedScopes.has(scope));
+  const isActiveScopeFetched =
+    activeServerScope === null ||
+    (Boolean(currentSearchKey) &&
+      fetchedScopesKey === currentSearchKey &&
+      (fetchedScopes.has(activeServerScope) || fetchedScopes.has('all')));
+
   const tabs: Array<{ id: UnifiedSearchTab; label: string; count?: number; capped?: boolean }> = [
     { id: 'all', label: 'All' },
     {
       id: 'books',
       label: 'Books',
-      count: isSearchActive ? matchedBooks.length : recentItemsByTab.books.length,
+      count: isSearchActive
+        ? shouldMatchBooks
+          ? matchedBooks.length
+          : undefined
+        : recentItemsByTab.books.length,
     },
     {
       id: 'characters',
       label: 'Characters',
-      count: isSearchActive ? totalCharacters : recentItemsByTab.characters.length,
+      count: isSearchActive
+        ? hasServerScopeForCurrentKey('characters')
+          ? totalCharacters
+          : undefined
+        : recentItemsByTab.characters.length,
     },
     {
       id: 'chapters',
       label: 'Chapters',
-      count: isSearchActive ? totalChapters : recentItemsByTab.chapters.length,
+      count: isSearchActive
+        ? hasServerScopeForCurrentKey('chapters')
+          ? totalChapters
+          : undefined
+        : recentItemsByTab.chapters.length,
     },
     {
       id: 'scenes',
       label: 'Scenes',
-      count: isSearchActive ? totalScenes : recentItemsByTab.scenes.length,
+      count: isSearchActive
+        ? hasServerScopeForCurrentKey('scenes')
+          ? totalScenes
+          : undefined
+        : recentItemsByTab.scenes.length,
     },
     {
       id: 'text',
       label: 'Full Text',
-      count: isSearchActive ? totalPassages : recentItemsByTab.text.length,
-      capped: isSearchActive ? totalPassagesCapped : false,
+      count: isSearchActive
+        ? hasServerScopeForCurrentKey('text')
+          ? totalPassages
+          : undefined
+        : recentItemsByTab.text.length,
+      capped:
+        isSearchActive && hasServerScopeForCurrentKey('text') ? totalPassagesCapped : false,
     },
     {
       id: 'saved',
       label: 'Saved',
-      count: isSearchActive ? matchedSaved.length : recentItemsByTab.saved.length,
+      count: isSearchActive
+        ? shouldMatchSaved
+          ? matchedSaved.length
+          : undefined
+        : recentItemsByTab.saved.length,
     },
     {
       id: 'companion',
       label: 'Companion',
-      count: isSearchActive ? matchedChats.length : recentItemsByTab.companion.length,
+      count: isSearchActive
+        ? shouldMatchChats
+          ? matchedChats.length
+          : undefined
+        : recentItemsByTab.companion.length,
     },
   ];
 
@@ -2701,13 +2936,40 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
             </div>
 
             {/* Search Bar */}
-            <div className="relative">
+            <div
+              className={cn(
+                'flex items-center gap-2 h-10 px-3 rounded-lg border transition-colors',
+                isDarkMode
+                  ? 'bg-[#120f0c] border-[#332c25] focus-within:border-amber-500/60'
+                  : 'bg-[#faf8f5] border-[#dcd3c6] focus-within:border-amber-700/60',
+              )}
+            >
               <Search
                 className={cn(
-                  'w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none',
+                  'w-4 h-4 shrink-0 pointer-events-none',
                   isDarkMode ? 'text-[#8c8275]' : 'text-[#84796c]',
                 )}
               />
+              {activeTab !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSwitchTab('all');
+                    activeInputRef.current?.focus();
+                  }}
+                  title={`Searching ${SEARCH_TAB_LABELS[activeTab]} only — click to search all`}
+                  aria-label={`Remove ${SEARCH_TAB_LABELS[activeTab]} search scope`}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-sans font-medium shrink-0 transition-colors cursor-pointer border',
+                    isDarkMode
+                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25'
+                      : 'bg-amber-50 border-amber-300/80 text-amber-900 hover:bg-amber-100/80',
+                  )}
+                >
+                  <span>{SEARCH_TAB_LABELS[activeTab]}</span>
+                  <X className="w-2.5 h-2.5 opacity-75" />
+                </button>
+              )}
               <input
                 ref={inputRef}
                 type="text"
@@ -2716,16 +2978,22 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   setQuery(e.target.value);
                   setSkipAutoCorrectForQuery(null);
                 }}
-                placeholder='Search books, characters, notes, chats, scenes, or quotes...'
-                aria-label="Search books, characters, notes, companion chats, chapters, scenes, and full text"
+                onKeyDown={(e) => {
+                  if (e.key === 'Backspace' && !query && activeTab !== 'all') {
+                    e.preventDefault();
+                    handleSwitchTab('all');
+                  }
+                }}
+                placeholder={SEARCH_TAB_PLACEHOLDERS[activeTab]}
+                aria-label={SEARCH_TAB_PLACEHOLDERS[activeTab]}
                 className={cn(
-                  'w-full h-10 pl-9 pr-16 rounded-lg text-sm font-sans outline-none border transition-colors',
+                  'w-full bg-transparent text-sm font-sans outline-none min-w-0',
                   isDarkMode
-                    ? 'bg-[#120f0c] border-[#332c25] text-[#f3eee7] placeholder:text-[#786e63] focus:border-amber-500/60'
-                    : 'bg-[#faf8f5] border-[#dcd3c6] text-[#1c1814] placeholder:text-[#8d8275] focus:border-amber-700/60',
+                    ? 'text-[#f3eee7] placeholder:text-[#786e63]'
+                    : 'text-[#1c1814] placeholder:text-[#8d8275]',
                 )}
               />
-              <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {isLoading && (
                   <Loader2
                     className={cn(
@@ -3353,30 +3621,38 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           isDarkMode ? 'text-[#8f8578]' : 'text-[#756b5f]',
                         )}
                       >
-                        Try searching books, characters, notes, companion chats, or{' '}
-                        <span className="font-mono">&ldquo;exact quotes&rdquo;</span>
+                        {activeTab === 'all' ? (
+                          <>
+                            Try searching books, characters, notes, companion chats, or{' '}
+                            <span className="font-mono">&ldquo;exact quotes&rdquo;</span>
+                          </>
+                        ) : (
+                          SEARCH_TAB_PLACEHOLDERS[activeTab]
+                        )}
                       </p>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {EXAMPLE_QUERIES.map((example) => (
-                          <button
-                            key={example.label}
-                            type="button"
-                            onClick={() => {
-                              setQuery(example.query);
-                              setSkipAutoCorrectForQuery(null);
-                              activeInputRef.current?.focus();
-                            }}
-                            className={cn(
-                              'px-2.5 py-1 rounded-md text-xs font-serif border transition-colors cursor-pointer inline-flex items-center gap-1.5',
-                              isDarkMode
-                                ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40 hover:text-amber-200'
-                                : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
-                            )}
-                          >
-                            <span>{example.label}</span>
-                          </button>
-                        ))}
-                      </div>
+                      {EXAMPLE_QUERIES_BY_TAB[activeTab].length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {EXAMPLE_QUERIES_BY_TAB[activeTab].map((example) => (
+                            <button
+                              key={example.label}
+                              type="button"
+                              onClick={() => {
+                                setQuery(example.query);
+                                setSkipAutoCorrectForQuery(null);
+                                activeInputRef.current?.focus();
+                              }}
+                              className={cn(
+                                'px-2.5 py-1 rounded-md text-xs font-serif border transition-colors cursor-pointer inline-flex items-center gap-1.5',
+                                isDarkMode
+                                  ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40 hover:text-amber-200'
+                                  : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
+                              )}
+                            >
+                              <span>{example.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (
@@ -3395,38 +3671,51 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isDarkMode ? 'text-[#968c7f]' : 'text-[#6f655a]',
                       )}
                     >
-                      Combines instant exact, typo-tolerant, and semantic search automatically.
-                      Wrap text in <span className="font-mono">&ldquo;quotes&rdquo;</span> for
-                      strict exact phrases.
+                      {activeTab === 'all' || activeTab === 'text' ? (
+                        <>
+                          Combines instant exact, typo-tolerant, and semantic search automatically.
+                          Wrap text in <span className="font-mono">&ldquo;quotes&rdquo;</span> for
+                          strict exact phrases.
+                        </>
+                      ) : (
+                        <>
+                          Results are scoped to{' '}
+                          <span className="font-medium">{SEARCH_TAB_LABELS[activeTab]}</span>.
+                          Switch to <span className="font-medium">All</span> to search across the
+                          entire library.
+                        </>
+                      )}
                     </p>
 
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {EXAMPLE_QUERIES.map((example) => (
-                        <button
-                          key={example.label}
-                          type="button"
-                          onClick={() => {
-                            setQuery(example.query);
-                            setSkipAutoCorrectForQuery(null);
-                            activeInputRef.current?.focus();
-                          }}
-                          className={cn(
-                            'px-2.5 py-1.5 rounded-md text-xs font-serif border transition-colors cursor-pointer inline-flex items-center gap-1.5',
-                            isDarkMode
-                              ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40 hover:text-amber-200'
-                              : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
-                          )}
-                        >
-                          <span>{example.label}</span>
-                        </button>
-                      ))}
-                    </div>
+                    {EXAMPLE_QUERIES_BY_TAB[activeTab].length > 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {EXAMPLE_QUERIES_BY_TAB[activeTab].map((example) => (
+                          <button
+                            key={example.label}
+                            type="button"
+                            onClick={() => {
+                              setQuery(example.query);
+                              setSkipAutoCorrectForQuery(null);
+                              activeInputRef.current?.focus();
+                            }}
+                            className={cn(
+                              'px-2.5 py-1.5 rounded-md text-xs font-serif border transition-colors cursor-pointer inline-flex items-center gap-1.5',
+                              isDarkMode
+                                ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40 hover:text-amber-200'
+                                : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
+                            )}
+                          >
+                            <span>{example.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )
               )}
 
               {/* Spelling Correction Notice */}
-              {query.trim().length >= 2 && autoCorrectedFrom && effectiveQuery && (
+              {isSearchActive && activeServerScope !== null && autoCorrectedFrom && effectiveQuery && (
                 <div
                   className={cn(
                     'rounded-lg border px-3 py-2 text-xs font-sans flex flex-wrap items-center justify-between gap-2',
@@ -3449,7 +3738,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 </div>
               )}
 
-              {query.trim().length >= 2 && !autoCorrectedFrom && didYouMean && (
+              {isSearchActive && activeServerScope !== null && !autoCorrectedFrom && didYouMean && (
                 <div
                   className={cn(
                     'rounded-lg border px-3 py-2 text-xs font-sans flex items-center gap-2',
@@ -3477,38 +3766,40 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               )}
 
               {/* Expanded Literary Terms Bar */}
-              {expandedTerms.length > 0 && query.trim().length >= 2 && (
-                <div
-                  className={cn(
-                    'text-[11px] font-sans flex flex-wrap items-center gap-1.5',
-                    isDarkMode ? 'text-[#9a9083]' : 'text-[#6e6459]',
-                  )}
-                >
-                  <Sparkles className="w-3 h-3 opacity-75 shrink-0" />
-                  <span>Related literary terms:</span>
-                  {expandedTerms.map((term) => (
-                    <button
-                      key={term}
-                      type="button"
-                      onClick={() => {
-                        setQuery(term);
-                        setSkipAutoCorrectForQuery(null);
-                      }}
-                      className={cn(
-                        'px-1.5 py-0.5 rounded border text-[11px] transition-colors cursor-pointer',
-                        isDarkMode
-                          ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40'
-                          : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40',
-                      )}
-                    >
-                      {term}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {(activeTab === 'all' || activeTab === 'text') &&
+                expandedTerms.length > 0 &&
+                isSearchActive && (
+                  <div
+                    className={cn(
+                      'text-[11px] font-sans flex flex-wrap items-center gap-1.5',
+                      isDarkMode ? 'text-[#9a9083]' : 'text-[#6e6459]',
+                    )}
+                  >
+                    <Sparkles className="w-3 h-3 opacity-75 shrink-0" />
+                    <span>Related literary terms:</span>
+                    {expandedTerms.map((term) => (
+                      <button
+                        key={term}
+                        type="button"
+                        onClick={() => {
+                          setQuery(term);
+                          setSkipAutoCorrectForQuery(null);
+                        }}
+                        className={cn(
+                          'px-1.5 py-0.5 rounded border text-[11px] transition-colors cursor-pointer',
+                          isDarkMode
+                            ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40'
+                            : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40',
+                        )}
+                      >
+                        {term}
+                      </button>
+                    ))}
+                  </div>
+                )}
 
               {/* Error banner */}
-              {errorMsg && (
+              {errorMsg && activeServerScope !== null && (
                 <div
                   className={cn(
                     'rounded-lg border px-3.5 py-3 text-xs font-sans flex items-center justify-between gap-3',
@@ -3523,23 +3814,15 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     onClick={() =>
                       void executeServerSearch(query, {
                         mode: 'keyword',
-                        scope:
-                          activeTab === 'all' ||
-                          activeTab === 'books' ||
-                          activeTab === 'saved' ||
-                          activeTab === 'companion'
-                            ? 'all'
-                            : activeTab,
+                        scope: activeServerScope,
                         author: selectedAuthor,
                         novelId: selectedNovelId,
                         offset: 0,
                         append: false,
-                        exact: skipAutoCorrectForQuery === query.trim(),
+                        exact: exactOverride,
                         progressiveSemantic:
-                          activeTab === 'all' ||
-                          activeTab === 'books' ||
-                          activeTab === 'saved' ||
-                          activeTab === 'companion',
+                          activeServerScope === 'all' || activeServerScope === 'text',
+                        searchKey: currentSearchKey,
                       })
                     }
                     className="underline underline-offset-2 font-medium shrink-0 cursor-pointer"
@@ -3550,12 +3833,11 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               )}
 
               {/* Loading state when nothing is visible yet */}
-              {(isLoading || isEnhancingSemantic) &&
+              {(isLoading ||
+                (isEnhancingSemantic && (activeTab === 'all' || activeTab === 'text'))) &&
                 !hasAnyResults &&
-                activeTab !== 'books' &&
-                activeTab !== 'saved' &&
-                activeTab !== 'companion' &&
-                query.trim().length >= 2 && (
+                activeServerScope !== null &&
+                isSearchActive && (
                   <div className="py-12 flex flex-col items-center justify-center gap-2.5">
                     <Loader2
                       className={cn(
@@ -3571,16 +3853,17 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     >
                       {isEnhancingSemantic && !isLoading
                         ? 'Finding related passages by meaning...'
-                        : 'Searching across the library...'}
+                        : SEARCH_TAB_LOADING_LABELS[activeServerScope]}
                     </p>
                   </div>
                 )}
 
               {/* No matches state */}
-              {((activeTab === 'books' || activeTab === 'saved' || activeTab === 'companion') ||
-                (!isLoading && !isEnhancingSemantic && Boolean(lastCompletedQuery))) &&
+              {isActiveScopeFetched &&
+                !isLoading &&
+                !(isEnhancingSemantic && (activeTab === 'all' || activeTab === 'text')) &&
                 !errorMsg &&
-                query.trim().length >= 2 &&
+                isSearchActive &&
                 !hasAnyResults && (
                   <div className="py-10 px-4 text-center max-w-md mx-auto">
                     <p
@@ -3599,7 +3882,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                             : activeTab === 'companion'
                               ? 'companion conversations'
                               : activeTab}{' '}
-                      found for &ldquo;{query.trim()}&rdquo;
+                      found for &ldquo;{trimmedQuery}&rdquo;
                     </p>
                     <p
                       className={cn(
@@ -3617,7 +3900,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 )}
 
               {/* Subtle summary bar */}
-              {query.trim().length >= 2 && hasAnyResults && activeTab === 'all' && (
+              {isSearchActive && hasAnyResults && activeTab === 'all' && (
                 <div
                   className={cn(
                     'flex items-center justify-between text-[11px] font-sans -mb-1',
@@ -3641,6 +3924,20 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         : 'Blending semantic matches...'}
                     </span>
                   )}
+                </div>
+              )}
+
+              {isSearchActive && hasAnyResults && activeTab === 'text' && isEnhancingSemantic && (
+                <div
+                  className={cn(
+                    'flex items-center justify-end text-[11px] font-sans -mb-1',
+                    isDarkMode ? 'text-[#968c7f]' : 'text-[#6f655a]',
+                  )}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Blending semantic matches...
+                  </span>
                 </div>
               )}
 

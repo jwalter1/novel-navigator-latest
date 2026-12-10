@@ -87,6 +87,7 @@ export interface BookImportDraft {
   queueItemId?: string;
   goodreadsRating?: number;
   goodreadsUrl?: string;
+  shortOverview?: string;
   greatestBooksScore?: number | null;
   greatestAuthorScore?: number | null;
 }
@@ -217,6 +218,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [greatestAuthorScoreInput, setGreatestAuthorScoreInput] = useState<string>("");
   const [goodreadsRatingInput, setGoodreadsRatingInput] = useState<string>("");
   const [goodreadsUrlInput, setGoodreadsUrlInput] = useState<string>("");
+  const [shortOverviewHint, setShortOverviewHint] = useState<string>("");
   const [linkedQueueItemId, setLinkedQueueItemId] = useState<string | null>(null);
   const [isReimportMode, setIsReimportMode] = useState(false);
   const [reimportTargetNovelId, setReimportTargetNovelId] = useState<string | null>(null);
@@ -424,6 +426,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       initialDraft.goodreadsRating != null ? String(initialDraft.goodreadsRating) : "",
     );
     setGoodreadsUrlInput(initialDraft.goodreadsUrl || "");
+    setShortOverviewHint(initialDraft.shortOverview || "");
 
     const reimporting = Boolean(initialDraft.isReimport && initialDraft.novelId);
     setIsReimportMode(reimporting);
@@ -827,6 +830,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         greatestAuthorScore: parseOptionalInt(greatestAuthorScoreInput, 1, 100),
         goodreadsRating: parseOptionalFloat(goodreadsRatingInput, 0, 5),
         goodreadsUrl: goodreadsUrlInput.trim() || undefined,
+        shortOverview: shortOverviewHint.trim() || undefined,
         isReimport: isReimportMode,
         options,
       });

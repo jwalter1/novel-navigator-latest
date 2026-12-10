@@ -17,6 +17,12 @@ import {
 } from "../src/lib/importCostEstimator.ts";
 import { getGreatestBooksScoreForBook } from "../src/data/greatestBooksScores.ts";
 import { getGreatestAuthorScore } from "../src/data/greatestAuthorsScores.ts";
+import {
+  cleanImportQueueNote,
+  isMeaningfulImportQueueNote,
+  NOVEL_SHORT_OVERVIEWS,
+} from "../src/data/novelShortOverviews.ts";
+import { lookupGreatestBooksListPremise } from "../src/data/greatestBooksListPremises.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -176,6 +182,60 @@ export function lookupSuggestedCatalogScores(input: {
     suggestedGreatestBooksScore: bookScore,
     suggestedGreatestAuthorScore: authorScore,
   };
+}
+
+export type PreservedPremiseSource =
+  | "queue_or_draft"
+  | "existing_overview"
+  | "curated_list"
+  | null;
+
+/**
+ * Resolves an existing, non-boilerplate premise to preserve across new imports
+ * and reimports instead of letting metadata generation overwrite it.
+ * Priority:
+ *   1. Explicit meaningful premise passed from the Import Queue / draft
+ *   2. Existing curated overview in NOVEL_SHORT_OVERVIEWS[novelId] (excluding anthologies)
+ *   3. Curated Greatest Books list premise (greatestBooksListPremises.ts)
+ */
+export function resolvePreservedBookPremise(input: {
+  novelId?: string;
+  title?: string;
+  author?: string;
+  candidatePremise?: string | null;
+}): { premise: string; source: PreservedPremiseSource } {
+  const cleanedCandidate = cleanImportQueueNote(input.candidatePremise);
+  if (isMeaningfulImportQueueNote(cleanedCandidate)) {
+    return {
+      premise: cleanedCandidate.slice(0, 280),
+      source: "queue_or_draft",
+    };
+  }
+
+  const novelId = (input.novelId || "").trim();
+  if (novelId && novelId !== "hugo-and-nebula-masters") {
+    const existing = cleanImportQueueNote(NOVEL_SHORT_OVERVIEWS[novelId]);
+    if (isMeaningfulImportQueueNote(existing)) {
+      return {
+        premise: existing.slice(0, 280),
+        source: "existing_overview",
+      };
+    }
+  }
+
+  if (input.title && input.title.trim()) {
+    const curated = cleanImportQueueNote(
+      lookupGreatestBooksListPremise(input.title, input.author || ""),
+    );
+    if (isMeaningfulImportQueueNote(curated)) {
+      return {
+        premise: curated.slice(0, 280),
+        source: "curated_list",
+      };
+    }
+  }
+
+  return { premise: "", source: null };
 }
 
 // ============================================================================

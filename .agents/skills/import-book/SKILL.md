@@ -144,7 +144,7 @@ Antigravity's `generate_image` tool uses current Gemini image generation (`gemin
    - **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy:
      `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
 2. **Curated Book Premise (`src/data/novelShortOverviews.ts`)**:
-   - Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS` — a crisp, evocative **7–22 word** (ideally ~10–15 word) standalone premise with **no character names, no author names, and no award/edition/adaptation boilerplate** (strictly enforced by `validate_book.ts`).
+   - Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS`. **Preserve existing premises first**: reuse a meaningful (non-boilerplate) premise verbatim from the Firestore queue item (`next_queued_book.ts` `premise` / `notes`), an existing `NOVEL_SHORT_OVERVIEWS['<book-id>']` entry (on reimports), or `src/data/greatestBooksListPremises.ts` (adjusting only if needed to satisfy `validate_book.ts`'s 7–22 word and zero-boilerplate rules). Only author a new ~10–15 word standalone premise (no character names, no author names, no award/edition boilerplate) when no meaningful premise already exists.
 
 --------------------------------------------------------------------------------
 
