@@ -162,7 +162,7 @@ function TooltipCoverThumb({
       <div
         className={cn(
           'w-7 h-10 rounded-[3px] overflow-hidden shrink-0 border',
-          isDarkMode ? 'border-[#383027] bg-[#14110e]' : 'border-[#dcd4c8] bg-[#f5f2ed]',
+          isDarkMode ? 'border-[#383027] bg-[#14110e]' : 'border-[#dcd4c8] bg-[#d0ba97]',
         )}
       >
         <img
@@ -310,7 +310,7 @@ function ChartTooltip({
         'rounded-lg border px-3 py-2.5 shadow-xl text-xs font-sans w-[260px]',
         isDarkMode
           ? 'bg-[#1a1714] border-[#383027] text-[#ece6dd]'
-          : 'bg-white border-[#e2dad0] text-[#1a1a1a]',
+          : 'bg-[#decaa9] border-[#e2dad0] text-[#1b1109]',
       )}
     >
       <div className="flex items-center justify-between gap-3 mb-1.5">
@@ -355,7 +355,7 @@ function ChartTooltip({
                   <span
                     className={cn(
                       'font-semibold',
-                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
                     )}
                   >
                     {activeBook.dialogs.toLocaleString()}{' '}
@@ -378,7 +378,7 @@ function ChartTooltip({
                   <span
                     className={cn(
                       'font-semibold',
-                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
                     )}
                   >
                     {formatPageCount(activeBook.wordPages)}{' '}
@@ -396,7 +396,7 @@ function ChartTooltip({
                   <span
                     className={cn(
                       'font-semibold',
-                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                      isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
                     )}
                   >
                     {formatDayDuration(activeBook.seconds, 0)}
@@ -1320,7 +1320,7 @@ export function GoalStreakModal({
           : 'relative w-full max-w-3xl max-h-[min(88vh,var(--modal-safe-max-h))] rounded-2xl shadow-2xl overflow-hidden flex flex-col border',
         isDarkMode
           ? 'bg-[#171411] border-[#2e2822] text-[#ece6dd]'
-          : 'bg-[#fbf9f5] border-[#ddd4c5] text-[#1f1b16]',
+          : 'bg-[#dcc7a5] border-[#a08258] text-[#1b1109]',
         isMaximized && 'modal-maximized-panel',
       )}
     >
@@ -1330,7 +1330,7 @@ export function GoalStreakModal({
                 'px-6 py-4 border-b flex items-center justify-between shrink-0',
                 isDarkMode
                   ? 'bg-[#1a1a1a] text-white border-white/10'
-                  : 'bg-[#f3ede3] text-[#1f1b16] border-[#ddd4c5]',
+                  : 'bg-[#c5ac85] text-[#1b1109] border-[#a08258]',
               )}
             >
               <div className="flex items-center gap-3">
@@ -1371,7 +1371,7 @@ export function GoalStreakModal({
                     'h-9 w-9 rounded-full',
                     isDarkMode
                       ? 'text-white/70 hover:text-white hover:bg-white/10'
-                      : 'text-[#5c5246] hover:text-[#1f1b16] hover:bg-black/5',
+                      : 'text-[#3d2817] hover:text-[#241910] hover:bg-black/5',
                   )}
                 />
                 <Button
@@ -1383,7 +1383,7 @@ export function GoalStreakModal({
                     'rounded-full',
                     isDarkMode
                       ? 'text-white/70 hover:text-white hover:bg-white/10'
-                      : 'text-[#5c5246] hover:text-[#1f1b16] hover:bg-black/5',
+                      : 'text-[#3d2817] hover:text-[#241910] hover:bg-black/5',
                   )}
                   aria-label="Close goal and streak details"
                 >
@@ -1409,10 +1409,10 @@ export function GoalStreakModal({
                   activeTab === 'overview'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm border border-[#e5dfd5]'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <BarChart3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1426,10 +1426,10 @@ export function GoalStreakModal({
                   activeTab === 'calendar'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm border border-[#e5dfd5]'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <CalendarDays className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1443,10 +1443,10 @@ export function GoalStreakModal({
                   activeTab === 'timeline'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm border border-[#e5dfd5]'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <Clock3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1460,10 +1460,10 @@ export function GoalStreakModal({
                   activeTab === 'sessions'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm border border-[#e5dfd5]'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <History className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1479,10 +1479,10 @@ export function GoalStreakModal({
                   activeTab === 'goal'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm border border-[#e5dfd5]'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm border border-[#e5dfd5]'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <Target className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -1549,7 +1549,7 @@ export function GoalStreakModal({
                     'rounded-xl border p-5 space-y-5',
                     isDarkMode
                       ? 'bg-[#1f1b16] border-[#2e2822]'
-                      : 'bg-white border-[#e5dfd5]',
+                      : 'bg-[#decaa9] border-[#e5dfd5]',
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1564,7 +1564,7 @@ export function GoalStreakModal({
                         )}
                       >
                         Current daily target:{' '}
-                        <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                        <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}>
                           {goalSummary.goalType === 'minutes'
                             ? formatHoursAndMinutes(goalSummary.dailyMinuteTarget)
                             : goalSummary.goalType === 'pages'
@@ -1603,10 +1603,10 @@ export function GoalStreakModal({
                           draftGoalType === 'pages'
                             ? isDarkMode
                               ? 'bg-[#2a231c] text-white shadow-sm'
-                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                             : isDarkMode
                               ? 'text-[#9c9284] hover:text-white'
-                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                              : 'text-[#5c5348] hover:text-[#241910]',
                         )}
                       >
                         Pages per day
@@ -1623,10 +1623,10 @@ export function GoalStreakModal({
                           draftGoalType === 'dialogs'
                             ? isDarkMode
                               ? 'bg-[#2a231c] text-white shadow-sm'
-                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                             : isDarkMode
                               ? 'text-[#9c9284] hover:text-white'
-                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                              : 'text-[#5c5348] hover:text-[#241910]',
                         )}
                       >
                         Dialogs per day
@@ -1648,10 +1648,10 @@ export function GoalStreakModal({
                           draftGoalType === 'minutes'
                             ? isDarkMode
                               ? 'bg-[#2a231c] text-white shadow-sm'
-                              : 'bg-white text-[#1a1a1a] shadow-sm'
+                              : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                             : isDarkMode
                               ? 'text-[#9c9284] hover:text-white'
-                              : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                              : 'text-[#5c5348] hover:text-[#241910]',
                         )}
                       >
                         Hours &amp; minutes per day
@@ -1681,7 +1681,7 @@ export function GoalStreakModal({
                                     ? 'bg-amber-600 border-amber-600 text-white'
                                     : isDarkMode
                                       ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
-                                      : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
+                                      : 'bg-[#decaa9] border-[#ddd5c8] text-[#332112] hover:bg-[#e6d7be]',
                                 )}
                               >
                                 {preset.toLocaleString()} dialogs
@@ -1699,7 +1699,7 @@ export function GoalStreakModal({
                                       ? 'bg-amber-600 border-amber-600 text-white'
                                       : isDarkMode
                                         ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
-                                        : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
+                                        : 'bg-[#decaa9] border-[#ddd5c8] text-[#332112] hover:bg-[#e6d7be]',
                                   )}
                                 >
                                   {preset.toLocaleString()} pages
@@ -1720,7 +1720,7 @@ export function GoalStreakModal({
                                         ? 'bg-amber-600 border-amber-600 text-white'
                                         : isDarkMode
                                           ? 'bg-[#120f0c] border-[#2e2822] text-[#cfc7bc] hover:bg-[#241f1a]'
-                                          : 'bg-white border-[#ddd5c8] text-[#4a4238] hover:bg-[#f5f2ed]',
+                                          : 'bg-[#decaa9] border-[#ddd5c8] text-[#332112] hover:bg-[#e6d7be]',
                                     )}
                                   >
                                     {formatHoursAndMinutes(presetMins)}
@@ -1755,7 +1755,7 @@ export function GoalStreakModal({
                               'w-16 h-9 text-xs tabular-nums',
                               isDarkMode
                                 ? 'bg-[#120f0c] border-[#383027] text-white'
-                                : 'bg-white border-[#dcd4c8]',
+                                : 'bg-[#decaa9] border-[#dcd4c8]',
                             )}
                           />
                           <span
@@ -1782,7 +1782,7 @@ export function GoalStreakModal({
                               'w-16 h-9 text-xs tabular-nums',
                               isDarkMode
                                 ? 'bg-[#120f0c] border-[#383027] text-white'
-                                : 'bg-white border-[#dcd4c8]',
+                                : 'bg-[#decaa9] border-[#dcd4c8]',
                             )}
                           />
                           <span
@@ -1819,7 +1819,7 @@ export function GoalStreakModal({
                             'w-24 h-9 text-xs tabular-nums',
                             isDarkMode
                               ? 'bg-[#120f0c] border-[#383027] text-white'
-                              : 'bg-white border-[#dcd4c8]',
+                              : 'bg-[#decaa9] border-[#dcd4c8]',
                           )}
                         />
                         <span
@@ -1855,7 +1855,7 @@ export function GoalStreakModal({
                             'w-28 h-9 text-xs tabular-nums',
                             isDarkMode
                               ? 'bg-[#120f0c] border-[#383027] text-white'
-                              : 'bg-white border-[#dcd4c8]',
+                              : 'bg-[#decaa9] border-[#dcd4c8]',
                           )}
                         />
                         <span
@@ -1885,7 +1885,7 @@ export function GoalStreakModal({
                     'rounded-xl border p-4 space-y-3',
                     isDarkMode
                       ? 'bg-[#1f1b16] border-[#2e2822]'
-                      : 'bg-white border-[#e5dfd5]',
+                      : 'bg-[#decaa9] border-[#e5dfd5]',
                   )}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1919,10 +1919,10 @@ export function GoalStreakModal({
                             overviewChartMode === 'daily'
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-white shadow-sm'
-                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                               : isDarkMode
                                 ? 'text-[#9c9284] hover:text-white'
-                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                                : 'text-[#5c5348] hover:text-[#241910]',
                           )}
                         >
                           Daily
@@ -1941,10 +1941,10 @@ export function GoalStreakModal({
                             overviewChartMode === 'cumulative'
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-white shadow-sm'
-                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                               : isDarkMode
                                 ? 'text-[#9c9284] hover:text-white'
-                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                                : 'text-[#5c5348] hover:text-[#241910]',
                           )}
                         >
                           Cumulative
@@ -2026,10 +2026,10 @@ export function GoalStreakModal({
                             displayMetric === 'pages'
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-white shadow-sm'
-                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                               : isDarkMode
                                 ? 'text-[#9c9284] hover:text-white'
-                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                                : 'text-[#5c5348] hover:text-[#241910]',
                           )}
                         >
                           <FileText className="w-3.5 h-3.5 shrink-0" />
@@ -2048,10 +2048,10 @@ export function GoalStreakModal({
                             displayMetric === 'dialogs'
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-white shadow-sm'
-                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                               : isDarkMode
                                 ? 'text-[#9c9284] hover:text-white'
-                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                                : 'text-[#5c5348] hover:text-[#241910]',
                           )}
                         >
                           <BookOpen className="w-3.5 h-3.5 shrink-0" />
@@ -2070,10 +2070,10 @@ export function GoalStreakModal({
                             displayMetric === 'time'
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-white shadow-sm'
-                                : 'bg-white text-[#1a1a1a] shadow-sm'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                               : isDarkMode
                                 ? 'text-[#9c9284] hover:text-white'
-                                : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                                : 'text-[#5c5348] hover:text-[#241910]',
                           )}
                         >
                           <Clock3 className="w-3.5 h-3.5 shrink-0" />
@@ -2102,13 +2102,13 @@ export function GoalStreakModal({
                       'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs',
                       isDarkMode
                         ? 'bg-[#17130f] border-[#2e2822] text-[#b8afa2]'
-                        : 'bg-[#faf7f2] border-[#ebe4d8] text-[#5c5348]',
+                        : 'bg-[#d6bf9b] border-[#ebe4d8] text-[#5c5348]',
                     )}
                   >
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
                       <span>
                         30d avg:{' '}
-                        <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                        <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}>
                           {displayMetric === 'time'
                             ? `${formatHoursAndMinutes(Math.round(chartAverages.overallAvg))}/day`
                             : displayMetric === 'pages'
@@ -2121,7 +2121,7 @@ export function GoalStreakModal({
                           <span aria-hidden="true" className="opacity-40">·</span>
                           <span>
                             Active days ({chartAverages.activeDays}):{' '}
-                            <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                            <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}>
                               {displayMetric === 'time'
                                 ? `${formatHoursAndMinutes(Math.round(chartAverages.activeAvg))}/day`
                                 : displayMetric === 'pages'
@@ -2149,7 +2149,7 @@ export function GoalStreakModal({
                               : 'bg-emerald-50 border-emerald-300 text-emerald-700'
                             : isDarkMode
                               ? 'bg-amber-950/40 border-amber-700/60 text-amber-200 hover:bg-amber-900/50 hover:text-white'
-                              : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100',
+                              : 'bg-[#d5bb90] border-amber-300 text-amber-900 hover:bg-amber-100',
                         )}
                       >
                         {suggestedGoalApplied ? (

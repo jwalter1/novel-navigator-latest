@@ -216,7 +216,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           : 'w-full max-w-md max-h-[var(--modal-safe-max-h)] flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans',
         isDarkMode
           ? 'bg-[#181512] text-[#ece6dd] border-[#383027]'
-          : 'bg-[#fdfbf7] text-[#2c241a] border-[#d8cbb8]',
+          : 'bg-[#decaa9] text-[#21150c] border-[#d8cbb8]',
         isMaximized && 'modal-maximized-panel',
       )}
     >
@@ -226,7 +226,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             'px-5 py-4 border-b flex items-center justify-between gap-3 shrink-0',
             isDarkMode
               ? 'bg-[#1f1a16] border-[#322a22]'
-              : 'bg-[#f6f1e8] border-[#e2d8cb]',
+              : 'bg-[#f6f1e8] border-[#a78a61]',
           )}
         >
           <div className="min-w-0">
@@ -250,7 +250,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 'h-8 w-8 rounded-lg',
                 isDarkMode
                   ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                  : 'text-[#5c4e3e] hover:text-black hover:bg-black/5',
+                  : 'text-[#3d2817] hover:text-black hover:bg-black/5',
               )}
             />
             <button
@@ -262,7 +262,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 'h-8 w-8 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40',
                 isDarkMode
                   ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                  : 'text-[#5c4e3e] hover:text-black hover:bg-black/5',
+                  : 'text-[#3d2817] hover:text-black hover:bg-black/5',
               )}
             >
               <X className="w-4 h-4" />
@@ -322,7 +322,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       'w-full h-11 rounded-lg border px-4 flex items-center justify-center gap-2.5 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60',
                       isDarkMode
                         ? 'bg-[#221d19] border-[#3d342b] text-[#f2ece4] hover:bg-[#2b241f]'
-                        : 'bg-white border-[#d6c9b8] text-[#1f1a15] hover:bg-[#f6f1e8]',
+                        : 'bg-[#decaa9] border-[#d6c9b8] text-[#1f1a15] hover:bg-[#f6f1e8]',
                     )}
                   >
                     {busyAction === 'google' ? (
@@ -344,7 +344,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       'w-full h-11 rounded-lg border px-4 flex items-center justify-center gap-2.5 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60',
                       isDarkMode
                         ? 'bg-[#221d19] border-[#3d342b] text-[#f2ece4] hover:bg-[#2b241f]'
-                        : 'bg-white border-[#d6c9b8] text-[#1f1a15] hover:bg-[#f6f1e8]',
+                        : 'bg-[#decaa9] border-[#d6c9b8] text-[#1f1a15] hover:bg-[#f6f1e8]',
                     )}
                   >
                     {busyAction === 'yahoo' ? (
@@ -385,7 +385,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   'rounded-lg border p-3.5 flex items-center gap-3',
                   isDarkMode
                     ? 'bg-[#201b17] border-[#332b23]'
-                    : 'bg-[#f8f4ec] border-[#e2d8cb]',
+                    : 'bg-[#d7c09c] border-[#a78a61]',
                 )}
               >
                 {user.photoURL ? (
@@ -401,7 +401,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       'w-11 h-11 rounded-full flex items-center justify-center font-semibold text-base shrink-0',
                       isDarkMode
                         ? 'bg-[#312922] text-[#ece6dd]'
-                        : 'bg-[#e6dccd] text-[#2c241a]',
+                        : 'bg-[#e6dccd] text-[#21150c]',
                     )}
                   >
                     {(user.displayName || user.email || 'U').charAt(0).toUpperCase()}
@@ -443,7 +443,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     'w-full h-10 rounded-lg border px-4 flex items-center justify-center gap-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60',
                     isDarkMode
                       ? 'bg-[#221d19] border-[#3d342b] text-[#f2ece4] hover:bg-[#2c251f]'
-                      : 'bg-white border-[#d6c9b8] text-[#2c241a] hover:bg-[#f4eee5]',
+                      : 'bg-[#decaa9] border-[#d6c9b8] text-[#21150c] hover:bg-[#c1a67d]',
                   )}
                 >
                   {busyAction === 'signout' ? (
@@ -519,7 +519,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     'w-full h-10 rounded-lg border px-3 text-sm focus:outline-none focus:ring-2 focus:ring-red-500',
                     isDarkMode
                       ? 'bg-[#120f0d] border-[#3d342b] text-white placeholder:text-white/30'
-                      : 'bg-white border-[#d6c9b8] text-black placeholder:text-black/30',
+                      : 'bg-[#decaa9] border-[#d6c9b8] text-black placeholder:text-black/30',
                   )}
                 />
               </div>
@@ -537,7 +537,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     'h-9 px-4 rounded-lg border text-xs font-semibold cursor-pointer transition-colors disabled:opacity-50',
                     isDarkMode
                       ? 'border-[#3d342b] bg-[#221d19] text-[#ece6dd] hover:bg-[#2c251f]'
-                      : 'border-[#d6c9b8] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
+                      : 'border-[#d6c9b8] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
                   )}
                 >
                   Cancel

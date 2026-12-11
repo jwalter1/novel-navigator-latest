@@ -116,7 +116,7 @@ function renderHighlightedPassage(
             'px-1 py-0.5 font-semibold rounded-[2px]',
             isDarkMode
               ? 'bg-amber-500/25 text-amber-200'
-              : 'bg-amber-200/80 text-[#1c1917]',
+              : 'bg-amber-200/80 text-[#1b1109]',
           )}
         >
           {matched}
@@ -877,7 +877,7 @@ export function VocabularyBuilderModal({
             'relative w-full max-w-6xl h-[92vh] max-h-[min(880px,var(--modal-safe-max-h))] flex flex-col overflow-hidden border shadow-2xl',
             isDarkMode
               ? 'bg-[#141210] border-[#2c241c] text-[#ece6dd]'
-              : 'bg-[#fbf9f5] border-[#dcd3c4] text-[#1c1917]',
+              : 'bg-[#dcc7a5] border-[#dcd3c4] text-[#1b1109]',
             isMaximized && 'modal-maximized-panel',
           )}
         >
@@ -887,7 +887,7 @@ export function VocabularyBuilderModal({
               'px-5 sm:px-7 py-4 border-b flex items-center justify-between gap-4 shrink-0',
               isDarkMode
                 ? 'border-[#2c241c] bg-[#191613]'
-                : 'border-[#e6dfd3] bg-[#f7f4ee]',
+                : 'border-[#ae926a] bg-[#d0ba97]',
             )}
           >
             <div className="min-w-0">
@@ -940,10 +940,10 @@ export function VocabularyBuilderModal({
                     mode === 'catalog'
                       ? isDarkMode
                         ? 'bg-[#2a231d] text-[#ece6dd] shadow-xs'
-                        : 'bg-white text-[#1c1917] shadow-xs'
+                        : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                       : isDarkMode
                         ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                        : 'text-[#665949] hover:text-[#1c1917]',
+                        : 'text-[#665949] hover:text-[#241910]',
                   )}
                 >
                   Word Catalog
@@ -961,10 +961,10 @@ export function VocabularyBuilderModal({
                     mode === 'flashcards'
                       ? isDarkMode
                         ? 'bg-[#2a231d] text-[#ece6dd] shadow-xs'
-                        : 'bg-white text-[#1c1917] shadow-xs'
+                        : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                       : isDarkMode
                         ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                        : 'text-[#665949] hover:text-[#1c1917]',
+                        : 'text-[#665949] hover:text-[#241910]',
                   )}
                 >
                   Flashcard Practice
@@ -978,7 +978,7 @@ export function VocabularyBuilderModal({
                   'h-10 w-10 rounded-none transition-colors',
                   isDarkMode
                     ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                    : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]',
+                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
                 )}
               />
 
@@ -991,7 +991,7 @@ export function VocabularyBuilderModal({
                   'h-10 w-10 rounded-none transition-colors cursor-pointer',
                   isDarkMode
                     ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                    : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]',
+                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
                 )}
               >
                 <X className="w-5 h-5" />
@@ -1006,7 +1006,7 @@ export function VocabularyBuilderModal({
                 'px-5 sm:px-7 py-3 border-b shrink-0 space-y-2',
                 isDarkMode
                   ? 'border-[#2c241c] bg-[#161310]'
-                  : 'border-[#e6dfd3] bg-[#f4efe6]',
+                  : 'border-[#ae926a] bg-[#c7ae87]',
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1081,7 +1081,7 @@ export function VocabularyBuilderModal({
                           'h-8 px-3 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                           isDarkMode
                             ? 'border-[#4a3f35] bg-[#221d18] text-amber-200 hover:bg-[#2c251e]'
-                            : 'border-[#c9beae] bg-white text-[#1c1917] hover:bg-[#ebe5da]',
+                            : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#b4976c]',
                         )}
                       >
                         <Pause className="w-3.5 h-3.5" />
@@ -1095,7 +1095,7 @@ export function VocabularyBuilderModal({
                           'h-8 px-3 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                           isDarkMode
                             ? 'border-[#4a3f35] text-[#d9d0c3] hover:bg-[#2b1e1c] hover:text-red-200'
-                            : 'border-[#c9beae] bg-white text-[#4a3f35] hover:bg-red-50 hover:text-red-800',
+                            : 'border-[#c9beae] bg-[#decaa9] text-[#4a3f35] hover:bg-red-50 hover:text-red-800',
                         )}
                       >
                         <Square className="w-3 h-3 fill-current" />
@@ -1126,7 +1126,7 @@ export function VocabularyBuilderModal({
                           'h-8 px-3 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                           isDarkMode
                             ? 'border-[#4a3f35] text-[#d9d0c3] hover:bg-[#2b1e1c] hover:text-red-200'
-                            : 'border-[#c9beae] bg-white text-[#4a3f35] hover:bg-red-50 hover:text-red-800',
+                            : 'border-[#c9beae] bg-[#decaa9] text-[#4a3f35] hover:bg-red-50 hover:text-red-800',
                         )}
                       >
                         <Square className="w-3 h-3 fill-current" />
@@ -1198,7 +1198,7 @@ export function VocabularyBuilderModal({
                 'px-5 sm:px-7 py-2 border-b text-xs font-sans flex items-center justify-between gap-3 shrink-0',
                 isDarkMode
                   ? 'bg-[#1a1612] border-[#2c241c] text-amber-200/90'
-                  : 'bg-[#f4efe5] border-[#e6dfd3] text-[#5a4632]',
+                  : 'bg-[#c7ae87] border-[#ae926a] text-[#5a4632]',
               )}
             >
               <span>{aiNotice}</span>
@@ -1239,7 +1239,7 @@ export function VocabularyBuilderModal({
             <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-8 flex flex-col items-center">
               <div className="w-full max-w-3xl space-y-6">
                 {/* Deck Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4 border-[#e6dfd3] dark:border-[#2c241c]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4 border-[#ae926a] dark:border-[#2c241c]">
                   <div
                     className={cn(
                       'inline-flex p-1 border font-sans',
@@ -1268,10 +1268,10 @@ export function VocabularyBuilderModal({
                           deckFilter === opt.key
                             ? isDarkMode
                               ? 'bg-[#2a231d] text-[#ece6dd]'
-                              : 'bg-white text-[#1c1917]'
+                              : 'bg-[#decaa9] text-[#1b1109]'
                             : isDarkMode
                               ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                              : 'text-[#665949] hover:text-[#1c1917]',
+                              : 'text-[#665949] hover:text-[#241910]',
                         )}
                       >
                         {opt.label}
@@ -1287,7 +1287,7 @@ export function VocabularyBuilderModal({
                         'h-8 px-3 border inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors',
                         isDarkMode
                           ? 'border-[#332a22] text-[#cfc5b7] hover:bg-[#221d18]'
-                          : 'border-[#d6cebe] text-[#4a3f35] hover:bg-[#f2ece1]',
+                          : 'border-[#9b7d53] text-[#4a3f35] hover:bg-[#bca076]',
                       )}
                     >
                       {cloakWordInPassage ? (
@@ -1330,7 +1330,7 @@ export function VocabularyBuilderModal({
                       'p-8 sm:p-10 border text-center space-y-4',
                       isDarkMode
                         ? 'bg-[#181512] border-[#2c241c]'
-                        : 'bg-white border-[#e6dfd3]',
+                        : 'bg-[#decaa9] border-[#ae926a]',
                     )}
                   >
                     <CheckCircle2
@@ -1381,7 +1381,7 @@ export function VocabularyBuilderModal({
                       'border p-6 sm:p-9 space-y-6',
                       isDarkMode
                         ? 'bg-[#181512] border-[#2c241c]'
-                        : 'bg-white border-[#dcd3c4]',
+                        : 'bg-[#decaa9] border-[#dcd3c4]',
                     )}
                   >
                     {/* Front: Word + Passage Context */}
@@ -1425,7 +1425,7 @@ export function VocabularyBuilderModal({
                             'h-9 px-3.5 rounded-none text-xs font-sans inline-flex items-center gap-2 cursor-pointer',
                             isDarkMode
                               ? 'border-[#383027] text-[#ece6dd] hover:bg-[#26201b]'
-                              : 'border-[#d6cebe] text-[#1c1917] hover:bg-[#f2ece1]',
+                              : 'border-[#9b7d53] text-[#1b1109] hover:bg-[#bca076]',
                           )}
                         >
                           <Volume2 className={cn('w-3.5 h-3.5', isSpeaking && 'text-amber-500')} />
@@ -1440,7 +1440,7 @@ export function VocabularyBuilderModal({
                             'h-9 px-3 rounded-none text-xs font-sans inline-flex items-center gap-1.5 cursor-pointer',
                             isDarkMode
                               ? 'border-[#383027] text-[#b8ab98] hover:bg-[#2b1e1c] hover:text-red-200'
-                              : 'border-[#d6cebe] text-[#6e5f4d] hover:bg-red-50 hover:text-red-800',
+                              : 'border-[#9b7d53] text-[#6e5f4d] hover:bg-red-50 hover:text-red-800',
                           )}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1454,7 +1454,7 @@ export function VocabularyBuilderModal({
                       <div
                         className={cn(
                           'py-4 border-y space-y-2.5',
-                          isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                          isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                         )}
                       >
                         <div
@@ -1583,7 +1583,7 @@ export function VocabularyBuilderModal({
                           </div>
                         )}
 
-                        <div className="pt-3 flex flex-wrap items-center gap-3 border-t border-[#e6dfd3] dark:border-[#2c241c]">
+                        <div className="pt-3 flex flex-wrap items-center gap-3 border-t border-[#ae926a] dark:border-[#2c241c]">
                           <Button
                             type="button"
                             variant="outline"
@@ -1592,7 +1592,7 @@ export function VocabularyBuilderModal({
                               'h-10 px-5 rounded-none text-xs font-sans font-semibold cursor-pointer',
                               isDarkMode
                                 ? 'border-[#383027] text-amber-200 hover:bg-[#26201b]'
-                                : 'border-[#c9beae] text-amber-900 hover:bg-amber-50',
+                                : 'border-[#c9beae] text-amber-900 hover:bg-[#c5a87a]',
                             )}
                           >
                             Still Learning
@@ -1626,7 +1626,7 @@ export function VocabularyBuilderModal({
                   'flex flex-col min-h-0 border-b md:border-b-0 md:border-r',
                   isDarkMode
                     ? 'border-[#2c241c] bg-[#171411]'
-                    : 'border-[#e6dfd3] bg-[#f5f1e8]',
+                    : 'border-[#ae926a] bg-[#cbb38e]',
                   mobileShowDetail ? 'hidden md:flex' : 'flex',
                 )}
               >
@@ -1634,7 +1634,7 @@ export function VocabularyBuilderModal({
                 <div
                   className={cn(
                     'p-4 space-y-2.5 border-b shrink-0',
-                    isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                    isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                   )}
                 >
                   <div className="relative">
@@ -1654,7 +1654,7 @@ export function VocabularyBuilderModal({
                         'w-full h-9 pl-9 pr-8 text-sm font-sans border outline-none transition-colors',
                         isDarkMode
                           ? 'bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59] focus:border-[#8b7355]'
-                          : 'bg-white border-[#d6cebe] text-[#1c1917] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]',
+                          : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]',
                       )}
                     />
                     {searchQuery && (
@@ -1666,7 +1666,7 @@ export function VocabularyBuilderModal({
                           'absolute right-2.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer',
                           isDarkMode
                             ? 'text-[#8c7d6b] hover:text-[#ece6dd]'
-                            : 'text-[#786b59] hover:text-[#1c1917]',
+                            : 'text-[#786b59] hover:text-[#241910]',
                         )}
                       >
                         <X className="w-3.5 h-3.5" />
@@ -1702,10 +1702,10 @@ export function VocabularyBuilderModal({
                             active
                               ? isDarkMode
                                 ? 'bg-[#2a231d] text-[#ece6dd] shadow-xs'
-                                : 'bg-white text-[#1c1917] shadow-xs'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                               : isDarkMode
                                 ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                                : 'text-[#665949] hover:text-[#1c1917]',
+                                : 'text-[#665949] hover:text-[#241910]',
                           )}
                         >
                           {tab.label}
@@ -1727,7 +1727,7 @@ export function VocabularyBuilderModal({
                         'flex-1 min-w-0 h-8 px-2.5 text-xs font-sans border outline-none truncate',
                         isDarkMode
                           ? 'bg-[#120f0d] border-[#332a22] text-[#d9d0c3]'
-                          : 'bg-white border-[#d6cebe] text-[#1c1917]',
+                          : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
                       )}
                     >
                       <option value="all">All Chapters</option>
@@ -1750,10 +1750,10 @@ export function VocabularyBuilderModal({
                         isLookupOpen
                           ? isDarkMode
                             ? 'bg-[#2a231d] border-[#8b7355] text-amber-200'
-                            : 'bg-[#ebe6dc] border-[#6e5f4d] text-[#1c1917]'
+                            : 'bg-[#ebe6dc] border-[#6e5f4d] text-[#1b1109]'
                           : isDarkMode
                             ? 'bg-[#120f0d] border-[#332a22] text-[#cfc5b7] hover:bg-[#221d18]'
-                            : 'bg-white border-[#d6cebe] text-[#4a3f35] hover:bg-[#f2ece1]',
+                            : 'bg-[#decaa9] border-[#9b7d53] text-[#4a3f35] hover:bg-[#bca076]',
                       )}
                     >
                       <Plus className="w-3.5 h-3.5" />
@@ -1774,7 +1774,7 @@ export function VocabularyBuilderModal({
                             'flex-1 min-w-0 h-8 px-2.5 text-xs font-sans border outline-none',
                             isDarkMode
                               ? 'bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59]'
-                              : 'bg-white border-[#d6cebe] text-[#1c1917]',
+                              : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
                           )}
                         />
                         <Button
@@ -1825,7 +1825,7 @@ export function VocabularyBuilderModal({
                             isActive
                               ? isDarkMode
                                 ? 'bg-[#26201a] text-[#f5efe6]'
-                                : 'bg-white text-[#1c1917]'
+                                : 'bg-[#decaa9] text-[#1b1109]'
                               : isDarkMode
                                 ? 'hover:bg-[#1f1b17] text-[#dcd3c4]'
                                 : 'hover:bg-[#ede7dc] text-[#292524]',
@@ -1925,7 +1925,7 @@ export function VocabularyBuilderModal({
                     'px-4 py-2.5 border-t shrink-0 flex items-center justify-between gap-2 text-[11px] font-sans tabular-nums',
                     isDarkMode
                       ? 'border-[#2c241c] text-[#9e8f7c]'
-                      : 'border-[#e6dfd3] text-[#6e5f4d]',
+                      : 'border-[#ae926a] text-[#6e5f4d]',
                   )}
                 >
                   <span>
@@ -1943,7 +1943,7 @@ export function VocabularyBuilderModal({
               <section
                 className={cn(
                   'min-h-0 overflow-y-auto flex flex-col',
-                  isDarkMode ? 'bg-[#141210]' : 'bg-[#fbf9f5]',
+                  isDarkMode ? 'bg-[#141210]' : 'bg-[#dcc7a5]',
                   !mobileShowDetail ? 'hidden md:flex' : 'flex',
                 )}
               >
@@ -2047,7 +2047,7 @@ export function VocabularyBuilderModal({
                             'h-8 w-8 border inline-flex items-center justify-center cursor-pointer disabled:opacity-40',
                             isDarkMode
                               ? 'border-[#332a22] hover:bg-[#221d18]'
-                              : 'border-[#d6cebe] hover:bg-[#efeae0]',
+                              : 'border-[#9b7d53] hover:bg-[#b99d73]',
                           )}
                         >
                           <ChevronLeft className="w-4 h-4" />
@@ -2061,7 +2061,7 @@ export function VocabularyBuilderModal({
                             'h-8 w-8 border inline-flex items-center justify-center cursor-pointer disabled:opacity-40',
                             isDarkMode
                               ? 'border-[#332a22] hover:bg-[#221d18]'
-                              : 'border-[#d6cebe] hover:bg-[#efeae0]',
+                              : 'border-[#9b7d53] hover:bg-[#b99d73]',
                           )}
                         >
                           <ChevronRight className="w-4 h-4" />
@@ -2115,7 +2115,7 @@ export function VocabularyBuilderModal({
                             'h-9 px-3.5 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                             isDarkMode
                               ? 'border-[#383027] text-[#ece6dd] hover:bg-[#26201b]'
-                              : 'border-[#c9beae] bg-white text-[#1c1917] hover:bg-[#f0ebe1]',
+                              : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#bca076]',
                           )}
                         >
                           <Volume2 className={cn('w-3.5 h-3.5', isSpeaking && 'text-amber-500')} />
@@ -2134,7 +2134,7 @@ export function VocabularyBuilderModal({
                                 : 'border-amber-700/40 bg-amber-100/80 text-amber-900 hover:bg-amber-200/70'
                               : isDarkMode
                                 ? 'border-[#383027] text-[#ece6dd] hover:bg-[#26201b]'
-                                : 'border-[#c9beae] bg-white text-[#1c1917] hover:bg-[#f0ebe1]',
+                                : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#bca076]',
                           )}
                         >
                           <Bookmark
@@ -2172,10 +2172,10 @@ export function VocabularyBuilderModal({
                                       : 'bg-emerald-800 text-white'
                                     : isDarkMode
                                       ? 'bg-[#2a231d] text-[#ece6dd]'
-                                      : 'bg-white text-[#1c1917]'
+                                      : 'bg-[#decaa9] text-[#1b1109]'
                                   : isDarkMode
                                     ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                                    : 'text-[#665949] hover:text-[#1c1917]',
+                                    : 'text-[#665949] hover:text-[#241910]',
                               )}
                             >
                               {st.label}
@@ -2192,7 +2192,7 @@ export function VocabularyBuilderModal({
                             'h-9 px-3 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                             isDarkMode
                               ? 'border-[#383027] text-[#b8ab98] hover:bg-[#2b1e1c] hover:text-red-200 hover:border-red-900/60'
-                              : 'border-[#c9beae] bg-white text-[#6e5f4d] hover:bg-red-50 hover:text-red-800 hover:border-red-200',
+                              : 'border-[#c9beae] bg-[#decaa9] text-[#6e5f4d] hover:bg-red-50 hover:text-red-800 hover:border-red-200',
                           )}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -2205,7 +2205,7 @@ export function VocabularyBuilderModal({
                     <div
                       className={cn(
                         'pt-5 border-t space-y-4',
-                        isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                        isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                       )}
                     >
                       {activeEntry.definition ? (
@@ -2261,7 +2261,7 @@ export function VocabularyBuilderModal({
                       <div
                         className={cn(
                           'pt-5 border-t space-y-4',
-                          isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                          isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                         )}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2301,7 +2301,7 @@ export function VocabularyBuilderModal({
                                     'h-8 w-8 border inline-flex items-center justify-center cursor-pointer',
                                     isDarkMode
                                       ? 'border-[#332a22] hover:bg-[#221d18]'
-                                      : 'border-[#d6cebe] hover:bg-[#efeae0]',
+                                      : 'border-[#9b7d53] hover:bg-[#b99d73]',
                                   )}
                                 >
                                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -2326,7 +2326,7 @@ export function VocabularyBuilderModal({
                                     'h-8 w-8 border inline-flex items-center justify-center cursor-pointer',
                                     isDarkMode
                                       ? 'border-[#332a22] hover:bg-[#221d18]'
-                                      : 'border-[#d6cebe] hover:bg-[#efeae0]',
+                                      : 'border-[#9b7d53] hover:bg-[#b99d73]',
                                   )}
                                 >
                                   <ChevronRight className="w-3.5 h-3.5" />
@@ -2349,7 +2349,7 @@ export function VocabularyBuilderModal({
                                   'h-8 px-3 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                                   isDarkMode
                                     ? 'border-[#4a3f35] text-amber-200 hover:bg-[#26201b]'
-                                    : 'border-[#b8ab98] bg-white text-amber-900 hover:bg-[#f0ebe1]',
+                                    : 'border-[#b8ab98] bg-[#decaa9] text-amber-900 hover:bg-[#bca076]',
                                 )}
                               >
                                 <span>Open Passage in Reader</span>
@@ -2365,7 +2365,7 @@ export function VocabularyBuilderModal({
                             'p-5 border space-y-3',
                             isDarkMode
                               ? 'bg-[#181512] border-[#2c241c]'
-                              : 'bg-white border-[#e6dfd3]',
+                              : 'bg-[#decaa9] border-[#ae926a]',
                           )}
                         >
                           {activeOccurrence.prevLines.map((pl) => (
@@ -2387,9 +2387,9 @@ export function VocabularyBuilderModal({
                             className={cn(
                               'py-3 text-base sm:text-lg font-serif leading-relaxed',
                               activeOccurrence.prevLines.length > 0 &&
-                                'border-t border-[#e6dfd3] dark:border-[#2c241c]',
+                                'border-t border-[#ae926a] dark:border-[#2c241c]',
                               activeOccurrence.nextLines.length > 0 &&
-                                'border-b border-[#e6dfd3] dark:border-[#2c241c]',
+                                'border-b border-[#ae926a] dark:border-[#2c241c]',
                             )}
                           >
                             <span
@@ -2425,7 +2425,7 @@ export function VocabularyBuilderModal({
                     <div
                       className={cn(
                         'pt-5 border-t grid grid-cols-1 sm:grid-cols-2 gap-6',
-                        isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                        isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                       )}
                     >
                       <div>
@@ -2474,7 +2474,7 @@ export function VocabularyBuilderModal({
                                 'h-7 px-2.5 rounded-none text-xs font-sans cursor-pointer',
                                 isDarkMode
                                   ? 'border-[#383027] text-[#ece6dd] hover:bg-[#26201b]'
-                                  : 'border-[#c9beae] bg-white text-[#1c1917] hover:bg-[#f0ebe1]',
+                                  : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#bca076]',
                               )}
                             >
                               Retry
@@ -2558,7 +2558,7 @@ export function VocabularyBuilderModal({
                     <div
                       className={cn(
                         'pt-5 border-t space-y-2.5',
-                        isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                        isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -2592,7 +2592,7 @@ export function VocabularyBuilderModal({
                           'w-full p-3 text-sm font-sans border outline-none resize-y',
                           isDarkMode
                             ? 'bg-[#120f0d] border-[#2c241c] text-[#ece6dd] placeholder:text-[#786b59] focus:border-[#8b7355]'
-                            : 'bg-white border-[#d6cebe] text-[#1c1917] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]',
+                            : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]',
                         )}
                       />
                       <div className="flex justify-end">
@@ -2608,7 +2608,7 @@ export function VocabularyBuilderModal({
                             'h-8 px-4 rounded-none text-xs font-sans font-medium cursor-pointer',
                             isDarkMode
                               ? 'border-[#383027] text-[#ece6dd] hover:bg-[#26201b]'
-                              : 'border-[#c9beae] bg-white text-[#1c1917] hover:bg-[#f0ebe1]',
+                              : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#bca076]',
                           )}
                         >
                           {isSavingNote ? 'Saving...' : 'Save Note'}

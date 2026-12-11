@@ -29,6 +29,7 @@ import {
   Search,
   ChevronDown,
   Pin,
+  BarChart3,
 } from "lucide-react";
 import {
   generateImage,
@@ -62,6 +63,7 @@ import { usePinnedElevenLabsVoices } from "../services/pinnedVoicesService";
 import { assignBestElevenLabsVoicesForNovel } from "../lib/voiceMatcher";
 
 import { ThematicGalleryTab } from "./ThematicGalleryTab";
+import { ApiCostDashboard } from "./ApiCostDashboard";
 import { ModalMaximizeButton } from "./ModalMaximizeButton";
 import {
   deleteFromCache,
@@ -136,7 +138,8 @@ export type AdminTab =
   | "sprites"
   | "voices"
   | "thematic"
-  | "export";
+  | "export"
+  | "costs";
 
 type Tab = AdminTab;
 
@@ -283,14 +286,14 @@ function VoicePicker({
   return (
     <div className="relative w-full">
       <div
-        className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-sm flex items-center justify-between cursor-pointer hover:border-[#8b7355] transition-colors"
+        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-sm flex items-center justify-between cursor-pointer hover:border-[#8b7355] transition-colors"
         onClick={() => setIsOpen(!isOpen)}
       >
         <div className="truncate flex-1">
           {selectedVoice ? (
             <div className="flex items-center gap-2">
               <span className="font-medium">{selectedVoice.name}</span>
-              <span className="text-[10px] text-gray-400 dark:text-[#8c7f70] capitalize bg-gray-50 dark:bg-[#211c18] px-1 rounded">
+              <span className="text-[10px] text-gray-400 dark:text-[#8c7f70] capitalize bg-[#d7c09c] dark:bg-[#211c18] px-1 rounded">
                 {selectedVoice.category}
               </span>
             </div>
@@ -312,8 +315,8 @@ function VoicePicker({
             className="fixed inset-0 z-40"
             onClick={() => setIsOpen(false)}
           />
-          <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] shadow-xl rounded overflow-hidden flex flex-col max-h-80">
-            <div className="p-2 border-b border-gray-100 dark:border-[#2e261f] flex items-center gap-2 bg-gray-50 dark:bg-[#211c18]">
+          <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] shadow-xl rounded overflow-hidden flex flex-col max-h-80">
+            <div className="p-2 border-b border-[#b39770] dark:border-[#2e261f] flex items-center gap-2 bg-[#d7c09c] dark:bg-[#211c18]">
               <Search className="w-3.5 h-3.5 text-gray-400 dark:text-[#8c7f70]" />
               <input
                 autoFocus
@@ -334,7 +337,7 @@ function VoicePicker({
               ) : (
                 groupedVoices.map(([category, voices]) => (
                   <div key={category}>
-                    <div className="bg-[#f5f0e5] dark:bg-[#141210] px-2 py-1 sticky top-0 z-10 flex items-center justify-between">
+                    <div className="bg-[#c8af89] dark:bg-[#141210] px-2 py-1 sticky top-0 z-10 flex items-center justify-between">
                       <span className="text-[9px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] inline-flex items-center gap-1">
                         {category === "Pinned Voices" && (
                           <Pin className="w-2.5 h-2.5 fill-amber-500 text-amber-500" />
@@ -361,7 +364,7 @@ function VoicePicker({
                                   "text-sm transition-colors",
                                   value === voice.voice_id
                                     ? "text-[#8b7355] dark:text-[#d4b88c] font-bold"
-                                    : "text-[#2c241a] dark:text-[#f5efe6]",
+                                    : "text-[#21150c] dark:text-[#f5efe6]",
                                 )}
                               >
                                 {voice.name}
@@ -371,7 +374,7 @@ function VoicePicker({
                                   Object.entries(voice.labels).map(([k, v]) => (
                                     <span
                                       key={k}
-                                      className="text-[8px] px-1 bg-white dark:bg-[#191613] border border-gray-100 dark:border-[#2e261f] text-gray-500 dark:text-[#a89b8b] rounded-sm font-mono whitespace-nowrap"
+                                      className="text-[8px] px-1 bg-[#decaa9] dark:bg-[#191613] border border-[#b39770] dark:border-[#2e261f] text-gray-500 dark:text-[#a89b8b] rounded-sm font-mono whitespace-nowrap"
                                     >
                                       {v as string}
                                     </span>
@@ -490,6 +493,16 @@ export function AdminPanel({
       document.documentElement.classList.contains("dark"));
   const novelId = selectedNovelId || "animal-farm";
   const setNovelId = (id: string) => onSelectNovel(id);
+
+  const novelTitleMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const n of novels) {
+      if (n?.id && n?.title) {
+        map[n.id] = n.title;
+      }
+    }
+    return map;
+  }, [novels]);
 
   const isAdmin = user?.email === "jwalter1@gmail.com";
 
@@ -3962,7 +3975,7 @@ export function AdminPanel({
 
   if (!isAdmin) {
     return (
-      <Card className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] border-[#d4c5b0] dark:border-[#352c23] shadow-2xl max-w-4xl mx-auto my-2 sm:my-10 min-h-[320px] sm:min-h-[400px] flex flex-col items-center justify-center p-6 sm:p-12 text-center">
+      <Card className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] border-[#96784e] dark:border-[#352c23] shadow-2xl max-w-4xl mx-auto my-2 sm:my-10 min-h-[320px] sm:min-h-[400px] flex flex-col items-center justify-center p-6 sm:p-12 text-center">
         <div className="w-16 h-16 bg-red-50 dark:bg-red-950/40 text-red-500 dark:text-red-400 rounded-full flex items-center justify-center mb-6">
           <AlertCircle className="w-8 h-8" />
         </div>
@@ -3986,9 +3999,14 @@ export function AdminPanel({
   }
 
   return (
-    <Card className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] border-[#d4c5b0] dark:border-[#352c23] shadow-2xl max-w-4xl mx-auto my-1 sm:my-6 md:my-10 min-h-[calc(100dvh-5.5rem)] sm:min-h-[600px] flex flex-col overflow-hidden">
+    <Card
+      className={cn(
+        "bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] border-[#96784e] dark:border-[#352c23] shadow-2xl mx-auto my-1 sm:my-6 md:my-10 min-h-[calc(100dvh-5.5rem)] sm:min-h-[600px] flex flex-col overflow-hidden transition-[max-width] duration-200",
+        activeTab === "costs" ? "max-w-6xl" : "max-w-4xl",
+      )}
+    >
       {/* Tab Navigation */}
-      <div className="flex border-b border-[#d4c5b0] dark:border-[#352c23] bg-[#f5f0e5] dark:bg-[#141210] overflow-x-auto custom-scrollbar">
+      <div className="flex border-b border-[#96784e] dark:border-[#352c23] bg-[#c8af89] dark:bg-[#141210] overflow-x-auto custom-scrollbar">
         {[
           { id: "generate", label: "Assets", icon: Sparkles },
           { id: "browse", label: "Backgrounds", icon: ImageIcon },
@@ -3998,6 +4016,7 @@ export function AdminPanel({
           { id: "thematic", label: "Thematic", icon: Layers },
           { id: "export", label: "Export EPUB", icon: Download },
           { id: "prompts", label: "Prompts", icon: Terminal },
+          { id: "costs", label: "API Costs", icon: BarChart3 },
         ].map((item) => (
           <button
             key={item.id}
@@ -4005,7 +4024,7 @@ export function AdminPanel({
             className={cn(
               "flex-1 min-w-[82px] sm:min-w-[100px] px-2.5 py-3 sm:p-4 font-serif text-[10px] font-bold tracking-widest uppercase transition-colors flex flex-col items-center justify-center gap-1 whitespace-nowrap shrink-0",
               activeTab === item.id
-                ? "bg-white dark:bg-[#191613] border-b-2 border-[#8b7355] dark:border-[#a88b67] text-[#2c241a] dark:text-[#f5efe6]"
+                ? "bg-white dark:bg-[#191613] border-b-2 border-[#8b7355] dark:border-[#a88b67] text-[#21150c] dark:text-[#f5efe6]"
                 : "text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#ebe5d9] dark:hover:bg-[#2a231d]",
             )}
           >
@@ -4017,9 +4036,9 @@ export function AdminPanel({
 
       <div className="p-4 sm:p-6 md:p-8 flex-1 flex flex-col min-w-0">
         {/* novel selector shared */}
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-6 sm:mb-8 pb-4 sm:pb-6 border-b border-gray-100 dark:border-[#2e261f]">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 mb-6 sm:mb-8 pb-4 sm:pb-6 border-b border-[#b39770] dark:border-[#2e261f]">
           <div className="min-w-0">
-            <h2 className="text-xl sm:text-2xl font-bold font-serif text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-2">
+            <h2 className="text-xl sm:text-2xl font-bold font-serif text-[#21150c] dark:text-[#f5efe6] flex items-center gap-2">
               {activeTab === "generate" ? (
                 <Sparkles className="w-6 h-6 text-amber-500" />
               ) : activeTab === "browse" ? (
@@ -4034,6 +4053,8 @@ export function AdminPanel({
                 <Layers className="w-6 h-6 text-[#8b7355] dark:text-[#d4b88c]" />
               ) : activeTab === "export" ? (
                 <Download className="w-6 h-6 text-[#8b7355] dark:text-[#d4b88c]" />
+              ) : activeTab === "costs" ? (
+                <BarChart3 className="w-6 h-6 text-amber-600 dark:text-[#d4b88c]" />
               ) : (
                 <Terminal className="w-6 h-6 text-purple-500" />
               )}
@@ -4051,17 +4072,22 @@ export function AdminPanel({
                           ? "Thematic Backgrounds"
                           : activeTab === "export"
                             ? "Export EPUB Book"
-                            : "AI Prompt Settings"}
+                            : activeTab === "costs"
+                              ? "API Cost & Token Dashboard"
+                              : "AI Prompt Settings"}
             </h2>
             <p className="text-sm text-gray-500 dark:text-[#a89b8b] mt-1">
               {activeTab === "thematic"
                 ? "Browse all thematic fallback backgrounds ordered by latest first"
                 : activeTab === "export"
                   ? "Package chapters, artwork, and character dossiers into an EPUB e-book"
-                  : `Configuring assets for novel`}
+                  : activeTab === "costs"
+                    ? "Track token usage, model spend, and highest-cost modules across Gemini & ElevenLabs"
+                    : `Configuring assets for novel`}
             </p>
           </div>
 
+          {activeTab !== "costs" && (
           <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5 sm:gap-3">
             <div className="flex bg-[#e8dec9] dark:bg-[#141210] p-0.5 rounded-sm shrink-0">
               <button
@@ -4069,7 +4095,7 @@ export function AdminPanel({
                 className={cn(
                   "px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-sm transition-colors whitespace-nowrap shrink-0",
                   assetFilter === "abridged"
-                    ? "bg-white dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] shadow-sm"
+                    ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
                     : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
                 )}
               >
@@ -4080,7 +4106,7 @@ export function AdminPanel({
                 className={cn(
                   "px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-sm transition-colors whitespace-nowrap shrink-0",
                   assetFilter === "unabridged"
-                    ? "bg-white dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] shadow-sm"
+                    ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
                     : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
                 )}
               >
@@ -4094,7 +4120,7 @@ export function AdminPanel({
                 aria-expanded={isBookDropdownOpen}
                 aria-label="Select book"
                 onClick={() => setIsBookDropdownOpen((prev) => !prev)}
-                className="w-full sm:w-auto h-10 sm:h-9 sm:min-w-[220px] sm:max-w-[300px] px-3 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] text-sm font-bold outline-none hover:border-[#8b7355] focus-visible:ring-2 focus-visible:ring-[#8b7355] cursor-pointer flex items-center justify-between gap-2 transition-colors"
+                className="w-full sm:w-auto h-10 sm:h-9 sm:min-w-[220px] sm:max-w-[300px] px-3 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] text-sm font-bold outline-none hover:border-[#8b7355] focus-visible:ring-2 focus-visible:ring-[#8b7355] cursor-pointer flex items-center justify-between gap-2 transition-colors"
               >
                 <span className="truncate">
                   {selectedBookMeta?.title || novelId}
@@ -4109,9 +4135,9 @@ export function AdminPanel({
 
               {isBookDropdownOpen && (
                 <div
-                  className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-full sm:w-80 min-w-[240px] max-w-[calc(100vw-2rem)] bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg shadow-xl z-50 overflow-hidden"
+                  className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-full sm:w-80 min-w-[240px] max-w-[calc(100vw-2rem)] bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-lg shadow-xl z-50 overflow-hidden"
                 >
-                  <div className="p-2 border-b border-[#ece5d8] dark:border-[#2e261f] bg-[#fdfbf7] dark:bg-[#211c18]">
+                  <div className="p-2 border-b border-[#ece5d8] dark:border-[#2e261f] bg-[#decaa9] dark:bg-[#211c18]">
                     <div className="relative flex items-center">
                       <Search className="w-3.5 h-3.5 text-[#8b7355] dark:text-[#d4b88c] absolute left-2.5 pointer-events-none" />
                       <input
@@ -4154,7 +4180,7 @@ export function AdminPanel({
                         }}
                         placeholder="Search books by title or author..."
                         aria-label="Search books"
-                        className="w-full h-8 pl-8 pr-7 text-xs bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] placeholder:text-gray-400 dark:placeholder:text-[#786b59] border border-[#d4c5b0] dark:border-[#352c23] rounded outline-none focus:border-[#8b7355] focus:ring-1 focus:ring-[#8b7355]"
+                        className="w-full h-8 pl-8 pr-7 text-xs bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] placeholder:text-gray-400 dark:placeholder:text-[#786b59] border border-[#96784e] dark:border-[#352c23] rounded outline-none focus:border-[#8b7355] focus:ring-1 focus:ring-[#8b7355]"
                       />
                       {bookSearchQuery && (
                         <button
@@ -4163,7 +4189,7 @@ export function AdminPanel({
                             setBookSearchQuery("");
                             bookSearchInputRef.current?.focus();
                           }}
-                          className="absolute right-2 text-gray-400 dark:text-[#8c7f70] hover:text-[#2c241a] dark:hover:text-white cursor-pointer"
+                          className="absolute right-2 text-gray-400 dark:text-[#8c7f70] hover:text-[#2d1f13] dark:hover:text-white cursor-pointer"
                           aria-label="Clear book search"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -4188,7 +4214,7 @@ export function AdminPanel({
                             setBookSearchQuery("");
                             bookSearchInputRef.current?.focus();
                           }}
-                          className="text-xs font-medium text-[#8b7355] dark:text-[#d4b88c] hover:text-[#2c241a] dark:hover:text-white underline cursor-pointer"
+                          className="text-xs font-medium text-[#8b7355] dark:text-[#d4b88c] hover:text-[#2d1f13] dark:hover:text-white underline cursor-pointer"
                         >
                           Clear search
                         </button>
@@ -4211,10 +4237,10 @@ export function AdminPanel({
                             className={cn(
                               "w-full px-3 py-2 text-left flex items-center justify-between gap-2 transition-colors cursor-pointer",
                               isSelected
-                                ? "bg-[#f5efe4] dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6]"
+                                ? "bg-[#f5efe4] dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6]"
                                 : isHighlighted
-                                  ? "bg-[#faf6ee] dark:bg-[#26211c] text-[#2c241a] dark:text-[#f5efe6]"
-                                  : "bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] hover:bg-[#faf6ee] dark:hover:bg-[#26211c]",
+                                  ? "bg-[#faf6ee] dark:bg-[#26211c] text-[#21150c] dark:text-[#f5efe6]"
+                                  : "bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] hover:bg-[#faf6ee] dark:hover:bg-[#26211c]",
                             )}
                           >
                             <div className="min-w-0">
@@ -4236,7 +4262,7 @@ export function AdminPanel({
                     )}
                   </div>
 
-                  <div className="px-3 py-1.5 border-t border-[#ece5d8] dark:border-[#2e261f] bg-[#fdfbf7] dark:bg-[#211c18] flex items-center justify-between text-[11px] text-[#7a6b59] dark:text-[#a89b8b] tabular-nums">
+                  <div className="px-3 py-1.5 border-t border-[#ece5d8] dark:border-[#2e261f] bg-[#decaa9] dark:bg-[#211c18] flex items-center justify-between text-[11px] text-[#7a6b59] dark:text-[#a89b8b] tabular-nums">
                     <span>
                       {bookSearchQuery.trim()
                         ? `${filteredSortedNovels.length} of ${sortedNovels.length} books`
@@ -4258,7 +4284,7 @@ export function AdminPanel({
                 onClick={handleRefreshTab}
                 variant="outline"
                 size="icon"
-                className="h-10 w-10 sm:h-9 sm:w-9 border-[#d4c5b0] dark:border-[#352c23] shrink-0"
+                className="h-10 w-10 sm:h-9 sm:w-9 border-[#96784e] dark:border-[#352c23] shrink-0"
                 title="Refresh from remote"
               >
                 <RefreshCw
@@ -4274,6 +4300,7 @@ export function AdminPanel({
               </Button>
             )}
           </div>
+          )}
         </div>
 
 
@@ -4284,8 +4311,8 @@ export function AdminPanel({
               const currentNovel = novels.find((n) => n.id === novelId);
               const isCustomCover = currentNovel?.coverImage?.includes("covers%2F") || currentNovel?.coverImage?.includes("/covers/");
               return (
-                <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#f5e8d3] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col md:flex-row items-center gap-4 sm:gap-6 shadow-sm">
-                  <div className="relative w-28 sm:w-32 aspect-[2/3] rounded-md overflow-hidden shadow-lg border border-[#d4c5b0] dark:border-[#352c23] bg-black/10 shrink-0">
+                <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#f5e8d3] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col md:flex-row items-center gap-4 sm:gap-6 shadow-sm">
+                  <div className="relative w-28 sm:w-32 aspect-[2/3] rounded-md overflow-hidden shadow-lg border border-[#96784e] dark:border-[#352c23] bg-black/10 shrink-0">
                     {currentNovel ? (
                       <CachedAsset
                         src={resolveCoverImage(currentNovel, novelId)}
@@ -4305,7 +4332,7 @@ export function AdminPanel({
 
                   <div className="flex-1 flex flex-col w-full text-center md:text-left">
                     <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 mb-1.5">
-                      <h3 className="text-lg font-serif font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                      <h3 className="text-lg font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
                         Book Cover Illustration
                       </h3>
                       {isCustomCover ? (
@@ -4362,7 +4389,7 @@ export function AdminPanel({
                       <Button
                         onClick={() => setActiveTab("export")}
                         variant="outline"
-                        className="w-full sm:w-auto h-11 sm:h-10 px-4 border-[#d4c5b0] dark:border-[#352c23] text-[#2c241a] dark:text-[#f5efe6] hover:bg-[#f5f0e5] dark:hover:bg-[#2a231d] font-bold tracking-widest uppercase text-xs flex items-center justify-center gap-2"
+                        className="w-full sm:w-auto h-11 sm:h-10 px-4 border-[#96784e] dark:border-[#352c23] text-[#21150c] dark:text-[#f5efe6] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] font-bold tracking-widest uppercase text-xs flex items-center justify-center gap-2"
                       >
                         <Download className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
                         <span>Export EPUB</span>
@@ -4373,7 +4400,7 @@ export function AdminPanel({
               );
             })()}
 
-            <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#f5e8d3] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
+            <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#f5e8d3] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
               <h3 className="text-lg font-serif font-bold mb-2">
                 Populate Fallback Assets
               </h3>
@@ -4412,15 +4439,15 @@ export function AdminPanel({
             </div>
 
             {results.length > 0 && (
-              <div className="flex-1 overflow-hidden flex flex-col bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] rounded-none">
-                <div className="px-4 py-2 bg-[#f5f0e5] dark:bg-[#141210] border-b border-[#d4c5b0] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
+              <div className="flex-1 overflow-hidden flex flex-col bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-none">
+                <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
                   Generation Status Log
                 </div>
                 <div className="p-4 space-y-2 max-h-[300px] overflow-y-auto custom-scrollbar font-mono text-[11px]">
                   {results.map((res) => (
                     <div
                       key={res.key}
-                      className="flex items-center justify-between py-1 border-b border-gray-50 dark:border-[#26201a] last:border-0"
+                      className="flex items-center justify-between py-1 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
                     >
                       <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
                         {res.key}
@@ -4455,7 +4482,7 @@ export function AdminPanel({
           </div>
         ) : activeTab === "browse" ? (
           <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] p-4">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4">
               <div className="flex flex-col">
                 <span className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
                   Manage Assets
@@ -4487,9 +4514,9 @@ export function AdminPanel({
                           }
                           className="bg-transparent border-none text-[10px] font-bold text-[#8b7355] dark:text-[#d4b88c] [color-scheme:light] dark:[color-scheme:dark] focus:ring-0 cursor-pointer outline-none flex-1"
                         >
-                          <option value="all" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">All</option>
+                          <option value="all" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">All</option>
                           {novelData?.chapters.map((ch, idx) => (
-                            <option key={ch.id} value={idx + 1} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                            <option key={ch.id} value={idx + 1} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                               Ch {idx + 1}
                             </option>
                           ))}
@@ -4604,15 +4631,15 @@ export function AdminPanel({
             </div>
 
             {results.length > 0 && (
-              <div className="flex-1 overflow-hidden flex flex-col bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] rounded-none max-h-[300px]">
-                <div className="px-4 py-2 bg-[#f5f0e5] dark:bg-[#141210] border-b border-[#d4c5b0] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
+              <div className="flex-1 overflow-hidden flex flex-col bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-none max-h-[300px]">
+                <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
                   Generation Status Log
                 </div>
                 <div className="p-4 space-y-2 max-h-[300px] overflow-y-auto custom-scrollbar font-mono text-[11px]">
                   {results.map((res) => (
                     <div
                       key={res.key}
-                      className="flex items-center justify-between py-1 border-b border-gray-50 dark:border-[#26201a] last:border-0"
+                      className="flex items-center justify-between py-1 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
                     >
                       <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
                         {res.key}
@@ -4640,8 +4667,8 @@ export function AdminPanel({
               </div>
             )}
 
-            <div className="flex-1 bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] overflow-hidden flex flex-col min-h-0">
-              <div className="px-3 sm:px-4 py-3 bg-[#f5f0e5] dark:bg-[#141210] border-b border-[#d4c5b0] dark:border-[#352c23] flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
+            <div className="flex-1 bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] overflow-hidden flex flex-col min-h-0">
+              <div className="px-3 sm:px-4 py-3 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
                 <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                   <span className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
                     Stored Assets (
@@ -4662,9 +4689,9 @@ export function AdminPanel({
                       }}
                       className="bg-transparent border-none text-[10px] font-bold text-[#8b7355] dark:text-[#d4b88c] [color-scheme:light] dark:[color-scheme:dark] focus:ring-0 cursor-pointer outline-none"
                     >
-                      <option value="all" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">All Chapters</option>
+                      <option value="all" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">All Chapters</option>
                       {novelData?.chapters.map((ch, idx) => (
-                        <option key={ch.id} value={idx + 1} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                        <option key={ch.id} value={idx + 1} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                           Chapter {idx + 1}
                         </option>
                       ))}
@@ -4719,7 +4746,7 @@ export function AdminPanel({
                         .map((asset) => (
                           <div
                             key={asset.key}
-                            className="group relative aspect-video bg-gray-100 dark:bg-[#2a231d] border border-[#d4c5b0] dark:border-[#352c23] overflow-hidden cursor-pointer"
+                            className="group relative aspect-video bg-[#c8af89] dark:bg-[#2a231d] border border-[#96784e] dark:border-[#352c23] overflow-hidden cursor-pointer"
                             onClick={() =>
                               setLightboxImage(appendCacheBuster(asset.url, assetVersion))
                             }
@@ -4800,7 +4827,7 @@ export function AdminPanel({
                         ))}
                     </div>
                     {displayedAssets.length > ASSETS_PER_PAGE && (
-                      <div className="flex items-center justify-between mt-4 py-2 border-t border-[#d4c5b0] dark:border-[#352c23]">
+                      <div className="flex items-center justify-between mt-4 py-2 border-t border-[#96784e] dark:border-[#352c23]">
                         <Button
                           onClick={() =>
                             setAssetsPage((p) => Math.max(1, p - 1))
@@ -4847,7 +4874,7 @@ export function AdminPanel({
         ) : activeTab === "preview" ? (
           <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
             {/* Story Context Selectors */}
-            <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-4">
+            <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
@@ -4876,10 +4903,10 @@ export function AdminPanel({
                       const firstScene = novelData?.chapters?.[idx]?.scenes?.[0];
                       setSelectedSceneId(firstScene?.id || "");
                     }}
-                    className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1"
+                    className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1"
                   >
                     {novelData?.chapters.map((ch, idx) => (
-                      <option key={ch.id} value={idx} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                      <option key={ch.id} value={idx} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                         CH {ch.id}: {ch.title}
                       </option>
                     ))}
@@ -4904,13 +4931,13 @@ export function AdminPanel({
                         if (scene) setSelectedSceneId(scene.id);
                       }
                     }}
-                    className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 disabled:opacity-50"
+                    className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 disabled:opacity-50"
                   >
-                    <option value="-1" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Show all scenes in chapter</option>
-                    <optgroup label="Specific Scene" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                    <option value="-1" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Show all scenes in chapter</option>
+                    <optgroup label="Specific Scene" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                       {novelData?.chapters?.[selectedChapterIdx]?.scenes.map(
                         (s, idx) => (
-                          <option key={s.id} value={idx} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                          <option key={s.id} value={idx} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                             {s.title}
                           </option>
                         ),
@@ -4929,15 +4956,15 @@ export function AdminPanel({
                     onChange={(e) =>
                       setSelectedPageIdx(parseInt(e.target.value))
                     }
-                    className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 disabled:opacity-50"
+                    className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 disabled:opacity-50"
                   >
-                    <option value="-1" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Show all pages in scene</option>
-                    <optgroup label="Specific Dialogue Page" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                    <option value="-1" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Show all pages in scene</option>
+                    <optgroup label="Specific Dialogue Page" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                       {selectedSceneIdx !== -1 &&
                         novelData?.chapters?.[selectedChapterIdx]?.scenes?.[
                           selectedSceneIdx
                         ]?.dialogue.map((d, idx) => (
-                          <option key={idx} value={idx} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                          <option key={idx} value={idx} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                             Page {idx}: {d.text.substring(0, 30)}...
                           </option>
                         ))}
@@ -4949,7 +4976,7 @@ export function AdminPanel({
 
             {novelData &&
             (selectedPageIdx === -1 || selectedSceneIdx === -1) ? (
-              <div className="flex-1 overflow-y-auto bg-[#fdfbf7] dark:bg-[#211c18] p-3 sm:p-6 custom-scrollbar border border-[#d4c5b0] dark:border-[#352c23]">
+              <div className="flex-1 overflow-y-auto bg-[#decaa9] dark:bg-[#211c18] p-3 sm:p-6 custom-scrollbar border border-[#96784e] dark:border-[#352c23]">
                 <div className="max-w-4xl mx-auto space-y-8 sm:space-y-12">
                   {novelData.chapters[selectedChapterIdx]?.scenes
                     .filter(
@@ -4965,7 +4992,7 @@ export function AdminPanel({
                         <div key={scene.id} className="space-y-4">
                           <div className="flex flex-wrap items-center gap-2 sm:gap-4 pb-2 border-b-2 border-[#8b7355] dark:border-[#a88b67]">
                             <div className="h-4 w-4 bg-[#8b7355] rotate-45 shrink-0" />
-                            <h4 className="text-sm font-serif font-bold uppercase tracking-widest text-[#2c241a] dark:text-[#f5efe6] min-w-0">
+                            <h4 className="text-sm font-serif font-bold uppercase tracking-widest text-[#21150c] dark:text-[#f5efe6] min-w-0">
                               Scene: {scene.title}
                             </h4>
                             <span className="text-[10px] font-mono opacity-40 uppercase sm:ml-auto break-all">
@@ -5008,10 +5035,10 @@ export function AdminPanel({
                               return (
                                 <div
                                   key={pIdx}
-                                  className="bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] p-2.5 sm:p-2 flex flex-col sm:flex-row gap-3 sm:gap-4 sm:items-center hover:bg-[#fffcf7] dark:hover:bg-[#26211c] transition-colors shadow-sm"
+                                  className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-2.5 sm:p-2 flex flex-col sm:flex-row gap-3 sm:gap-4 sm:items-center hover:bg-[#fffcf7] dark:hover:bg-[#26211c] transition-colors shadow-sm"
                                 >
                                   <div
-                                    className="w-full sm:w-24 aspect-video bg-gray-100 dark:bg-[#2a231d] rounded border border-[#d4c5b0] dark:border-[#352c23] shrink-0 overflow-hidden relative cursor-pointer group"
+                                    className="w-full sm:w-24 aspect-video bg-[#c8af89] dark:bg-[#2a231d] rounded border border-[#96784e] dark:border-[#352c23] shrink-0 overflow-hidden relative cursor-pointer group"
                                     onClick={() =>
                                       pageBgResult.url &&
                                       setLightboxImage(
@@ -5056,7 +5083,7 @@ export function AdminPanel({
 
                                   <div className="flex-1 min-w-0">
                                     <div className="flex flex-wrap items-center gap-1.5 sm:gap-3 mb-1.5 sm:mb-1">
-                                      <span className="text-[9px] font-bold text-[#8b7355] dark:text-[#d4b88c] border border-[#d4c5b0] dark:border-[#352c23] px-1.5 py-0.5 rounded uppercase">
+                                      <span className="text-[9px] font-bold text-[#8b7355] dark:text-[#d4b88c] border border-[#96784e] dark:border-[#352c23] px-1.5 py-0.5 rounded uppercase">
                                         Page {pIdx}
                                       </span>
                                       <div className="text-[9px] uppercase tracking-widest flex items-center gap-1.5 flex-wrap min-w-0">
@@ -5064,7 +5091,7 @@ export function AdminPanel({
                                           Source:
                                         </span>
                                         {pageBgResult.key && (
-                                          <span className="font-mono text-[#8b7355] dark:text-[#d4b88c] bg-[#f8f3eb] dark:bg-[#211c18] px-1.5 py-0.5 rounded border border-[#e8dfd0] dark:border-[#352c23] normal-case break-all">
+                                          <span className="font-mono text-[#8b7355] dark:text-[#d4b88c] bg-[#d4bc97] dark:bg-[#211c18] px-1.5 py-0.5 rounded border border-[#e8dfd0] dark:border-[#352c23] normal-case break-all">
                                             {pageBgResult.key}
                                           </span>
                                         )}
@@ -5113,7 +5140,7 @@ export function AdminPanel({
                                     </div>
                                     <div className="flex gap-2 items-start">
                                       {page.characterId && (
-                                        <span className="text-[10px] font-bold text-[#2c241a] dark:text-[#f5efe6] shrink-0 font-serif border-r border-[#d4c5b0] dark:border-[#352c23] pr-2">
+                                        <span className="text-[10px] font-bold text-[#21150c] dark:text-[#f5efe6] shrink-0 font-serif border-r border-[#96784e] dark:border-[#352c23] pr-2">
                                           {novelData.characters[
                                             page.characterId
                                           ]?.name || page.characterId}
@@ -5175,7 +5202,7 @@ export function AdminPanel({
                   Boolean(activeBackgroundUrl);
 
                 return (
-                <div className="bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] p-4 flex flex-col md:flex-row gap-6">
+                <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 flex flex-col md:flex-row gap-6">
                   <div className="md:w-1/2 space-y-3">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
@@ -5215,7 +5242,7 @@ export function AdminPanel({
                             </button>
                             <button
                               onClick={() => onUpdateAssetVersion(Date.now())}
-                              className="text-[10px] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest flex items-center gap-1 hover:underline shadow-sm px-2 py-1 bg-white dark:bg-[#191613] border border-gray-200 dark:border-[#352c23] rounded"
+                              className="text-[10px] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest flex items-center gap-1 hover:underline shadow-sm px-2 py-1 bg-[#decaa9] dark:bg-[#191613] border border-[#a4875e] dark:border-[#352c23] rounded"
                               title="Force reload image from server"
                             >
                               <RefreshCw className="w-3 h-3" /> Refresh
@@ -5241,7 +5268,7 @@ export function AdminPanel({
                       </div>
                     </div>
                     <div
-                      className="aspect-video bg-gray-100 dark:bg-[#2a231d] border border-dashed border-[#d4c5b0] dark:border-[#352c23] flex items-center justify-center overflow-hidden relative cursor-pointer group"
+                      className="aspect-video bg-[#c8af89] dark:bg-[#2a231d] border border-dashed border-[#96784e] dark:border-[#352c23] flex items-center justify-center overflow-hidden relative cursor-pointer group"
                       onClick={() =>
                         activeBackgroundUrl &&
                         setLightboxImage(
@@ -5276,7 +5303,7 @@ export function AdminPanel({
                       <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-[#8c7f70]">
                         Dialogue Preview
                       </span>
-                      <div className="p-3 bg-gray-50 dark:bg-[#211c18] border border-gray-100 dark:border-[#2e261f] italic text-sm text-gray-600 dark:text-[#cfc3b3] leading-relaxed min-h-[60px]">
+                      <div className="p-3 bg-[#d7c09c] dark:bg-[#211c18] border border-[#b39770] dark:border-[#2e261f] italic text-sm text-gray-600 dark:text-[#cfc3b3] leading-relaxed min-h-[60px]">
                         "
                         {
                           novelData.chapters?.[selectedChapterIdx]?.scenes?.[
@@ -5293,7 +5320,7 @@ export function AdminPanel({
                       <div className="flex flex-col gap-1.5 mt-2">
                         {/* 1. Page Specific */}
                         <div
-                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isPageMatchActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-gray-50 dark:bg-[#211c18] border-gray-100 dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
+                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isPageMatchActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-[#d7c09c] dark:bg-[#211c18] border-[#b39770] dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
                         >
                           <div className="flex flex-col min-w-0">
                             <span className="text-[9px] font-bold uppercase opacity-60">
@@ -5310,7 +5337,7 @@ export function AdminPanel({
 
                         {/* 2. Scene Specific */}
                         <div
-                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isSceneMatchActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-gray-50 dark:bg-[#211c18] border-gray-100 dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
+                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isSceneMatchActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-[#d7c09c] dark:bg-[#211c18] border-[#b39770] dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
                         >
                           <div className="flex flex-col min-w-0">
                             <span className="text-[9px] font-bold uppercase opacity-60">
@@ -5327,7 +5354,7 @@ export function AdminPanel({
 
                         {/* 3. Chapter Specific */}
                         <div
-                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isChapterMatchActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-gray-50 dark:bg-[#211c18] border-gray-100 dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
+                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isChapterMatchActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-[#d7c09c] dark:bg-[#211c18] border-[#b39770] dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
                         >
                           <div className="flex flex-col min-w-0">
                             <span className="text-[9px] font-bold uppercase opacity-60">
@@ -5346,7 +5373,7 @@ export function AdminPanel({
 
                         {/* 4. Fallback */}
                         <div
-                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isFallbackActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-gray-50 dark:bg-[#211c18] border-gray-100 dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
+                          className={`flex items-center justify-between gap-2 p-2 rounded border ${isFallbackActive ? "bg-green-50 dark:bg-emerald-950/40 border-green-200 dark:border-emerald-800/50 text-green-800 dark:text-emerald-300" : "bg-[#d7c09c] dark:bg-[#211c18] border-[#b39770] dark:border-[#2e261f] text-gray-400 dark:text-[#8c7f70]"}`}
                         >
                           <div className="flex flex-col min-w-0">
                             <span className="text-[9px] font-bold uppercase opacity-60">
@@ -5373,7 +5400,7 @@ export function AdminPanel({
         ) : activeTab === "voices" ? (
           <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
             <div
-              className={`bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex-1 flex flex-col min-h-0`}
+              className={`bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex-1 flex flex-col min-h-0`}
             >
               <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
                 <h3 className="text-lg font-serif font-bold">
@@ -5386,7 +5413,7 @@ export function AdminPanel({
                     size="sm"
                     onClick={handleAutoMatchUnassignedVoices}
                     disabled={!availableVoices || availableVoices.length === 0 || isFetchingVoices}
-                    className="h-8 px-3 border-[#d4c5b0] dark:border-[#352c23] bg-white dark:bg-[#191613] hover:bg-[#f5f0e5] dark:hover:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] text-xs whitespace-nowrap gap-1.5"
+                    className="h-8 px-3 border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] text-xs whitespace-nowrap gap-1.5"
                     title="Assign the best-matching ElevenLabs library voice to any unassigned characters while preserving existing assignments"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-[#8b7355] dark:text-[#d4b88c]" />
@@ -5397,12 +5424,12 @@ export function AdminPanel({
                     variant="outline"
                     size="sm"
                     onClick={() => setIsPreviewAllVoicesOpen(true)}
-                    className="h-8 px-3 border-[#d4c5b0] dark:border-[#352c23] bg-white dark:bg-[#191613] hover:bg-[#f5f0e5] dark:hover:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] text-xs whitespace-nowrap gap-1.5"
+                    className="h-8 px-3 border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] text-xs whitespace-nowrap gap-1.5"
                   >
                     <Volume2 className="w-3.5 h-3.5 text-[#8b7355] dark:text-[#d4b88c]" />
                     Preview All Voices
                   </Button>
-                  <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase font-mono bg-gray-100 dark:bg-[#2a231d] px-2 py-1 rounded">
+                  <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase font-mono bg-[#c8af89] dark:bg-[#2a231d] px-2 py-1 rounded">
                     Novel ID: {novelId}
                   </p>
                 </div>
@@ -5414,7 +5441,7 @@ export function AdminPanel({
                   value={voiceSearchQuery}
                   onChange={(e) => setVoiceSearchQuery(e.target.value)}
                   placeholder="Search characters by name..."
-                  className="w-full p-2 pl-3 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-sm outline-none focus:ring-1 focus:ring-[#8b7355] placeholder:text-gray-400 dark:placeholder:text-[#786b59]"
+                  className="w-full p-2 pl-3 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-sm outline-none focus:ring-1 focus:ring-[#8b7355] placeholder:text-gray-400 dark:placeholder:text-[#786b59]"
                 />
               </div>
 
@@ -5436,7 +5463,7 @@ export function AdminPanel({
                         "narrator".includes(
                           voiceSearchQuery.toLowerCase(),
                         )) && (
-                        <div className="p-4 bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] rounded flex flex-col md:flex-row md:items-center gap-4">
+                        <div className="p-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded flex flex-col md:flex-row md:items-center gap-4">
                           <div className="flex-1">
                             <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                               <label className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-1">
@@ -5508,7 +5535,7 @@ export function AdminPanel({
                                   }))
                                 }
                                 placeholder="ID"
-                                className="w-full sm:w-24 p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] font-mono text-[10px] outline-none focus:ring-1 focus:ring-[#8b7355]"
+                                className="w-full sm:w-24 p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] font-mono text-[10px] outline-none focus:ring-1 focus:ring-[#8b7355]"
                               />
                             </div>
                           </div>
@@ -5570,7 +5597,7 @@ export function AdminPanel({
                             return (
                               <div
                                 key={id}
-                                className="p-4 bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] rounded flex flex-col md:flex-row md:items-center gap-4"
+                                className="p-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded flex flex-col md:flex-row md:items-center gap-4"
                               >
                                 <div
                                   tabIndex={hasHoverInfo ? 0 : undefined}
@@ -5583,7 +5610,7 @@ export function AdminPanel({
                                   }
                                   onBlur={hideCharHoverCard}
                                   className={cn(
-                                    "w-12 h-12 rounded-full overflow-hidden bg-gray-100 dark:bg-[#2a231d] flex-shrink-0 border border-[#d4c5b0] dark:border-[#352c23] transition-all outline-none",
+                                    "w-12 h-12 rounded-full overflow-hidden bg-[#c8af89] dark:bg-[#2a231d] flex-shrink-0 border border-[#96784e] dark:border-[#352c23] transition-all outline-none",
                                     hasHoverInfo &&
                                       "cursor-help hover:border-[#8b7355] hover:ring-2 hover:ring-[#8b7355]/25 focus-visible:ring-2 focus-visible:ring-[#8b7355]",
                                   )}
@@ -5603,7 +5630,7 @@ export function AdminPanel({
                                       }
                                     />
                                   ) : (
-                                    <div className="w-full h-full flex items-center justify-center text-xs font-bold text-gray-400 dark:text-[#8c7f70] capitalize bg-[#f5f0e5] dark:bg-[#141210]">
+                                    <div className="w-full h-full flex items-center justify-center text-xs font-bold text-gray-400 dark:text-[#8c7f70] capitalize bg-[#c8af89] dark:bg-[#141210]">
                                       {char.name.charAt(0)}
                                     </div>
                                   )}
@@ -5701,7 +5728,7 @@ export function AdminPanel({
                                         }))
                                       }
                                       placeholder="ID"
-                                      className="w-full sm:w-24 p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] font-mono text-[10px] outline-none focus:ring-1 focus:ring-[#8b7355]"
+                                      className="w-full sm:w-24 p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] font-mono text-[10px] outline-none focus:ring-1 focus:ring-[#8b7355]"
                                     />
                                   </div>
                                 </div>
@@ -5743,11 +5770,11 @@ export function AdminPanel({
                           width: Math.min(cardWidth, viewportW - margin * 2),
                           zIndex: 450,
                         }}
-                        className="pointer-events-none bg-[#fdfbf7] dark:bg-[#1b1713] text-[#2c241a] dark:text-[#ece6dd] border border-[#d4c5b0] dark:border-[#3d342b] shadow-2xl p-3.5 space-y-2.5"
+                        className="pointer-events-none bg-[#decaa9] dark:bg-[#1b1713] text-[#21150c] dark:text-[#ece6dd] border border-[#96784e] dark:border-[#3d342b] shadow-2xl p-3.5 space-y-2.5"
                       >
                         <div className="flex items-start gap-3">
                           {portraitUrl && (
-                            <div className="w-12 h-14 overflow-hidden border border-[#d4c5b0] dark:border-[#3d342b] bg-[#f5f0e5] dark:bg-[#141210] shrink-0">
+                            <div className="w-12 h-14 overflow-hidden border border-[#96784e] dark:border-[#3d342b] bg-[#c8af89] dark:bg-[#141210] shrink-0">
                               <CachedAsset
                                 src={portraitUrl}
                                 alt={char.name}
@@ -5763,7 +5790,7 @@ export function AdminPanel({
                                 {char.name}
                               </h4>
                               {char.gender && (
-                                <span className="text-[9px] font-sans font-bold uppercase tracking-wider px-1.5 py-0.5 border border-[#d4c5b0] dark:border-[#3d342b] text-[#8b7355] dark:text-[#d4b88c] shrink-0">
+                                <span className="text-[9px] font-sans font-bold uppercase tracking-wider px-1.5 py-0.5 border border-[#96784e] dark:border-[#3d342b] text-[#8b7355] dark:text-[#d4b88c] shrink-0">
                                   {char.gender}
                                 </span>
                               )}
@@ -5805,7 +5832,7 @@ export function AdminPanel({
                   document.body,
                 )}
 
-              <div className="pt-6 mt-6 border-t border-gray-100 dark:border-[#2e261f] space-y-4">
+              <div className="pt-6 mt-6 border-t border-[#b39770] dark:border-[#2e261f] space-y-4">
                 {voiceMessage && (
                   <div
                     className={cn(
@@ -5836,7 +5863,7 @@ export function AdminPanel({
                     isSavingVoices || isFetchingVoices || isFetchingPreview
                   }
                   variant="outline"
-                  className="w-full h-12 border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#fdfbf7] dark:hover:bg-[#26211c] font-bold tracking-widest uppercase text-xs"
+                  className="w-full h-12 border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#f3e8d5] dark:hover:bg-[#26211c] font-bold tracking-widest uppercase text-xs"
                 >
                   {isFetchingPreview ? (
                     <Loader2 className="w-4 h-4 animate-spin mr-2" />
@@ -5851,7 +5878,7 @@ export function AdminPanel({
         ) : activeTab === "sprites" ? (
           <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
+              <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
                 <h3 className="text-lg font-serif font-bold mb-2">
                   Automated Generation
                 </h3>
@@ -5911,7 +5938,7 @@ export function AdminPanel({
                           !novelData
                         }
                         variant="outline"
-                        className="w-full h-10 border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#f5f0e5] dark:hover:bg-[#2a231d] font-bold tracking-widest uppercase text-xs"
+                        className="w-full h-10 border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] font-bold tracking-widest uppercase text-xs"
                       >
                         <RefreshCw className="w-4 h-4 mr-2" />
                         Generate All (Overwrite)
@@ -5921,7 +5948,7 @@ export function AdminPanel({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
+              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
                 <h3 className="text-lg font-serif font-bold mb-2">
                   Manual Upload
                 </h3>
@@ -5954,15 +5981,15 @@ export function AdminPanel({
             </div>
 
             {spriteResults.length > 0 && (
-              <div className="bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23]">
-                <div className="px-4 py-2 bg-[#f5f0e5] dark:bg-[#141210] border-b border-[#d4c5b0] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
+              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23]">
+                <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
                   Sprite Generation Logs
                 </div>
                 <div className="p-4 space-y-1 max-h-[200px] overflow-y-auto font-mono text-[10px]">
                   {spriteResults.map((res) => (
                     <div
                       key={res.key}
-                      className="flex items-center justify-between py-0.5 border-b border-gray-50 dark:border-[#26201a] last:border-0"
+                      className="flex items-center justify-between py-0.5 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
                     >
                       <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
                         {res.key}
@@ -5994,8 +6021,8 @@ export function AdminPanel({
               </div>
             )}
 
-            <div className="flex-1 bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] overflow-hidden flex flex-col min-h-0">
-              <div className="px-4 py-3 bg-[#f5f0e5] dark:bg-[#141210] border-b border-[#d4c5b0] dark:border-[#352c23]">
+            <div className="flex-1 bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] overflow-hidden flex flex-col min-h-0">
+              <div className="px-4 py-3 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23]">
                 <span className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
                   Character Portfolios ({sprites.length})
                 </span>
@@ -6028,7 +6055,7 @@ export function AdminPanel({
                       return (
                         <div
                           key={sprite.key}
-                          className="group relative aspect-[3/4] bg-gray-100 dark:bg-[#2a231d] border border-[#d4c5b0] dark:border-[#352c23] overflow-hidden cursor-pointer"
+                          className="group relative aspect-[3/4] bg-[#c8af89] dark:bg-[#2a231d] border border-[#96784e] dark:border-[#352c23] overflow-hidden cursor-pointer"
                           onClick={() =>
                             setLightboxImage(appendCacheBuster(sprite.url, assetVersion))
                           }
@@ -6103,6 +6130,11 @@ export function AdminPanel({
               setActiveTab("browse");
             }}
           />
+        ) : activeTab === "costs" ? (
+          <ApiCostDashboard
+            isDarkMode={isDarkMode}
+            novelTitleMap={novelTitleMap}
+          />
         ) : activeTab === "export" ? (
           <div className="flex-1 flex flex-col space-y-6">
             {/* Book Summary Banner */}
@@ -6117,8 +6149,8 @@ export function AdminPanel({
                 : currentNovelMeta?.genre || "";
 
               return (
-                <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col md:flex-row gap-4 sm:gap-6 shadow-sm">
-                  <div className="relative w-24 sm:w-28 aspect-[2/3] rounded overflow-hidden shadow-md border border-[#d4c5b0] dark:border-[#352c23] bg-black/10 shrink-0 mx-auto md:mx-0">
+                <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col md:flex-row gap-4 sm:gap-6 shadow-sm">
+                  <div className="relative w-24 sm:w-28 aspect-[2/3] rounded overflow-hidden shadow-md border border-[#96784e] dark:border-[#352c23] bg-black/10 shrink-0 mx-auto md:mx-0">
                     {resolvedCover ? (
                       <CachedAsset
                         src={resolvedCover}
@@ -6155,7 +6187,7 @@ export function AdminPanel({
                           </span>
                         )}
                       </div>
-                      <h3 className="text-xl font-serif font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                      <h3 className="text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
                         {currentNovelMeta?.title || novelId}
                       </h3>
                       {currentNovelMeta?.author && (
@@ -6176,7 +6208,7 @@ export function AdminPanel({
                           <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
                             Chapters
                           </div>
-                          <div className="text-base font-serif font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
                             {epubSummaryStats.chaptersCount}
                           </div>
                         </div>
@@ -6184,7 +6216,7 @@ export function AdminPanel({
                           <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
                             Scenes
                           </div>
-                          <div className="text-base font-serif font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
                             {epubSummaryStats.scenesCount}
                           </div>
                         </div>
@@ -6192,7 +6224,7 @@ export function AdminPanel({
                           <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
                             Passages
                           </div>
-                          <div className="text-base font-serif font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
                             {epubSummaryStats.passagesCount.toLocaleString()}
                           </div>
                         </div>
@@ -6200,7 +6232,7 @@ export function AdminPanel({
                           <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
                             Words
                           </div>
-                          <div className="text-base font-serif font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
                             ~{epubSummaryStats.wordCount.toLocaleString()}
                           </div>
                         </div>
@@ -6218,7 +6250,7 @@ export function AdminPanel({
 
             {/* EPUB Configuration Options */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
-              <div className="bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg space-y-4">
+              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg space-y-4">
                 <h4 className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-2">
                   <ImageIcon className="w-4 h-4" />
                   Book Matter & Artwork
@@ -6236,10 +6268,10 @@ export function AdminPanel({
                         }))
                       }
                       disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#d4c5b0] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
+                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
                         Embed Cover Image
                       </div>
                       <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
@@ -6259,10 +6291,10 @@ export function AdminPanel({
                         }))
                       }
                       disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#d4c5b0] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
+                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
                         Include Title Page & Synopsis
                       </div>
                       <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
@@ -6282,10 +6314,10 @@ export function AdminPanel({
                         }))
                       }
                       disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#d4c5b0] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
+                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
                         Include Dramatis Personae ({epubSummaryStats.charactersCount} characters)
                       </div>
                       <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
@@ -6317,10 +6349,10 @@ export function AdminPanel({
                       disabled={
                         isExportingEpub || !epubOptions.includeDramatisPersonae
                       }
-                      className="mt-0.5 rounded border-[#d4c5b0] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
+                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
                         Embed Character Portraits
                       </div>
                       <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
@@ -6340,10 +6372,10 @@ export function AdminPanel({
                         }))
                       }
                       disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#d4c5b0] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
+                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
                         Embed Scene Illustrations
                       </div>
                       <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
@@ -6375,10 +6407,10 @@ export function AdminPanel({
                       disabled={
                         isExportingEpub || !epubOptions.includeSceneImages
                       }
-                      className="mt-0.5 rounded border-[#d4c5b0] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
+                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
                     />
                     <div>
-                      <div className="text-sm font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
                         Include Per-Passage Illustrations
                       </div>
                       <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
@@ -6389,7 +6421,7 @@ export function AdminPanel({
                 </div>
               </div>
 
-              <div className="bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col justify-between space-y-5">
+              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col justify-between space-y-5">
                 <div className="space-y-4">
                   <h4 className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-2">
                     <Layers className="w-4 h-4" />
@@ -6409,12 +6441,12 @@ export function AdminPanel({
                       className={cn(
                         "w-full p-3.5 text-left rounded border transition-colors",
                         epubOptions.dialogueFormat === "editorial"
-                          ? "bg-[#fdfbf7] dark:bg-[#211c18] border-[#8b7355] dark:border-[#a88b67] ring-1 ring-[#8b7355]"
-                          : "bg-white dark:bg-[#191613] border-[#e6dfd3] dark:border-[#352c23] hover:bg-[#faf6ef] dark:hover:bg-[#26211c]",
+                          ? "bg-[#decaa9] dark:bg-[#211c18] border-[#8b7355] dark:border-[#a88b67] ring-1 ring-[#8b7355]"
+                          : "bg-[#decaa9] dark:bg-[#191613] border-[#ae926a] dark:border-[#352c23] hover:bg-[#f0e4ce] dark:hover:bg-[#26211c]",
                       )}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                        <span className="text-sm font-bold text-[#21150c] dark:text-[#f5efe6]">
                           Editorial Script Layout
                         </span>
                         {epubOptions.dialogueFormat === "editorial" && (
@@ -6438,12 +6470,12 @@ export function AdminPanel({
                       className={cn(
                         "w-full p-3.5 text-left rounded border transition-colors",
                         epubOptions.dialogueFormat === "prose"
-                          ? "bg-[#fdfbf7] dark:bg-[#211c18] border-[#8b7355] dark:border-[#a88b67] ring-1 ring-[#8b7355]"
-                          : "bg-white dark:bg-[#191613] border-[#e6dfd3] dark:border-[#352c23] hover:bg-[#faf6ef] dark:hover:bg-[#26211c]",
+                          ? "bg-[#decaa9] dark:bg-[#211c18] border-[#8b7355] dark:border-[#a88b67] ring-1 ring-[#8b7355]"
+                          : "bg-[#decaa9] dark:bg-[#191613] border-[#ae926a] dark:border-[#352c23] hover:bg-[#f0e4ce] dark:hover:bg-[#26211c]",
                       )}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#2c241a] dark:text-[#f5efe6]">
+                        <span className="text-sm font-bold text-[#21150c] dark:text-[#f5efe6]">
                           Classic Book Prose
                         </span>
                         {epubOptions.dialogueFormat === "prose" && (
@@ -6503,7 +6535,7 @@ export function AdminPanel({
 
             {/* Export Progress Bar */}
             {isExportingEpub && epubProgress && (
-              <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-5 rounded-lg space-y-2.5">
+              <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-5 rounded-lg space-y-2.5">
                 <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
                   <span>
                     {epubProgress.phase}
@@ -6574,13 +6606,13 @@ export function AdminPanel({
         ) : (
           <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
             {/* Prompt Scope Switch */}
-            <div className="flex border-b border-gray-100 dark:border-[#2e261f] overflow-x-auto">
+            <div className="flex border-b border-[#b39770] dark:border-[#2e261f] overflow-x-auto">
               <button
                 onClick={() => setPromptScope("global")}
                 className={cn(
                   "flex-1 sm:flex-initial px-3 sm:px-6 py-3 text-xs font-bold uppercase tracking-widest transition-colors whitespace-nowrap text-center",
                   promptScope === "global"
-                    ? "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b-2 border-amber-800"
+                    ? "bg-[#d5bb90] dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b-2 border-amber-800"
                     : "text-gray-400 dark:text-[#8c7f70] hover:text-gray-600 dark:hover:text-[#cfc3b3]",
                 )}
               >
@@ -6591,7 +6623,7 @@ export function AdminPanel({
                 className={cn(
                   "flex-1 sm:flex-initial px-3 sm:px-6 py-3 text-xs font-bold uppercase tracking-widest transition-colors whitespace-nowrap text-center",
                   promptScope === "scene"
-                    ? "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b-2 border-amber-800"
+                    ? "bg-[#d5bb90] dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b-2 border-amber-800"
                     : "text-gray-400 dark:text-[#8c7f70] hover:text-gray-600 dark:hover:text-[#cfc3b3]",
                 )}
               >
@@ -6599,7 +6631,7 @@ export function AdminPanel({
               </button>
             </div>
 
-            <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex-1 flex flex-col">
+            <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex-1 flex flex-col">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
                 <h3 className="text-lg font-serif font-bold">
                   {promptScope === "global"
@@ -6610,12 +6642,12 @@ export function AdminPanel({
                   <select
                     value={selectedSceneId}
                     onChange={(e) => setSelectedSceneId(e.target.value)}
-                    className="w-full sm:w-auto p-2 sm:p-1.5 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 sm:max-w-[200px]"
+                    className="w-full sm:w-auto p-2 sm:p-1.5 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 sm:max-w-[200px]"
                   >
                     {novelData.chapters.map((ch) => (
-                      <optgroup key={ch.id} label={ch.title} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                      <optgroup key={ch.id} label={ch.title} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                         {ch.scenes.map((s) => (
-                          <option key={s.id} value={s.id} className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">
+                          <option key={s.id} value={s.id} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
                             {s.title}
                           </option>
                         ))}
@@ -6632,10 +6664,10 @@ export function AdminPanel({
               </p>
 
               {promptScope === "scene" && selectedSceneData && (
-                <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-6 p-4 bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] rounded">
+                <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-6 p-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded">
                   <div className="space-y-4">
                     <div
-                      className="aspect-video bg-gray-100 dark:bg-[#2a231d] border border-[#d4c5b0] dark:border-[#352c23] overflow-hidden relative cursor-pointer group"
+                      className="aspect-video bg-[#c8af89] dark:bg-[#2a231d] border border-[#96784e] dark:border-[#352c23] overflow-hidden relative cursor-pointer group"
                       onClick={() =>
                         promptBackgroundUrl &&
                         setLightboxImage(
@@ -6693,7 +6725,7 @@ export function AdminPanel({
                             "flex items-center gap-2 p-1.5 rounded",
                             currentPrompt
                               ? "bg-green-50 dark:bg-emerald-950/40 text-green-800 dark:text-emerald-300 border border-green-100 dark:border-emerald-900/50"
-                              : "bg-gray-50 dark:bg-[#211c18] text-gray-400 dark:text-[#8c7f70]",
+                              : "bg-[#d7c09c] dark:bg-[#211c18] text-gray-400 dark:text-[#8c7f70]",
                           )}
                         >
                           <div
@@ -6711,14 +6743,14 @@ export function AdminPanel({
                           <div className="w-2 h-2 rounded-full bg-blue-500" />
                           <span>Global Style Prompt (FALLBACK)</span>
                         </div>
-                        <div className="flex items-center gap-2 p-1.5 bg-gray-50 dark:bg-[#211c18] text-gray-600 dark:text-[#cfc3b3] border border-gray-100 dark:border-[#2e261f] rounded">
+                        <div className="flex items-center gap-2 p-1.5 bg-[#d7c09c] dark:bg-[#211c18] text-gray-600 dark:text-[#cfc3b3] border border-[#b39770] dark:border-[#2e261f] rounded">
                           <div className="w-2 h-2 rounded-full bg-gray-400 dark:bg-[#52463a]" />
                           <span>Novel Default Metadata (LAST RESORT)</span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-gray-50 dark:border-[#26201a]">
+                    <div className="pt-2 border-t border-[#b89d76] dark:border-[#26201a]">
                       <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] leading-relaxed uppercase font-bold tracking-tighter">
                         Location:{" "}
                         {(selectedSceneData.background.includes("/api/s3/")
@@ -6748,7 +6780,7 @@ export function AdminPanel({
                     value={currentPrompt}
                     onChange={(e) => setCurrentPrompt(e.target.value)}
                     placeholder="Enter style instructions (e.g. realistic, watercolor, cinematic lighting...)"
-                    className="w-full h-full min-h-[180px] sm:min-h-[220px] p-4 border border-[#d4c5b0] dark:border-[#352c23] rounded bg-white dark:bg-[#191613] font-mono text-sm resize-none focus:ring-1 focus:ring-[#8b7355] outline-none transition-all"
+                    className="w-full h-full min-h-[180px] sm:min-h-[220px] p-4 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] font-mono text-sm resize-none focus:ring-1 focus:ring-[#8b7355] outline-none transition-all"
                   />
                 </div>
 
@@ -6784,7 +6816,7 @@ export function AdminPanel({
                 </div>
               </div>
 
-              <div className="mt-6 p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900/50 rounded text-xs text-amber-800 dark:text-amber-300 leading-relaxed italic">
+              <div className="mt-6 p-4 bg-[#d5bb90] dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900/50 rounded text-xs text-amber-800 dark:text-amber-300 leading-relaxed italic">
                 <strong>Note:</strong>{" "}
                 {promptScope === "global"
                   ? "Changes to the style prompt will affect all future 'Regenerate' and 'Batch Generation' actions for this novel."
@@ -6812,17 +6844,17 @@ export function AdminPanel({
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.95 }}
                 className={cn(
-                  "bg-white dark:bg-[#191613] w-full max-w-4xl max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(85vh,var(--modal-safe-max-h))] flex flex-col shadow-2xl overflow-hidden rounded-lg border border-[#d4c5b0] dark:border-[#352c23]",
+                  "bg-[#decaa9] dark:bg-[#191613] w-full max-w-4xl max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(85vh,var(--modal-safe-max-h))] flex flex-col shadow-2xl overflow-hidden rounded-lg border border-[#96784e] dark:border-[#352c23]",
                   maximizedSubModals.assignBg && "modal-maximized-panel",
                 )}
               >
-                <div className="p-3 sm:p-4 border-b border-[#d4c5b0] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#fdfbf7] dark:bg-[#211c18]">
+                <div className="p-3 sm:p-4 border-b border-[#96784e] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#decaa9] dark:bg-[#211c18]">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 bg-[#8b7355] text-white flex items-center justify-center rounded shrink-0">
                       <ImageIcon className="w-6 h-6" />
                     </div>
                     <div className="min-w-0">
-                      <h2 className="text-lg sm:text-xl font-serif font-bold text-[#2c241a] dark:text-[#f5efe6] truncate">
+                      <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
                         Assign Background Asset
                       </h2>
                       <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold truncate">
@@ -6843,18 +6875,18 @@ export function AdminPanel({
                     <ModalMaximizeButton
                       isMaximized={Boolean(maximizedSubModals.assignBg)}
                       onToggle={() => toggleSubModalMaximize("assignBg")}
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
+                      className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
                     />
                     <button
                       onClick={() => setAssigningTo(null)}
-                      className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
+                      className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
                     >
                       <X className="w-6 h-6 text-gray-400 dark:text-[#8c7f70]" />
                     </button>
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-3 sm:p-6 custom-scrollbar bg-[#faf7f2] dark:bg-[#211c18]">
+                <div className="flex-1 overflow-y-auto p-3 sm:p-6 custom-scrollbar bg-[#d6bf9b] dark:bg-[#211c18]">
                   {assets.length === 0 ? (
                     <div className="flex flex-col items-center justify-center p-12 sm:p-24 text-gray-400 dark:text-[#8c7f70] text-center">
                       <ImageIcon className="w-16 h-16 mb-4 opacity-20" />
@@ -6868,7 +6900,7 @@ export function AdminPanel({
                       {assets.map((asset) => (
                         <div
                           key={asset.key}
-                          className="group relative aspect-video bg-gray-100 dark:bg-[#2a231d] border-2 border-transparent hover:border-[#8b7355] overflow-hidden cursor-pointer transition-all shadow-md hover:shadow-xl"
+                          className="group relative aspect-video bg-[#c8af89] dark:bg-[#2a231d] border-2 border-transparent hover:border-[#8b7355] overflow-hidden cursor-pointer transition-all shadow-md hover:shadow-xl"
                           onClick={() => handleAssignBackground(asset.url)}
                         >
                           <img
@@ -6878,7 +6910,7 @@ export function AdminPanel({
                             referrerPolicy="no-referrer"
                           />
                           <div className="absolute inset-0 bg-[#8b7355]/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <div className="bg-white dark:bg-[#191613] text-[#8b7355] dark:text-[#d4b88c] px-4 py-2 text-[10px] font-bold uppercase tracking-widest shadow-2xl transform translate-y-2 group-hover:translate-y-0 transition-transform">
+                            <div className="bg-[#decaa9] dark:bg-[#191613] text-[#8b7355] dark:text-[#d4b88c] px-4 py-2 text-[10px] font-bold uppercase tracking-widest shadow-2xl transform translate-y-2 group-hover:translate-y-0 transition-transform">
                               Select This Asset
                             </div>
                           </div>
@@ -6900,14 +6932,14 @@ export function AdminPanel({
                   )}
                 </div>
 
-                <div className="p-3 sm:p-4 border-t border-[#d4c5b0] dark:border-[#352c23] flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5 bg-white dark:bg-[#191613]">
+                <div className="p-3 sm:p-4 border-t border-[#96784e] dark:border-[#352c23] flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5 bg-[#decaa9] dark:bg-[#191613]">
                   <span className="text-[11px] text-gray-500 dark:text-[#a89b8b] italic">
                     Showing {assets.length} available assets for this novel.
                   </span>
                   <Button
                     onClick={() => setAssigningTo(null)}
                     variant="outline"
-                    className="w-full sm:w-auto border-[#d4c5b0] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px] h-10 px-8"
+                    className="w-full sm:w-auto border-[#96784e] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px] h-10 px-8"
                   >
                     Cancel
                   </Button>
@@ -6931,17 +6963,17 @@ export function AdminPanel({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-5 sm:p-8"
+              className="bg-[#decaa9] dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-5 sm:p-8"
               onClick={(e) => e.stopPropagation()}
             >
               <div
                 className={cn(
                   "w-12 h-12 rounded-full flex items-center justify-center mb-6",
                   spriteBatchConfirm.overwrite
-                    ? "bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400"
+                    ? "bg-[#d5bb90] dark:bg-amber-950/40 text-amber-600 dark:text-amber-400"
                     : spriteBatchConfirm.count === 0
                       ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400"
-                      : "bg-[#f5f0e5] dark:bg-[#141210] text-[#8b7355] dark:text-[#d4b88c]",
+                      : "bg-[#c8af89] dark:bg-[#141210] text-[#8b7355] dark:text-[#d4b88c]",
                 )}
               >
                 {spriteBatchConfirm.count === 0 ? (
@@ -6953,7 +6985,7 @@ export function AdminPanel({
                 )}
               </div>
 
-              <h3 className="text-xl font-serif font-bold text-[#2c241a] dark:text-[#f5efe6] mb-2">
+              <h3 className="text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] mb-2">
                 {spriteBatchConfirm.overwrite
                   ? "Regenerate All Portraits"
                   : spriteBatchConfirm.count === 0
@@ -6961,7 +6993,7 @@ export function AdminPanel({
                     : "Confirm Portrait Generation"}
               </h3>
 
-              <p className="text-base font-semibold text-[#2c241a] dark:text-[#f5efe6] mb-3 tabular-nums">
+              <p className="text-base font-semibold text-[#21150c] dark:text-[#f5efe6] mb-3 tabular-nums">
                 {spriteBatchConfirm.count === 0
                   ? `0 portraits will be generated.`
                   : `${spriteBatchConfirm.count} ${spriteBatchConfirm.count === 1 ? "portrait" : "portraits"} will be generated${spriteBatchConfirm.total > 0 ? ` (${spriteBatchConfirm.total} total characters)` : ""}.`}
@@ -6976,8 +7008,8 @@ export function AdminPanel({
               </p>
 
               {spriteBatchConfirm.targetNames.length > 0 && (
-                <div className="mb-6 bg-[#fdfbf7] dark:bg-[#211c18] border border-[#e6dfd3] dark:border-[#352c23] p-3 text-xs text-[#5c4d3c] dark:text-[#cfc3b3] leading-relaxed">
-                  <span className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                <div className="mb-6 bg-[#decaa9] dark:bg-[#211c18] border border-[#ae926a] dark:border-[#352c23] p-3 text-xs text-[#5c4d3c] dark:text-[#cfc3b3] leading-relaxed">
+                  <span className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                     Characters:{" "}
                   </span>
                   {spriteBatchConfirm.targetNames.slice(0, 8).join(", ")}
@@ -6990,7 +7022,7 @@ export function AdminPanel({
                 <Button
                   onClick={() => setSpriteBatchConfirm(null)}
                   variant="outline"
-                  className="w-full sm:flex-1 h-11 sm:h-12 border-[#d4c5b0] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px]"
+                  className="w-full sm:flex-1 h-11 sm:h-12 border-[#96784e] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px]"
                 >
                   {spriteBatchConfirm.count === 0 ? "Close" : "Cancel"}
                 </Button>
@@ -7021,7 +7053,7 @@ export function AdminPanel({
             initial={{ opacity: 0, y: 100 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 100 }}
-            className="fixed bottom-0 left-0 right-0 z-[200] bg-white dark:bg-[#191613] border-t border-[#d4c5b0] dark:border-[#352c23] shadow-[0_-10px_30px_rgba(0,0,0,0.1)] p-4 sm:p-6 max-h-[85dvh] overflow-y-auto"
+            className="fixed bottom-0 left-0 right-0 z-[200] bg-[#decaa9] dark:bg-[#191613] border-t border-[#96784e] dark:border-[#352c23] shadow-[0_-10px_30px_rgba(0,0,0,0.1)] p-4 sm:p-6 max-h-[85dvh] overflow-y-auto"
           >
             <div className="max-w-4xl mx-auto flex flex-col gap-4">
               <div className="flex items-center justify-between gap-3">
@@ -7043,13 +7075,13 @@ export function AdminPanel({
                     setMetadataViewKey(null);
                     setSelectedAssetMetadata(null);
                   }}
-                  className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
+                  className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] p-4 rounded min-h-[100px] relative">
+              <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 rounded min-h-[100px] relative">
                 {isFetchingMetadata ? (
                   <div className="absolute inset-0 flex items-center justify-center bg-white/60 dark:bg-[#191613]/75">
                     <Loader2 className="w-6 h-6 animate-spin text-[#8b7355] dark:text-[#d4b88c]" />
@@ -7147,12 +7179,12 @@ export function AdminPanel({
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               className={cn(
-                "bg-white dark:bg-[#191613] rounded-lg shadow-2xl w-full max-w-4xl max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(80vh,var(--modal-safe-max-h))] flex flex-col overflow-hidden",
+                "bg-[#decaa9] dark:bg-[#191613] rounded-lg shadow-2xl w-full max-w-4xl max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(80vh,var(--modal-safe-max-h))] flex flex-col overflow-hidden",
                 maximizedSubModals.s3Preview && "modal-maximized-panel",
               )}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="p-3 sm:p-4 border-b flex items-center justify-between bg-gray-50 dark:bg-[#211c18]">
+              <div className="p-3 sm:p-4 border-b flex items-center justify-between bg-[#d7c09c] dark:bg-[#211c18]">
                 <div className="flex items-center gap-2 min-w-0">
                   <Terminal className="w-5 h-5 text-[#8b7355] dark:text-[#d4b88c] shrink-0" />
                   <h3 className="font-bold text-[#8b7355] dark:text-[#d4b88c] uppercase tracking-wider text-xs sm:text-sm truncate">
@@ -7163,7 +7195,7 @@ export function AdminPanel({
                   <ModalMaximizeButton
                     isMaximized={Boolean(maximizedSubModals.s3Preview)}
                     onToggle={() => toggleSubModalMaximize("s3Preview")}
-                    className="rounded-full min-h-[44px] min-w-[44px] hover:bg-gray-200/70 dark:hover:bg-white/10 text-gray-600 dark:text-[#bfb3a2]"
+                    className="rounded-full min-h-[44px] min-w-[44px] hover:bg-[#af9165]/70 dark:hover:bg-white/10 text-gray-600 dark:text-[#bfb3a2]"
                   />
                   <Button
                     variant="ghost"
@@ -7180,7 +7212,7 @@ export function AdminPanel({
                   {s3PreviewContent}
                 </pre>
               </div>
-              <div className="p-3 sm:p-4 border-t bg-gray-50 dark:bg-[#211c18] flex flex-col sm:flex-row sm:justify-end gap-2 sm:gap-3">
+              <div className="p-3 sm:p-4 border-t bg-[#d7c09c] dark:bg-[#211c18] flex flex-col sm:flex-row sm:justify-end gap-2 sm:gap-3">
                 <Button
                   variant="outline"
                   size="sm"
@@ -7229,18 +7261,18 @@ export function AdminPanel({
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.95, opacity: 0, y: 20 }}
               className={cn(
-                "bg-white dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-2xl w-full flex flex-col max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] overflow-hidden",
+                "bg-[#decaa9] dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-2xl w-full flex flex-col max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] overflow-hidden",
                 maximizedSubModals.voiceDesign && "modal-maximized-panel",
               )}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="p-3 sm:p-4 border-b border-[#d4c5b0] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#fdfbf7] dark:bg-[#211c18]">
+              <div className="p-3 sm:p-4 border-b border-[#96784e] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#decaa9] dark:bg-[#211c18]">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 bg-purple-600 text-white flex items-center justify-center rounded shrink-0">
                     <Sparkles className="w-6 h-6" />
                   </div>
                   <div className="min-w-0">
-                    <h2 className="text-lg sm:text-xl font-serif font-bold text-[#2c241a] dark:text-[#f5efe6] truncate">
+                    <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
                       Create Voice for {voiceDesignChar.name}
                     </h2>
                     <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold">
@@ -7252,25 +7284,25 @@ export function AdminPanel({
                   <ModalMaximizeButton
                     isMaximized={Boolean(maximizedSubModals.voiceDesign)}
                     onToggle={() => toggleSubModalMaximize("voiceDesign")}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
+                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
                   />
                   <button
                     onClick={() => setIsVoiceDesignOpen(false)}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
+                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
                   >
                     <X className="w-6 h-6 text-gray-400 dark:text-[#8c7f70]" />
                   </button>
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 custom-scrollbar bg-white dark:bg-[#191613]">
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 custom-scrollbar bg-[#decaa9] dark:bg-[#191613]">
                 {userSubscription && (
                   <div
                     className={cn(
                       "p-3 text-xs border rounded space-y-1.5",
                       isDarkMode
                         ? "bg-[#2b2215] border-[#594423] text-[#f0d095]"
-                        : "bg-amber-50 border-amber-200 text-amber-900",
+                        : "bg-[#d5bb90] border-amber-200 text-amber-900",
                     )}
                   >
                     <div className="flex items-center justify-between font-semibold">
@@ -7301,7 +7333,7 @@ export function AdminPanel({
                         }))
                       }
                       placeholder="Describe how the voice should sound... (e.g. A deep, dramatic narrator with a gravelly British accent. At least 20 characters.)"
-                      className="w-full h-32 p-3 text-sm border border-[#d4c5b0] dark:border-[#352c23] rounded focus:ring-1 focus:ring-[#8b7355] outline-none"
+                      className="w-full h-32 p-3 text-sm border border-[#96784e] dark:border-[#352c23] rounded focus:ring-1 focus:ring-[#8b7355] outline-none"
                     />
                   </div>
 
@@ -7318,10 +7350,10 @@ export function AdminPanel({
                             gender: e.target.value as any,
                           }))
                         }
-                        className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded text-sm outline-none bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
+                        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded text-sm outline-none bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
                       >
-                        <option value="male" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Male</option>
-                        <option value="female" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Female</option>
+                        <option value="male" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Male</option>
+                        <option value="female" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Female</option>
                       </select>
                     </div>
                     <div>
@@ -7336,11 +7368,11 @@ export function AdminPanel({
                             age: e.target.value as any,
                           }))
                         }
-                        className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded text-sm outline-none bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
+                        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded text-sm outline-none bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
                       >
-                        <option value="young" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Young</option>
-                        <option value="middle_aged" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Middle Aged</option>
-                        <option value="old" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Old</option>
+                        <option value="young" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Young</option>
+                        <option value="middle_aged" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Middle Aged</option>
+                        <option value="old" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Old</option>
                       </select>
                     </div>
                   </div>
@@ -7358,13 +7390,13 @@ export function AdminPanel({
                             accent: e.target.value,
                           }))
                         }
-                        className="w-full p-2 border border-[#d4c5b0] dark:border-[#352c23] rounded text-sm outline-none bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
+                        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded text-sm outline-none bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
                       >
-                        <option value="american" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">American</option>
-                        <option value="british" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">British</option>
-                        <option value="african" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">African</option>
-                        <option value="australian" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Australian</option>
-                        <option value="indian" className="bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6]">Indian</option>
+                        <option value="american" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">American</option>
+                        <option value="british" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">British</option>
+                        <option value="african" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">African</option>
+                        <option value="australian" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Australian</option>
+                        <option value="indian" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Indian</option>
                       </select>
                     </div>
                     <div>
@@ -7447,7 +7479,7 @@ export function AdminPanel({
                 )}
               </div>
 
-              <div className="p-4 sm:p-6 border-t border-[#d4c5b0] dark:border-[#352c23] bg-[#fdfbf7] dark:bg-[#211c18] flex flex-col gap-3">
+              <div className="p-4 sm:p-6 border-t border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#211c18] flex flex-col gap-3">
                 <Button
                   onClick={handleGenerateVoiceDesignPreview}
                   disabled={
@@ -7469,7 +7501,7 @@ export function AdminPanel({
                   <Button
                     onClick={() => setIsVoiceDesignOpen(false)}
                     variant="outline"
-                    className="flex-1 h-12 border-[#d4c5b0] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px]"
+                    className="flex-1 h-12 border-[#96784e] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px]"
                   >
                     Cancel
                   </Button>
@@ -7508,18 +7540,18 @@ export function AdminPanel({
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.95, opacity: 0, y: 20 }}
               className={cn(
-                "bg-white dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-2xl w-full flex flex-col max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] overflow-hidden",
+                "bg-[#decaa9] dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-2xl w-full flex flex-col max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] overflow-hidden",
                 maximizedSubModals.searchVoice && "modal-maximized-panel",
               )}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="p-3 sm:p-4 border-b border-[#d4c5b0] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#fdfbf7] dark:bg-[#211c18]">
+              <div className="p-3 sm:p-4 border-b border-[#96784e] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#decaa9] dark:bg-[#211c18]">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 bg-[#8b7355] text-white flex items-center justify-center rounded shrink-0">
                     <Search className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <h2 className="text-lg sm:text-xl font-serif font-bold text-[#2c241a] dark:text-[#f5efe6] truncate">
+                    <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
                       Search Voice for {searchVoiceChar.name}
                     </h2>
                     <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold">
@@ -7531,11 +7563,11 @@ export function AdminPanel({
                   <ModalMaximizeButton
                     isMaximized={Boolean(maximizedSubModals.searchVoice)}
                     onToggle={() => toggleSubModalMaximize("searchVoice")}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
+                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
                   />
                   <button
                     onClick={() => setIsSearchVoiceOpen(false)}
-                    className="p-2 hover:bg-gray-100 dark:hover:bg-[#2e2620] rounded-full transition-colors cursor-pointer shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
+                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors cursor-pointer shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
                   >
                     <X className="w-6 h-6 text-gray-400 dark:text-[#8c7f70]" />
                   </button>

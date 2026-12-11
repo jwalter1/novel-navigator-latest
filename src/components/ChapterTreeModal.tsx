@@ -281,7 +281,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
               "max-w-2xl w-full max-h-[min(86dvh,var(--modal-safe-max-h))] flex flex-col p-5 sm:p-6 rounded-none shadow-2xl border overflow-hidden gap-0",
               isDarkMode
                 ? "bg-[#181512] border-[#3d342b] text-[#ece6dd]"
-                : "bg-white border-[#d4c5b0] text-[#2c241a]",
+                : "bg-[#decaa9] border-[#96784e] text-[#21150c]",
               isMaximized && "modal-maximized-panel",
             )}
           >
@@ -295,7 +295,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                     "-ml-2 rounded-none cursor-pointer shrink-0",
                     isDarkMode
                       ? "text-[#ece6dd] hover:bg-[#2a231c] hover:text-white dark:hover:bg-[#2a231c] dark:hover:text-white"
-                      : "text-[#2c241a] hover:bg-gray-100 hover:text-[#1a1a1a] dark:hover:bg-gray-100 dark:hover:text-[#1a1a1a]",
+                      : "text-[#21150c] hover:bg-[#bca076] hover:text-[#241910] dark:hover:bg-gray-100 dark:hover:text-[#241910]",
                   )}
                   onClick={onClose}
                   aria-label="Back"
@@ -335,10 +335,10 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                       showBookmarkedOnly
                         ? isDarkMode
                           ? "bg-amber-500/20 border-amber-400/60 text-amber-300"
-                          : "bg-amber-50 border-amber-500 text-amber-800"
+                          : "bg-[#d5bb90] border-amber-500 text-amber-800"
                         : isDarkMode
                           ? "border-[#3d342b] text-[#b6a897] hover:bg-[#28211b] hover:text-white"
-                          : "border-[#d4c5b0] text-[#5c4e3e] hover:bg-[#f5efe4] hover:text-[#1a1a1a]",
+                          : "border-[#96784e] text-[#3d2817] hover:bg-[#c1a67d] hover:text-[#241910]",
                     )}
                   >
                     <BookmarkIcon
@@ -359,7 +359,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                     "h-8 w-8 rounded-none",
                     isDarkMode
                       ? "text-[#b6a897] hover:bg-[#2a231c] hover:text-white"
-                      : "text-[#5c4e3e] hover:bg-gray-100 hover:text-[#1a1a1a]",
+                      : "text-[#3d2817] hover:bg-[#bca076] hover:text-[#241910]",
                   )}
                 />
               </div>
@@ -401,7 +401,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                   "w-full h-10 pl-9 pr-8 text-sm font-sans border outline-none transition-colors",
                   isDarkMode
                     ? "bg-[#1f1b17] border-[#3d342b] text-[#f5efe6] placeholder:text-[#887b6c] focus:border-amber-400/70"
-                    : "bg-[#faf8f4] border-gray-300 text-[#1a1a1a] placeholder:text-gray-400 focus:border-[#2c241a]",
+                    : "bg-[#dcc7a5] border-[#96784e] text-[#1b1109] placeholder:text-gray-400 focus:border-[#2c241a]",
                 )}
               />
               {query && (
@@ -443,7 +443,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                     "text-xs font-sans font-medium cursor-pointer shrink-0 transition-colors",
                     isDarkMode
                       ? "text-[#c9b9a6] hover:text-amber-300"
-                      : "text-[#5c4e3e] hover:text-[#1a1a1a]",
+                      : "text-[#3d2817] hover:text-[#241910]",
                   )}
                 >
                   {allExpanded ? "Collapse all" : "Expand all"}
@@ -503,7 +503,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                             "group flex items-center w-full border border-transparent transition-colors",
                             isDarkMode
                               ? "text-[#ece6dd] hover:bg-[#28211b] hover:text-white"
-                              : "text-[#2c241a] hover:bg-[#f5efe4] hover:text-[#1a1a1a]",
+                              : "text-[#21150c] hover:bg-[#c1a67d] hover:text-[#241910]",
                           )}
                         >
                           <button
@@ -632,11 +632,11 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                             "group flex items-center w-full min-h-[52px] transition-colors",
                             isDarkMode
                               ? "text-[#ece6dd] hover:bg-[#28211b] hover:text-white"
-                              : "text-[#2c241a] hover:bg-[#f5efe4] hover:text-[#1a1a1a]",
+                              : "text-[#21150c] hover:bg-[#c1a67d] hover:text-[#241910]",
                             isSelectedChapter &&
                               (isDarkMode
                                 ? "bg-[#26201a] text-white main-chapter-selected"
-                                : "bg-[#f3ede2] main-chapter-selected"),
+                                : "bg-[#c5ac85] main-chapter-selected"),
                           )}
                         >
                           {/* Expand / Collapse Toggle */}
@@ -657,7 +657,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                 "w-9 self-stretch shrink-0 flex items-center justify-center cursor-pointer transition-colors",
                                 isDarkMode
                                   ? "text-[#a99b89] hover:text-white"
-                                  : "text-[#6e604f] hover:text-[#1a1a1a]",
+                                  : "text-[#6e604f] hover:text-[#241910]",
                               )}
                             >
                               <ChevronRight
@@ -741,7 +741,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                   : "font-medium",
                                 isDarkMode
                                   ? "text-[#ece6dd]"
-                                  : "text-[#2c241a]",
+                                  : "text-[#21150c]",
                               )}
                             >
                               {entry.chapter.title}
@@ -823,11 +823,11 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                         "group/scene flex items-center w-full min-h-[40px] transition-colors",
                                         isDarkMode
                                           ? "text-[#d8cfc2] hover:bg-[#241e19] hover:text-white"
-                                          : "text-[#3d3225] hover:bg-[#f7f2e9] hover:text-[#1a1a1a]",
+                                          : "text-[#3d3225] hover:bg-[#f7f2e9] hover:text-[#241910]",
                                         isCurrentScene &&
                                           (isDarkMode
                                             ? "bg-[#2a221b] text-white"
-                                            : "bg-[#efe7d8] text-[#1a140f]"),
+                                            : "bg-[#c9b18b] text-[#1a140f]"),
                                       )}
                                     >
                                       <button

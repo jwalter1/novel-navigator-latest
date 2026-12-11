@@ -5,6 +5,10 @@ import {
   hasPassageEmbeddingHnswIndex,
   rebuildPassageEmbeddingHnswIndex,
 } from './bootstrapSearchSchema.ts';
+import {
+  instrumentGenAI,
+  withApiCostContext,
+} from '../../server/apiCostTracker.ts';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
 export const QUERY_EXPANSION_MODEL = 'gemini-3.1-flash-lite';
@@ -41,14 +45,16 @@ function getGeminiClient(): GoogleGenAI | null {
   if (!apiKey) return null;
   if (!cachedClient || cachedKey !== apiKey) {
     cachedKey = apiKey;
-    cachedClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
+    cachedClient = instrumentGenAI(
+      new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
         },
-      },
-    });
+      }),
+    );
   }
   return cachedClient;
 }
@@ -258,14 +264,27 @@ export async function embedTextsBatch(
       if (isBulkEmbed) {
         await acquireDocumentQuota(texts.length);
       }
-      return ai.models.embedContent({
-        model: EMBEDDING_MODEL,
-        contents: contentItems,
-        config: {
-          taskType,
-          outputDimensionality: EMBEDDING_DIMENSIONS,
+      return withApiCostContext(
+        {
+          module: 'Semantic Search',
+          purpose:
+            taskType === 'RETRIEVAL_QUERY'
+              ? 'Search Query Embedding'
+              : taskType === 'SEMANTIC_SIMILARITY'
+                ? 'Book Similarity Embedding'
+                : 'Passage Embedding Backfill',
+          callType: 'embedding',
         },
-      });
+        () =>
+          ai.models.embedContent({
+            model: EMBEDDING_MODEL,
+            contents: contentItems,
+            config: {
+              taskType,
+              outputDimensionality: EMBEDDING_DIMENSIONS,
+            },
+          }),
+      );
     },
     retryConfig,
   );
@@ -316,11 +335,18 @@ export async function expandLiteraryQuery(rawQuery: string): Promise<ExpandedQue
   }
 
   const response = await withExponentialBackoff(() =>
-    ai.models.generateContent({
-      model: QUERY_EXPANSION_MODEL,
-      contents: `Reader search query: ${JSON.stringify(clean)}`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+    withApiCostContext(
+      {
+        module: 'Semantic Search',
+        purpose: 'Literary Query Expansion',
+        callType: 'text',
+      },
+      () =>
+        ai.models.generateContent({
+          model: QUERY_EXPANSION_MODEL,
+          contents: `Reader search query: ${JSON.stringify(clean)}`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         systemInstruction:
           'You assist a classic literature full-text search engine across 500+ novels. ' +
           'Given a reader search query, return concise JSON with: ' +
@@ -349,6 +375,7 @@ export async function expandLiteraryQuery(rawQuery: string): Promise<ExpandedQue
         },
       },
     }),
+    ),
   );
 
   const rawJson = (response.text || '{}').trim();

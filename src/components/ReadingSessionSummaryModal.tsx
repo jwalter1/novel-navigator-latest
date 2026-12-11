@@ -169,7 +169,7 @@ export const ReadingSessionSummaryModal: React.FC<
               "w-full max-w-xl max-h-[var(--modal-safe-max-h)] overflow-y-auto border shadow-2xl",
               isDarkMode
                 ? "bg-[#161310] border-[#332a22] text-[#ece6dd]"
-                : "bg-[#fbf9f5] border-[#d6cebe] text-[#1c1917]",
+                : "bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]",
               isMaximized && "modal-maximized-panel",
             )}
           >
@@ -177,7 +177,7 @@ export const ReadingSessionSummaryModal: React.FC<
             <div
               className={cn(
                 "px-6 pt-6 pb-5 border-b flex items-start justify-between gap-4",
-                isDarkMode ? "border-[#2a231c]" : "border-[#e6dfd3]",
+                isDarkMode ? "border-[#2a231c]" : "border-[#ae926a]",
               )}
             >
               <div className="min-w-0 space-y-1">
@@ -224,7 +224,7 @@ export const ReadingSessionSummaryModal: React.FC<
                     "h-9 w-9 rounded-none transition-colors",
                     isDarkMode
                       ? "text-[#c9beae] hover:bg-[#241e19] hover:text-white"
-                      : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]",
+                      : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
                   )}
                 />
                 <Button
@@ -238,7 +238,7 @@ export const ReadingSessionSummaryModal: React.FC<
                     "h-9 w-9 rounded-none shrink-0 transition-colors",
                     isDarkMode
                       ? "text-[#c9beae] hover:bg-[#241e19] hover:text-white dark:hover:bg-[#241e19] dark:hover:text-white"
-                      : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917] dark:hover:bg-[#ebe5da] dark:hover:text-[#1c1917]",
+                      : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
                   )}
                 >
                   <X className="w-4 h-4" />
@@ -253,7 +253,7 @@ export const ReadingSessionSummaryModal: React.FC<
                   "grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x border",
                   isDarkMode
                     ? "bg-[#1b1713] border-[#2c241c] divide-[#2c241c]"
-                    : "bg-white border-[#e2dacb] divide-[#e2dacb]",
+                    : "bg-[#decaa9] border-[#e2dacb] divide-[#e2dacb]",
                 )}
               >
                 {/* Metric 1: Pages Read */}
@@ -375,7 +375,7 @@ export const ReadingSessionSummaryModal: React.FC<
                 "px-6 py-4 border-t flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5",
                 isDarkMode
                   ? "border-[#2a231c] bg-[#13100d]"
-                  : "border-[#e6dfd3] bg-[#f5f1e8]",
+                  : "border-[#ae926a] bg-[#cbb38e]",
               )}
             >
               {isConfirmingDelete ? (
@@ -398,7 +398,7 @@ export const ReadingSessionSummaryModal: React.FC<
                         "h-10 px-4 rounded-none text-xs uppercase tracking-widest font-sans font-semibold whitespace-nowrap shrink-0",
                         isDarkMode
                           ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#241e19] hover:text-white dark:bg-transparent dark:hover:bg-[#241e19] dark:hover:text-white"
-                          : "border-[#c9beae] bg-white text-[#2c241a] hover:bg-[#efeae0] hover:text-[#1c1917] dark:bg-white dark:hover:bg-[#efeae0] dark:hover:text-[#1c1917]",
+                          : "border-[#c9beae] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-[#241910] dark:bg-[#decaa9] dark:hover:bg-[#dac7a8] dark:hover:text-[#241910]",
                       )}
                     >
                       Cancel
@@ -430,7 +430,7 @@ export const ReadingSessionSummaryModal: React.FC<
                           "h-10 px-3 rounded-none text-xs uppercase tracking-widest font-sans font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0 w-full sm:w-auto",
                           isDarkMode
                             ? "text-[#c9beae] hover:bg-[#241e19] hover:text-white dark:hover:bg-[#241e19] dark:hover:text-white"
-                            : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917] dark:hover:bg-[#ebe5da] dark:hover:text-[#1c1917]",
+                            : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
                         )}
                       >
                         <History className="w-3.5 h-3.5 shrink-0" />
@@ -465,7 +465,7 @@ export const ReadingSessionSummaryModal: React.FC<
                           "h-10 px-4 rounded-none text-xs uppercase tracking-widest font-sans font-semibold flex items-center justify-center gap-2 whitespace-nowrap shrink-0",
                           isDarkMode
                             ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#241e19] hover:text-white dark:bg-transparent dark:hover:bg-[#241e19] dark:hover:text-white"
-                            : "border-[#c9beae] bg-white text-[#2c241a] hover:bg-[#efeae0] hover:text-[#1c1917] dark:bg-white dark:hover:bg-[#efeae0] dark:hover:text-[#1c1917]",
+                            : "border-[#c9beae] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-[#241910] dark:bg-[#decaa9] dark:hover:bg-[#dac7a8] dark:hover:text-[#241910]",
                         )}
                       >
                         <Library className="w-3.5 h-3.5 shrink-0" />

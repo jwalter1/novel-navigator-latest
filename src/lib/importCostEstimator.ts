@@ -9,10 +9,15 @@ export type ImportBookMode =
  * transformative originality (zero verbatim quoting, explicit Editorial Note disclosure).
  */
 export const ADAPTATION_BOUNDS = {
-  minChapters: 6,
+  minChapters: 3,
   defaultChapters: 18,
-  maxChapters: 24,
-  chapterPresets: [8, 12, 16, 18, 20, 24] as const,
+  maxChapters: 36,
+  chapterPresets: [4, 6, 8, 12, 16, 18, 20, 24, 30, 36] as const,
+  targetRatioOfOriginal: 0.5,
+  wordsPerBookPage: 250,
+  avgWordsPerEntry: 50,
+  minWordsPerEntry: 45,
+  maxWordsPerEntry: 75,
   minScenesPerChapter: 5,
   targetScenesPerChapter: 6,
   maxScenesPerChapter: 7,
@@ -24,6 +29,150 @@ export const ADAPTATION_BOUNDS = {
   subCallsPerChapter: 4, // 1 scene-blueprint call + 3 scene-drafting batch calls (2 scenes each)
   maxSynopsisChars: 16_000,
 } as const;
+
+export interface AdaptationLengthPlan {
+  originalPageLength: number | null;
+  targetRatio: number;
+  targetPages: number;
+  targetWords: number;
+  chapters: number;
+  targetWordsPerChapter: number;
+  estimatedCharsPerChapter: number;
+  minScenesPerChapter: number;
+  targetScenesPerChapter: number;
+  maxScenesPerChapter: number;
+  minDialogsPerScene: number;
+  targetDialogsPerScene: number;
+  maxDialogsPerScene: number;
+  minWordsPerEntry: number;
+  maxWordsPerEntry: number;
+  subCallsPerChapter: number;
+}
+
+/**
+ * Computes deterministic chapter, scene, and dialogue-entry sizing for an Editorial Adaptation
+ * targeting 50% of the original published book's print page count (at 250 words/book page).
+ * Falls back cleanly to ADAPTATION_BOUNDS defaults when `originalPageLength` is unknown.
+ */
+export function computeAdaptationLengthPlan(
+  originalPageLength?: number | null,
+  overrideChapters?: number | null,
+): AdaptationLengthPlan {
+  const validOrig =
+    typeof originalPageLength === 'number' &&
+    Number.isFinite(originalPageLength) &&
+    originalPageLength >= 15
+      ? Math.round(originalPageLength)
+      : null;
+
+  const hasOverride =
+    typeof overrideChapters === 'number' &&
+    Number.isFinite(overrideChapters) &&
+    overrideChapters > 0;
+
+  if (validOrig === null) {
+    const chapters = hasOverride
+      ? Math.max(
+          ADAPTATION_BOUNDS.minChapters,
+          Math.min(ADAPTATION_BOUNDS.maxChapters, Math.round(overrideChapters!)),
+        )
+      : ADAPTATION_BOUNDS.defaultChapters;
+    const targetWordsPerChapter = ADAPTATION_BOUNDS.estimatedWordsPerChapter;
+    const targetWords = chapters * targetWordsPerChapter;
+    const targetPages = Math.max(1, Math.round(targetWords / ADAPTATION_BOUNDS.wordsPerBookPage));
+    return {
+      originalPageLength: null,
+      targetRatio: ADAPTATION_BOUNDS.targetRatioOfOriginal,
+      targetPages,
+      targetWords,
+      chapters,
+      targetWordsPerChapter,
+      estimatedCharsPerChapter: targetWordsPerChapter * 6,
+      minScenesPerChapter: ADAPTATION_BOUNDS.minScenesPerChapter,
+      targetScenesPerChapter: ADAPTATION_BOUNDS.targetScenesPerChapter,
+      maxScenesPerChapter: ADAPTATION_BOUNDS.maxScenesPerChapter,
+      minDialogsPerScene: ADAPTATION_BOUNDS.minDialogsPerScene,
+      targetDialogsPerScene: ADAPTATION_BOUNDS.targetDialogsPerScene,
+      maxDialogsPerScene: ADAPTATION_BOUNDS.maxDialogsPerScene,
+      minWordsPerEntry: ADAPTATION_BOUNDS.minWordsPerEntry,
+      maxWordsPerEntry: ADAPTATION_BOUNDS.maxWordsPerEntry,
+      subCallsPerChapter: 1 + Math.ceil(ADAPTATION_BOUNDS.targetScenesPerChapter / 2),
+    };
+  }
+
+  const targetPages = Math.max(8, Math.round(validOrig * ADAPTATION_BOUNDS.targetRatioOfOriginal));
+  const targetWords = targetPages * ADAPTATION_BOUNDS.wordsPerBookPage;
+
+  // Pick a smooth chapter count (~14 adapted book pages / ~3,500 words per chapter baseline;
+  // scales from 3 chapters for short stories up to 36 chapters for 1,100+ page epics)
+  const autoChapters =
+    targetPages <= 24
+      ? Math.max(ADAPTATION_BOUNDS.minChapters, Math.round(targetPages / 6))
+      : targetPages <= 70
+        ? Math.max(5, Math.round(targetPages / 10))
+        : Math.max(
+            6,
+            Math.min(ADAPTATION_BOUNDS.maxChapters, Math.round(targetPages / 14.5)),
+          );
+
+  const chapters = hasOverride
+    ? Math.max(
+        ADAPTATION_BOUNDS.minChapters,
+        Math.min(ADAPTATION_BOUNDS.maxChapters, Math.round(overrideChapters!)),
+      )
+    : autoChapters;
+
+  const targetWordsPerChapter = Math.max(
+    900,
+    Math.min(6_500, Math.round(targetWords / chapters)),
+  );
+  const targetDialogsPerChapter = Math.max(
+    18,
+    Math.min(140, Math.round(targetWordsPerChapter / ADAPTATION_BOUNDS.avgWordsPerEntry)),
+  );
+
+  let targetScenesPerChapter: number;
+  if (targetDialogsPerChapter <= 30) {
+    targetScenesPerChapter = 3;
+  } else if (targetDialogsPerChapter <= 50) {
+    targetScenesPerChapter = 4;
+  } else if (targetDialogsPerChapter <= 76) {
+    targetScenesPerChapter = 5;
+  } else if (targetDialogsPerChapter <= 104) {
+    targetScenesPerChapter = 6;
+  } else {
+    targetScenesPerChapter = 7;
+  }
+
+  const minScenesPerChapter = Math.max(3, targetScenesPerChapter - 1);
+  const maxScenesPerChapter = Math.min(8, targetScenesPerChapter + 1);
+
+  const targetDialogsPerScene = Math.max(
+    7,
+    Math.min(22, Math.round(targetDialogsPerChapter / targetScenesPerChapter)),
+  );
+  const minDialogsPerScene = Math.max(6, targetDialogsPerScene - 2);
+  const maxDialogsPerScene = Math.min(26, targetDialogsPerScene + 3);
+
+  return {
+    originalPageLength: validOrig,
+    targetRatio: ADAPTATION_BOUNDS.targetRatioOfOriginal,
+    targetPages,
+    targetWords,
+    chapters,
+    targetWordsPerChapter,
+    estimatedCharsPerChapter: targetWordsPerChapter * 6,
+    minScenesPerChapter,
+    targetScenesPerChapter,
+    maxScenesPerChapter,
+    minDialogsPerScene,
+    targetDialogsPerScene,
+    maxDialogsPerScene,
+    minWordsPerEntry: ADAPTATION_BOUNDS.minWordsPerEntry,
+    maxWordsPerEntry: ADAPTATION_BOUNDS.maxWordsPerEntry,
+    subCallsPerChapter: 1 + Math.ceil(targetScenesPerChapter / 2),
+  };
+}
 
 export const MAX_SPRITES_PER_BOOK = 15;
 
@@ -45,6 +194,7 @@ export interface ImportCostEstimateContext {
   existingSpriteCount?: number;
   preserveExistingSprites?: boolean;
   estimatedCastSize?: number;
+  originalPageLength?: number | null;
 }
 
 export interface AnalyzedBookMetrics {
@@ -161,9 +311,14 @@ export function estimateImportCost(
       ? selectedChapters.reduce((sum, ch) => sum + ch.charCount, 0)
       : metrics.charCount;
 
-  const estimatedChunkCalls =
+  const adaptationPlan =
     options.bookMode === 'editorial_adaptation'
-      ? Math.max(1, effectiveChapterCount) * ADAPTATION_BOUNDS.subCallsPerChapter
+      ? computeAdaptationLengthPlan(context?.originalPageLength ?? null, effectiveChapterCount)
+      : null;
+
+  const estimatedChunkCalls =
+    options.bookMode === 'editorial_adaptation' && adaptationPlan
+      ? Math.max(1, effectiveChapterCount) * adaptationPlan.subCallsPerChapter
       : selectedChapters.length > 0
         ? selectedChapters.reduce(
             (sum, ch) => sum + Math.max(1, Math.ceil(ch.charCount / MAX_CHAPTER_CHUNK_CHARS)),
@@ -217,12 +372,14 @@ export function estimateImportCost(
   const isVerse = options.bookMode === 'early_modern_verse';
   const isAdaptation = options.bookMode === 'editorial_adaptation';
 
-  const unabridgedInputTokens = isAdaptation
-    ? effectiveChapterCount * 6_400
-    : rawBodyTokens + estimatedChunkCalls * (isVerse ? 950 : 750);
-  const unabridgedOutputTokens = isAdaptation
-    ? effectiveChapterCount * 7_200
-    : Math.ceil(rawBodyTokens * (isVerse ? 2.25 : 1.42)) + estimatedChunkCalls * 350;
+  const unabridgedInputTokens =
+    isAdaptation && adaptationPlan
+      ? effectiveChapterCount * Math.round(adaptationPlan.subCallsPerChapter * 1_600)
+      : rawBodyTokens + estimatedChunkCalls * (isVerse ? 950 : 750);
+  const unabridgedOutputTokens =
+    isAdaptation && adaptationPlan
+      ? effectiveChapterCount * Math.round(adaptationPlan.targetWordsPerChapter * 2.15)
+      : Math.ceil(rawBodyTokens * (isVerse ? 2.25 : 1.42)) + estimatedChunkCalls * 350;
 
   const unabridgedUsd =
     (unabridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
@@ -240,15 +397,19 @@ export function estimateImportCost(
     enabled: true,
     inputTokens: unabridgedInputTokens,
     outputTokens: unabridgedOutputTokens,
-    unitsLabel: isAdaptation
-      ? `${effectiveChapterCount} ch (${effectiveChapterCount * ADAPTATION_BOUNDS.targetScenesPerChapter} scenes · ${estimatedChunkCalls} calls)`
-      : `${effectiveChapterCount} ch (${estimatedChunkCalls} ${estimatedChunkCalls === 1 ? 'chunk' : 'chunks'})`,
+    unitsLabel:
+      isAdaptation && adaptationPlan
+        ? `${effectiveChapterCount} ch (${effectiveChapterCount * adaptationPlan.targetScenesPerChapter} scenes · ${estimatedChunkCalls} calls)`
+        : `${effectiveChapterCount} ch (${estimatedChunkCalls} ${estimatedChunkCalls === 1 ? 'chunk' : 'chunks'})`,
     estimatedUsd: unabridgedUsd,
-    notes: isAdaptation
-      ? 'Two-stage scene blueprints + 5–7 rich scenes/chapter with rolling continuity & Editorial Note disclosure.'
-      : isVerse
-        ? 'Preserves 100% of original verse plus line-by-line Modern English translation.'
-        : 'Preserves 100% of verbatim text split into scenes, speakers & ~100-word dialogs.',
+    notes:
+      isAdaptation && adaptationPlan
+        ? adaptationPlan.originalPageLength
+          ? `Targets ~${adaptationPlan.targetPages} pp. (50% of ${adaptationPlan.originalPageLength} pp. original): ${adaptationPlan.minScenesPerChapter}–${adaptationPlan.maxScenesPerChapter} scenes/ch, ${adaptationPlan.minDialogsPerScene}–${adaptationPlan.maxDialogsPerScene} lines/scene.`
+          : 'Two-stage scene blueprints + 5–7 rich scenes/chapter with rolling continuity & Editorial Note disclosure.'
+        : isVerse
+          ? 'Preserves 100% of original verse plus line-by-line Modern English translation.'
+          : 'Preserves 100% of verbatim text split into scenes, speakers & ~100-word dialogs.',
   });
 
   // 4. Optional Abridged Edition condensation
@@ -335,26 +496,26 @@ export function estimateImportCost(
       : 'Uses clean typographic cover fallback until you generate one.',
   });
 
-  // 7. Optional Character Portrait Sprites (Capped at MAX_SPRITES_PER_BOOK = 15; reimport-aware preserves existing S3 sprites at $0)
+  // 7. Optional Character Portrait Sprites (Principal Figures only, capped at MAX_SPRITES_PER_BOOK = 15; reimport-aware preserves existing S3 sprites at $0)
   const spritesEnabled = options.generateSprites === true;
-  const estimatedCastSize =
+  const estimatedPrincipalCount =
     typeof context?.estimatedCastSize === 'number' && context.estimatedCastSize > 0
       ? Math.round(context.estimatedCastSize)
-      : Math.max(6, Math.round(effectiveChapterCount * 0.75));
-  const cappedCastSize = Math.min(MAX_SPRITES_PER_BOOK, estimatedCastSize);
+      : Math.min(6, Math.max(4, Math.round(effectiveChapterCount * 0.35)));
+  const cappedPrincipalCount = Math.min(MAX_SPRITES_PER_BOOK, estimatedPrincipalCount);
   const existingSpriteCount =
     context?.preserveExistingSprites && typeof context.existingSpriteCount === 'number'
       ? Math.max(0, Math.round(context.existingSpriteCount))
       : 0;
   const estimatedSpritesToGenerate = spritesEnabled
-    ? Math.max(0, cappedCastSize - existingSpriteCount)
+    ? Math.max(0, cappedPrincipalCount - existingSpriteCount)
     : 0;
   const spritesUsd =
     estimatedSpritesToGenerate * IMPORT_PRICING_RATES.spriteImagePerImageUsd;
 
   lineItems.push({
     id: 'sprites',
-    label: 'Character Portrait Sprites',
+    label: 'Character Portrait Sprites (Principal Figures)',
     provider: 'Gemini',
     modelOrResource: 'gemini-3.1-flash-lite-image',
     enabled: spritesEnabled,
@@ -364,13 +525,13 @@ export function estimateImportCost(
         ? `0 new (${existingSpriteCount} preserved, max ${MAX_SPRITES_PER_BOOK})`
         : existingSpriteCount > 0
           ? `~${estimatedSpritesToGenerate} new (${existingSpriteCount} preserved, max ${MAX_SPRITES_PER_BOOK})`
-          : `~${estimatedSpritesToGenerate} portraits (max ${MAX_SPRITES_PER_BOOK})`,
+          : `~${estimatedSpritesToGenerate} principal portraits (max ${MAX_SPRITES_PER_BOOK})`,
     estimatedUsd: spritesUsd,
     notes: !spritesEnabled
       ? 'Skip sprite generation during import (can generate anytime from Character Sprites tab).'
       : existingSpriteCount > 0
-        ? `Preserves existing S3 sprites ($0) and generates 3:4 portraits for missing/new top cast characters (up to ${MAX_SPRITES_PER_BOOK} sprites max per book).`
-        : `Generates 3:4 literary portraits for up to ${MAX_SPRITES_PER_BOOK} top non-narrator characters, optimizes to 600×800 JPEG, and binds them in S3 assignments.`,
+        ? `Preserves existing S3 sprites ($0) and generates 3:4 portraits only for missing Principal Figures (isMain, up to ${MAX_SPRITES_PER_BOOK} max per book).`
+        : `Generates 3:4 literary portraits only for Principal Figures (isMain, up to ${MAX_SPRITES_PER_BOOK} max), optimizes to 600×800 JPEG, and binds them in S3 assignments.`,
   });
 
   // 8. ElevenLabs Voice Library matching + LLM Quality Audit + Global Registry Sync

@@ -33,7 +33,13 @@ import {
   buildValidatedTtsS3Key,
   writeTtsAudioToS3Cache,
   buildValidatedVocabAiCacheKey,
+  lookupServerVocabAiCache,
   mergeServerVocabAiCache,
+  readPersistentJsonCache,
+  writePersistentJsonCache,
+  deletePersistentJsonCache,
+  sha256CacheHash,
+  sanitizeCacheSlug,
 } from "./server/s3AssetCache.ts";
 import { renderPrivacyPolicyHtml } from "./server/privacyPolicyHtml.ts";
 import { renderSupportPageHtml } from "./server/supportPageHtml.ts";
@@ -77,22 +83,29 @@ import {
 } from "./src/middleware/auth.ts";
 import { getOrCreateUser } from "./src/db/users.ts";
 import {
+  bulkUpsertReimportQueueInS3,
   fetchSafePublicBookBuffer,
   getArchivedBookIdsSet,
   loadImportedCatalogNovelsFromS3,
+  loadImportedCatalogRecordsFromS3,
   markReimportCompletedInS3,
+  patchImportedCatalogManifestOriginalPageLengths,
   patchImportedCatalogManifestTranslators,
   patchImportedCatalogManifestWorkAuthorityIds,
   registerBookImportRoutes,
 } from "./server/bookImportPipeline.ts";
 import { detectTranslatorsForCatalog } from "./server/translatorDetector.ts";
+import { backfillOriginalPageLengthsForCatalog } from "./server/originalPageLengthLookup.ts";
 import { resolveWorkAuthorityIdsForCatalog } from "./server/workAuthorityResolver.ts";
 import {
   normalizeOpenLibraryWorkId,
   normalizeWikidataId,
   type WorkAuthorityIds,
 } from "./src/lib/workAuthorityId.ts";
-import { getOrGenerateRelatedBooks } from "./server/geminiRelatedBooks.ts";
+import {
+  getOrGenerateRelatedBooks,
+  appendDiscoveredRelatedBooksToCache,
+} from "./server/geminiRelatedBooks.ts";
 import { getOrDiscoverValidatedHighlights } from "./server/geminiHighlightsDiscovery.ts";
 import type { NovelMetadata } from "./src/types.ts";
 import {
@@ -112,6 +125,18 @@ import {
   hydrateThematicBackgroundsTable,
 } from "./src/lib/catalogHydration.ts";
 import { hydrateReimportQueueSeedData } from "./src/data/reimportQueueSeed.ts";
+import {
+  apiCostContextMiddleware,
+  clearApiCostLedger,
+  configureApiCostS3Persistence,
+  ensureApiCostLedgerHydrated,
+  exportCostEventsCsv,
+  getCostDashboardSummary,
+  instrumentGenAI,
+  recordApiCostEvent,
+  withApiCostContext,
+  type CostDashboardFilters,
+} from "./server/apiCostTracker.ts";
 
 // Load environment variables
 config(); // Load .env
@@ -145,14 +170,16 @@ function getGenAI() {
   }
   if (!genAI || cachedGenAIApiKey !== apiKey) {
     cachedGenAIApiKey = apiKey;
-    genAI = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
+    genAI = instrumentGenAI(
+      new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
         },
-      },
-    });
+      }),
+    );
   }
   return genAI;
 }
@@ -174,15 +201,17 @@ function getGenAIV1Beta() {
   }
   if (!genAIV1Beta || cachedGenAIV1BetaApiKey !== apiKey) {
     cachedGenAIV1BetaApiKey = apiKey;
-    genAIV1Beta = new GoogleGenAI({
-      apiKey,
-      apiVersion: "v1beta",
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
+    genAIV1Beta = instrumentGenAI(
+      new GoogleGenAI({
+        apiKey,
+        apiVersion: "v1beta",
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
         },
-      },
-    });
+      }),
+    );
   }
   return genAIV1Beta;
 }
@@ -1616,6 +1645,14 @@ async function startServer() {
 
   // Verify Firebase ID token (when provided) on all /api routes
   app.use("/api", attachAuthUserMiddleware);
+
+  // Attach automatic API cost tracking context to every /api request
+  configureApiCostS3Persistence({
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+  });
+  void ensureApiCostLedgerHydrated();
+  app.use("/api", apiCostContextMiddleware);
 
   // Per-user API quota status endpoint (admin jwalter1@gmail.com is unlimited)
   app.get("/api/quota/status", handleQuotaStatusRequest);
@@ -3993,6 +4030,303 @@ Return the single most likely correctly spelled book title (just the title, no e
     },
   );
 
+  const runCatalogOriginalPageLengthBackfill = async (options?: {
+    dryRun?: boolean;
+    overwriteExisting?: boolean;
+    concurrency?: number;
+    limit?: number;
+    onlyNovelIds?: string[];
+    geminiBatchSize?: number;
+    skipGeminiFallback?: boolean;
+  }) => {
+    const client = getS3Client();
+    const bucket = process.env.AWS_S3_BUCKET_NAME;
+    if (!client || !bucket) {
+      throw new Error("Real AWS S3 credentials are required to backfill original page lengths.");
+    }
+    const gAI = getGenAI();
+
+    const dryRun = Boolean(options?.dryRun);
+    const overwriteExisting = Boolean(options?.overwriteExisting);
+
+    const coreEntry = await loadCatalogBundleFromS3("core", staticCatalogDeps, true);
+    const manifestDeps = {
+      getS3Client,
+      getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    };
+    const importedNovels = await loadImportedCatalogNovelsFromS3(manifestDeps, true).catch(
+      () => [] as NovelMetadata[],
+    );
+
+    const combinedById = new Map<string, NovelMetadata>();
+    for (const n of coreEntry.payload.novelsMetadata) {
+      combinedById.set(n.id, n);
+    }
+    for (const n of importedNovels) {
+      const existing = combinedById.get(n.id);
+      combinedById.set(
+        n.id,
+        existing ? { ...existing, ...n, homepage: n.homepage || existing.homepage } : n,
+      );
+    }
+
+    const allNovels = Array.from(combinedById.values());
+    const report = await backfillOriginalPageLengthsForCatalog({
+      novels: allNovels,
+      s3Client: client,
+      bucket,
+      gAI,
+      overwriteExisting,
+      concurrency: options?.concurrency,
+      limit: options?.limit,
+      onlyNovelIds: options?.onlyNovelIds,
+      geminiBatchSize: options?.geminiBatchSize,
+      skipGeminiFallback: options?.skipGeminiFallback,
+    });
+
+    const pageLengthsById = new Map<string, number>();
+    for (const [novelId, info] of report.updates.entries()) {
+      pageLengthsById.set(novelId, info.originalPageLength);
+    }
+
+    let updatedCoreCount = 0;
+    let updatedImportedCount = 0;
+
+    if (!dryRun && pageLengthsById.size > 0) {
+      const nextCoreNovels = coreEntry.payload.novelsMetadata.map((item) => {
+        const nextLen = pageLengthsById.get(item.id);
+        if (!nextLen || (!overwriteExisting && item.originalPageLength === nextLen)) {
+          return item;
+        }
+        updatedCoreCount += 1;
+        return { ...item, originalPageLength: nextLen };
+      });
+
+      if (updatedCoreCount > 0) {
+        const nextCore: CoreCatalogBundlePayload = {
+          ...coreEntry.payload,
+          version: new Date().toISOString(),
+          novelsMetadata: nextCoreNovels,
+        };
+        await writeCatalogBundleToS3("core", nextCore, staticCatalogDeps);
+      }
+
+      updatedImportedCount = await patchImportedCatalogManifestOriginalPageLengths(
+        manifestDeps,
+        pageLengthsById,
+      );
+    }
+
+    return {
+      success: !report.fatalError,
+      dryRun,
+      totalBooks: report.totalBooks,
+      adaptedBookCount: report.adaptedBookCount,
+      alreadyHadCount: report.alreadyHadCount,
+      attemptedCount: report.attemptedCount,
+      resolvedCount: report.resolvedCount,
+      freePassResolvedCount: report.freePassResolvedCount,
+      geminiBatchResolvedCount: report.geminiBatchResolvedCount,
+      geminiBatchCallsMade: report.geminiBatchCallsMade,
+      bySource: report.bySource,
+      updatedCoreCount,
+      updatedImportedCount,
+      sampleUpdates: Array.from(report.updates.values()).slice(0, 40),
+      unresolved: report.unresolved,
+      ...(report.fatalError ? { fatalError: report.fatalError } : {}),
+    };
+  };
+
+  app.post(
+    "/api/admin/catalog/backfill-original-page-length",
+    requireAdminMiddleware,
+    async (req, res) => {
+      try {
+        const result = await runCatalogOriginalPageLengthBackfill({
+          dryRun: Boolean(req.body?.dryRun),
+          overwriteExisting: Boolean(req.body?.overwriteExisting),
+          concurrency:
+            typeof req.body?.concurrency === "number" ? req.body.concurrency : undefined,
+          limit: typeof req.body?.limit === "number" ? req.body.limit : undefined,
+          onlyNovelIds: Array.isArray(req.body?.onlyNovelIds)
+            ? req.body.onlyNovelIds
+            : undefined,
+          geminiBatchSize:
+            typeof req.body?.geminiBatchSize === "number" ? req.body.geminiBatchSize : undefined,
+          skipGeminiFallback: Boolean(req.body?.skipGeminiFallback),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Catalog] Original page length backfill failed:", err);
+        res.status(500).json({
+          error: "ORIGINAL_PAGE_LENGTH_BACKFILL_FAILED",
+          message: err?.message || "Failed to backfill original page lengths.",
+        });
+      }
+    },
+  );
+
+  const runEnqueueShortAdaptationsToReimportQueue = async (options?: {
+    maxRatio?: number;
+    dryRun?: boolean;
+  }) => {
+    const client = getS3Client();
+    const bucket = process.env.AWS_S3_BUCKET_NAME;
+    if (!client || !bucket) {
+      throw new Error("Real AWS S3 credentials are required to update the reimport queue.");
+    }
+
+    const maxRatio =
+      typeof options?.maxRatio === "number" &&
+      Number.isFinite(options.maxRatio) &&
+      options.maxRatio > 0 &&
+      options.maxRatio <= 1
+        ? options.maxRatio
+        : 0.2;
+    const thresholdPct = Math.round(maxRatio * 100);
+    const dryRun = Boolean(options?.dryRun);
+
+    const s3Deps = {
+      getS3Client,
+      getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    };
+
+    const [coreEntry, manifestRecords, archivedIds] = await Promise.all([
+      loadCatalogBundleFromS3("core", staticCatalogDeps, true),
+      loadImportedCatalogRecordsFromS3(s3Deps, true).catch(() => []),
+      getArchivedBookIdsSet(s3Deps).catch(() => new Set<string>()),
+    ]);
+
+    const novelsById = new Map<string, NovelMetadata>();
+    const pageCountsById: Record<string, { abridgedBookPages?: number; unabridgedBookPages?: number }> = {
+      ...(coreEntry.payload.novelPageCounts || {}),
+    };
+
+    for (const novel of coreEntry.payload.novelsMetadata || []) {
+      novelsById.set(novel.id, novel);
+    }
+    for (const rec of manifestRecords) {
+      const meta = rec?.metadata;
+      if (!meta?.id) continue;
+      const existing = novelsById.get(meta.id);
+      novelsById.set(
+        meta.id,
+        existing ? { ...existing, ...meta, homepage: meta.homepage || existing.homepage } : meta,
+      );
+      if (rec.pageCounts) {
+        pageCountsById[meta.id] = {
+          ...(pageCountsById[meta.id] || {}),
+          ...rec.pageCounts,
+        };
+      }
+    }
+
+    const activeNovels = Array.from(novelsById.values()).filter((n) => !archivedIds.has(n.id));
+    const adaptedWithOriginal = activeNovels.filter(
+      (n) => typeof n.originalPageLength === "number" && Number.isFinite(n.originalPageLength) && n.originalPageLength > 0,
+    );
+
+    const matched: Array<{
+      novelId: string;
+      title: string;
+      unabridgedBookPages: number;
+      originalPageLength: number;
+      ratioPct: number;
+      targetPages: number;
+      reason: string;
+    }> = [];
+    const excludedOverThreshold: Array<{
+      novelId: string;
+      title: string;
+      unabridgedBookPages: number;
+      originalPageLength: number;
+      ratioPct: number;
+    }> = [];
+    const missingUnabridgedCount: string[] = [];
+
+    for (const novel of adaptedWithOriginal) {
+      const origPages = Math.round(novel.originalPageLength as number);
+      const unabridgedPages = pageCountsById[novel.id]?.unabridgedBookPages;
+      if (typeof unabridgedPages !== "number" || !Number.isFinite(unabridgedPages) || unabridgedPages <= 0) {
+        missingUnabridgedCount.push(novel.id);
+        continue;
+      }
+      const ratio = unabridgedPages / origPages;
+      const ratioPct = Number((ratio * 100).toFixed(1));
+      if (ratio < maxRatio) {
+        const targetPages = Math.max(1, Math.round(origPages * 0.5));
+        matched.push({
+          novelId: novel.id,
+          title: novel.title,
+          unabridgedBookPages: unabridgedPages,
+          originalPageLength: origPages,
+          ratioPct,
+          targetPages,
+          reason: `Unabridged adaptation is ${unabridgedPages} pp. vs. ${origPages} original pp. (${ratioPct}% < ${thresholdPct}%; 50% target ~${targetPages} pp.).`,
+        });
+      } else {
+        excludedOverThreshold.push({
+          novelId: novel.id,
+          title: novel.title,
+          unabridgedBookPages: unabridgedPages,
+          originalPageLength: origPages,
+          ratioPct,
+        });
+      }
+    }
+
+    matched.sort((a, b) => a.ratioPct - b.ratioPct || a.title.localeCompare(b.title));
+
+    const upsertResult = dryRun
+      ? null
+      : await bulkUpsertReimportQueueInS3(
+          s3Deps,
+          matched.map((m) => ({
+            novelId: m.novelId,
+            severity: "standard" as const,
+            category: "Short Adaptation" as const,
+            reason: m.reason,
+            recommendedBookMode: "editorial_adaptation" as const,
+          })),
+          { preserveHigherSeverity: true },
+        );
+
+    return {
+      success: true,
+      dryRun,
+      thresholdPct,
+      totalActiveBooks: activeNovels.length,
+      totalAdaptedWithOriginalPages: adaptedWithOriginal.length,
+      matchedCount: matched.length,
+      excludedOverThresholdCount: excludedOverThreshold.length,
+      missingUnabridgedCount: missingUnabridgedCount.length,
+      upsertResult,
+      excludedOverThreshold: excludedOverThreshold.sort((a, b) => a.ratioPct - b.ratioPct),
+      sampleMatchedLowest: matched.slice(0, 10),
+      sampleMatchedHighest: matched.slice(-10),
+    };
+  };
+
+  app.post(
+    "/api/admin/reimport-queue/enqueue-short-adaptations",
+    requireAdminMiddleware,
+    async (req, res) => {
+      try {
+        const result = await runEnqueueShortAdaptationsToReimportQueue({
+          maxRatio: typeof req.body?.maxRatio === "number" ? req.body.maxRatio : undefined,
+          dryRun: Boolean(req.body?.dryRun),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[ReimportQueue] Short adaptation bulk enqueue failed:", err);
+        res.status(500).json({
+          error: "SHORT_ADAPTATION_REIMPORT_ENQUEUE_FAILED",
+          message: err?.message || "Failed to enqueue short adaptations into the reimport queue.",
+        });
+      }
+    },
+  );
+
   const runCatalogWorkAuthorityBackfill = async (options?: {
     dryRun?: boolean;
     overwriteExisting?: boolean;
@@ -4414,14 +4748,37 @@ Return the single most likely correctly spelled book title (just the title, no e
     return "image/jpeg";
   };
 
-  // Companion Insights Route
+  // Companion Insights Route (with persistent S3 + memory cache)
   app.post("/api/companion", async (req, res) => {
-    const { prompt } = req.body;
+    const rawPrompt = typeof req.body?.prompt === "string" ? req.body.prompt : "";
+    const prompt = rawPrompt.trim();
     if (!prompt) {
       return res.status(400).json({ error: "Missing prompt" });
     }
+    if (prompt.length > 12000) {
+      return res.status(400).json({ error: "Prompt is too long" });
+    }
+
+    const rawNovelId =
+      typeof req.body?.novelId === "string" ? req.body.novelId.trim().toLowerCase() : "";
+    const safeNovelScope = /^[a-z0-9-]{1,100}$/.test(rawNovelId) ? rawNovelId : "general";
+    const forceRefresh = Boolean(req.body?.forceRefresh) && Boolean(req.authUser?.isAdmin);
+
+    const normalizedPromptForCache = prompt.replace(/\s+/g, " ").trim();
+    const companionCacheKey = `reference-cache/companion/${safeNovelScope}/${sha256CacheHash(normalizedPromptForCache, 32)}.json`;
 
     try {
+      if (!forceRefresh) {
+        const cached = await readPersistentJsonCache<{ text?: string }>({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: companionCacheKey,
+        });
+        if (cached && typeof cached.text === "string" && cached.text.trim()) {
+          return res.json({ success: true, text: cached.text, cached: true });
+        }
+      }
+
       const gAI = getGenAI();
       if (!gAI) {
         return res.status(500).json({
@@ -4444,7 +4801,20 @@ Return the single most likely correctly spelled book title (just the title, no e
         throw new Error("Empty companion response returned from Gemini.");
       }
 
-      res.json({ success: true, text });
+      void writePersistentJsonCache({
+        s3Client: getS3Client(),
+        bucket: process.env.AWS_S3_BUCKET_NAME,
+        key: companionCacheKey,
+        data: {
+          version: 1,
+          novelId: safeNovelScope,
+          text,
+        },
+      }).catch((err) => {
+        console.warn("[Server Companion] Background cache write failed:", err);
+      });
+
+      res.json({ success: true, text, cached: false });
     } catch (error: any) {
       console.error("Companion failed:", error);
       const formatted = formatGeminiRouteError(
@@ -4696,7 +5066,33 @@ Guidelines:
 
       const isLookup = mode === "lookup";
       const isDetails = mode === "details";
+      const safeMode: "curate" | "lookup" | "details" = isDetails
+        ? "details"
+        : isLookup
+          ? "lookup"
+          : "curate";
       const cappedTarget = Math.min(Math.max(Number(targetCount) || 24, 1), safeCandidates.length);
+      const forceRefresh = Boolean(req.body?.forceRefresh) && Boolean(req.authUser?.isAdmin);
+      const vocabCacheTarget = buildValidatedVocabAiCacheKey(novelId, version);
+
+      // Check shared persistent S3 vocabulary cache BEFORE invoking Gemini
+      if (vocabCacheTarget && !forceRefresh) {
+        const cachedLookup = await lookupServerVocabAiCache({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: vocabCacheTarget.key,
+          candidates: safeCandidates,
+          mode: safeMode,
+          targetCount: cappedTarget,
+        });
+        if (cachedLookup.hit && cachedLookup.entries.length > 0) {
+          return res.json({
+            success: true,
+            entries: cachedLookup.entries,
+            cached: true,
+          });
+        }
+      }
 
       const systemInstruction = isDetails
         ? `You are a distinguished literary lexicographer providing origin, etymology, and a modern usage example for a specific word from "${novelTitle || "this book"}"${author ? ` by ${author}` : ""}${year ? ` (${year})` : ""}.
@@ -4814,7 +5210,6 @@ Selection rules:
       const parsed = JSON.parse(rawJson);
       const entries = Array.isArray(parsed?.entries) ? parsed.entries : [];
 
-      const vocabCacheTarget = buildValidatedVocabAiCacheKey(novelId, version);
       if (vocabCacheTarget && entries.length > 0) {
         void mergeServerVocabAiCache({
           s3Client: getS3Client(),
@@ -4824,12 +5219,13 @@ Selection rules:
           key: vocabCacheTarget.key,
           entries,
           allowOverwrite: Boolean(req.authUser?.isAdmin),
+          recordAsCuratedSet: safeMode === "curate",
         }).catch((err) => {
           console.warn("[Server Vocabulary] Background S3 cache merge failed:", err);
         });
       }
 
-      res.json({ success: true, entries });
+      res.json({ success: true, entries, cached: false });
     } catch (error: any) {
       console.error("[Server Vocabulary] Failed:", error);
       const formatted = formatGeminiRouteError(
@@ -4876,19 +5272,56 @@ Selection rules:
             .slice(0, 10)
             .map((m: string) => m.trim().slice(0, 50))
         : [];
-      const excludeTitles = Array.isArray(body.excludeTitles)
+      const excludeTitles: string[] = Array.isArray(body.excludeTitles)
         ? Array.from(
-            new Set(
+            new Set<string>(
               body.excludeTitles
                 .filter((t: unknown): t is string => typeof t === "string" && t.trim().length > 0)
                 .map((t: string) => t.trim().slice(0, 140)),
             ),
           ).slice(0, 250)
         : [];
+      const rawNovelId =
+        typeof body.novelId === "string" ? body.novelId.trim().toLowerCase() : "";
+      const safeNovelId = /^[a-z0-9-]{1,100}$/.test(rawNovelId) ? rawNovelId : "";
       const requestedCount = Number(body.count);
       const count = Number.isFinite(requestedCount)
         ? Math.min(8, Math.max(3, Math.round(requestedCount)))
         : 6;
+      const forceRefresh = Boolean(body.forceRefresh) && Boolean(req.authUser?.isAdmin);
+
+      // Build deterministic S3 cache key for identical discovery requests
+      const discoverScope = safeNovelId || sanitizeCacheSlug(`${title}-${author}`, "book", 60);
+      const discoverFingerprint = JSON.stringify({
+        novelId: safeNovelId,
+        title: title.toLowerCase(),
+        author: author.toLowerCase(),
+        count,
+        exclude: excludeTitles.map((t) => t.toLowerCase()).sort(),
+      });
+      const discoverCacheKey = `reference-cache/related-discover/${discoverScope}/${sha256CacheHash(discoverFingerprint, 24)}.json`;
+
+      if (!forceRefresh) {
+        const cachedDiscovery = await readPersistentJsonCache<{ books?: any[] }>({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: discoverCacheKey,
+        });
+        if (cachedDiscovery && Array.isArray(cachedDiscovery.books) && cachedDiscovery.books.length > 0) {
+          if (safeNovelId) {
+            void appendDiscoveredRelatedBooksToCache(
+              safeNovelId,
+              cachedDiscovery.books,
+              relatedBooksDeps,
+            );
+          }
+          return res.json({
+            success: true,
+            books: cachedDiscovery.books,
+            cached: true,
+          });
+        }
+      }
 
       const gAI = getGenAI();
       const systemInstruction = `You are a literary curator recommending real, notable published books for a reader's import queue.
@@ -5014,7 +5447,32 @@ Rules:
         })
         .filter((b: unknown): b is NonNullable<typeof b> => Boolean(b));
 
-      res.json({ success: true, books });
+      if (books.length > 0) {
+        void writePersistentJsonCache({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: discoverCacheKey,
+          data: {
+            version: 1,
+            novelId: safeNovelId || undefined,
+            title,
+            author,
+            books,
+          },
+        }).catch((err) => {
+          console.warn("[Server Related Books Discover] Cache write failed:", err);
+        });
+
+        if (safeNovelId) {
+          void appendDiscoveredRelatedBooksToCache(
+            safeNovelId,
+            books,
+            relatedBooksDeps,
+          );
+        }
+      }
+
+      res.json({ success: true, books, cached: false });
     } catch (error: any) {
       console.error("[Server Related Books Discover] Failed:", error);
       const formatted = formatGeminiRouteError(
@@ -5381,7 +5839,9 @@ Rules:
   ];
   const ALLOWED_IMPORT_QUEUE_GENRE_SET = new Set(ALLOWED_IMPORT_QUEUE_GENRES);
 
-  // Look up an author's notable published works (with Greatest Books scores) for the Import Queue "By Author" browser
+  const inFlightAuthorWorksLookups = new Map<string, Promise<any>>();
+
+  // Look up an author's notable published works (with Greatest Books scores) for the Title Page bibliography or Import Queue browser
   app.post("/api/import-queue/author-works", async (req, res) => {
     try {
       loadAuthorWorksDiskCacheOnce();
@@ -5390,6 +5850,22 @@ Rules:
       const author =
         typeof body.author === "string" ? body.author.trim().slice(0, 160) : "";
       const forceRefresh = body.forceRefresh === true;
+      const sourceRaw = typeof body.source === "string" ? body.source.trim().toLowerCase() : "";
+      const requestNovelId =
+        typeof body.novelId === "string" && body.novelId.trim()
+          ? body.novelId.trim().slice(0, 120)
+          : undefined;
+      const costModule =
+        sourceRaw === "title-page"
+          ? "Book Title Page"
+          : sourceRaw === "import-queue"
+            ? "Import Queue"
+            : "Author Bibliography";
+      const costPurpose =
+        sourceRaw === "title-page"
+          ? "Discover Author Bibliography"
+          : "Discover Author Works";
+
       if (!author || author.length < 2) {
         return res.status(400).json({
           error: "Invalid request",
@@ -5406,6 +5882,7 @@ Rules:
           .trim();
 
       const cacheKey = normalizeAuthorCacheKey(author);
+      const authorS3Key = `reference-cache/author-works/${sanitizeCacheSlug(cacheKey, "author", 60)}-${sha256CacheHash(cacheKey, 12)}.json`;
 
       if (!forceRefresh) {
         const cached = authorWorksCache.get(cacheKey);
@@ -5415,6 +5892,48 @@ Rules:
             canonicalAuthor: cached.canonicalAuthor,
             works: cached.works,
             updatedAt: cached.updatedAt,
+            cached: true,
+          });
+        }
+
+        // Fallback to persistent S3 cache across fresh server deploys/restarts
+        const s3Cached = await readPersistentJsonCache<CachedAuthorEntry>({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: authorS3Key,
+        });
+        if (
+          s3Cached &&
+          typeof s3Cached.canonicalAuthor === "string" &&
+          Array.isArray(s3Cached.works) &&
+          Number(s3Cached.schemaVersion) >= AUTHOR_WORKS_SCHEMA_VERSION
+        ) {
+          const hydrated: CachedAuthorEntry = {
+            canonicalAuthor: s3Cached.canonicalAuthor,
+            works: s3Cached.works,
+            updatedAt:
+              typeof s3Cached.updatedAt === "number" ? s3Cached.updatedAt : Date.now(),
+            schemaVersion: Number(s3Cached.schemaVersion),
+          };
+          authorWorksCache.set(cacheKey, hydrated);
+          saveAuthorWorksDiskCache();
+          return res.json({
+            success: true,
+            canonicalAuthor: hydrated.canonicalAuthor,
+            works: hydrated.works,
+            updatedAt: hydrated.updatedAt,
+            cached: true,
+          });
+        }
+
+        const existingFlight = inFlightAuthorWorksLookups.get(cacheKey);
+        if (existingFlight) {
+          const shared = await existingFlight;
+          return res.json({
+            success: true,
+            canonicalAuthor: shared.canonicalAuthor,
+            works: shared.works,
+            updatedAt: shared.updatedAt,
             cached: true,
           });
         }
@@ -5438,128 +5957,178 @@ Rules:
 
       const prompt = `List the notable published works by author: ${author}`;
 
-      const response = await withGeminiRetry(() =>
-        gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                canonicalAuthor: {
-                  type: Type.STRING,
-                  description: "Canonical English full name of the author.",
-                },
-                works: {
-                  type: Type.ARRAY,
-                  items: {
+      const fetchAndCache = async (): Promise<CachedAuthorEntry> => {
+        const response = await withApiCostContext(
+          {
+            module: costModule,
+            purpose: costPurpose,
+            callType: "text",
+            novelId: requestNovelId,
+          },
+          () =>
+            withGeminiRetry(() =>
+              gAI.models.generateContent({
+                model: "gemini-4-hydrogen",
+                contents: prompt,
+                config: {
+                  systemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  responseMimeType: "application/json",
+                  responseSchema: {
                     type: Type.OBJECT,
                     properties: {
-                      title: {
+                      canonicalAuthor: {
                         type: Type.STRING,
-                        description: "Canonical English title of the published work.",
+                        description: "Canonical English full name of the author.",
                       },
-                      year: {
-                        type: Type.STRING,
-                        description: "Original publication or composition year (e.g. '1866' or 'c. 380 BCE').",
-                      },
-                      genre: {
-                        type: Type.STRING,
-                        description: "Primary genre chosen strictly from the allowed genre list.",
-                      },
-                      notes: {
-                        type: Type.STRING,
-                        description: "Concise one-sentence summary of the work (max 150 characters).",
-                      },
-                      greatestBooksScore: {
-                        type: Type.INTEGER,
-                        description: "Estimated Greatest Books of All Time score from 1 to 100.",
+                      works: {
+                        type: Type.ARRAY,
+                        items: {
+                          type: Type.OBJECT,
+                          properties: {
+                            title: {
+                              type: Type.STRING,
+                              description: "Canonical English title of the published work.",
+                            },
+                            year: {
+                              type: Type.STRING,
+                              description: "Original publication or composition year (e.g. '1866' or 'c. 380 BCE').",
+                            },
+                            genre: {
+                              type: Type.STRING,
+                              description: "Primary genre chosen strictly from the allowed genre list.",
+                            },
+                            notes: {
+                              type: Type.STRING,
+                              description: "Concise one-sentence summary of the work (max 150 characters).",
+                            },
+                            greatestBooksScore: {
+                              type: Type.INTEGER,
+                              description: "Estimated Greatest Books of All Time score from 1 to 100.",
+                            },
+                          },
+                          required: ["title", "year", "genre", "notes", "greatestBooksScore"],
+                        },
                       },
                     },
-                    required: ["title", "year", "genre", "notes", "greatestBooksScore"],
+                    required: ["canonicalAuthor", "works"],
                   },
                 },
-              },
-              required: ["canonicalAuthor", "works"],
-            },
-          },
-        }),
-      );
+              }),
+            ),
+        );
 
-      const rawJson = (response.text || "{}").trim();
-      const parsed = JSON.parse(rawJson);
-      const canonicalAuthor =
-        typeof parsed?.canonicalAuthor === "string" && parsed.canonicalAuthor.trim()
-          ? parsed.canonicalAuthor.trim().slice(0, 160)
-          : author;
-      const rawWorks = Array.isArray(parsed?.works) ? parsed.works : [];
+        const rawJson = (response.text || "{}").trim();
+        const parsed = JSON.parse(rawJson);
+        const canonicalAuthor =
+          typeof parsed?.canonicalAuthor === "string" && parsed.canonicalAuthor.trim()
+            ? parsed.canonicalAuthor.trim().slice(0, 160)
+            : author;
+        const rawWorks = Array.isArray(parsed?.works) ? parsed.works : [];
 
-      const seenTitles = new Set<string>();
-      const works: CachedAuthorWork[] = [];
+        const seenTitles = new Set<string>();
+        const works: CachedAuthorWork[] = [];
 
-      for (const item of rawWorks) {
-        const title =
-          typeof item?.title === "string" ? item.title.trim().slice(0, 220) : "";
-        if (!title || title.length < 2) continue;
+        for (const item of rawWorks) {
+          const title =
+            typeof item?.title === "string" ? item.title.trim().slice(0, 220) : "";
+          if (!title || title.length < 2) continue;
 
-        const normTitle = title
-          .normalize("NFD")
-          .replace(/[\u0300-\u036f]/g, "")
-          .toLowerCase()
-          .replace(/^(?:the|a|an)\s+/i, "")
-          .replace(/[^a-z0-9]+/g, " ")
-          .trim();
-        if (!normTitle || seenTitles.has(normTitle)) continue;
-        seenTitles.add(normTitle);
+          const normTitle = title
+            .normalize("NFD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .toLowerCase()
+            .replace(/^(?:the|a|an)\s+/i, "")
+            .replace(/[^a-z0-9]+/g, " ")
+            .trim();
+          if (!normTitle || seenTitles.has(normTitle)) continue;
+          seenTitles.add(normTitle);
 
-        const year =
-          typeof item?.year === "string" ? item.year.trim().slice(0, 40) : "";
-        const rawGenre =
-          typeof item?.genre === "string" ? item.genre.trim().slice(0, 80) : "";
-        const genre = ALLOWED_IMPORT_QUEUE_GENRE_SET.has(rawGenre)
-          ? rawGenre
-          : "Literary Fiction";
-        const notes =
-          typeof item?.notes === "string" ? item.notes.trim().slice(0, 260) : "";
-        const rawScore = Number(item?.greatestBooksScore);
-        const greatestBooksScore =
-          Number.isFinite(rawScore) && rawScore >= 1 && rawScore <= 100
-            ? Math.round(rawScore)
-            : undefined;
+          const year =
+            typeof item?.year === "string" ? item.year.trim().slice(0, 40) : "";
+          const rawGenre =
+            typeof item?.genre === "string" ? item.genre.trim().slice(0, 80) : "";
+          const genre = ALLOWED_IMPORT_QUEUE_GENRE_SET.has(rawGenre)
+            ? rawGenre
+            : "Literary Fiction";
+          const notes =
+            typeof item?.notes === "string" ? item.notes.trim().slice(0, 260) : "";
+          const rawScore = Number(item?.greatestBooksScore);
+          const greatestBooksScore =
+            Number.isFinite(rawScore) && rawScore >= 1 && rawScore <= 100
+              ? Math.round(rawScore)
+              : undefined;
 
-        works.push({
-          title,
-          year,
-          genre,
-          notes,
-          ...(greatestBooksScore !== undefined ? { greatestBooksScore } : {}),
+          works.push({
+            title,
+            year,
+            genre,
+            notes,
+            ...(greatestBooksScore !== undefined ? { greatestBooksScore } : {}),
+          });
+          if (works.length >= 40) break;
+        }
+
+        const updatedAt = Date.now();
+        const entry: CachedAuthorEntry = {
+          canonicalAuthor,
+          works,
+          updatedAt,
+          schemaVersion: AUTHOR_WORKS_SCHEMA_VERSION,
+        };
+
+        if (authorWorksCache.size >= AUTHOR_WORKS_CACHE_MAX_ENTRIES) {
+          const oldestKey = authorWorksCache.keys().next().value;
+          if (oldestKey) authorWorksCache.delete(oldestKey);
+        }
+        authorWorksCache.set(cacheKey, entry);
+        const canonicalKey = normalizeAuthorCacheKey(canonicalAuthor);
+        if (canonicalKey && canonicalKey !== cacheKey) {
+          authorWorksCache.set(canonicalKey, entry);
+        }
+        saveAuthorWorksDiskCache();
+
+        void writePersistentJsonCache({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: authorS3Key,
+          data: entry as unknown as Record<string, unknown>,
+        }).catch((err) => {
+          console.warn("[Server Author Works Cache] S3 write failed:", err);
         });
-        if (works.length >= 40) break;
-      }
+        if (canonicalKey && canonicalKey !== cacheKey) {
+          const canonicalS3Key = `reference-cache/author-works/${sanitizeCacheSlug(canonicalKey, "author", 60)}-${sha256CacheHash(canonicalKey, 12)}.json`;
+          void writePersistentJsonCache({
+            s3Client: getS3Client(),
+            bucket: process.env.AWS_S3_BUCKET_NAME,
+            key: canonicalS3Key,
+            data: entry as unknown as Record<string, unknown>,
+          }).catch(() => {});
+        }
 
-      const updatedAt = Date.now();
-      const entry: CachedAuthorEntry = {
-        canonicalAuthor,
-        works,
-        updatedAt,
-        schemaVersion: AUTHOR_WORKS_SCHEMA_VERSION,
+        return entry;
       };
 
-      if (authorWorksCache.size >= AUTHOR_WORKS_CACHE_MAX_ENTRIES) {
-        const oldestKey = authorWorksCache.keys().next().value;
-        if (oldestKey) authorWorksCache.delete(oldestKey);
+      let entry: CachedAuthorEntry;
+      if (forceRefresh) {
+        entry = await fetchAndCache();
+      } else {
+        const lookupPromise = fetchAndCache().finally(() => {
+          if (inFlightAuthorWorksLookups.get(cacheKey) === lookupPromise) {
+            inFlightAuthorWorksLookups.delete(cacheKey);
+          }
+        });
+        inFlightAuthorWorksLookups.set(cacheKey, lookupPromise);
+        entry = await lookupPromise;
       }
-      authorWorksCache.set(cacheKey, entry);
-      const canonicalKey = normalizeAuthorCacheKey(canonicalAuthor);
-      if (canonicalKey && canonicalKey !== cacheKey) {
-        authorWorksCache.set(canonicalKey, entry);
-      }
-      saveAuthorWorksDiskCache();
 
-      res.json({ success: true, canonicalAuthor, works, updatedAt, cached: false });
+      res.json({
+        success: true,
+        canonicalAuthor: entry.canonicalAuthor,
+        works: entry.works,
+        updatedAt: entry.updatedAt,
+        cached: false,
+      });
     } catch (error: any) {
       console.error("[Server Author Works Lookup] Failed:", error);
       const formatted = formatGeminiRouteError(
@@ -5693,6 +6262,7 @@ Rules:
       for (let attempt = 0; attempt <= ELEVENLABS_CONCURRENT_RETRY_DELAYS_MS.length; attempt++) {
         const result = await runWithElevenLabsLimit<ElevenLabsCallResult>(
           async () => {
+            const ttsStartedAt = Date.now();
             const response = await fetch(
               `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(safeVoiceId)}`,
               {
@@ -5710,9 +6280,32 @@ Rules:
             );
             if (!response.ok) {
               const errorData = await response.json().catch(() => ({ message: "Unknown error" }));
+              recordApiCostEvent({
+                provider: "elevenlabs",
+                model: "eleven_v4",
+                module: "TTS Narration",
+                purpose: "Synthesize Passage Audio",
+                callType: "tts",
+                characterCount: ttsText.length,
+                durationMs: Date.now() - ttsStartedAt,
+                status: "error",
+                errorMessage: String(errorData?.detail?.message || errorData?.message || `HTTP ${response.status}`),
+                novelId: typeof novelId === "string" && novelId.trim() ? novelId.trim() : undefined,
+              });
               return { ok: false, status: response.status, errorData };
             }
             const arrayBuffer = await response.arrayBuffer();
+            recordApiCostEvent({
+              provider: "elevenlabs",
+              model: "eleven_v4",
+              module: "TTS Narration",
+              purpose: "Synthesize Passage Audio",
+              callType: "tts",
+              characterCount: ttsText.length,
+              durationMs: Date.now() - ttsStartedAt,
+              status: "success",
+              novelId: typeof novelId === "string" && novelId.trim() ? novelId.trim() : undefined,
+            });
             return { ok: true, buffer: Buffer.from(arrayBuffer) };
           },
           { highPriority },
@@ -5817,12 +6410,31 @@ Rules:
     }
   });
 
-  // ElevenLabs Get Voices Proxy
+  const ELEVENLABS_VOICES_CACHE_KEY = "reference-cache/elevenlabs/voices.json";
+  const ELEVENLABS_VOICES_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+  // ElevenLabs Get Voices Proxy (with persistent S3 + memory cache)
   app.get("/api/tts/elevenlabs/voices", async (req, res) => {
     const apiKey = getValidatedElevenLabsApiKey(res);
     if (!apiKey) return;
 
+    const forceRefresh =
+      (req.query.refresh === "1" || req.query.refresh === "true") &&
+      Boolean(req.authUser?.isAdmin);
+
     try {
+      if (!forceRefresh) {
+        const cached = await readPersistentJsonCache<{ payload?: any }>({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: ELEVENLABS_VOICES_CACHE_KEY,
+          maxAgeMs: ELEVENLABS_VOICES_CACHE_TTL_MS,
+        });
+        if (cached?.payload && Array.isArray(cached.payload.voices)) {
+          return res.json(cached.payload);
+        }
+      }
+
       const response = await fetch("https://api.elevenlabs.io/v1/voices", {
         headers: {
           'xi-api-key': apiKey,
@@ -5839,6 +6451,17 @@ Rules:
       }
 
       const data = await response.json();
+      if (data && Array.isArray(data.voices)) {
+        void writePersistentJsonCache({
+          s3Client: getS3Client(),
+          bucket: process.env.AWS_S3_BUCKET_NAME,
+          key: ELEVENLABS_VOICES_CACHE_KEY,
+          data: { version: 1, payload: data },
+          maxBytes: 4 * 1024 * 1024,
+        }).catch((err) => {
+          console.warn("[ElevenLabs Voices] Cache write failed:", err);
+        });
+      }
       res.json(data);
     } catch (error) {
       console.error("ElevenLabs Get Voices failed:", error);
@@ -5960,6 +6583,7 @@ Rules:
 
       let lastResult: PreviewAttemptResult | null = null;
 
+      const previewStartedAt = Date.now();
       for (const url of endpoints) {
         console.log(`[ElevenLabs] Trying voice preview design. URL: ${url}`);
         const attemptResult = await runWithElevenLabsLimit<PreviewAttemptResult>(async () => {
@@ -5985,6 +6609,36 @@ Rules:
         lastResult = attemptResult;
         if (attemptResult.ok) break;
         if (attemptResult.status !== 404) break;
+      }
+
+      const previewChars = Math.max(
+        trimmedText.length,
+        enrichedDescription.length,
+        300,
+      );
+      if (!lastResult || !lastResult.ok) {
+        recordApiCostEvent({
+          provider: "elevenlabs",
+          model: "elevenlabs-voice-design",
+          module: "Voice Studio",
+          purpose: "Generate Custom Voice Preview",
+          callType: "voice-design",
+          characterCount: previewChars,
+          durationMs: Date.now() - previewStartedAt,
+          status: "error",
+          errorMessage: `HTTP ${lastResult?.status || 500}`,
+        });
+      } else {
+        recordApiCostEvent({
+          provider: "elevenlabs",
+          model: "elevenlabs-voice-design",
+          module: "Voice Studio",
+          purpose: "Generate Custom Voice Preview",
+          callType: "voice-design",
+          characterCount: previewChars * 3,
+          durationMs: Date.now() - previewStartedAt,
+          status: "success",
+        });
       }
 
       if (!lastResult || !lastResult.ok) {
@@ -6131,6 +6785,11 @@ Rules:
       }
 
       const data = await lastResponse.json(); // { voice_id: "..." }
+      void deletePersistentJsonCache({
+        s3Client: getS3Client(),
+        bucket: process.env.AWS_S3_BUCKET_NAME,
+        key: ELEVENLABS_VOICES_CACHE_KEY,
+      });
       res.json({ success: true, voiceId: data.voice_id });
     } catch (error: any) {
       console.error("ElevenLabs Create Voice failed:", error);
@@ -6428,6 +7087,11 @@ Rules:
       }
 
       const data = await response.json();
+      void deletePersistentJsonCache({
+        s3Client: getS3Client(),
+        bucket: process.env.AWS_S3_BUCKET_NAME,
+        key: ELEVENLABS_VOICES_CACHE_KEY,
+      });
       res.json({
         success: true,
         voiceId: data?.voice_id || voiceId,
@@ -6792,6 +7456,82 @@ Rules:
     },
   );
 
+  // Admin: API Cost & Token Usage Dashboard endpoints (guarded by app.use("/api/admin", requireAdminMiddleware))
+  const parseCostFiltersFromQuery = (req: express.Request): CostDashboardFilters => {
+    const q = req.query || {};
+    const str = (key: string) =>
+      typeof q[key] === "string" ? String(q[key]).trim().slice(0, 120) : undefined;
+    const rawRange = str("range");
+    const range: CostDashboardFilters["range"] =
+      rawRange === "1h" ||
+      rawRange === "24h" ||
+      rawRange === "7d" ||
+      rawRange === "30d" ||
+      rawRange === "all" ||
+      rawRange === "custom"
+        ? rawRange
+        : "30d";
+    const limitVal = Number.parseInt(str("limit") || "25", 10);
+    const offsetVal = Number.parseInt(str("offset") || "0", 10);
+    return {
+      range,
+      startTime: str("startTime"),
+      endTime: str("endTime"),
+      ledgerStartTime: str("ledgerStartTime"),
+      ledgerEndTime: str("ledgerEndTime"),
+      provider: str("provider"),
+      module: str("module"),
+      model: str("model"),
+      callType: str("callType"),
+      status: str("status"),
+      novelId: str("novelId"),
+      search: str("search"),
+      limit: Number.isFinite(limitVal) ? limitVal : 25,
+      offset: Number.isFinite(offsetVal) ? offsetVal : 0,
+    };
+  };
+
+  app.get("/api/admin/cost-dashboard/summary", async (req, res) => {
+    try {
+      const filters = parseCostFiltersFromQuery(req);
+      const summary = await getCostDashboardSummary(filters);
+      return res.json(summary);
+    } catch (err: any) {
+      console.error("[CostDashboard] Failed to compute summary:", err);
+      return res.status(500).json({
+        error: "Failed to load API cost dashboard summary",
+        message: err?.message || "Unexpected error",
+      });
+    }
+  });
+
+  app.get("/api/admin/cost-dashboard/export.csv", async (req, res) => {
+    try {
+      const filters = parseCostFiltersFromQuery(req);
+      const csv = await exportCostEventsCsv(filters);
+      const dateSlug = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="api-cost-ledger-${dateSlug}.csv"`,
+      );
+      return res.send(csv);
+    } catch (err: any) {
+      console.error("[CostDashboard] Failed to export CSV:", err);
+      return res.status(500).json({ error: "Failed to export API cost CSV" });
+    }
+  });
+
+  app.post("/api/admin/cost-dashboard/clear", async (_req, res) => {
+    try {
+      const result = await clearApiCostLedger();
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      console.error("[CostDashboard] Failed to clear ledger:", err);
+      return res.status(500).json({ error: "Failed to clear API cost ledger" });
+    }
+  });
+
   // Catch-all for API routes to prevent falling through to Vite/SPA
   app.use("/api", (req, res) => {
     console.warn(`API route not found: ${req.method} ${req.originalUrl}`);
@@ -7006,6 +7746,7 @@ self.addEventListener("activate", (event) => {
 
     const internalImportApp = express();
     internalImportApp.use(express.json({ limit: "15mb" }));
+    internalImportApp.use(apiCostContextMiddleware);
     internalImportApp.post("/internal/tts/elevenlabs/search-library", handleElevenLabsSearchLibrary);
     internalImportApp.post("/internal/gemini/generate-json", async (req, res) => {
       try {
@@ -7013,19 +7754,28 @@ self.addEventListener("activate", (event) => {
         if (!gAI) {
           return res.status(503).json({ error: "GEMINI_API_KEY not configured on dev server" });
         }
-        const { model, prompt, responseSchema, temperature } = req.body || {};
+        const { model, prompt, responseSchema, temperature, module, purpose, novelId } = req.body || {};
         if (!prompt || typeof prompt !== "string") {
           return res.status(400).json({ error: "prompt is required" });
         }
-        const resp = await gAI.models.generateContent({
-          model: typeof model === "string" && model.trim() ? model.trim() : "gemini-4-hydrogen",
-          contents: prompt,
-          config: {
-            temperature: typeof temperature === "number" ? temperature : 0.4,
-            responseMimeType: "application/json",
-            ...(responseSchema ? { responseSchema } : {}),
+        const resp = await withApiCostContext(
+          {
+            module: typeof module === "string" && module.trim() ? module.trim() : "Internal CLI",
+            purpose: typeof purpose === "string" && purpose.trim() ? purpose.trim() : "CLI Structured Generation",
+            callType: "text",
+            novelId: typeof novelId === "string" && novelId.trim() ? novelId.trim() : undefined,
           },
-        });
+          () =>
+            gAI.models.generateContent({
+              model: typeof model === "string" && model.trim() ? model.trim() : "gemini-4-hydrogen",
+              contents: prompt,
+              config: {
+                temperature: typeof temperature === "number" ? temperature : 0.4,
+                responseMimeType: "application/json",
+                ...(responseSchema ? { responseSchema } : {}),
+              },
+            }),
+        );
         return res.json({ text: resp.text || "{}" });
       } catch (err: any) {
         return res.status(500).json({ error: err?.message || String(err) });
@@ -7514,6 +8264,47 @@ self.addEventListener("activate", (event) => {
       }
     });
 
+    internalImportApp.post("/internal/catalog/backfill-original-page-length", async (req, res) => {
+      try {
+        const result = await runCatalogOriginalPageLengthBackfill({
+          dryRun: Boolean(req.body?.dryRun),
+          overwriteExisting: Boolean(req.body?.overwriteExisting),
+          concurrency:
+            typeof req.body?.concurrency === "number" ? req.body.concurrency : undefined,
+          limit: typeof req.body?.limit === "number" ? req.body.limit : undefined,
+          onlyNovelIds: Array.isArray(req.body?.onlyNovelIds)
+            ? req.body.onlyNovelIds
+            : undefined,
+          geminiBatchSize:
+            typeof req.body?.geminiBatchSize === "number" ? req.body.geminiBatchSize : undefined,
+          skipGeminiFallback: Boolean(req.body?.skipGeminiFallback),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Import IPC] Original page length backfill failed:", err);
+        res.status(500).json({
+          error: "ORIGINAL_PAGE_LENGTH_BACKFILL_FAILED",
+          message: err?.message || "Failed to backfill original page lengths.",
+        });
+      }
+    });
+
+    internalImportApp.post("/internal/import-queue/reimport/enqueue-short-adaptations", async (req, res) => {
+      try {
+        const result = await runEnqueueShortAdaptationsToReimportQueue({
+          maxRatio: typeof req.body?.maxRatio === "number" ? req.body.maxRatio : undefined,
+          dryRun: Boolean(req.body?.dryRun),
+        });
+        res.json(result);
+      } catch (err: any) {
+        console.error("[Import IPC] Short adaptation reimport enqueue failed:", err);
+        res.status(500).json({
+          error: "SHORT_ADAPTATION_REIMPORT_ENQUEUE_FAILED",
+          message: err?.message || "Failed to enqueue short adaptations into the reimport queue.",
+        });
+      }
+    });
+
     internalImportApp.post("/internal/reimport/clean-stale-assets", async (req, res) => {
       const client = getS3Client();
       const bucket = process.env.AWS_S3_BUCKET_NAME;
@@ -7718,6 +8509,147 @@ self.addEventListener("activate", (event) => {
       } catch (err: any) {
         console.error(`[Import IPC] Selective reimport cleanup failed for ${novelId}:`, err);
         res.status(500).json({ error: "REIMPORT_CLEANUP_FAILED", message: err?.message || "Failed to clean stale assets." });
+      }
+    });
+
+    internalImportApp.post("/internal/reimport/upload-sprites", async (req, res) => {
+      const client = getS3Client();
+      const bucket = process.env.AWS_S3_BUCKET_NAME;
+      if (!client || !bucket) {
+        res.status(503).json({
+          error: "S3_NOT_CONFIGURED",
+          message: "Real AWS S3 credentials are required to upload character sprites.",
+        });
+        return;
+      }
+      const novelId = typeof req.body?.novelId === "string" ? req.body.novelId.trim() : "";
+      if (!/^[a-z0-9][a-z0-9-]{0,120}$/.test(novelId)) {
+        res.status(400).json({ error: "INVALID_NOVEL_ID", message: "Valid kebab-case novelId is required." });
+        return;
+      }
+      const rawSprites = Array.isArray(req.body?.sprites) ? req.body.sprites : [];
+      if (rawSprites.length === 0) {
+        res.status(400).json({ error: "EMPTY_SPRITES", message: "sprites array is required." });
+        return;
+      }
+
+      try {
+        const uploadedIds: string[] = [];
+        const spriteUrls: Record<string, string> = {};
+        const nowIso = new Date().toISOString();
+
+        for (const item of rawSprites) {
+          const characterId = typeof item?.characterId === "string" ? item.characterId.trim() : "";
+          const base64Jpeg = typeof item?.base64Jpeg === "string" ? item.base64Jpeg.trim() : "";
+          if (
+            !characterId ||
+            characterId === "narrator" ||
+            !/^[a-z0-9_-]{1,80}$/i.test(characterId) ||
+            !base64Jpeg
+          ) {
+            continue;
+          }
+          const jpgBuf = Buffer.from(base64Jpeg, "base64");
+          if (jpgBuf.length === 0) continue;
+
+          const destJpgKey = `novels/${novelId}/sprites/${characterId}.jpg`;
+          const destMetaKey = `novels/${novelId}/sprites/${characterId}.json`;
+          await sendS3WithRetry(() =>
+            client.send(
+              new PutObjectCommand({
+                Bucket: bucket,
+                Key: destJpgKey,
+                Body: jpgBuf,
+                ContentType: "image/jpeg",
+                CacheControl: "public, max-age=2592000",
+              }),
+            ),
+          );
+          await sendS3WithRetry(() =>
+            client.send(
+              new PutObjectCommand({
+                Bucket: bucket,
+                Key: destMetaKey,
+                Body: Buffer.from(
+                  JSON.stringify(
+                    {
+                      prompt: typeof item?.prompt === "string" ? item.prompt : "Antigravity principal-figure portrait",
+                      generatedAt: nowIso,
+                      novelId,
+                      characterId,
+                    },
+                    null,
+                    2,
+                  ),
+                  "utf8",
+                ),
+                ContentType: "application/json",
+                CacheControl: "no-cache",
+              }),
+            ),
+          );
+          spriteUrls[characterId] = `/api/s3/get?key=${encodeURIComponent(destJpgKey)}`;
+          uploadedIds.push(characterId);
+        }
+
+        if (uploadedIds.length > 0) {
+          const assignmentKey = `novels/${novelId}/assignments.json`;
+          let existingAssignments: Record<string, any> = {};
+          try {
+            const objRes = await sendS3WithRetry(() =>
+              client.send(new GetObjectCommand({ Bucket: bucket, Key: assignmentKey })),
+            );
+            const rawText = await objRes.Body?.transformToString("utf-8");
+            if (rawText) {
+              const parsed = JSON.parse(rawText);
+              if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                existingAssignments = parsed;
+              }
+            }
+          } catch (err: any) {
+            if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+              throw err;
+            }
+          }
+
+          const existingSprites =
+            existingAssignments.sprites && typeof existingAssignments.sprites === "object"
+              ? { ...existingAssignments.sprites }
+              : {};
+          delete existingSprites.narrator;
+
+          const mergedAssignments = {
+            ...existingAssignments,
+            novelId,
+            sprites: {
+              ...existingSprites,
+              ...spriteUrls,
+            },
+            updatedAt: nowIso,
+          };
+          await sendS3WithRetry(() =>
+            client.send(
+              new PutObjectCommand({
+                Bucket: bucket,
+                Key: assignmentKey,
+                Body: Buffer.from(JSON.stringify(mergedAssignments, null, 2), "utf8"),
+                ContentType: "application/json",
+                CacheControl: "no-cache",
+              }),
+            ),
+          );
+          invalidateNovelAssetsBundleCache(novelId);
+        }
+
+        res.json({
+          success: true,
+          novelId,
+          uploadedCount: uploadedIds.length,
+          uploadedIds,
+        });
+      } catch (err: any) {
+        console.error(`[Import IPC] Sprite upload failed for ${novelId}:`, err);
+        res.status(500).json({ error: "REIMPORT_SPRITE_UPLOAD_FAILED", message: err?.message || "Failed to upload character sprites." });
       }
     });
 

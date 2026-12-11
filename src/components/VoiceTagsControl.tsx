@@ -73,22 +73,22 @@ export const VoiceTagsControl: React.FC<VoiceTagsControlProps> = ({
       : "border-[#d8c4a6] bg-[#f8f1e5] text-[#6e5434]";
 
   const addButtonClass = useTailwindDark
-    ? "border-dashed border-[#d4c5b0] text-[#7a6852] hover:border-[#8b7355] hover:text-[#2c241a] dark:border-[#3d342b] dark:text-[#a89b8b] dark:hover:border-[#8b7355] dark:hover:text-[#f5efe6]"
+    ? "border-dashed border-[#96784e] text-[#7a6852] hover:border-[#8b7355] hover:text-[#2d1f13] dark:border-[#3d342b] dark:text-[#a89b8b] dark:hover:border-[#8b7355] dark:hover:text-[#f5efe6]"
     : isDarkMode
       ? "border-dashed border-[#3d342b] text-[#a89f91] hover:border-[#8b7355] hover:text-[#ece6dd]"
-      : "border-dashed border-[#d4c5b0] text-[#6e6457] hover:border-[#8b7355] hover:text-[#2c241a]";
+      : "border-dashed border-[#96784e] text-[#6e6457] hover:border-[#8b7355] hover:text-[#2d1f13]";
 
   const editorPanelClass = useTailwindDark
-    ? "border-[#d4c5b0] bg-[#fbf8f2] dark:border-[#352c23] dark:bg-[#191613]"
+    ? "border-[#96784e] bg-[#fbf8f2] dark:border-[#352c23] dark:bg-[#191613]"
     : isDarkMode
       ? "border-[#352c23] bg-[#191613]"
       : "border-[#ded3c1] bg-[#fbf8f2]";
 
   const inputClass = useTailwindDark
-    ? "border-[#d4c5b0] bg-white text-[#2c241a] placeholder:text-gray-400 dark:border-[#3d342b] dark:bg-[#211c18] dark:text-[#ece6dd] dark:placeholder:text-[#786c5e]"
+    ? "border-[#96784e] bg-white text-[#21150c] placeholder:text-gray-400 dark:border-[#3d342b] dark:bg-[#211c18] dark:text-[#ece6dd] dark:placeholder:text-[#786c5e]"
     : isDarkMode
       ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] placeholder:text-[#786c5e]"
-      : "border-[#d4c5b0] bg-white text-[#2c241a] placeholder:text-gray-400";
+      : "border-[#96784e] bg-[#decaa9] text-[#21150c] placeholder:text-gray-400";
 
   return (
     <div
@@ -198,7 +198,7 @@ export const VoiceTagsControl: React.FC<VoiceTagsControlProps> = ({
               className={cn(
                 "h-7 w-7 flex items-center justify-center cursor-pointer shrink-0 opacity-70 hover:opacity-100",
                 useTailwindDark
-                  ? "text-[#5c4e3e] dark:text-[#a89b8b]"
+                  ? "text-[#3d2817] dark:text-[#a89b8b]"
                   : isDarkMode
                     ? "text-[#a89f91]"
                     : "text-gray-500",
@@ -230,10 +230,10 @@ export const VoiceTagsControl: React.FC<VoiceTagsControlProps> = ({
                   className={cn(
                     "text-[10px] px-1.5 py-0.5 border cursor-pointer transition-colors",
                     useTailwindDark
-                      ? "border-[#e2d7c5] bg-white text-[#5c4e3e] hover:border-[#8b7355] hover:text-[#2c241a] dark:border-[#3d342b] dark:bg-[#211c18] dark:text-[#cfc3b3] dark:hover:border-[#8b7355] dark:hover:text-white"
+                      ? "border-[#e2d7c5] bg-white text-[#3d2817] hover:border-[#8b7355] hover:text-[#2d1f13] dark:border-[#3d342b] dark:bg-[#211c18] dark:text-[#cfc3b3] dark:hover:border-[#8b7355] dark:hover:text-white"
                       : isDarkMode
                         ? "border-[#352c23] bg-[#211c18] text-[#cfc3b3] hover:border-[#8b7355] hover:text-white"
-                        : "border-[#e2d7c5] bg-white text-[#5c4e3e] hover:border-[#8b7355] hover:text-[#2c241a]",
+                        : "border-[#e2d7c5] bg-[#decaa9] text-[#3d2817] hover:border-[#8b7355] hover:text-[#2d1f13]",
                   )}
                 >
                   + {suggestion}

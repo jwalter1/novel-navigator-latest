@@ -290,7 +290,7 @@ export function DramatisPersonaeModal({
             'relative w-full max-w-6xl h-[92vh] max-h-[min(880px,var(--modal-safe-max-h))] flex flex-col overflow-hidden border shadow-2xl',
             isDarkMode
               ? 'bg-[#141210] border-[#2c241c] text-[#ece6dd]'
-              : 'bg-[#fbf9f5] border-[#dcd3c4] text-[#1c1917]',
+              : 'bg-[#dcc7a5] border-[#dcd3c4] text-[#1b1109]',
             isMaximized && 'modal-maximized-panel',
           )}
         >
@@ -300,7 +300,7 @@ export function DramatisPersonaeModal({
               'px-5 sm:px-7 py-4 border-b flex items-center justify-between gap-4 shrink-0',
               isDarkMode
                 ? 'border-[#2c241c] bg-[#191613]'
-                : 'border-[#e6dfd3] bg-[#f7f4ee]'
+                : 'border-[#ae926a] bg-[#d0ba97]'
             )}
           >
             <div className="min-w-0">
@@ -346,7 +346,7 @@ export function DramatisPersonaeModal({
                     'hidden sm:inline-flex h-9 px-3.5 text-xs font-sans font-medium rounded-none whitespace-nowrap shrink-0 items-center gap-2 transition-colors',
                     isDarkMode
                       ? 'border-[#3d3329] bg-transparent text-[#ece6dd] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                      : 'border-[#c9beae] bg-white text-[#1c1917] hover:bg-[#efeae0] hover:text-[#1c1917]'
+                      : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#b99d73] hover:text-[#241910]'
                   )}
                 >
                   <Network className="w-3.5 h-3.5 shrink-0" />
@@ -360,7 +360,7 @@ export function DramatisPersonaeModal({
                   'h-10 w-10 rounded-none transition-colors',
                   isDarkMode
                     ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                    : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]',
+                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
                 )}
               />
               <Button
@@ -372,7 +372,7 @@ export function DramatisPersonaeModal({
                   'h-10 w-10 rounded-none transition-colors',
                   isDarkMode
                     ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                    : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]'
+                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]'
                 )}
               >
                 <X className="w-5 h-5" />
@@ -388,7 +388,7 @@ export function DramatisPersonaeModal({
                 'flex flex-col min-h-0 border-b md:border-b-0 md:border-r',
                 isDarkMode
                   ? 'border-[#2c241c] bg-[#171411]'
-                  : 'border-[#e6dfd3] bg-[#f5f1e8]',
+                  : 'border-[#ae926a] bg-[#cbb38e]',
                 mobileShowDetail ? 'hidden md:flex' : 'flex'
               )}
             >
@@ -396,7 +396,7 @@ export function DramatisPersonaeModal({
               <div
                 className={cn(
                   'p-4 space-y-3 border-b shrink-0',
-                  isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]'
+                  isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]'
                 )}
               >
                 <div className="relative">
@@ -416,7 +416,7 @@ export function DramatisPersonaeModal({
                       'w-full h-10 pl-9 pr-8 text-sm font-sans border outline-none transition-colors',
                       isDarkMode
                         ? 'bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59] focus:border-[#8b7355]'
-                        : 'bg-white border-[#d6cebe] text-[#1c1917] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]'
+                        : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]'
                     )}
                   />
                   {searchQuery && (
@@ -428,7 +428,7 @@ export function DramatisPersonaeModal({
                         'absolute right-2.5 top-1/2 -translate-y-1/2 p-1 transition-colors',
                         isDarkMode
                           ? 'text-[#8c7d6b] hover:text-[#ece6dd]'
-                          : 'text-[#786b59] hover:text-[#1c1917]'
+                          : 'text-[#786b59] hover:text-[#241910]'
                       )}
                     >
                       <X className="w-3.5 h-3.5" />
@@ -462,10 +462,10 @@ export function DramatisPersonaeModal({
                           active
                             ? isDarkMode
                               ? 'bg-[#2a231d] text-[#ece6dd] shadow-xs'
-                              : 'bg-white text-[#1c1917] shadow-xs'
+                              : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                             : isDarkMode
                             ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                            : 'text-[#665949] hover:text-[#1c1917]'
+                            : 'text-[#665949] hover:text-[#241910]'
                         )}
                       >
                         {tab.label}
@@ -555,10 +555,10 @@ export function DramatisPersonaeModal({
                             isSelected
                               ? isDarkMode
                                 ? 'bg-[#241e19] text-[#ece6dd]'
-                                : 'bg-white text-[#1c1917]'
+                                : 'bg-[#decaa9] text-[#1b1109]'
                               : isDarkMode
                               ? 'text-[#cfc5b7] hover:bg-[#1e1915] hover:text-[#ece6dd]'
-                              : 'text-[#2e2720] hover:bg-[#efeae0] hover:text-[#1c1917]'
+                              : 'text-[#2e2720] hover:bg-[#b99d73] hover:text-[#241910]'
                           )}
                         >
                           <span
@@ -621,7 +621,7 @@ export function DramatisPersonaeModal({
                       'px-5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 md:hidden',
                       isDarkMode
                         ? 'border-[#2c241c] bg-[#191613]'
-                        : 'border-[#e6dfd3] bg-[#f7f4ee]'
+                        : 'border-[#ae926a] bg-[#d0ba97]'
                     )}
                   >
                     <button
@@ -649,7 +649,7 @@ export function DramatisPersonaeModal({
                           'h-8 w-8 rounded-none',
                           isDarkMode
                             ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                            : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black'
+                            : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black'
                         )}
                       >
                         <ChevronLeft className="w-4 h-4" />
@@ -664,7 +664,7 @@ export function DramatisPersonaeModal({
                           'h-8 w-8 rounded-none',
                           isDarkMode
                             ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                            : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black'
+                            : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black'
                         )}
                       >
                         <ChevronRight className="w-4 h-4" />
@@ -688,7 +688,7 @@ export function DramatisPersonaeModal({
                             'w-28 sm:w-36 aspect-[3/4] shrink-0 border overflow-hidden relative flex items-center justify-center',
                             isDarkMode
                               ? 'bg-[#1d1915] border-[#332a22]'
-                              : 'bg-[#efeae0] border-[#d6cebe]'
+                              : 'bg-[#efeae0] border-[#9b7d53]'
                           )}
                         >
                           {showActivePortrait ? (
@@ -792,7 +792,7 @@ export function DramatisPersonaeModal({
                             <p
                               className={cn(
                                 'text-[15px] sm:text-base font-serif leading-relaxed',
-                                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]'
+                                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'
                               )}
                             >
                               {activeCharacter.personality}
@@ -804,7 +804,7 @@ export function DramatisPersonaeModal({
                           <div
                             className={cn(
                               'pt-6 border-t space-y-2',
-                              isDarkMode ? 'border-[#26201b]' : 'border-[#e6dfd3]'
+                              isDarkMode ? 'border-[#26201b]' : 'border-[#ae926a]'
                             )}
                           >
                             <h4
@@ -818,7 +818,7 @@ export function DramatisPersonaeModal({
                             <p
                               className={cn(
                                 'text-[15px] sm:text-base font-serif leading-relaxed',
-                                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]'
+                                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'
                               )}
                             >
                               {activeCharacter.relationships}
@@ -830,7 +830,7 @@ export function DramatisPersonaeModal({
                           <div
                             className={cn(
                               'pt-6 border-t space-y-2',
-                              isDarkMode ? 'border-[#26201b]' : 'border-[#e6dfd3]'
+                              isDarkMode ? 'border-[#26201b]' : 'border-[#ae926a]'
                             )}
                           >
                             <h4
@@ -844,7 +844,7 @@ export function DramatisPersonaeModal({
                             <p
                               className={cn(
                                 'text-[15px] sm:text-base font-serif leading-relaxed',
-                                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]'
+                                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'
                               )}
                             >
                               {activeCharacter.significance}
@@ -889,7 +889,7 @@ export function DramatisPersonaeModal({
                                 'h-8 px-3 text-xs rounded-none whitespace-nowrap shrink-0',
                                 isDarkMode
                                   ? 'border-[#332a22] bg-transparent text-[#d4c5b0] hover:bg-[#241e19] hover:text-white'
-                                  : 'border-[#d6cebe] bg-white text-[#2e2720] hover:bg-[#efeae0] hover:text-black'
+                                  : 'border-[#9b7d53] bg-[#decaa9] text-[#2e2720] hover:bg-[#b99d73] hover:text-black'
                               )}
                             >
                               <ChevronLeft className="w-3.5 h-3.5 mr-1" />
@@ -903,7 +903,7 @@ export function DramatisPersonaeModal({
                                 'h-8 px-3 text-xs rounded-none whitespace-nowrap shrink-0',
                                 isDarkMode
                                   ? 'border-[#332a22] bg-transparent text-[#d4c5b0] hover:bg-[#241e19] hover:text-white'
-                                  : 'border-[#d6cebe] bg-white text-[#2e2720] hover:bg-[#efeae0] hover:text-black'
+                                  : 'border-[#9b7d53] bg-[#decaa9] text-[#2e2720] hover:bg-[#b99d73] hover:text-black'
                               )}
                             >
                               Next

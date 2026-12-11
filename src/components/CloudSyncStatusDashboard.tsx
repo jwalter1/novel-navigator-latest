@@ -243,7 +243,7 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
         'rounded-lg border overflow-hidden font-sans',
         isDarkMode
           ? 'bg-[#1c1814] border-[#332b23] text-[#ece6dd]'
-          : 'bg-white border-[#e2d8cb] text-[#2c241a]',
+          : 'bg-[#decaa9] border-[#a78a61] text-[#21150c]',
         className,
       )}
     >
@@ -254,7 +254,7 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
           isCompact ? 'px-3.5 py-2.5' : 'px-4 py-3',
           isDarkMode
             ? 'bg-[#211c17] border-[#302820]'
-            : 'bg-[#f8f4ec] border-[#e7dfd3]',
+            : 'bg-[#d7c09c] border-[#e7dfd3]',
         )}
       >
         <div className="min-w-0">
@@ -286,7 +286,7 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
               'h-8 px-2.5 rounded-md border inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
               isDarkMode
                 ? 'bg-[#28221c] border-[#3d342b] text-[#f2ece4] hover:bg-[#312922]'
-                : 'bg-white border-[#d6c9b8] text-[#2c241a] hover:bg-[#f4eee5]',
+                : 'bg-[#decaa9] border-[#d6c9b8] text-[#21150c] hover:bg-[#c1a67d]',
             )}
           >
             <RefreshCw className={cn('w-3.5 h-3.5 shrink-0', isAnySyncing && 'animate-spin')} />
@@ -338,7 +338,7 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
                     isCompact ? 'w-7 h-7' : 'w-8 h-8',
                     isDarkMode
                       ? 'bg-[#241f1a] border-[#342c24] text-[#c9baa6]'
-                      : 'bg-[#faf6ef] border-[#e6ddd0] text-[#5c4e3e]',
+                      : 'bg-[#d9c3a0] border-[#ae926a] text-[#3d2817]',
                   )}
                 >
                   <Icon className={isCompact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
@@ -460,7 +460,7 @@ export const CloudSyncStatusModal: React.FC<CloudSyncStatusModalProps> = ({
           'w-full max-w-md max-h-[var(--modal-safe-max-h)] flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans',
           isDarkMode
             ? 'bg-[#181512] text-[#ece6dd] border-[#383027]'
-            : 'bg-[#fdfbf7] text-[#2c241a] border-[#d8cbb8]',
+            : 'bg-[#decaa9] text-[#21150c] border-[#d8cbb8]',
           isMaximized && 'modal-maximized-panel',
         )}
       >
@@ -470,7 +470,7 @@ export const CloudSyncStatusModal: React.FC<CloudSyncStatusModalProps> = ({
             'px-5 py-4 border-b flex items-center justify-between gap-3 shrink-0',
             isDarkMode
               ? 'bg-[#1f1a16] border-[#322a22]'
-              : 'bg-[#f6f1e8] border-[#e2d8cb]',
+              : 'bg-[#f6f1e8] border-[#a78a61]',
           )}
         >
           <div className="min-w-0">
@@ -499,7 +499,7 @@ export const CloudSyncStatusModal: React.FC<CloudSyncStatusModalProps> = ({
                 'h-8 w-8 rounded-lg',
                 isDarkMode
                   ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                  : 'text-[#5c4e3e] hover:text-black hover:bg-black/5',
+                  : 'text-[#3d2817] hover:text-black hover:bg-black/5',
               )}
             />
             <button
@@ -510,7 +510,7 @@ export const CloudSyncStatusModal: React.FC<CloudSyncStatusModalProps> = ({
                 'h-8 w-8 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer',
                 isDarkMode
                   ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                  : 'text-[#5c4e3e] hover:text-black hover:bg-black/5',
+                  : 'text-[#3d2817] hover:text-black hover:bg-black/5',
               )}
             >
               <X className="w-4 h-4" />

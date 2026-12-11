@@ -64,6 +64,7 @@ export interface NovelMetadata {
   stylePrompt?: string;
   abridgedEstimate?: string;
   unabridgedEstimate?: string;
+  originalPageLength?: number;
   genre?: string | string[];
   mood?: string | string[];
   allowedVersions?: BookVersion[];

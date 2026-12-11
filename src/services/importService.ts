@@ -251,6 +251,9 @@ export interface AdaptationResearchResult {
   synopsisBrief: string;
   goodreadsRating: number | null;
   goodreadsUrl: string;
+  originalPageLength?: number | null;
+  targetAdaptationPages?: number;
+  targetAdaptationWords?: number;
   suggestedGreatestBooksScore: number | null;
   suggestedGreatestAuthorScore: number | null;
   groundingSources: Array<{ title: string; url: string }>;
@@ -319,10 +322,12 @@ export interface ReimportSnapshotSummary {
   };
   characterAudit: {
     totalCharacters: number;
+    principalCharacterIds?: string[];
     validVoiceCharacterIds: string[];
     invalidOrMissingVoiceIds: string[];
     sparseProfileIds: string[];
     spriteCharacterIds: string[];
+    principalSpriteCharacterIds?: string[];
     orphanSpriteIds: string[];
   };
   staleAssets: {
@@ -343,6 +348,7 @@ export interface AnalyzeBookRequest {
   adaptationMode?: boolean;
   adaptationSynopsis?: string;
   adaptationChapters?: number;
+  originalPageLength?: number | null;
   cleaningOptions?: Partial<SourceCleaningOptions>;
   recleanToken?: string;
   useAdaptiveSourceParser?: boolean;
@@ -518,6 +524,7 @@ export interface ImportReviewDraft {
   greatestAuthorScore: number | null;
   goodreadsRating: number | null;
   goodreadsUrl: string;
+  originalPageLength?: number | null;
   wikidataId?: string;
   openLibraryWorkId?: string;
   wikipediaUrl?: string;
@@ -619,6 +626,7 @@ export async function researchBookAdaptation(payload: {
   author: string;
   year?: string;
   desiredChapters?: number;
+  originalPageLength?: number | null;
 }): Promise<AdaptationResearchResult> {
   const res = await fetch("/api/import/research-adaptation", {
     method: "POST",
@@ -689,6 +697,7 @@ export async function startBookImportJob(payload: {
   greatestAuthorScore?: number | null;
   goodreadsRating?: number | null;
   goodreadsUrl?: string;
+  originalPageLength?: number | null;
   wikidataId?: string;
   openLibraryWorkId?: string;
   wikipediaUrl?: string;
@@ -948,6 +957,7 @@ export async function updateImportReview(
     greatestAuthorScore?: number | null;
     goodreadsRating?: number | null;
     goodreadsUrl?: string;
+    originalPageLength?: number | null;
     wikidataId?: string | null;
     openLibraryWorkId?: string | null;
     wikipediaUrl?: string | null;
@@ -1233,6 +1243,7 @@ export type HeadlessBatchItemStatus =
   | "paused";
 
 export interface HeadlessBatchSettingsDto {
+  concurrency: number;
   autoPublish: boolean;
   continueOnError: boolean;
   includeAbridged: boolean;
@@ -1280,7 +1291,9 @@ export interface HeadlessWorkerStateDto {
   finishedAt: number | null;
   startedByUid?: string;
   activeItemId: string | null;
+  activeItemIds?: string[];
   skipRequestedItemId: string | null;
+  skipRequestedItemIds?: string[];
   notice: string | null;
   settings: HeadlessBatchSettingsDto;
   items: HeadlessBatchItemStateDto[];
@@ -1459,4 +1472,122 @@ export async function clearHeadlessImportBatch(): Promise<HeadlessWorkerStatusRe
     activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
   };
 }
+
+export type UnifiedImportJobStatus =
+  | "running"
+  | "queued"
+  | "paused"
+  | "awaiting_review"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "skipped";
+
+export interface UnifiedImportJobDto {
+  id: string;
+  jobId?: string;
+  novelId?: string;
+  title: string;
+  author: string;
+  origin: "batch" | "individual";
+  mode: BatchImportMode;
+  batchId?: string;
+  batchItemId?: string;
+  status: UnifiedImportJobStatus;
+  stage: string;
+  stageLabel: string;
+  progressPercent: number;
+  completedChapters: number;
+  totalChapters: number;
+  actualCostUsd: number;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  hasScratchCheckpoint: boolean;
+  backgroundRunning: boolean;
+  sourceUrl?: string;
+  error: string | null;
+  errorCount: number;
+  logs: string[];
+  isCurrentBatch?: boolean;
+  fromCatalogManifest?: boolean;
+}
+
+export interface HeadlessBatchHistoryItemSummaryDto {
+  itemId: string;
+  jobId?: string;
+  novelId?: string;
+  title: string;
+  author: string;
+  mode: BatchImportMode;
+  status: HeadlessBatchItemStatus;
+  statusMessage: string;
+  progressPercent: number;
+  actualCostUsd: number;
+  completedChapters?: number;
+  totalChapters?: number;
+  error: string | null;
+  publishedNovelId?: string;
+  updatedAt: number;
+}
+
+export interface HeadlessBatchHistoryEntryDto {
+  batchId: string;
+  mode: BatchImportMode;
+  status: HeadlessWorkerStatus;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  totalItems: number;
+  completedCount: number;
+  awaitingReviewCount: number;
+  failedCount: number;
+  skippedCount: number;
+  pausedOrPendingCount: number;
+  totalCostUsd: number;
+  notice: string | null;
+  items: HeadlessBatchHistoryItemSummaryDto[];
+}
+
+export interface UnifiedImportOverviewSummaryDto {
+  total: number;
+  running: number;
+  paused: number;
+  awaitingReview: number;
+  completed: number;
+  failed: number;
+  cancelledOrSkipped: number;
+  batchJobs: number;
+  individualJobs: number;
+  totalCostUsd: number;
+}
+
+export interface UnifiedImportOverviewResponseDto {
+  generatedAt: number;
+  headlessBatch: HeadlessWorkerStatusResponseDto;
+  batchHistory: HeadlessBatchHistoryEntryDto[];
+  jobs: UnifiedImportJobDto[];
+  summary: UnifiedImportOverviewSummaryDto;
+}
+
+export async function fetchUnifiedImportOverview(
+  forceRefresh = false,
+): Promise<UnifiedImportOverviewResponseDto> {
+  const url = forceRefresh ? "/api/import/overview?refresh=1" : "/api/import/overview";
+  const res = await fetch(url);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.headlessBatch) {
+    throw new Error(data?.error || "Failed to load unified import status overview");
+  }
+  return {
+    generatedAt: Number(data.generatedAt || Date.now()),
+    headlessBatch: data.headlessBatch as HeadlessWorkerStatusResponseDto,
+    batchHistory: Array.isArray(data.batchHistory)
+      ? (data.batchHistory as HeadlessBatchHistoryEntryDto[])
+      : [],
+    jobs: Array.isArray(data.jobs) ? (data.jobs as UnifiedImportJobDto[]) : [],
+    summary: data.summary as UnifiedImportOverviewSummaryDto,
+  };
+}
+
 

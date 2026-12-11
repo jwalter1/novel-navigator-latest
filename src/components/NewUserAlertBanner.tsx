@@ -57,7 +57,7 @@ export const NewUserAlertBanner: React.FC<NewUserAlertBannerProps> = ({
             'fixed top-[max(1rem,calc(env(safe-area-inset-top)+0.5rem))] left-1/2 -translate-x-1/2 z-[145] w-[calc(100vw-2rem)] max-w-md border shadow-2xl px-4 py-3.5 font-sans',
             isDarkMode
               ? 'bg-[#1a1612]/96 border-[#d4a052]/60 text-[#f5efe6] backdrop-blur-md'
-              : 'bg-[#fbf9f5]/96 border-[#b88946] text-[#1c1917] backdrop-blur-md',
+              : 'bg-[#dcc7a5]/96 border-[#b88946] text-[#1b1109] backdrop-blur-md',
           )}
         >
           <div className="flex items-start justify-between gap-3">
@@ -67,7 +67,7 @@ export const NewUserAlertBanner: React.FC<NewUserAlertBannerProps> = ({
                   'mt-0.5 w-6 h-6 border flex items-center justify-center shrink-0',
                   isDarkMode
                     ? 'border-[#d4a052]/50 bg-[#d4a052]/15 text-[#e6ba73]'
-                    : 'border-[#b88946]/50 bg-[#f5ebd9] text-[#7a5219]',
+                    : 'border-[#b88946]/50 bg-[#d2b688] text-[#7a5219]',
                 )}
               >
                 <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -144,7 +144,7 @@ export const NewUserAlertBanner: React.FC<NewUserAlertBannerProps> = ({
                       <li
                         className={cn(
                           'text-[11px] opacity-75',
-                          isDarkMode ? 'text-[#b8afa2]' : 'text-[#5c4e3e]',
+                          isDarkMode ? 'text-[#b8afa2]' : 'text-[#3d2817]',
                         )}
                       >
                         +{overflowCount} more new{' '}
@@ -177,7 +177,7 @@ export const NewUserAlertBanner: React.FC<NewUserAlertBannerProps> = ({
                       'h-7 px-2.5 border text-[11px] font-semibold cursor-pointer transition-colors',
                       isDarkMode
                         ? 'border-[#3a3128] bg-[#221d18] text-[#e0d7ca] hover:text-white'
-                        : 'border-[#d8cebe] bg-white text-[#2c241a] hover:bg-[#f2ece1]',
+                        : 'border-[#9b7d53] bg-[#decaa9] text-[#21150c] hover:bg-[#bca076]',
                     )}
                   >
                     {newUsers.length === 1 ? 'Dismiss' : 'Dismiss All'}

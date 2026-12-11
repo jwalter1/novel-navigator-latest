@@ -134,10 +134,10 @@ export const ReaderNovelTimer: React.FC<ReaderNovelTimerProps> = ({
         e.stopPropagation();
         onOpenSessionLog?.();
       }}
-      className={`bg-[#16120e]/70 border backdrop-blur-md px-3 py-1 tracking-wider text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors font-mono tabular-nums ${
+      className={`bg-[#16120e]/70 border backdrop-blur-md px-3 py-1 tracking-wider text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors font-mono tabular-nums ${
         isPaused
-          ? 'text-[#b8afa2]/75 border-[#d4c5b0]/20'
-          : 'text-[#ece6dd]/85 border-[#d4c5b0]/25'
+          ? 'text-[#b8afa2]/75 border-[#96784e]/20'
+          : 'text-[#ece6dd]/85 border-[#96784e]/25'
       }`}
     >
       {isPaused ? (

@@ -165,6 +165,7 @@ import type { SelectedCharacterVoiceTarget } from "./components/CharacterVoiceMo
 import { ReaderTopDropdowns } from "./components/ReaderTopDropdowns";
 import { MenuQuickJumpBar } from "./components/MenuQuickJumpBar";
 import type { ReadingSessionSummaryData } from "./components/ReadingSessionSummaryModal";
+import type { LibrarySectionBookmarkTarget } from "./components/LibrarySearchModal";
 import { VocabHoverCard, VocabHoverWindowState } from "./components/VocabHoverCard";
 import { VocabWordTooltip } from "./components/VocabWordTooltip";
 import {
@@ -203,6 +204,11 @@ const ImageGenerator = lazyWithRetry(() =>
 );
 const RelatedBooksSection = lazyWithRetry(() =>
   import("./components/RelatedBooksSection").then((m) => ({ default: m.RelatedBooksSection })),
+);
+const AuthorBibliographySection = lazyWithRetry(() =>
+  import("./components/AuthorBibliographySection").then((m) => ({
+    default: m.AuthorBibliographySection,
+  })),
 );
 const ImportQueueModal = lazyWithRetry(() =>
   import("./components/ImportQueueModal").then((m) => ({ default: m.ImportQueueModal })),
@@ -291,7 +297,7 @@ function ModalLoadingFallback({ isDarkMode }: { isDarkMode: boolean }) {
           "flex items-center gap-2.5 px-4 py-2.5 rounded-lg border shadow-xl text-xs font-sans",
           isDarkMode
             ? "bg-[#1a1714] border-[#3a3128] text-[#ece6dd]"
-            : "bg-white border-gray-200 text-[#1a1a1a]",
+            : "bg-[#decaa9] border-[#a4875e] text-[#1b1109]",
         )}
       >
         <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
@@ -1263,6 +1269,26 @@ export default function App() {
     );
   }, [selectedNovelId, novel, allMetadata]);
 
+  const activeTitleGenres = useMemo(() => {
+    const raw = activeTitleMetadata?.genre;
+    if (!raw) return [] as string[];
+    const items = Array.isArray(raw) ? raw : [raw];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of items) {
+      if (typeof item !== "string") continue;
+      for (const part of item.split(/\s*[,;·•|/]\s*/)) {
+        const cleaned = part.trim();
+        if (!cleaned) continue;
+        const key = cleaned.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push(cleaned);
+      }
+    }
+    return result;
+  }, [activeTitleMetadata?.genre]);
+
   const isActiveNovelLoaded = Boolean(
     selectedNovelId &&
       novel &&
@@ -1387,6 +1413,7 @@ export default function App() {
             ...item.metadata,
             coverImage: item.metadata.coverImage || prev.coverImage,
             translatedBy: item.metadata.translatedBy || prev.translatedBy,
+            originalPageLength: item.metadata.originalPageLength ?? prev.originalPageLength,
             wikidataId: item.metadata.wikidataId || prev.wikidataId,
             openLibraryWorkId: item.metadata.openLibraryWorkId || prev.openLibraryWorkId,
             wikipediaUrl: item.metadata.wikipediaUrl || prev.wikipediaUrl,
@@ -3561,7 +3588,7 @@ Keep the response concise and formatted with markdown.`;
       const res = await fetch("/api/companion", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, novelId: reqNovelId }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -4102,6 +4129,10 @@ Keep the response concise and formatted with markdown.`;
       // Ignore storage errors
     }
     document.documentElement.classList.toggle("dark", isDarkMode);
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute("content", isDarkMode ? "#0f0d0b" : "#d0ba97");
+    }
   }, [isDarkMode]);
 
   const isAdmin = useMemo(() => isAdminUser(user), [user]);
@@ -6226,6 +6257,97 @@ Keep the response concise and formatted with markdown.`;
     }
   };
 
+  const handleToggleSearchSectionBookmark = async (
+    target: LibrarySectionBookmarkTarget,
+  ) => {
+    const bookmarkSceneIndex = target.kind === "chapter" ? 0 : target.sceneIndex;
+    const lockKey = `${target.novelId}:${target.version}:${target.chapterIndex}:${bookmarkSceneIndex}`;
+    if (pendingChapterBookmarkKeysRef.current.has(lockKey)) return;
+    pendingChapterBookmarkKeysRef.current.add(lockKey);
+
+    try {
+      const existing = bookmarks.find(
+        (b) =>
+          b.novelId === target.novelId &&
+          (!b.version || b.version === target.version) &&
+          b.chapterIndex === target.chapterIndex &&
+          b.sceneIndex === bookmarkSceneIndex &&
+          b.dialogueIndex === 0,
+      );
+
+      if (existing) {
+        await handleDeleteBookmark(existing);
+        setErrorMessage(
+          target.kind === "chapter"
+            ? "Chapter bookmark removed"
+            : "Scene bookmark removed",
+        );
+        setTimeout(() => setErrorMessage(null), 2000);
+        return;
+      }
+
+      const activeLoadedVersion: BookVersion | null =
+        selectedNovelId === target.novelId && novel
+          ? novel.version || bookVersions[selectedNovelId] || "unabridged"
+          : null;
+      const loadedNovel =
+        activeLoadedVersion === target.version && novel
+          ? novel
+          : getCachedNovelData(target.novelId, target.version);
+
+      const targetChap = loadedNovel?.chapters?.[target.chapterIndex];
+      const targetSc = targetChap?.scenes?.[bookmarkSceneIndex];
+      const targetLine = targetSc?.dialogue?.[0];
+
+      const chapterTitle = (
+        targetChap?.title ||
+        target.chapterTitle ||
+        `Chapter ${target.chapterNumber}`
+      ).trim();
+      const sceneTitle = (
+        targetSc?.title ||
+        (target.kind === "scene" ? target.sceneTitle : chapterTitle)
+      ).trim();
+
+      const rawLineText = targetLine?.text?.trim() || "";
+      let preview = "";
+      if (rawLineText) {
+        preview =
+          rawLineText.length > 140
+            ? rawLineText.substring(0, 140) + "..."
+            : rawLineText;
+      } else if (target.kind === "chapter") {
+        preview = /^chapter\b/i.test(chapterTitle)
+          ? chapterTitle
+          : `Chapter ${target.chapterNumber}: ${chapterTitle}`;
+      } else {
+        preview = sceneTitle || chapterTitle;
+      }
+
+      const newBookmark: Bookmark = {
+        id: crypto.randomUUID(),
+        novelId: target.novelId,
+        version: target.version,
+        chapterIndex: target.chapterIndex,
+        sceneIndex: bookmarkSceneIndex,
+        dialogueIndex: 0,
+        timestamp: Date.now(),
+        chapterTitle,
+        sceneTitle,
+        previewText: preview,
+        uid: user?.uid,
+      };
+      const saved = await saveBookmark(newBookmark, user?.uid);
+      setBookmarks((prev) => [saved, ...prev]);
+      setErrorMessage(
+        target.kind === "chapter" ? "Chapter bookmarked!" : "Scene bookmarked!",
+      );
+      setTimeout(() => setErrorMessage(null), 2000);
+    } finally {
+      pendingChapterBookmarkKeysRef.current.delete(lockKey);
+    }
+  };
+
   const jumpToSavedLocation = async (target: {
     novelId: string;
     version?: BookVersion;
@@ -6370,6 +6492,17 @@ Keep the response concise and formatted with markdown.`;
 
   const handleLoadBookmark = (bookmark: Bookmark) => {
     lastActionTime.current = Date.now();
+    const trimmedPreview = (bookmark.previewText || "").trim();
+    const chapterTitleTrimmed = (bookmark.chapterTitle || "").trim();
+    const sceneTitleTrimmed = (bookmark.sceneTitle || "").trim();
+    const isSectionTitlePreview =
+      bookmark.dialogueIndex === 0 &&
+      Boolean(trimmedPreview) &&
+      (trimmedPreview === chapterTitleTrimmed ||
+        trimmedPreview === sceneTitleTrimmed ||
+        (Boolean(chapterTitleTrimmed) &&
+          /^chapter\s+\d+:\s+/i.test(trimmedPreview) &&
+          trimmedPreview.replace(/^chapter\s+\d+:\s+/i, "") === chapterTitleTrimmed));
     void jumpToSavedLocation({
       novelId: bookmark.novelId,
       version: bookmark.version,
@@ -6378,7 +6511,7 @@ Keep the response concise and formatted with markdown.`;
       dialogueIndex: bookmark.dialogueIndex,
       chapterTitle: bookmark.chapterTitle,
       sceneTitle: bookmark.sceneTitle,
-      matchText: bookmark.previewText,
+      matchText: isSectionTitlePreview ? undefined : bookmark.previewText,
     });
   };
 
@@ -10347,7 +10480,7 @@ Keep the response concise and formatted with markdown.`;
       <div
         className={cn(
           "min-h-screen flex items-center justify-center p-4 font-serif relative overflow-hidden transition-colors duration-300",
-          isDarkMode ? "bg-[#0f0d0b] text-[#ece6dd]" : "bg-[#f2ede4] text-[#1f1b16]",
+          isDarkMode ? "bg-[#0f0d0b] text-[#ece6dd]" : "light-paper-bg text-[#1b1109]",
         )}
       >
         {/* Atmospheric Background Cover Blur */}
@@ -10371,9 +10504,15 @@ Keep the response concise and formatted with markdown.`;
                 "absolute inset-0",
                 isDarkMode
                   ? "bg-gradient-to-t from-[#0f0d0b] via-[#0f0d0b]/80 to-[#0f0d0b]/90"
-                  : "bg-gradient-to-t from-[#f2ede4] via-[#f2ede4]/82 to-[#f2ede4]/92",
+                  : "bg-gradient-to-t from-[#d0ba97]/92 via-[#d0ba97]/76 to-[#d0ba97]/84",
               )}
             />
+            {!isDarkMode && (
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 light-paper-texture-layer mix-blend-multiply opacity-55"
+              />
+            )}
           </div>
         )}
 
@@ -10385,10 +10524,10 @@ Keep the response concise and formatted with markdown.`;
 
         <Card
           className={cn(
-            "max-w-4xl w-full p-6 sm:p-8 md:p-10 backdrop-blur-md border shadow-xl relative z-10 min-h-[440px] transition-colors duration-300",
+            "max-w-4xl w-full p-6 sm:p-8 md:p-10 border relative z-10 min-h-[440px] transition-colors duration-300",
             isDarkMode
-              ? "bg-[#1a1714]/90 border-white/5 text-[#ece6dd]"
-              : "bg-[#fbf9f5]/94 border-[#ddd4c5] text-[#1f1b16]",
+              ? "bg-[#1a1714]/90 backdrop-blur-md border-white/5 shadow-xl text-[#ece6dd]"
+              : "light-folio-plaque text-[#1b1109]",
           )}
         >
           <div className="flex items-center justify-between gap-2 mb-4 md:mb-6">
@@ -10399,7 +10538,7 @@ Keep the response concise and formatted with markdown.`;
                 "h-8 px-2.5 -ml-2 text-xs uppercase tracking-widest rounded-none flex items-center gap-1.5 transition-all duration-200 cursor-pointer",
                 isDarkMode
                   ? "text-[#b8afa2] hover:bg-white/10 hover:text-[#ece6dd] dark:hover:bg-white/10 dark:hover:text-[#ece6dd]"
-                  : "text-[#5c5246] hover:bg-[#ebe4d7] hover:text-[#1f1b16]",
+                  : "text-[#3d2817] hover:bg-[#8c5a2b]/12 hover:text-[#1b1109]",
               )}
               onClick={() => {
                 handleStopAudio();
@@ -10419,14 +10558,14 @@ Keep the response concise and formatted with markdown.`;
                 size="sm"
                 onClick={() => toggleCurrentlyReading(selectedNovelId)}
                 className={cn(
-                  "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-colors cursor-pointer shrink-0",
+                  "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-all cursor-pointer shrink-0",
                   currentlyReadingNovelIds.includes(selectedNovelId)
                     ? isDarkMode
                       ? "bg-amber-500/20 border-amber-400/50 text-amber-300 hover:bg-amber-500/30"
-                      : "bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100"
+                      : "light-bronze-btn"
                     : isDarkMode
                       ? "bg-[#211c18] border-[#383027] text-[#cfc7bc] hover:bg-[#2c251f] hover:text-white"
-                      : "bg-white/80 border-[#d4c5b0] text-[#4a4238] hover:bg-[#f4eee5]",
+                      : "light-vellum-btn",
                 )}
                 title={
                   currentlyReadingNovelIds.includes(selectedNovelId)
@@ -10453,7 +10592,7 @@ Keep the response concise and formatted with markdown.`;
               <p
                 className={cn(
                   "text-sm font-serif italic uppercase tracking-widest",
-                  isDarkMode ? "text-[#b8afa2]" : "text-gray-500",
+                  isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                 )}
               >
                 Loading Novel Data...
@@ -10464,7 +10603,7 @@ Keep the response concise and formatted with markdown.`;
               <p
                 className={cn(
                   "text-sm font-serif max-w-md",
-                  isDarkMode ? "text-[#b8afa2]" : "text-gray-600",
+                  isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                 )}
               >
                 {novelLoadError || "Unable to load this book right now. Please try again."}
@@ -10594,21 +10733,14 @@ Keep the response concise and formatted with markdown.`;
                     {/* Vignette */}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/20 pointer-events-none" />
 
-                    {/* Badges on cover */}
-                    <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
-                      {activeTitleMetadata.year ? (
+                    {/* Publication year badge on cover */}
+                    {activeTitleMetadata.year && (
+                      <div className="absolute top-2.5 left-2.5 pointer-events-none">
                         <span className="px-2 py-0.5 text-[9px] font-sans font-semibold uppercase tracking-wider bg-black/60 backdrop-blur-md text-amber-200 rounded shadow">
                           {activeTitleMetadata.year}
                         </span>
-                      ) : <span />}
-                      <div className="flex items-center gap-1.5">
-                        {activeTitleMetadata.genre && (
-                          <span className="px-2 py-0.5 text-[9px] font-sans font-medium uppercase tracking-wider bg-black/60 backdrop-blur-md text-white/90 rounded shadow truncate max-w-[120px]">
-                            {activeTitleMetadata.genre}
-                          </span>
-                        )}
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
 
@@ -10616,8 +10748,8 @@ Keep the response concise and formatted with markdown.`;
                   <div className="flex items-center justify-center gap-2">
                     <span
                       className={cn(
-                        "text-[10px] uppercase tracking-[0.2em] font-sans opacity-60",
-                        isDarkMode ? "text-[#b8afa2]" : "text-gray-500",
+                        "text-[10px] uppercase tracking-[0.2em] font-sans opacity-75",
+                        isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                       )}
                     >
                       {titleCoverVideoUrl && !titleCoverVideoFailed
@@ -10636,10 +10768,10 @@ Keep the response concise and formatted with markdown.`;
                       disabled={isAnimatingCover || !activeTitleNovelId}
                       onClick={handleAnimateCover}
                       className={cn(
-                        "h-8 px-3.5 text-[11px] font-sans font-semibold rounded-md flex items-center gap-1.5 transition-colors cursor-pointer",
+                        "h-8 px-3.5 text-[11px] font-sans font-semibold rounded-md flex items-center gap-1.5 transition-all cursor-pointer",
                         isDarkMode
                           ? "bg-[#211c18] border-amber-400/40 text-amber-200 hover:bg-[#2c251f] hover:border-amber-400/70"
-                          : "bg-white/90 border-amber-700/30 text-amber-900 hover:bg-amber-50 hover:border-amber-700/50",
+                          : "light-vellum-btn",
                       )}
                       title="Animate this cover illustration using default settings and save to S3"
                     >
@@ -10684,15 +10816,16 @@ Keep the response concise and formatted with markdown.`;
                   <h1
                     className={cn(
                       "text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight mb-1 leading-tight",
-                      isDarkMode ? "text-[#f5efe6]" : "text-[#1f1b16]",
+                      isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
                     )}
                   >
                     {activeTitleMetadata.title}
                   </h1>
                   <p
                     className={cn(
-                      "text-base sm:text-lg italic mb-2",
-                      isDarkMode ? "text-[#b8afa2]" : "text-[#5c5246]",
+                      "text-base sm:text-lg italic",
+                      activeTitleGenres.length > 0 ? "mb-2.5" : "mb-2",
+                      isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                     )}
                   >
                     By {activeTitleMetadata.author}
@@ -10708,11 +10841,56 @@ Keep the response concise and formatted with markdown.`;
                     )}
                   </p>
 
+                  {activeTitleGenres.length > 0 && (
+                    <div
+                      aria-label={activeTitleGenres.length > 1 ? "Genres" : "Genre"}
+                      className={cn(
+                        "mb-3.5 pb-3 border-b flex flex-wrap items-baseline justify-center md:justify-start gap-x-2 gap-y-1 max-w-xl",
+                        isDarkMode ? "border-white/10" : "border-[#8c5a2b]/20",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "text-[11px] font-sans font-semibold tracking-wide shrink-0",
+                          isDarkMode ? "text-[#9c9081]" : "text-[#6b4d32]",
+                        )}
+                      >
+                        {activeTitleGenres.length > 1 ? "Genres:" : "Genre:"}
+                      </span>
+                      {activeTitleGenres.map((genre, idx) => (
+                        <span
+                          key={genre}
+                          className="inline-flex items-center gap-2 whitespace-nowrap"
+                        >
+                          <span
+                            className={cn(
+                              "text-xs sm:text-[13px] font-sans font-medium leading-snug",
+                              isDarkMode ? "text-amber-200/95" : "text-[#4a2e16]",
+                            )}
+                          >
+                            {genre}
+                          </span>
+                          {idx < activeTitleGenres.length - 1 && (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "select-none text-xs",
+                                isDarkMode ? "text-amber-300/45" : "text-[#8c5a2b]/55",
+                              )}
+                            >
+                              ·
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
                   {activeTitleMetadata.description && (
                     <p
                       className={cn(
                         "text-xs sm:text-sm font-sans leading-relaxed mb-3.5 max-w-xl",
-                        isDarkMode ? "text-[#cfc7bc]/90" : "text-[#4a4238]",
+                        isDarkMode ? "text-[#cfc7bc]/90" : "text-[#332112]",
                       )}
                     >
                       {activeTitleMetadata.description}
@@ -10833,7 +11011,7 @@ Keep the response concise and formatted with markdown.`;
                         "flex w-fit mx-auto md:mx-0 p-1 rounded-md mb-3 border",
                         isDarkMode
                           ? "bg-white/10 border-transparent"
-                          : "bg-[#efe9de] border-[#ddd4c5]",
+                          : "light-vellum-inset",
                       )}
                       onClick={(e) => e.stopPropagation()}
                     >
@@ -10854,10 +11032,10 @@ Keep the response concise and formatted with markdown.`;
                             activeBookVersion === "unabridged"
                               ? isDarkMode
                                 ? "bg-[#2c251f] shadow-md text-[#f5efe6]"
-                                : "bg-[#fbf9f5] shadow-xs text-[#1f1b16]"
+                                : "bg-[#f8efe0] shadow-xs text-[#1b1109]"
                               : isDarkMode
                                 ? "text-[#9c9284] hover:text-[#ece6dd]"
-                                : "text-[#685e52] hover:text-[#1f1b16]",
+                                : "text-[#4a331f] hover:text-[#1b1109]",
                           )}
                         >
                           Unabridged
@@ -10878,10 +11056,10 @@ Keep the response concise and formatted with markdown.`;
                             activeBookVersion === "abridged"
                               ? isDarkMode
                                 ? "bg-[#2c251f] shadow-md text-[#f5efe6]"
-                                : "bg-[#fbf9f5] shadow-xs text-[#1f1b16]"
+                                : "bg-[#f8efe0] shadow-xs text-[#1b1109]"
                               : isDarkMode
                                 ? "text-[#9c9284] hover:text-[#ece6dd]"
-                                : "text-[#685e52] hover:text-[#1f1b16]",
+                                : "text-[#4a331f] hover:text-[#1b1109]",
                           )}
                         >
                           Abridged
@@ -10896,15 +11074,15 @@ Keep the response concise and formatted with markdown.`;
                       <div
                         className={cn(
                           "flex items-center gap-1.5",
-                          isDarkMode ? "text-[#b8afa2]" : "text-[#665c50]",
+                          isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                         )}
                       >
-                        <BookOpen className="w-3.5 h-3.5 text-amber-700 dark:text-amber-500 shrink-0" />
+                        <BookOpen className="w-3.5 h-3.5 text-[#8c5319] dark:text-amber-500 shrink-0" />
                         <span>Total Pages:</span>
                         <span
                           className={cn(
-                            "font-bold",
-                            isDarkMode ? "text-[#f5efe6]" : "text-[#1f1b16]",
+                            "font-bold tabular-nums",
+                            isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
                           )}
                         >
                           {novelTotalPages.toLocaleString()}{" "}
@@ -10912,17 +11090,40 @@ Keep the response concise and formatted with markdown.`;
                         </span>
                       </div>
 
+                      {/* Original Published Book Page Count (adapted books) */}
+                      {typeof activeTitleMetadata.originalPageLength === "number" &&
+                        activeTitleMetadata.originalPageLength > 0 && (
+                          <div
+                            className={cn(
+                              "flex items-center gap-1.5 tabular-nums",
+                              isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
+                            )}
+                            title="Published print page count of the original book"
+                          >
+                            <span>Original Book:</span>
+                            <span
+                              className={cn(
+                                "font-bold",
+                                isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
+                              )}
+                            >
+                              {activeTitleMetadata.originalPageLength.toLocaleString()}{" "}
+                              {activeTitleMetadata.originalPageLength === 1 ? "page" : "pages"}
+                            </span>
+                          </div>
+                        )}
+
                       {/* Est. Reading Time */}
                       <div
                         className={cn(
                           "flex items-center gap-1.5",
-                          isDarkMode ? "text-[#b8afa2]" : "text-[#665c50]",
+                          isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                         )}
                       >
-                        <Clock className="w-3.5 h-3.5 text-amber-700 dark:text-amber-500 shrink-0" />
+                        <Clock className="w-3.5 h-3.5 text-[#8c5319] dark:text-amber-500 shrink-0" />
                         <span>Est. Reading Time:</span>
                         <span
-                          className={isDarkMode ? "text-[#f5efe6]" : "text-[#1f1b16]"}
+                          className={isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]"}
                         >
                           {activeBookVersion === "abridged"
                             ? activeTitleMetadata.abridgedEstimate
@@ -10967,7 +11168,7 @@ Keep the response concise and formatted with markdown.`;
                 <div
                   className={cn(
                     "w-full h-px my-2",
-                    isDarkMode ? "bg-[#3d342b]" : "bg-[#e2d9c9]",
+                    isDarkMode ? "bg-[#3d342b]" : "bg-[#b09267]",
                   )}
                 />
 
@@ -10977,17 +11178,17 @@ Keep the response concise and formatted with markdown.`;
                     <span
                       className={cn(
                         "text-[10px] uppercase tracking-[0.18em] font-sans font-semibold",
-                        isDarkMode ? "text-[#b8afa2]" : "text-[#5c5246]",
+                        isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                       )}
                     >
                       Reader View
                     </span>
                     <div
                       className={cn(
-                        "inline-flex p-0.5 border font-sans",
+                        "inline-flex p-0.5 border font-sans rounded-sm",
                         isDarkMode
                           ? "bg-[#141210] border-[#3a3128]"
-                          : "bg-[#efe9de] border-[#d8cebe]",
+                          : "light-vellum-inset",
                       )}
                     >
                       <button
@@ -10997,14 +11198,14 @@ Keep the response concise and formatted with markdown.`;
                           setReaderViewMode("stacked");
                         }}
                         className={cn(
-                          "px-3 py-1 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
+                          "px-3 py-1 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-all rounded-[2px]",
                           readerViewMode === "stacked"
                             ? isDarkMode
                               ? "bg-[#2c251f] text-[#f5efe6]"
-                              : "bg-[#fbf9f5] text-[#1f1b16] shadow-xs"
+                              : "bg-[#f8efe0] text-[#1b1109] shadow-xs"
                             : isDarkMode
                               ? "text-[#9c9284] hover:text-[#ece6dd]"
-                              : "text-[#63594d] hover:text-[#1f1b16]",
+                              : "text-[#4a331f] hover:text-[#1b1109]",
                         )}
                       >
                         <List className="w-3 h-3" />
@@ -11014,14 +11215,14 @@ Keep the response concise and formatted with markdown.`;
                         type="button"
                         onClick={() => setReaderViewMode("visual")}
                         className={cn(
-                          "px-3 py-1 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
+                          "px-3 py-1 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-all rounded-[2px]",
                           readerViewMode === "visual"
                             ? isDarkMode
                               ? "bg-[#2c251f] text-[#f5efe6]"
-                              : "bg-[#fbf9f5] text-[#1f1b16] shadow-xs"
+                              : "bg-[#f8efe0] text-[#1b1109] shadow-xs"
                             : isDarkMode
                               ? "text-[#9c9284] hover:text-[#ece6dd]"
-                              : "text-[#63594d] hover:text-[#1f1b16]",
+                              : "text-[#4a331f] hover:text-[#1b1109]",
                         )}
                       >
                         <ImageIcon className="w-3 h-3" />
@@ -11035,7 +11236,7 @@ Keep the response concise and formatted with markdown.`;
                     <span
                       className={cn(
                         "text-[10px] uppercase tracking-[0.18em] font-sans font-semibold",
-                        isDarkMode ? "text-[#b8afa2]" : "text-[#5c5246]",
+                        isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                       )}
                     >
                       Session Goal
@@ -11079,10 +11280,10 @@ Keep the response concise and formatted with markdown.`;
                     }}
                     disabled={isVideoPreloading || (!isActiveNovelLoaded && !novelLoadError)}
                     className={cn(
-                      "w-full h-11 text-base rounded-none transition-all duration-300 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 shadow-sm",
+                      "w-full h-11 text-base rounded-none transition-all duration-300 disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2 border cursor-pointer",
                       isDarkMode
-                        ? "bg-[#d4c5b0] hover:bg-[#e5d8c5] text-[#141210]"
-                        : "bg-[#2b241d] hover:bg-[#3d3328] text-[#fbf9f5]",
+                        ? "bg-[#d4c5b0] hover:bg-[#e5d8c5] border-transparent text-[#141210] shadow-sm"
+                        : "light-walnut-btn",
                     )}
                   >
                     {isVideoPreloading ? (
@@ -11125,7 +11326,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => {
                         setIsChapterMenuOpen(true);
@@ -11139,7 +11340,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => {
                         setActiveBookmarkTab("highlights");
@@ -11158,7 +11359,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => setIsProgressOpen(true)}
                     >
@@ -11170,7 +11371,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => handleStartReading(true)}
                       disabled={isVideoPreloading || !isActiveNovelLoaded}
@@ -11184,7 +11385,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => {
                         setDramatisPersonaeInitialCharId(null);
@@ -11201,7 +11402,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => {
                         setRelationshipMapInitialCharId(null);
@@ -11217,7 +11418,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => {
                         setReadingHistoryInitialScope("current");
@@ -11233,7 +11434,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => setIsSessionLogOpen(true)}
                     >
@@ -11246,7 +11447,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => setIsVocabularyOpen(true)}
                     >
@@ -11269,7 +11470,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full min-w-0 h-10 px-2 sm:px-3 text-xs sm:text-sm rounded-none transition-all duration-300 flex items-center justify-center gap-1.5",
                         isDarkMode
                           ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                          : "border-[#cfc3b0] bg-[#f7f3eb]/75 text-[#231e18] hover:bg-[#ede6d8] hover:border-[#b9aa93] hover:text-[#17130f]",
+                          : "light-vellum-btn",
                       )}
                       onClick={() => setIsSettingsOpen(true)}
                     >
@@ -11284,6 +11485,25 @@ Keep the response concise and formatted with markdown.`;
             <Suspense fallback={null}>
               <RelatedBooksSection
                 key={selectedNovelId || activeTitleMetadata.id}
+                currentMetadata={activeTitleMetadata}
+                allNovels={visibleLibraryMetadata}
+                isDarkMode={isDarkMode}
+                onOpenImportQueue={() => setIsImportQueueOpen(true)}
+                onSelectNovel={(id) => {
+                  if (id === selectedNovelId) return;
+                  handleStopAudio();
+                  pendingJumpRef.current = null;
+                  pendingAutoStartRef.current = null;
+                  skipProgressRestoreNovelRef.current = null;
+                  setLandingModalNovel(null);
+                  setLandingModalSprites({});
+                  setNovel(null);
+                  setSelectedNovelId(id);
+                  setIsMenuOpen(true);
+                }}
+              />
+              <AuthorBibliographySection
+                key={`bib-${selectedNovelId || activeTitleMetadata.id}`}
                 currentMetadata={activeTitleMetadata}
                 allNovels={visibleLibraryMetadata}
                 isDarkMode={isDarkMode}
@@ -11322,7 +11542,7 @@ Keep the response concise and formatted with markdown.`;
             <div
               className={cn(
                 "flex-1 flex items-center justify-center",
-                isDarkMode ? "bg-[#0f0d0b] text-[#b8afa2]" : "bg-[#f5f2ed] text-gray-600",
+                isDarkMode ? "bg-[#0f0d0b] text-[#b8afa2]" : "light-paper-bg text-[#4a331f]",
               )}
             >
               <Loader2 className="w-6 h-6 animate-spin text-amber-500" />
@@ -11813,7 +12033,7 @@ Keep the response concise and formatted with markdown.`;
           ? "bg-black"
           : isDarkMode
             ? "bg-[#120f0c]"
-            : "bg-[#efe7d8]",
+            : "bg-[#c9b18b]",
         readerTypography === "sans" ? "font-reader-sans" : "font-reader-serif",
       )}
       onContextMenu={(e) => {
@@ -11949,7 +12169,7 @@ Keep the response concise and formatted with markdown.`;
           )}
         </AnimatePresence>
         <button
-          className="absolute top-4 right-4 bg-[#16120e]/60 backdrop-blur-md border border-[#d4c5b0]/20 text-[#ece6dd]/80 p-2 rounded-none hover:bg-[#241e18]/85 hover:text-white hover:border-[#d4c5b0]/40 transition-colors z-50"
+          className="absolute top-4 right-4 bg-[#16120e]/60 backdrop-blur-md border border-[#96784e]/20 text-[#ece6dd]/80 p-2 rounded-none hover:bg-[#241e18]/85 hover:text-white hover:border-[#bfa580]/40 transition-colors z-50"
           onClick={async () => {
             const rawUrl = resolveBackground(
               currentChapterIndex,
@@ -12247,7 +12467,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-2.5 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-2.5 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                 onClick={returnToLandingPage}
                 aria-label="Back to Landing Page"
                 title="Back to Landing Page (Esc)"
@@ -12258,7 +12478,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 onClick={() => {
                   handleStopAudio();
                   setIsMenuOpen(true);
@@ -12289,7 +12509,7 @@ Keep the response concise and formatted with markdown.`;
                   "backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none border flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer",
                   isImmersiveReaderEnabled
                     ? "bg-[#261d12]/90 text-amber-200 border-amber-400/50 hover:bg-[#342718] hover:text-white"
-                    : "bg-[#16120e]/70 text-[#ece6dd]/90 border-[#d4c5b0]/25 hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45",
+                    : "bg-[#16120e]/70 text-[#ece6dd]/90 border-[#96784e]/25 hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45",
                 )}
                 onClick={() => setIsImmersiveReaderEnabled((prev) => !prev)}
                 title={
@@ -12310,7 +12530,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                 onClick={() => {
                   handleStopAudio();
                   setReadingHistoryInitialScope("current");
@@ -12326,7 +12546,7 @@ Keep the response concise and formatted with markdown.`;
                 variant="ghost"
                 size="sm"
                 className={cn(
-                  "bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors",
+                  "bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors",
                   isFullscreen && "text-amber-300 border-amber-300/40 bg-[#241e18]/90",
                 )}
                 onClick={toggleFullscreen}
@@ -12369,7 +12589,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
                 onClick={() => {
                   if (isAudioEnabled) handleStopAudio();
                   setIsAudioEnabled(!isAudioEnabled);
@@ -12385,7 +12605,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
                 onClick={() => {
                   handleStopAudio();
                   setIsMenuOpen(true);
@@ -12396,7 +12616,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
                 onClick={() => {
                   handleStopAudio();
                   setActiveBookmarkTab("highlights");
@@ -12408,7 +12628,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
                 onClick={() => {
                   handleStopAudio();
                   clearHoveredVocabTooltip();
@@ -12427,7 +12647,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
                 onClick={() => {
                   handleStopAudio();
                   setIsSettingsOpen(true);
@@ -12456,7 +12676,7 @@ Keep the response concise and formatted with markdown.`;
               <Button
                 variant="ghost"
                 size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 shrink-0 transition-colors"
+                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 shrink-0 transition-colors"
                 onClick={(e) => {
                   e.stopPropagation();
                   handleStopAudio();
@@ -12532,14 +12752,14 @@ Keep the response concise and formatted with markdown.`;
                           "relative w-full aspect-[3/4] p-2 md:p-3 shadow-2xl border-4 md:border-8 md:-rotate-2 rotate-0 flex items-center justify-center overflow-hidden cursor-pointer transition-transform group-hover:scale-[1.02]",
                           isDarkMode
                             ? "bg-[#1a1714] border-[#3d342b]"
-                            : "bg-white border-[#d4c5b0]",
+                            : "bg-[#decaa9] border-[#96784e]",
                         )}
                       >
                         {isGenerating[currentCharacter.id] ? (
                           <div
                             className={cn(
                               "flex flex-col items-center justify-center space-y-2 md:space-y-4",
-                              isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]",
+                              isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]",
                             )}
                           >
                             <Loader2 className="w-8 h-8 md:w-12 md:h-12 animate-spin opacity-40" />
@@ -12672,10 +12892,10 @@ Keep the response concise and formatted with markdown.`;
                                   "p-5 backdrop-blur-md shadow-[0_20px_50px_rgba(0,0,0,0.35)] overflow-hidden relative border rounded-none",
                                   isDarkMode
                                     ? "bg-[#1a1714]/95 border-[#3d342b] text-[#ece6dd]"
-                                    : "bg-[#fbf9f5]/95 border-[#d4c5b0] text-[#2c241a]",
+                                    : "bg-[#dcc7a5]/95 border-[#96784e] text-[#21150c]",
                                 )}
                               >
-                                <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#d4c5b0]/30">
+                                <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#96784e]/30">
                                   <div className="min-w-0">
                                     <h3 className="text-lg font-serif font-bold leading-snug truncate">
                                       {currentCharacter.name}
@@ -12714,7 +12934,7 @@ Keep the response concise and formatted with markdown.`;
                                           "text-sm leading-relaxed italic font-serif",
                                           isDarkMode
                                             ? "text-[#ece6dd]"
-                                            : "text-[#2c241a]",
+                                            : "text-[#21150c]",
                                         )}
                                       >
                                         “{currentCharacter.description}”
@@ -12723,7 +12943,7 @@ Keep the response concise and formatted with markdown.`;
                                   )}
 
                                   {currentCharacter.personality && (
-                                    <div className="pt-3 border-t border-[#d4c5b0]/20">
+                                    <div className="pt-3 border-t border-[#96784e]/20">
                                       <h4 className="text-[10px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1">
                                         02. Personality & Temperament
                                       </h4>
@@ -12732,7 +12952,7 @@ Keep the response concise and formatted with markdown.`;
                                           "text-xs leading-relaxed font-serif",
                                           isDarkMode
                                             ? "text-[#d8cfc2]"
-                                            : "text-[#2c241a]/90",
+                                            : "text-[#21150c]/90",
                                         )}
                                       >
                                         {currentCharacter.personality}
@@ -12741,7 +12961,7 @@ Keep the response concise and formatted with markdown.`;
                                   )}
 
                                   {currentCharacter.relationships && (
-                                    <div className="pt-3 border-t border-[#d4c5b0]/20">
+                                    <div className="pt-3 border-t border-[#96784e]/20">
                                       <h4 className="text-[10px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1">
                                         03. Social Context
                                       </h4>
@@ -12750,7 +12970,7 @@ Keep the response concise and formatted with markdown.`;
                                           "text-xs leading-relaxed font-serif",
                                           isDarkMode
                                             ? "text-[#d8cfc2]"
-                                            : "text-[#2c241a]/90",
+                                            : "text-[#21150c]/90",
                                         )}
                                       >
                                         {currentCharacter.relationships}
@@ -12759,7 +12979,7 @@ Keep the response concise and formatted with markdown.`;
                                   )}
 
                                   {currentCharacter.significance && (
-                                    <div className="pt-3 border-t border-[#d4c5b0]/20">
+                                    <div className="pt-3 border-t border-[#96784e]/20">
                                       <h4 className="text-[10px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1">
                                         04. Significance
                                       </h4>
@@ -12768,7 +12988,7 @@ Keep the response concise and formatted with markdown.`;
                                           "text-xs leading-relaxed font-serif",
                                           isDarkMode
                                             ? "text-[#d8cfc2]"
-                                            : "text-[#2c241a]/90",
+                                            : "text-[#21150c]/90",
                                         )}
                                       >
                                         {currentCharacter.significance}
@@ -12777,7 +12997,7 @@ Keep the response concise and formatted with markdown.`;
                                   )}
                                 </div>
 
-                                <div className="mt-4 pt-3 border-t border-[#d4c5b0]/30 flex justify-between items-center gap-2">
+                                <div className="mt-4 pt-3 border-t border-[#96784e]/30 flex justify-between items-center gap-2">
                                   <span className="text-[10px] uppercase tracking-widest font-sans text-[#8b7355] truncate">
                                     {novel?.metadata.author
                                       ? `${novel.metadata.author} Archives`
@@ -12911,7 +13131,7 @@ Keep the response concise and formatted with markdown.`;
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                              className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                               onPointerDown={(e) => e.stopPropagation()}
                               onPointerUp={(e) => e.stopPropagation()}
                               onClick={(e) => {
@@ -12932,7 +13152,7 @@ Keep the response concise and formatted with markdown.`;
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                           onPointerDown={(e) => e.stopPropagation()}
                           onPointerUp={(e) => e.stopPropagation()}
                           onClick={togglePauseAudio}
@@ -12960,7 +13180,7 @@ Keep the response concise and formatted with markdown.`;
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                           onPointerDown={(e) => e.stopPropagation()}
                           onPointerUp={(e) => e.stopPropagation()}
                           onClick={(e) => {
@@ -12974,7 +13194,7 @@ Keep the response concise and formatted with markdown.`;
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                           onPointerDown={(e) => e.stopPropagation()}
                           onPointerUp={(e) => e.stopPropagation()}
                           onClick={(e) => {
@@ -12989,7 +13209,7 @@ Keep the response concise and formatted with markdown.`;
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                             onPointerDown={(e) => e.stopPropagation()}
                             onPointerUp={(e) => e.stopPropagation()}
                             onClick={(e) => {
@@ -13029,7 +13249,7 @@ Keep the response concise and formatted with markdown.`;
                             <Button
                               variant="ghost"
                               size="icon"
-                              className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                              className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                               onPointerDown={(e) => e.stopPropagation()}
                               onPointerUp={(e) => e.stopPropagation()}
                               onClick={(e) => {
@@ -13051,7 +13271,7 @@ Keep the response concise and formatted with markdown.`;
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                             onPointerDown={(e) => e.stopPropagation()}
                             onPointerUp={(e) => e.stopPropagation()}
                             onClick={togglePauseAudio}
@@ -13071,7 +13291,7 @@ Keep the response concise and formatted with markdown.`;
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                             onPointerDown={(e) => e.stopPropagation()}
                             onPointerUp={(e) => e.stopPropagation()}
                             onClick={togglePauseAudio}
@@ -13092,7 +13312,7 @@ Keep the response concise and formatted with markdown.`;
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#d4c5b0]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#d4c5b0]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
                             onPointerDown={(e) => e.stopPropagation()}
                             onPointerUp={(e) => e.stopPropagation()}
                             onClick={(e) => {
@@ -13124,7 +13344,7 @@ Keep the response concise and formatted with markdown.`;
                       "pointer-events-auto cursor-pointer w-full shrink backdrop-blur-xl p-5 sm:p-6 md:p-12 flex flex-col group shadow-[0_20px_50px_rgba(0,0,0,0.3)] relative overflow-hidden transition-colors duration-300 no-touch-callout min-h-[144px] sm:min-h-[176px] md:min-h-[224px] max-h-[42dvh] md:max-h-[66vh] lg:max-h-[min(calc(100%-2.375rem),640px)] border",
                       isDarkMode
                         ? "bg-[#141210]/94 border-[#3d342b] text-[#ece6dd] shadow-[0_20px_50px_rgba(0,0,0,0.75)]"
-                        : "bg-[#fdfbf7]/92 border-[#d4c5b0] text-[#2c241a]",
+                        : "bg-[#decaa9]/92 border-[#96784e] text-[#21150c]",
                       !shouldShowSprite &&
                         (isDarkMode
                           ? "italic text-[#d8cfc2] text-center"
@@ -13202,7 +13422,7 @@ Keep the response concise and formatted with markdown.`;
                             isShakespeareWork && "whitespace-pre-line",
                             isDarkMode
                               ? "text-[#f2ece1] selection:bg-[#8b7355]/40"
-                              : "text-[#2c241a] selection:bg-[#d4c5b0]/30",
+                              : "text-[#21150c] selection:bg-[#d4c5b0]/30",
                             !shouldShowSprite
                               ? readerTypography === "sans"
                                 ? "text-[18px] md:text-[22px] font-normal text-center my-auto"
@@ -13412,7 +13632,7 @@ Keep the response concise and formatted with markdown.`;
         <div
           className={cn(
             "fixed inset-y-0 right-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] sm:pt-0 sm:pb-0 w-[min(86vw,340px)] sm:relative sm:inset-auto sm:w-[300px] md:w-[340px] lg:w-[380px] xl:w-[410px] h-full max-h-full min-h-0 overflow-hidden flex flex-col shrink-0 border-l z-[80] pointer-events-auto",
-            isDarkMode ? "border-[#2e261f] bg-[#141210]" : "border-[#ded5c6] bg-[#fbf9f5]",
+            isDarkMode ? "border-[#2e261f] bg-[#141210]" : "border-[#ded5c6] bg-[#dcc7a5]",
           )}
         >
           <Suspense fallback={null}>
@@ -13652,6 +13872,10 @@ Keep the response concise and formatted with markdown.`;
               setAdminNovelId(id);
               setIsAdminOpen(true);
             }}
+            onOpenCostDashboard={() => {
+              setAdminActiveTab("costs");
+              setIsAdminOpen(true);
+            }}
             onBookImported={async () => {
               await handleRefreshLibrary();
             }}
@@ -13759,6 +13983,7 @@ Keep the response concise and formatted with markdown.`;
             onSelectHighlightFromSearch={handleSelectHighlightFromSearch}
             onSelectBookmarkFromSearch={handleSelectBookmarkFromSearch}
             onSelectChatFromSearch={handleSelectChatFromSearch}
+            onToggleSectionBookmark={handleToggleSearchSectionBookmark}
             highlights={highlights}
             bookmarks={bookmarks}
             isBookmarksOpen={isBookmarksOpen && Boolean(bookmarksAnchorEl)}
@@ -14012,14 +14237,14 @@ Keep the response concise and formatted with markdown.`;
                 data-selection-ui="true"
                 role="menu"
                 aria-label="Selection actions"
-                className="fixed z-[100] pointer-events-auto flex flex-col items-stretch gap-0.5 p-1.5 w-[178px] sm:w-[188px] bg-[#2c241a]/95 backdrop-blur-md border border-[#d4c5b0]/40 rounded-xl shadow-2xl animate-in fade-in zoom-in-95 duration-150 no-touch-callout max-w-[calc(100vw-24px)]"
+                className="fixed z-[100] pointer-events-auto flex flex-col items-stretch gap-0.5 p-1.5 w-[178px] sm:w-[188px] bg-[#2c241a]/95 backdrop-blur-md border border-[#96784e]/40 rounded-xl shadow-2xl animate-in fade-in zoom-in-95 duration-150 no-touch-callout max-w-[calc(100vw-24px)]"
                 style={menuStyle}
                 {...stopSelectionPropagation}
               >
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2c241a] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2c241a] transition-colors cursor-pointer h-auto whitespace-nowrap"
+                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2d1f13] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2d1f13] transition-colors cursor-pointer h-auto whitespace-nowrap"
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -14034,7 +14259,7 @@ Keep the response concise and formatted with markdown.`;
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2c241a] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2c241a] transition-colors cursor-pointer h-auto whitespace-nowrap"
+                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2d1f13] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2d1f13] transition-colors cursor-pointer h-auto whitespace-nowrap"
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -14049,7 +14274,7 @@ Keep the response concise and formatted with markdown.`;
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2c241a] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2c241a] transition-colors cursor-pointer h-auto whitespace-nowrap"
+                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2d1f13] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2d1f13] transition-colors cursor-pointer h-auto whitespace-nowrap"
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -14093,7 +14318,7 @@ Keep the response concise and formatted with markdown.`;
                   className={cn(
                     "group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium transition-colors h-auto whitespace-nowrap",
                     selectedVocabWord
-                      ? "text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2c241a] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2c241a] cursor-pointer"
+                      ? "text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2d1f13] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2d1f13] cursor-pointer"
                       : "text-[#fdfbf7]/45 cursor-not-allowed",
                   )}
                   onClick={(e) => {
@@ -14122,7 +14347,7 @@ Keep the response concise and formatted with markdown.`;
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2c241a] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2c241a] transition-colors cursor-pointer h-auto whitespace-nowrap"
+                  className="group w-full justify-start rounded-lg gap-2.5 px-2.5 py-2 text-xs md:text-sm font-medium text-[#fdfbf7] hover:bg-[#d4c5b0] hover:text-[#2d1f13] dark:hover:bg-[#d4c5b0] dark:hover:text-[#2d1f13] transition-colors cursor-pointer h-auto whitespace-nowrap"
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -14619,7 +14844,7 @@ Keep the response concise and formatted with markdown.`;
                   "w-full max-w-2xl max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col shadow-2xl rounded-xl border overflow-hidden transition-colors duration-300",
                   isDarkMode
                     ? "bg-[#191613] text-[#ece6dd] border-[#3d342b]"
-                    : "bg-[#fdfbf7] text-[#2c241a] border-[#d4c5b0]",
+                    : "bg-[#decaa9] text-[#21150c] border-[#96784e]",
                   maximizedInlineModals.voiceSettings && "modal-maximized-panel",
                 )}
                 onClick={(e) => e.stopPropagation()}
@@ -14629,7 +14854,7 @@ Keep the response concise and formatted with markdown.`;
                     "px-5 py-4 sm:px-6 border-b flex items-center justify-between gap-3 shrink-0",
                     isDarkMode
                       ? "bg-[#1f1a16] border-[#352c23]"
-                      : "bg-[#f8f4ed] border-[#e2d8cb]",
+                      : "bg-[#d4bc97] border-[#a78a61]",
                   )}
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -14648,7 +14873,7 @@ Keep the response concise and formatted with markdown.`;
                         "rounded-lg h-8 px-3 whitespace-nowrap gap-1.5 text-xs font-sans font-semibold cursor-pointer",
                         isDarkMode
                           ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                          : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f1e9dd]",
+                          : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#f1e9dd]",
                       )}
                     >
                       <Play className="w-3.5 h-3.5 fill-current shrink-0" />
@@ -14661,7 +14886,7 @@ Keep the response concise and formatted with markdown.`;
                         "h-8 w-8 rounded-lg",
                         isDarkMode
                           ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                          : "text-[#5c4e3e] hover:text-[#1a1a1a] hover:bg-black/5",
+                          : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
                       )}
                     />
                     <Button
@@ -14675,7 +14900,7 @@ Keep the response concise and formatted with markdown.`;
                         "h-8 w-8 rounded-lg cursor-pointer shrink-0",
                         isDarkMode
                           ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                          : "text-[#5c4e3e] hover:text-[#1a1a1a] hover:bg-black/5",
+                          : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
                       )}
                     >
                       <X className="w-4 h-4" />
@@ -14732,7 +14957,7 @@ Keep the response concise and formatted with markdown.`;
                                 "p-3.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3",
                                 isDarkMode
                                   ? "bg-[#211c18] border-[#352c23]"
-                                  : "bg-white/80 border-[#e2d8cb]",
+                                  : "bg-[#decaa9]/80 border-[#a78a61]",
                               )}
                             >
                               <div className="min-w-0 space-y-1">
@@ -14744,7 +14969,7 @@ Keep the response concise and formatted with markdown.`;
                                     "flex flex-wrap items-center gap-1.5 text-xs font-sans",
                                     isDarkMode
                                       ? "text-[#bfb3a2]"
-                                      : "text-[#5c4e3e]",
+                                      : "text-[#3d2817]",
                                   )}
                                 >
                                   <span className="font-medium text-amber-600 dark:text-amber-400">
@@ -14766,7 +14991,7 @@ Keep the response concise and formatted with markdown.`;
                                     "h-8 px-3 rounded-lg text-xs gap-1.5 whitespace-nowrap cursor-pointer",
                                     isDarkMode
                                       ? "border-[#3d342b] bg-[#191613] text-[#ece6dd] hover:bg-[#2c251f]"
-                                      : "border-[#dcd0bf] bg-[#faf6ef] text-[#2c241a] hover:bg-[#f1e9dd]",
+                                      : "border-[#dcd0bf] bg-[#d9c3a0] text-[#21150c] hover:bg-[#f1e9dd]",
                                   )}
                                   onClick={async () => {
                                     const speechResult =
@@ -14841,7 +15066,7 @@ Keep the response concise and formatted with markdown.`;
                                       "p-3.5 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3",
                                       isDarkMode
                                         ? "bg-[#211c18] border-[#352c23]"
-                                        : "bg-white/80 border-[#e2d8cb]",
+                                        : "bg-[#decaa9]/80 border-[#a78a61]",
                                     )}
                                   >
                                     <div className="min-w-0 space-y-1">
@@ -14856,7 +15081,7 @@ Keep the response concise and formatted with markdown.`;
                                           "flex flex-wrap items-center gap-1.5 text-xs font-sans",
                                           isDarkMode
                                             ? "text-[#bfb3a2]"
-                                            : "text-[#5c4e3e]",
+                                            : "text-[#3d2817]",
                                         )}
                                       >
                                         <span className="font-medium text-amber-600 dark:text-amber-400">
@@ -14878,7 +15103,7 @@ Keep the response concise and formatted with markdown.`;
                                           "h-8 px-3 rounded-lg text-xs gap-1.5 whitespace-nowrap cursor-pointer",
                                           isDarkMode
                                             ? "border-[#3d342b] bg-[#191613] text-[#ece6dd] hover:bg-[#2c251f]"
-                                            : "border-[#dcd0bf] bg-[#faf6ef] text-[#2c241a] hover:bg-[#f1e9dd]",
+                                            : "border-[#dcd0bf] bg-[#d9c3a0] text-[#21150c] hover:bg-[#f1e9dd]",
                                         )}
                                         onClick={async () => {
                                           const speechResult =
@@ -14944,7 +15169,7 @@ Keep the response concise and formatted with markdown.`;
                     "px-5 py-3.5 sm:px-6 border-t flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shrink-0",
                     isDarkMode
                       ? "bg-[#1f1a16] border-[#352c23]"
-                      : "bg-[#f8f4ed] border-[#e2d8cb]",
+                      : "bg-[#d4bc97] border-[#a78a61]",
                   )}
                 >
                   <div className="hidden sm:block" />
@@ -15037,7 +15262,7 @@ Keep the response concise and formatted with markdown.`;
                   "max-w-xl w-full max-h-[min(88vh,var(--modal-safe-max-h))] flex flex-col rounded-xl border shadow-2xl overflow-hidden transition-colors duration-300",
                   isDarkMode
                     ? "bg-[#191613] text-[#ece6dd] border-[#3d342b]"
-                    : "bg-[#fdfbf7] text-[#2c241a] border-[#d4c5b0]",
+                    : "bg-[#decaa9] text-[#21150c] border-[#96784e]",
                   maximizedInlineModals.settings && "modal-maximized-panel",
                 )}
               >
@@ -15047,7 +15272,7 @@ Keep the response concise and formatted with markdown.`;
                     "px-5 py-4 sm:px-6 border-b flex items-center justify-between gap-3 shrink-0",
                     isDarkMode
                       ? "bg-[#1f1a16] border-[#352c23]"
-                      : "bg-[#f8f4ed] border-[#e2d8cb]",
+                      : "bg-[#d4bc97] border-[#a78a61]",
                   )}
                 >
                   <div className="min-w-0">
@@ -15077,7 +15302,7 @@ Keep the response concise and formatted with markdown.`;
                         "h-8 w-8 rounded-lg",
                         isDarkMode
                           ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                          : "text-[#5c4e3e] hover:text-[#1a1a1a] hover:bg-black/5",
+                          : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
                       )}
                     />
                     <Button
@@ -15091,7 +15316,7 @@ Keep the response concise and formatted with markdown.`;
                         "h-8 w-8 rounded-lg shrink-0 cursor-pointer",
                         isDarkMode
                           ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                          : "text-[#5c4e3e] hover:text-[#1a1a1a] hover:bg-black/5",
+                          : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
                       )}
                     >
                       <X className="w-4 h-4" />
@@ -15136,7 +15361,7 @@ Keep the response concise and formatted with markdown.`;
                           className={cn(
                             "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                             !isDarkMode
-                              ? "bg-white text-[#2c241a] shadow-sm"
+                              ? "bg-white text-[#21150c] shadow-sm"
                               : "text-[#b6a897] hover:text-white",
                           )}
                         >
@@ -15150,7 +15375,7 @@ Keep the response concise and formatted with markdown.`;
                             "flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap",
                             isDarkMode
                               ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                              : "text-[#6b5b49] hover:text-[#2c241a]",
+                              : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
                           <Moon className="w-3.5 h-3.5 text-amber-500" />
@@ -15194,10 +15419,10 @@ Keep the response concise and formatted with markdown.`;
                             readerViewMode === "visual"
                               ? isDarkMode
                                 ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                                : "bg-white text-[#2c241a] shadow-sm"
+                                : "bg-[#decaa9] text-[#21150c] shadow-sm"
                               : isDarkMode
                                 ? "text-[#b6a897] hover:text-white"
-                                : "text-[#6b5b49] hover:text-[#2c241a]",
+                                : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
                           <ImageIcon className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
@@ -15214,10 +15439,10 @@ Keep the response concise and formatted with markdown.`;
                             readerViewMode === "stacked"
                               ? isDarkMode
                                 ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                                : "bg-white text-[#2c241a] shadow-sm"
+                                : "bg-[#decaa9] text-[#21150c] shadow-sm"
                               : isDarkMode
                                 ? "text-[#b6a897] hover:text-white"
-                                : "text-[#6b5b49] hover:text-[#2c241a]",
+                                : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
                           <List className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
@@ -15265,10 +15490,10 @@ Keep the response concise and formatted with markdown.`;
                             readerTypography === "serif"
                               ? isDarkMode
                                 ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                                : "bg-white text-[#2c241a] shadow-sm"
+                                : "bg-[#decaa9] text-[#21150c] shadow-sm"
                               : isDarkMode
                                 ? "text-[#b6a897] hover:text-white"
-                                : "text-[#6b5b49] hover:text-[#2c241a]",
+                                : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
                           Cormorant Garamond
@@ -15282,10 +15507,10 @@ Keep the response concise and formatted with markdown.`;
                             readerTypography === "sans"
                               ? isDarkMode
                                 ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                                : "bg-white text-[#2c241a] shadow-sm"
+                                : "bg-[#decaa9] text-[#21150c] shadow-sm"
                               : isDarkMode
                                 ? "text-[#b6a897] hover:text-white"
-                                : "text-[#6b5b49] hover:text-[#2c241a]",
+                                : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
                           Inter
@@ -15382,10 +15607,10 @@ Keep the response concise and formatted with markdown.`;
                                 isActive
                                   ? isDarkMode
                                     ? "border-[#c4a77d] bg-[#241e19]"
-                                    : "border-[#8b7355] bg-white shadow-xs"
+                                    : "border-[#8b7355] bg-[#decaa9] shadow-xs"
                                   : isDarkMode
                                     ? "border-[#352c23] bg-[#141210] hover:border-[#5a4a3a]"
-                                    : "border-[#dfd4c5] bg-white/75 hover:border-[#b9a68f]",
+                                    : "border-[#dfd4c5] bg-[#decaa9]/75 hover:border-[#b9a68f]",
                               )}
                             >
                               <div
@@ -15417,7 +15642,7 @@ Keep the response concise and formatted with markdown.`;
                                     "text-xs font-medium truncate",
                                     isDarkMode
                                       ? "text-[#ece6dd]"
-                                      : "text-[#2c241a]",
+                                      : "text-[#21150c]",
                                   )}
                                 >
                                   {option.label}
@@ -15518,7 +15743,7 @@ Keep the response concise and formatted with markdown.`;
                               "font-mono text-sm font-semibold tabular-nums px-2.5 py-1 rounded-md border",
                               isDarkMode
                                 ? "bg-[#211c18] border-[#383027] text-[#ece6dd]"
-                                : "bg-white border-[#dfd4c5] text-[#2c241a]",
+                                : "bg-[#decaa9] border-[#dfd4c5] text-[#21150c]",
                             )}
                           >
                             {formatReadingSpeed(readingSpeed)}
@@ -15570,7 +15795,7 @@ Keep the response concise and formatted with markdown.`;
                                       : "bg-[#2c241a] text-white border-transparent font-semibold"
                                     : isDarkMode
                                       ? "bg-[#211c18] border-[#352c23] text-[#b8afa2] hover:border-[#524538]"
-                                      : "bg-white border-[#dfd4c5] text-[#5c4e3e] hover:border-[#b9a68f]",
+                                      : "bg-[#decaa9] border-[#dfd4c5] text-[#3d2817] hover:border-[#b9a68f]",
                                 )}
                               >
                                 {formatReadingSpeed(preset)}
@@ -15631,7 +15856,7 @@ Keep the response concise and formatted with markdown.`;
                                   : "bg-[#2c241a] text-white font-semibold"
                                 : isDarkMode
                                   ? "text-[#a89b8b] hover:text-white"
-                                  : "text-[#6b5b49] hover:text-[#2c241a]",
+                                  : "text-[#6b5b49] hover:text-[#2d1f13]",
                             )}
                           >
                             On
@@ -15649,10 +15874,10 @@ Keep the response concise and formatted with markdown.`;
                               !isAudioEnabled
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-[#ece6dd] font-semibold"
-                                  : "bg-white text-[#2c241a] shadow-sm font-semibold"
+                                  : "bg-[#decaa9] text-[#21150c] shadow-sm font-semibold"
                                 : isDarkMode
                                   ? "text-[#a89b8b] hover:text-white"
-                                  : "text-[#6b5b49] hover:text-[#2c241a]",
+                                  : "text-[#6b5b49] hover:text-[#2d1f13]",
                             )}
                           >
                             Off
@@ -15694,7 +15919,7 @@ Keep the response concise and formatted with markdown.`;
                                   : "bg-[#2c241a] text-white font-semibold"
                                 : isDarkMode
                                   ? "text-[#a89b8b] hover:text-white"
-                                  : "text-[#6b5b49] hover:text-[#2c241a]",
+                                  : "text-[#6b5b49] hover:text-[#2d1f13]",
                             )}
                           >
                             On
@@ -15707,10 +15932,10 @@ Keep the response concise and formatted with markdown.`;
                               !isImmersiveReaderEnabled
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-[#ece6dd] font-semibold"
-                                  : "bg-white text-[#2c241a] shadow-sm font-semibold"
+                                  : "bg-[#decaa9] text-[#21150c] shadow-sm font-semibold"
                                 : isDarkMode
                                   ? "text-[#a89b8b] hover:text-white"
-                                  : "text-[#6b5b49] hover:text-[#2c241a]",
+                                  : "text-[#6b5b49] hover:text-[#2d1f13]",
                             )}
                           >
                             Off
@@ -15752,7 +15977,7 @@ Keep the response concise and formatted with markdown.`;
                                   : "bg-[#2c241a] text-white font-semibold"
                                 : isDarkMode
                                   ? "text-[#a89b8b] hover:text-white"
-                                  : "text-[#6b5b49] hover:text-[#2c241a]",
+                                  : "text-[#6b5b49] hover:text-[#2d1f13]",
                             )}
                           >
                             On
@@ -15765,10 +15990,10 @@ Keep the response concise and formatted with markdown.`;
                               !isAutoAdvance
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-[#ece6dd] font-semibold"
-                                  : "bg-white text-[#2c241a] shadow-sm font-semibold"
+                                  : "bg-[#decaa9] text-[#21150c] shadow-sm font-semibold"
                                 : isDarkMode
                                   ? "text-[#a89b8b] hover:text-white"
-                                  : "text-[#6b5b49] hover:text-[#2c241a]",
+                                  : "text-[#6b5b49] hover:text-[#2d1f13]",
                             )}
                           >
                             Off
@@ -15812,7 +16037,7 @@ Keep the response concise and formatted with markdown.`;
                                     : "bg-[#2c241a] text-white font-semibold"
                                   : isDarkMode
                                     ? "text-[#a89b8b] hover:text-white"
-                                    : "text-[#6b5b49] hover:text-[#2c241a]",
+                                    : "text-[#6b5b49] hover:text-[#2d1f13]",
                               )}
                             >
                               Dynamic
@@ -15825,10 +16050,10 @@ Keep the response concise and formatted with markdown.`;
                                 !isVariableNarrationPacing
                                   ? isDarkMode
                                     ? "bg-[#2a231c] text-[#ece6dd] font-semibold"
-                                    : "bg-white text-[#2c241a] shadow-sm font-semibold"
+                                    : "bg-[#decaa9] text-[#21150c] shadow-sm font-semibold"
                                   : isDarkMode
                                     ? "text-[#a89b8b] hover:text-white"
-                                    : "text-[#6b5b49] hover:text-[#2c241a]",
+                                    : "text-[#6b5b49] hover:text-[#2d1f13]",
                               )}
                             >
                               Static
@@ -15867,7 +16092,7 @@ Keep the response concise and formatted with markdown.`;
                                 "px-3 py-2 rounded-lg border text-[11px] flex items-center justify-between gap-3",
                                 isDarkMode
                                   ? "bg-[#211c18]/70 border-[#352c23] text-[#c7bba9]"
-                                  : "bg-[#f8f3eb] border-[#e2d8cb] text-[#5c4e3e]",
+                                  : "bg-[#d4bc97] border-[#a78a61] text-[#3d2817]",
                               )}
                             >
                               <span>
@@ -15887,7 +16112,7 @@ Keep the response concise and formatted with markdown.`;
                             "p-3.5 rounded-lg border space-y-2.5",
                             isDarkMode
                               ? "bg-[#211c18] border-[#352c23]"
-                              : "bg-white/80 border-[#e2d8cb]",
+                              : "bg-[#decaa9]/80 border-[#a78a61]",
                           )}
                         >
                           <div className="flex justify-between items-center gap-2">
@@ -15931,7 +16156,7 @@ Keep the response concise and formatted with markdown.`;
                           "w-full rounded-lg flex items-center justify-between px-4 h-10 text-xs font-semibold cursor-pointer",
                           isDarkMode
                             ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                            : "border-[#dcd0bf] bg-white text-[#2c241a] hover:bg-[#f4eee5]",
+                            : "border-[#dcd0bf] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]",
                         )}
                         onClick={() => {
                           setIsSettingsOpen(false);
@@ -16032,10 +16257,10 @@ Keep the response concise and formatted with markdown.`;
                                   isSelected
                                     ? isDarkMode
                                       ? "bg-[#2a2219] border-amber-500/60 text-[#f5efe6]"
-                                      : "bg-[#f8f1e4] border-amber-700/50 text-[#2c241a]"
+                                      : "bg-[#f8f1e4] border-amber-700/50 text-[#21150c]"
                                     : isDarkMode
                                       ? "border-[#352c23] bg-[#211c18] text-[#b8afa2] hover:bg-[#2a231c]"
-                                      : "border-[#e2d8cb] bg-white text-[#5c4e3e] hover:bg-[#f6f1e7]",
+                                      : "border-[#a78a61] bg-[#decaa9] text-[#3d2817] hover:bg-[#f6f1e7]",
                                 )}
                               >
                                 <div className="flex items-center justify-between w-full mb-1">
@@ -16133,10 +16358,10 @@ Keep the response concise and formatted with markdown.`;
                                   isSelected
                                     ? isDarkMode
                                       ? "bg-[#2a2219] border-amber-500/60 text-[#f5efe6]"
-                                      : "bg-[#f8f1e4] border-amber-700/50 text-[#2c241a]"
+                                      : "bg-[#f8f1e4] border-amber-700/50 text-[#21150c]"
                                     : isDarkMode
                                       ? "border-[#352c23] bg-[#211c18] text-[#b8afa2] hover:bg-[#2a231c]"
-                                      : "border-[#e2d8cb] bg-white text-[#5c4e3e] hover:bg-[#f6f1e7]",
+                                      : "border-[#a78a61] bg-[#decaa9] text-[#3d2817] hover:bg-[#f6f1e7]",
                                 )}
                               >
                                 <div className="flex items-center justify-between w-full mb-1">
@@ -16206,7 +16431,7 @@ Keep the response concise and formatted with markdown.`;
                             "p-3.5 rounded-lg border space-y-2",
                             isDarkMode
                               ? "bg-[#211c18] border-[#352c23]"
-                              : "bg-white/80 border-[#e2d8cb]",
+                              : "bg-[#decaa9]/80 border-[#a78a61]",
                           )}
                         >
                           <div className="flex justify-between items-center">
@@ -16265,7 +16490,7 @@ Keep the response concise and formatted with markdown.`;
                               "rounded-lg flex items-center justify-center gap-2 h-10 text-xs font-semibold cursor-pointer",
                               isDarkMode
                                 ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                                : "border-[#dcd0bf] bg-white text-[#2c241a] hover:bg-[#f4eee5]",
+                                : "border-[#dcd0bf] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]",
                             )}
                             onClick={() => {
                               setIsSettingsOpen(false);
@@ -16288,7 +16513,7 @@ Keep the response concise and formatted with markdown.`;
                               "w-full h-10 rounded-lg text-xs font-sans font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors",
                               isDarkMode
                                 ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                                : "border-[#dcd0bf] bg-white text-[#2c241a] hover:bg-[#f4eee5]",
+                                : "border-[#dcd0bf] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]",
                             )}
                             onClick={() => {
                               setIsSettingsOpen(false);
@@ -16305,7 +16530,7 @@ Keep the response concise and formatted with markdown.`;
                               "w-full h-10 rounded-lg text-xs font-sans font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors",
                               isDarkMode
                                 ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                                : "border-[#dcd0bf] bg-white text-[#2c241a] hover:bg-[#f4eee5]",
+                                : "border-[#dcd0bf] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]",
                             )}
                             onClick={() => {
                               setIsSettingsOpen(false);
@@ -16328,7 +16553,7 @@ Keep the response concise and formatted with markdown.`;
                     "px-5 py-3.5 sm:px-6 border-t flex items-center justify-end shrink-0",
                     isDarkMode
                       ? "bg-[#1f1a16] border-[#352c23]"
-                      : "bg-[#f8f4ed] border-[#e2d8cb]",
+                      : "bg-[#d4bc97] border-[#a78a61]",
                   )}
                 >
                   <Button
@@ -16388,7 +16613,7 @@ Keep the response concise and formatted with markdown.`;
                   "max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-8 rounded-none shadow-2xl border flex flex-col",
                   isDarkMode
                     ? "bg-[#191613] border-[#3d342b] text-[#ece6dd]"
-                    : "bg-[#fbf9f5] border-[#d4c5b0] text-[#2c241a]",
+                    : "bg-[#dcc7a5] border-[#96784e] text-[#21150c]",
                   maximizedInlineModals.regeneratePortrait && "modal-maximized-panel",
                 )}
               >
@@ -16401,7 +16626,7 @@ Keep the response concise and formatted with markdown.`;
                         "-ml-2 mt-0.5 h-9 w-9 rounded-none shrink-0 transition-colors",
                         isDarkMode
                           ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd] dark:hover:bg-[#26201b] dark:hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917] dark:hover:bg-[#ebe5da] dark:hover:text-[#1c1917]",
+                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
                       )}
                       onClick={() => setIsRegenerateModalOpen(false)}
                       aria-label="Back"
@@ -16424,7 +16649,7 @@ Keep the response concise and formatted with markdown.`;
                       "h-9 w-9 rounded-none",
                       isDarkMode
                         ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
-                        : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]",
+                        : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
                     )}
                   />
                 </div>
@@ -16439,7 +16664,7 @@ Keep the response concise and formatted with markdown.`;
                         "w-full h-32 p-4 border rounded-none focus:outline-none transition-colors resize-none font-sans text-sm",
                         isDarkMode
                           ? "bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59] focus:border-[#8b7355]"
-                          : "bg-white border-[#d6cebe] text-[#2c241a] placeholder:text-[#8c7d6b] focus:border-[#8b7355]",
+                          : "bg-[#decaa9] border-[#9b7d53] text-[#21150c] placeholder:text-[#8c7d6b] focus:border-[#8b7355]",
                       )}
                       placeholder="e.g. 'Wearing a hat', 'Looking angry', 'In the rain'..."
                       value={spritePromptAddition}
@@ -16464,7 +16689,7 @@ Keep the response concise and formatted with markdown.`;
                       "flex-1 rounded-none",
                       isDarkMode
                         ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#26201b] hover:text-white"
-                        : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#efeae0] hover:text-black",
+                        : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-black",
                     )}
                     onClick={() => {
                       setIsRegenerateModalOpen(false);
@@ -16518,7 +16743,7 @@ Keep the response concise and formatted with markdown.`;
                   "max-w-4xl w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-8 rounded-none shadow-2xl border flex flex-col",
                   isDarkMode
                     ? "bg-[#191613] border-[#3d342b] text-[#ece6dd]"
-                    : "bg-[#fbf9f5] border-[#d4c5b0] text-[#2c241a]",
+                    : "bg-[#dcc7a5] border-[#96784e] text-[#21150c]",
                   maximizedInlineModals.spriteHistory && "modal-maximized-panel",
                 )}
               >
@@ -16531,7 +16756,7 @@ Keep the response concise and formatted with markdown.`;
                         "-ml-2 mt-0.5 h-9 w-9 rounded-none shrink-0 transition-colors",
                         isDarkMode
                           ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd] dark:hover:bg-[#26201b] dark:hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917] dark:hover:bg-[#ebe5da] dark:hover:text-[#1c1917]",
+                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
                       )}
                       onClick={() => setIsSpriteHistoryOpen(false)}
                       aria-label="Back"
@@ -16555,7 +16780,7 @@ Keep the response concise and formatted with markdown.`;
                         "text-[10px] font-sans font-semibold uppercase tracking-widest rounded-none h-8 whitespace-nowrap shrink-0",
                         isDarkMode
                           ? "border-[#3d342b] bg-transparent text-[#d4c5b0] hover:bg-[#26201b] hover:text-white dark:bg-transparent dark:hover:bg-[#26201b] dark:hover:text-white"
-                          : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#efeae0] hover:text-[#1a140f] dark:bg-white dark:hover:bg-[#efeae0] dark:hover:text-[#1a140f]",
+                          : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-[#1a140f] dark:bg-[#decaa9] dark:hover:bg-[#dac7a8] dark:hover:text-[#1a140f]",
                       )}
                       onClick={() => loadS3Sprites()}
                     >
@@ -16569,7 +16794,7 @@ Keep the response concise and formatted with markdown.`;
                         "h-8 w-8 rounded-none",
                         isDarkMode
                           ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]",
+                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
                       )}
                     />
                   </div>
@@ -16686,7 +16911,7 @@ Keep the response concise and formatted with markdown.`;
                                 store="sprites"
                               />
                               {img === currentCharacter.image && (
-                                <div className="absolute top-2 left-2 px-2 py-0.5 bg-[#16120e]/85 backdrop-blur-md text-[9px] font-sans font-semibold uppercase tracking-widest text-[#e6dfd3] border border-[#d4c5b0]/40 z-20">
+                                <div className="absolute top-2 left-2 px-2 py-0.5 bg-[#16120e]/85 backdrop-blur-md text-[9px] font-sans font-semibold uppercase tracking-widest text-[#e6dfd3] border border-[#96784e]/40 z-20">
                                   Default
                                 </div>
                               )}
@@ -16715,7 +16940,7 @@ Keep the response concise and formatted with markdown.`;
                       "flex-1 rounded-none",
                       isDarkMode
                         ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#26201b] hover:text-white"
-                        : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#efeae0] hover:text-black",
+                        : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-black",
                     )}
                     onClick={() => setIsSpriteHistoryOpen(false)}
                   >
@@ -16773,7 +16998,7 @@ Keep the response concise and formatted with markdown.`;
                       "p-6 max-h-[var(--modal-safe-max-h)] overflow-y-auto shadow-2xl relative border rounded-none flex flex-col",
                       isDarkMode
                         ? "bg-[#181512] border-[#332a22] text-[#ece6dd]"
-                        : "bg-[#fbf9f5] border-[#d4c5b0] text-[#2c241a]",
+                        : "bg-[#dcc7a5] border-[#96784e] text-[#21150c]",
                       maximizedInlineModals.charLore && "modal-maximized-panel",
                     )}
                   >
@@ -16783,7 +17008,7 @@ Keep the response concise and formatted with markdown.`;
                         maximizedInlineModals.charLore && "flex-1 flex flex-col min-h-0",
                       )}
                     >
-                      <div className="flex justify-between items-start gap-3 pb-3 border-b border-[#d4c5b0]/30 shrink-0">
+                      <div className="flex justify-between items-start gap-3 pb-3 border-b border-[#96784e]/30 shrink-0">
                         <div className="min-w-0">
                           <h3 className="text-2xl font-serif font-bold leading-tight">
                             {currentCharacter.name}
@@ -16802,7 +17027,7 @@ Keep the response concise and formatted with markdown.`;
                               "h-9 w-9 rounded-none",
                               isDarkMode
                                 ? "text-[#c9beae] hover:bg-white/10 hover:text-white"
-                                : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2c241a]",
+                                : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2d1f13]",
                             )}
                           />
                           <Button
@@ -16814,7 +17039,7 @@ Keep the response concise and formatted with markdown.`;
                               "rounded-none shrink-0",
                               isDarkMode
                                 ? "text-[#c9beae] hover:bg-white/10 hover:text-white"
-                                : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2c241a]",
+                                : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2d1f13]",
                             )}
                           >
                             <X className="w-5 h-5" />
@@ -16838,7 +17063,7 @@ Keep the response concise and formatted with markdown.`;
                             <p
                               className={cn(
                                 "text-sm leading-relaxed italic font-serif",
-                                isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]",
+                                isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]",
                               )}
                             >
                               “{currentCharacter.description}”
@@ -16847,7 +17072,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
 
                         {currentCharacter.personality && (
-                          <div className="pt-4 border-t border-[#d4c5b0]/20">
+                          <div className="pt-4 border-t border-[#96784e]/20">
                             <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
                               02. Personality & Temperament
                             </h4>
@@ -16856,7 +17081,7 @@ Keep the response concise and formatted with markdown.`;
                                 "text-sm leading-relaxed font-serif",
                                 isDarkMode
                                   ? "text-[#dfd7ca]"
-                                  : "text-[#2c241a]/90",
+                                  : "text-[#21150c]/90",
                               )}
                             >
                               {currentCharacter.personality}
@@ -16865,7 +17090,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
 
                         {currentCharacter.relationships && (
-                          <div className="pt-4 border-t border-[#d4c5b0]/20">
+                          <div className="pt-4 border-t border-[#96784e]/20">
                             <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
                               03. Social Context
                             </h4>
@@ -16874,7 +17099,7 @@ Keep the response concise and formatted with markdown.`;
                                 "text-sm leading-relaxed font-serif",
                                 isDarkMode
                                   ? "text-[#dfd7ca]"
-                                  : "text-[#2c241a]/90",
+                                  : "text-[#21150c]/90",
                               )}
                             >
                               {currentCharacter.relationships}
@@ -16883,7 +17108,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
 
                         {currentCharacter.significance && (
-                          <div className="pt-4 border-t border-[#d4c5b0]/20">
+                          <div className="pt-4 border-t border-[#96784e]/20">
                             <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
                               04. Literary Significance
                             </h4>
@@ -16892,7 +17117,7 @@ Keep the response concise and formatted with markdown.`;
                                 "text-sm leading-relaxed font-serif",
                                 isDarkMode
                                   ? "text-[#dfd7ca]"
-                                  : "text-[#2c241a]/90",
+                                  : "text-[#21150c]/90",
                               )}
                             >
                               {currentCharacter.significance}
@@ -16902,7 +17127,7 @@ Keep the response concise and formatted with markdown.`;
                       </div>
                     </div>
 
-                    <div className="mt-6 pt-4 border-t border-[#d4c5b0]/30 flex justify-between items-center gap-3">
+                    <div className="mt-6 pt-4 border-t border-[#96784e]/30 flex justify-between items-center gap-3">
                       <div className="text-[10px] uppercase tracking-widest font-sans text-[#8b7355] truncate">
                         <span>
                           {novel?.metadata.author
@@ -16934,7 +17159,7 @@ Keep the response concise and formatted with markdown.`;
                           "h-8 px-3 text-xs rounded-none whitespace-nowrap shrink-0",
                           isDarkMode
                             ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white"
-                            : "border-[#c9beae] bg-white text-[#2c241a] hover:bg-[#efeae0] hover:text-black",
+                            : "border-[#c9beae] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-black",
                         )}
                       >
                         Browse Full Cast
@@ -16962,7 +17187,7 @@ Keep the response concise and formatted with markdown.`;
             >
               <Card
                 className={cn(
-                  "max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-8 bg-white rounded-none shadow-2xl",
+                  "max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-8 bg-[#decaa9] rounded-none shadow-2xl",
                   maximizedInlineModals.nav && "modal-maximized-panel",
                 )}
               >
@@ -16971,7 +17196,7 @@ Keep the response concise and formatted with markdown.`;
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="-ml-2 text-[#1a1a1a] hover:bg-gray-100 hover:text-[#1a1a1a] dark:hover:bg-gray-100 dark:hover:text-[#1a1a1a]"
+                      className="-ml-2 text-[#1b1109] hover:bg-[#bca076] hover:text-[#241910] dark:hover:bg-gray-100 dark:hover:text-[#241910]"
                       onClick={() => setIsNavOpen(false)}
                       aria-label="Back"
                     >
@@ -16982,7 +17207,7 @@ Keep the response concise and formatted with markdown.`;
                   <ModalMaximizeButton
                     isMaximized={Boolean(maximizedInlineModals.nav)}
                     onToggle={() => toggleInlineModalMaximize("nav")}
-                    className="h-9 w-9 rounded-none text-[#1a1a1a] hover:bg-gray-100"
+                    className="h-9 w-9 rounded-none text-[#1b1109] hover:bg-[#bca076]"
                   />
                 </div>
 
@@ -17001,7 +17226,7 @@ Keep the response concise and formatted with markdown.`;
                           handleStopAudio();
                           setCurrentDialogueIndex(parseInt(e.target.value));
                         }}
-                        className="flex-1 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-[#1a1a1a]"
+                        className="flex-1 h-2 bg-[#b79a70] rounded-lg appearance-none cursor-pointer accent-[#1a1a1a]"
                       />
                       <span className="font-mono text-lg w-12 text-center">
                         {currentDialogueIndex} / {currentScene.dialogue.length}
@@ -17061,7 +17286,8 @@ Keep the response concise and formatted with markdown.`;
             >
               <div
                 className={cn(
-                  "max-w-4xl mx-auto relative",
+                  "mx-auto relative transition-[max-width] duration-200",
+                  adminActiveTab === "costs" ? "max-w-6xl" : "max-w-4xl",
                   maximizedInlineModals.admin && "max-w-none w-full min-h-full",
                 )}
                 onClick={(e) => e.stopPropagation()}
@@ -17556,6 +17782,7 @@ Keep the response concise and formatted with markdown.`;
               bookmarks={bookmarks}
               currentlyReadingNovelIds={currentlyReadingNovelIds}
               onToggleCurrentlyReading={toggleCurrentlyReading}
+              onToggleSectionBookmark={handleToggleSearchSectionBookmark}
               activeUserId={user?.uid ?? null}
               onSelectBook={(id) => {
                 if (!selectedNovelId) {

@@ -2162,7 +2162,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
         "relative flex flex-col h-screen supports-[height:100dvh]:h-[100dvh] w-full max-w-full overflow-hidden overscroll-none transition-colors duration-300",
         isDarkMode
           ? "bg-[#110f0d] text-[#ece6dd]"
-          : "bg-[#f7f4ee] text-[#1c1917]",
+          : "light-paper-bg text-[#1b1109]",
       )}
     >
       {/* Full-Screen Material Surface Texture — all the way in the background */}
@@ -2222,12 +2222,18 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               stageTexture !== "none"
                 ? isDarkMode
                   ? "bg-gradient-to-b from-[#0e0c0a]/55 via-[#110e0b]/42 to-[#0c0a08]/62"
-                  : "bg-gradient-to-b from-[#f7f3eb]/45 via-[#f4efe5]/32 to-[#ede5d6]/50"
+                  : "bg-gradient-to-b from-[#d5c09e]/45 via-[#d0ba97]/32 to-[#c5ab83]/50"
                 : isDarkMode
                   ? "bg-gradient-to-b from-[#0e0c0a]/80 via-[#110e0b]/70 to-[#0c0a08]/86"
-                  : "bg-gradient-to-b from-[#f7f3eb]/82 via-[#f4efe5]/72 to-[#ede5d6]/84",
+                  : "bg-gradient-to-b from-[#d5c09e]/82 via-[#d0ba97]/72 to-[#c5ab83]/84",
             )}
           />
+          {!isDarkMode && stageTexture === "none" && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 light-paper-texture-layer mix-blend-multiply opacity-55"
+            />
+          )}
         </div>
       )}
 
@@ -2237,7 +2243,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           "relative z-40 shrink-0 border-b backdrop-blur-md transition-colors pt-[env(safe-area-inset-top)]",
           isDarkMode
             ? "bg-[#171411]/88 border-[#2e2720]"
-            : "bg-[#fbf9f5]/88 border-[#e2d9c8]",
+            : "light-vellum-header",
         )}
       >
         {/* Row 1: Primary Navigation, Pinned Position (Book / Chapter / Scene / Passage), View Mode & Account */}
@@ -2254,10 +2260,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               onClick={onBackToLibrary}
               title="Back to Landing Page (Esc)"
               className={cn(
-                "h-8 px-2 xl:px-2.5 rounded-none border text-xs font-sans font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors",
+                "h-8 px-2 xl:px-2.5 rounded-none border text-xs font-sans font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all",
                 isDarkMode
                   ? "border-[#332b23] bg-[#1e1a16] text-[#dcd3c6] hover:bg-[#2a241e] hover:text-white"
-                  : "border-[#dfd5c5] bg-white text-[#2c241a] hover:bg-[#f2ece1] hover:text-black",
+                  : "light-vellum-btn",
               )}
             >
               <Home className="w-3.5 h-3.5 xl:mr-1.5 shrink-0" />
@@ -2270,7 +2276,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 "flex items-center min-w-0 flex-1 h-8 border divide-x font-sans overflow-hidden",
                 isDarkMode
                   ? "border-[#332b23] bg-[#1b1714] divide-[#2f2720]"
-                  : "border-[#dfd5c5] bg-white divide-[#e6ddd0]",
+                  : "light-vellum-btn divide-[#8e6d42]/35",
               )}
             >
               {/* Book */}
@@ -2282,7 +2288,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "hidden min-[480px]:flex items-center gap-1.5 px-2.5 h-full min-w-0 max-w-[95px] sm:max-w-[140px] md:max-w-[180px] lg:max-w-[220px] text-left transition-colors cursor-pointer shrink-0",
                   isDarkMode
                     ? "text-[#e5dccf] hover:bg-[#25201b]"
-                    : "text-[#2c241a] hover:bg-[#f5efe4]",
+                    : "text-[#21150c] hover:bg-[#c1a67d]",
                 )}
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0 opacity-70" />
@@ -2303,9 +2309,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "flex items-center justify-between gap-1 px-2 sm:px-2.5 h-full min-w-0 flex-1 sm:flex-initial sm:max-w-[175px] md:max-w-[215px] lg:max-w-[245px] text-left text-xs transition-colors cursor-pointer",
                   isDarkMode
                     ? "text-[#ece6dd] hover:bg-[#25201b]"
-                    : "text-[#1c1917] hover:bg-[#f5efe4]",
+                    : "text-[#1b1109] hover:bg-[#c1a67d]",
                   openNavMenu === "chapter" &&
-                    (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#f2e8d7] text-[#5c3d14]"),
+                    (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#d2b688] text-[#5c3d14]"),
                 )}
               >
                 <span className="truncate font-medium">
@@ -2331,9 +2337,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "flex items-center justify-between gap-1 px-2 sm:px-2.5 h-full min-w-0 flex-1 max-w-[155px] sm:max-w-[210px] md:max-w-[250px] lg:max-w-[290px] text-left text-xs transition-colors cursor-pointer",
                   isDarkMode
                     ? "text-[#ece6dd] hover:bg-[#25201b]"
-                    : "text-[#1c1917] hover:bg-[#f5efe4]",
+                    : "text-[#1b1109] hover:bg-[#c1a67d]",
                   openNavMenu === "scene" &&
-                    (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#f2e8d7] text-[#5c3d14]"),
+                    (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#d2b688] text-[#5c3d14]"),
                 )}
               >
                 <span className="truncate">{pinnedPositionLabels.sceneLabel}</span>
@@ -2357,9 +2363,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "flex items-center justify-between gap-1 px-2 sm:px-2.5 h-full shrink-0 text-xs tabular-nums whitespace-nowrap transition-colors cursor-pointer",
                   isDarkMode
                     ? "text-amber-200/95 hover:bg-[#25201b]"
-                    : "text-[#5c3d14] hover:bg-[#f5efe4]",
+                    : "text-[#5c3d14] hover:bg-[#c1a67d]",
                   openNavMenu === "passage" &&
-                    (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#f2e8d7] text-[#432c0d]"),
+                    (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#d2b688] text-[#432c0d]"),
                 )}
               >
                 <span className="hidden lg:inline text-[11px] opacity-75">Passage</span>
@@ -2386,7 +2392,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 "h-8 w-8 rounded-none border shrink-0 cursor-pointer",
                 isDarkMode
                   ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#2a241e]"
-                  : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                  : "border-[#a4875e] bg-[#decaa9] text-[#3d2817] hover:text-black hover:bg-[#bca076]",
               )}
             >
               <Search className="w-3.5 h-3.5" />
@@ -2404,7 +2410,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     "absolute top-full left-0 mt-2 w-[min(92vw,480px)] border shadow-2xl z-50 overflow-hidden font-sans",
                     isDarkMode
                       ? "bg-[#191613] border-[#383027] text-[#ece6dd]"
-                      : "bg-[#fdfbf7] border-[#d8ccb8] text-[#1c1917]",
+                      : "bg-[#decaa9] border-[#9b7d53] text-[#1b1109]",
                   )}
                 >
                   <div
@@ -2412,7 +2418,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                       "p-2.5 border-b flex items-center gap-2",
                       isDarkMode
                         ? "bg-[#14110f] border-[#2c251e]"
-                        : "bg-[#f5f0e6] border-[#e5dccb]",
+                        : "bg-[#c8af89] border-[#ab8e65]",
                     )}
                   >
                     <Search className="w-3.5 h-3.5 opacity-55 shrink-0 ml-1" />
@@ -2430,7 +2436,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                         "flex-1 bg-transparent text-xs outline-none",
                         isDarkMode
                           ? "text-[#ece6dd] placeholder:text-[#85796b]"
-                          : "text-[#1c1917] placeholder:text-[#8a7d6d]",
+                          : "text-[#1b1109] placeholder:text-[#8a7d6d]",
                       )}
                       onKeyDown={(e) => {
                         e.stopPropagation();
@@ -2494,7 +2500,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                               "w-full text-left px-3 py-2 mb-1 border text-xs font-medium flex items-center justify-between cursor-pointer transition-colors",
                               isDarkMode
                                 ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                                : "border-[#b88946] bg-[#f7ecda] text-[#5c3d14] hover:bg-[#efe0c5]",
+                                : "border-[#b88946] bg-[#d6bc91] text-[#5c3d14] hover:bg-[#c6a674]",
                             )}
                           >
                             <span>Jump to Active Passage (#{currentDialogueIndex + 1})</span>
@@ -2532,10 +2538,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                   isActiveRow || isFocusedRow
                                     ? isDarkMode
                                       ? "bg-[#2a231c] text-amber-200 font-semibold"
-                                      : "bg-[#ebe2d3] text-[#1c1917] font-semibold"
+                                      : "bg-[#ba9d73] text-[#1b1109] font-semibold"
                                     : isDarkMode
                                       ? "hover:bg-[#231e19]"
-                                      : "hover:bg-[#f2ece0]",
+                                      : "hover:bg-[#bca076]",
                                 )}
                               >
                                 <span className="text-[10px] uppercase tracking-widest opacity-65 tabular-nums flex items-center justify-between gap-2">
@@ -2582,7 +2588,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                 "w-full text-left px-3 py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
                                 isDarkMode
                                   ? "hover:bg-[#26201b]"
-                                  : "hover:bg-[#efe8dc]",
+                                  : "hover:bg-[#b99d73]",
                               )}
                             >
                               <span className="text-[10px] uppercase tracking-widest opacity-60 tabular-nums">
@@ -2629,10 +2635,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                               isSelected
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-amber-200 font-semibold"
-                                  : "bg-[#ebe2d3] text-[#1c1917] font-semibold"
+                                  : "bg-[#ba9d73] text-[#1b1109] font-semibold"
                                 : isDarkMode
                                   ? "hover:bg-[#231e19]"
-                                  : "hover:bg-[#f2ece0]",
+                                  : "hover:bg-[#bca076]",
                             )}
                           >
                             <span className="text-[10px] uppercase tracking-widest opacity-60 tabular-nums">
@@ -2667,10 +2673,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                               isSelected
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-amber-200 font-semibold"
-                                  : "bg-[#ebe2d3] text-[#1c1917] font-semibold"
+                                  : "bg-[#ba9d73] text-[#1b1109] font-semibold"
                                 : isDarkMode
                                   ? "hover:bg-[#231e19]"
-                                  : "hover:bg-[#f2ece0]",
+                                  : "hover:bg-[#bca076]",
                             )}
                           >
                             <span className="text-[10px] uppercase tracking-widest opacity-60 tabular-nums">
@@ -2701,7 +2707,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 "h-8 px-2.5 md:px-3 rounded-none border text-xs font-sans font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors",
                 isDarkMode
                   ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 hover:text-amber-100"
-                  : "border-[#b8925a] bg-[#f5ebd9] text-[#5c3d14] hover:bg-[#ecdcc0] hover:text-[#3b260a]",
+                  : "border-[#b8925a] bg-[#d2b688] text-[#5c3d14] hover:bg-[#c4a471] hover:text-[#3b260a]",
               )}
             >
               <ImageIcon className="w-3.5 h-3.5 md:mr-1.5 shrink-0" />
@@ -2715,7 +2721,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 title={`Signed in as ${user.displayName || user.email || "Reader"} (Click to sign out)`}
                 className={cn(
                   "h-8 w-8 border overflow-hidden shrink-0 cursor-pointer",
-                  isDarkMode ? "border-[#332b23]" : "border-[#dfd5c5]",
+                  isDarkMode ? "border-[#332b23]" : "border-[#a4875e]",
                 )}
               >
                 {user.photoURL ? (
@@ -2742,7 +2748,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-8 w-8 rounded-none border shrink-0 cursor-pointer",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <LogIn className="w-3.5 h-3.5" />
@@ -2755,7 +2761,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
         <div
           className={cn(
             "border-t",
-            isDarkMode ? "border-[#27211a]" : "border-[#e6ddd0]",
+            isDarkMode ? "border-[#27211a]" : "light-vellum-strip",
           )}
         >
           <div className="max-w-7xl mx-auto px-3 sm:px-5 h-10 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar font-sans">
@@ -2785,7 +2791,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 px-2 rounded-none border text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer tabular-nums",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#d6cdc0] hover:bg-[#28221c] hover:text-white"
-                    : "border-[#dfd5c5] bg-white text-[#3d3328] hover:bg-[#f2ece1] hover:text-black",
+                    : "light-vellum-btn",
                 )}
               >
                 <span>Aa · {FONT_SIZE_LABELS[fontSize]}</span>
@@ -2807,10 +2813,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   isImmersiveReaderEnabled
                     ? isDarkMode
                       ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                      : "border-[#9c7840] bg-[#f3e6cf] text-[#5c3d14]"
+                      : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
                     : isDarkMode
                       ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                      : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                      : "light-vellum-btn",
                 )}
               >
                 <BookOpenCheck className="w-3 h-3 shrink-0" />
@@ -2834,10 +2840,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     showModernEnglish
                       ? isDarkMode
                         ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                        : "border-[#9c7840] bg-[#f3e6cf] text-[#5c3d14]"
+                        : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
                       : isDarkMode
                         ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                        : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                        : "light-vellum-btn",
                   )}
                 >
                   <Languages className="w-3 h-3 shrink-0" />
@@ -2856,10 +2862,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   isFilterBarOpen || sceneTextFilter || speakerFilter !== "all"
                     ? isDarkMode
                       ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                      : "border-[#9c7840] bg-[#f3e6cf] text-[#5c3d14]"
+                      : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
                     : isDarkMode
                       ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                      : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                      : "light-vellum-btn",
                 )}
               >
                 <Filter className="w-3 h-3 shrink-0" />
@@ -2876,7 +2882,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <Users className="w-3 h-3 shrink-0" />
@@ -2893,7 +2899,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <Network className="w-3 h-3 shrink-0" />
@@ -2910,7 +2916,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "relative h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 tabular-nums",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <Highlighter className="w-3 h-3 shrink-0" />
@@ -2940,7 +2946,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
                     isDarkMode
                       ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                      : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                      : "light-vellum-btn",
                   )}
                 >
                   <History className="w-3 h-3 shrink-0" />
@@ -2959,7 +2965,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "relative h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 tabular-nums",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <BookA className="w-3 h-3 shrink-0" />
@@ -2988,7 +2994,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "relative h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 tabular-nums",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <MessageSquare className="w-3 h-3 shrink-0" />
@@ -3017,7 +3023,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <History className="w-3 h-3 shrink-0" />
@@ -3039,7 +3045,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 w-7 rounded-none border shrink-0 cursor-pointer",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-amber-300 hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 {isDarkMode ? (
@@ -3059,7 +3065,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 w-7 rounded-none border shrink-0 cursor-pointer",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 {isFullscreen ? (
@@ -3080,7 +3086,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     "h-7 w-7 rounded-none border shrink-0 cursor-pointer",
                     isDarkMode
                       ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                      : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                      : "light-vellum-btn",
                   )}
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
@@ -3097,7 +3103,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-7 w-7 rounded-none border shrink-0 cursor-pointer",
                   isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                    : "light-vellum-btn",
                 )}
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -3117,7 +3123,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 "overflow-hidden border-t font-sans",
                 isDarkMode
                   ? "bg-[#15120f] border-[#2a241d]"
-                  : "bg-[#f4efe5] border-[#e2d8c7]",
+                  : "bg-[#c7ae87] border-[#a78a61]",
               )}
             >
               <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
@@ -3126,7 +3132,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     "relative flex items-center flex-1 border px-2.5 h-8",
                     isDarkMode
                       ? "bg-[#1c1814] border-[#332b23]"
-                      : "bg-white border-[#d8cebe]",
+                      : "bg-[#decaa9] border-[#9b7d53]",
                   )}
                 >
                   <Search className="w-3.5 h-3.5 opacity-55 mr-2 shrink-0" />
@@ -3171,7 +3177,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                           : "bg-[#2c241a] text-white border-transparent font-semibold"
                         : isDarkMode
                           ? "border-[#332b23] text-[#b8afa2] hover:text-white"
-                          : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                          : "border-[#9b7d53] bg-[#decaa9] text-[#3d2817] hover:text-black",
                     )}
                   >
                     All Speakers ({totalSceneDialogues})
@@ -3192,7 +3198,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                             : "bg-[#2c241a] text-white border-transparent font-semibold"
                           : isDarkMode
                             ? "border-[#332b23] text-[#b8afa2] hover:text-white"
-                            : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                            : "border-[#9b7d53] bg-[#decaa9] text-[#3d2817] hover:text-black",
                       )}
                     >
                       Narrator
@@ -3213,7 +3219,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                             : "bg-[#2c241a] text-white border-transparent font-semibold"
                           : isDarkMode
                             ? "border-[#332b23] text-[#b8afa2] hover:text-white"
-                            : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                            : "border-[#9b7d53] bg-[#decaa9] text-[#3d2817] hover:text-black",
                       )}
                     >
                       {sp.name}
@@ -3301,7 +3307,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                       "px-3 py-1 border inline-flex items-center gap-1.5 backdrop-blur-md transition-colors max-w-full overflow-hidden cursor-pointer",
                       isDarkMode
                         ? "bg-[#1a1612]/80 border-[#362e25] text-[#dcd3c6] hover:bg-[#241e19] hover:text-white"
-                        : "bg-white/80 border-[#d6c9b4] text-[#3b3126] hover:bg-white hover:text-black",
+                        : "bg-[#decaa9]/80 border-[#d6c9b4] text-[#3b3126] hover:bg-white hover:text-black",
                     )}
                   >
                     <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
@@ -3452,7 +3458,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                       <h2
                         className={cn(
                           "text-xl sm:text-2xl md:text-3xl font-serif font-bold tracking-tight leading-tight",
-                          isDarkMode ? "text-[#f7f1e8]" : "text-[#1c1917]",
+                          isDarkMode ? "text-[#f7f1e8]" : "text-[#1b1109]",
                         )}
                       >
                         {scScene?.title || scChapter?.title}
@@ -3478,7 +3484,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                           "py-12 px-6 text-center border font-sans backdrop-blur-md",
                           isDarkMode
                             ? "bg-[#171411]/85 border-[#2c251e] text-[#a89b8b]"
-                            : "bg-white/80 border-[#dfd6c7] text-[#6b5e4f]",
+                            : "bg-[#decaa9]/80 border-[#dfd6c7] text-[#6b5e4f]",
                         )}
                       >
                         <p className="text-sm">
@@ -3674,7 +3680,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     "py-6 px-5 border backdrop-blur-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 sm:gap-4 w-full min-w-0 max-w-full font-sans",
                     isDarkMode
                       ? "bg-[#171411]/80 border-[#2d261f] text-[#bfb3a2]"
-                      : "bg-[#fdfbf7]/85 border-[#ddd3c2] text-[#4e4234]",
+                      : "bg-[#decaa9]/85 border-[#ddd3c2] text-[#4e4234]",
                   )}
                 >
                   <div className="min-w-0">
@@ -3708,7 +3714,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     "p-6 sm:p-8 border backdrop-blur-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4",
                     isDarkMode
                       ? "bg-[#171411]/88 border-[#2d261f]"
-                      : "bg-[#fdfbf7]/90 border-[#ddd3c2]",
+                      : "bg-[#decaa9]/90 border-[#ddd3c2]",
                   )}
                 >
                   <div>
@@ -3762,7 +3768,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   "h-9 px-3.5 rounded-none border shadow-lg text-xs font-sans font-semibold whitespace-nowrap shrink-0 cursor-pointer",
                   isDarkMode
                     ? "bg-[#221c16]/95 border-amber-500/50 text-amber-200 hover:bg-[#2c241c]"
-                    : "bg-white/95 border-[#9c7336] text-[#3d290d] hover:bg-[#f7efe2]",
+                    : "bg-[#decaa9]/95 border-[#9c7336] text-[#3d290d] hover:bg-[#f7efe2]",
                 )}
               >
                 <ArrowDownToLine className="w-3.5 h-3.5 mr-1.5" />
@@ -3779,13 +3785,13 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           "relative z-40 shrink-0 border-t backdrop-blur-md px-3 sm:px-6 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] font-sans transition-colors",
           isDarkMode
             ? "bg-[#171411]/88 border-[#2e2720]"
-            : "bg-[#fbf9f5]/88 border-[#e2d9c8]",
+            : "light-vellum-footer",
         )}
       >
         <div
           className={cn(
             "max-w-6xl mx-auto mb-2 pb-1.5 border-b",
-            isDarkMode ? "border-[#2a231c]" : "border-[#ebe3d5]",
+            isDarkMode ? "border-[#2a231c]" : "border-[#8f6d43]/35",
           )}
         >
           <ReadingMilestoneProgressBar
@@ -3810,11 +3816,11 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             <span
               className={cn(
                 "text-xs tabular-nums whitespace-nowrap",
-                isDarkMode ? "text-[#b8afa2]" : "text-[#5c4e3e]",
+                isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
               )}
             >
               Passage{" "}
-              <strong className={isDarkMode ? "text-[#f5efe6]" : "text-[#1c1917]"}>
+              <strong className={isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]"}>
                 {currentDialogueIndex + 1}
               </strong>{" "}
               of {totalSceneDialogues}
@@ -3843,14 +3849,14 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   : "Automatically scroll to follow active dialogue"
               }
               className={cn(
-                "h-7 px-2.5 border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors hidden sm:inline-flex items-center gap-1",
+                "h-7 px-2.5 border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all hidden sm:inline-flex items-center gap-1",
                 autoFollow && !isUserScrollDetached
                   ? isDarkMode
                     ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
-                    : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14]"
+                    : "light-reading-sheet-active text-[#5c360c]"
                   : isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#9c9081] hover:text-white"
-                    : "border-[#dfd5c5] bg-white text-[#6e6050] hover:text-black",
+                    : "light-vellum-btn",
               )}
             >
               <span>
@@ -3874,10 +3880,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               }
               title="Previous Passage (←, ↑, or Backspace)"
               className={cn(
-                "h-9 px-2.5 sm:px-3 rounded-none border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer",
+                "h-9 px-2.5 sm:px-3 rounded-none border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all",
                 isDarkMode
                   ? "border-[#332b23] bg-[#1e1a16] text-[#e0d7ca] hover:bg-[#2a241e] hover:text-white"
-                  : "border-[#dfd5c5] bg-white text-[#2c241a] hover:bg-[#f2ece1] hover:text-black",
+                  : "light-vellum-btn",
               )}
             >
               <ChevronLeft className="w-4 h-4 sm:mr-1" />
@@ -3897,14 +3903,14 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     : "Read Passages One-by-One (Space)"
               }
               className={cn(
-                "h-9 px-4 sm:px-5 rounded-none text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer shadow-sm transition-colors",
+                "h-9 px-4 sm:px-5 rounded-none text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer border transition-all",
                 isActivelyReadingOneByOne
                   ? isDarkMode
-                    ? "bg-amber-500 text-[#141210] hover:bg-amber-400"
-                    : "bg-[#8b6328] text-white hover:bg-[#73511f]"
+                    ? "bg-amber-500 border-transparent text-[#141210] hover:bg-amber-400 shadow-sm"
+                    : "light-bronze-btn"
                   : isDarkMode
-                    ? "bg-[#d4c5b0] text-[#141210] hover:bg-[#e5d8c6]"
-                    : "bg-[#1c1917] text-white hover:bg-[#332e2a]",
+                    ? "bg-[#d4c5b0] border-transparent text-[#141210] hover:bg-[#e5d8c6] shadow-sm"
+                    : "light-walnut-btn",
               )}
             >
               {isAudioLoading ? (
@@ -3938,10 +3944,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               }
               title="Next Passage (→, ↓, or Enter)"
               className={cn(
-                "h-9 px-2.5 sm:px-3 rounded-none border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer",
+                "h-9 px-2.5 sm:px-3 rounded-none border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all",
                 isDarkMode
                   ? "border-[#332b23] bg-[#1e1a16] text-[#e0d7ca] hover:bg-[#2a241e] hover:text-white"
-                  : "border-[#dfd5c5] bg-white text-[#2c241a] hover:bg-[#f2ece1] hover:text-black",
+                  : "light-vellum-btn",
               )}
             >
               <span className="hidden sm:inline">Next</span>
@@ -3964,10 +3970,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 isAudioEnabled
                   ? isDarkMode
                     ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                    : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14] hover:bg-[#ecdcc0]"
+                    : "border-[#b88946] bg-[#d2b688] text-[#5c3d14] hover:bg-[#c4a471]"
                   : isDarkMode
                     ? "border-[#332b23] bg-[#1b1714] text-[#9c9081] hover:text-white"
-                    : "border-[#dfd5c5] bg-white text-[#6e6050] hover:text-black",
+                    : "border-[#a4875e] bg-[#decaa9] text-[#6e6050] hover:text-black",
               )}
             >
               {isAudioEnabled ? (
@@ -3990,10 +3996,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   isAutoAdvance
                     ? isDarkMode
                       ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                      : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14] hover:bg-[#ecdcc0]"
+                      : "border-[#b88946] bg-[#d2b688] text-[#5c3d14] hover:bg-[#c4a471]"
                     : isDarkMode
                       ? "border-[#332b23] bg-[#1b1714] text-[#9c9081] hover:text-white"
-                      : "border-[#dfd5c5] bg-white text-[#6e6050] hover:text-black",
+                      : "border-[#a4875e] bg-[#decaa9] text-[#6e6050] hover:text-black",
                 )}
               >
                 <span>Auto-Next: {isAutoAdvance ? "On" : "Off"}</span>

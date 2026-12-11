@@ -180,17 +180,17 @@ export function ShakespeareModernPanel({
 
   const panelSurfaceClass = isDarkMode
     ? "bg-[#141210] border-[#2e261f] text-[#ece6dd]"
-    : "bg-[#fbf9f5] border-[#ded5c6] text-[#2c241a]";
+    : "bg-[#dcc7a5] border-[#ded5c6] text-[#21150c]";
 
   const headerSurfaceClass = isDarkMode
     ? "bg-[#191512] border-[#2e261f]"
-    : "bg-[#f4efe5] border-[#ded5c6]";
+    : "bg-[#c7ae87] border-[#ded5c6]";
 
   const mutedTextClass = isDarkMode ? "text-[#b6a897]" : "text-[#6b5b49]";
   const subtleBorderClass = isDarkMode ? "border-[#2e261f]" : "border-[#ded5c6]";
   const actionBtnClass = isDarkMode
     ? "text-[#cfc3b3] hover:text-white hover:bg-[#2a231c] dark:hover:bg-[#2a231c] dark:hover:text-white"
-    : "text-[#5c4e3e] hover:text-[#1a140f] hover:bg-[#ebe2d3] dark:hover:bg-[#ebe2d3] dark:hover:text-[#1a140f]";
+    : "text-[#3d2817] hover:text-[#1a140f] hover:bg-[#d8c5a7] dark:hover:bg-[#d8c5a7] dark:hover:text-[#1a140f]";
 
   if (isCollapsed && !embedded) {
     return (
@@ -208,7 +208,7 @@ export function ShakespeareModernPanel({
         title="Open Modern English translation panel"
         aria-label="Open Modern English translation panel"
         className={cn(
-          "fixed right-0 z-[85] flex items-center gap-2 px-2.5 sm:px-3 py-2.5 bg-[#16120e]/92 hover:bg-[#241e18] text-[#ece6dd] hover:text-white border-y border-l border-[#d4c5b0]/30 backdrop-blur-md shadow-xl cursor-pointer transition-colors font-sans whitespace-nowrap",
+          "fixed right-0 z-[85] flex items-center gap-2 px-2.5 sm:px-3 py-2.5 bg-[#16120e]/92 hover:bg-[#241e18] text-[#ece6dd] hover:text-white border-y border-l border-[#96784e]/30 backdrop-blur-md shadow-xl cursor-pointer transition-colors font-sans whitespace-nowrap",
           collapsedOffsetTopClass,
         )}
       >
@@ -301,7 +301,7 @@ export function ShakespeareModernPanel({
                   : "font-reader-serif text-[16px] md:text-[17px] leading-[1.78]",
                 "whitespace-pre-line break-words",
                 isStageDirection && "italic",
-                isDarkMode ? "text-[#f2ece1]" : "text-[#1c1917]",
+                isDarkMode ? "text-[#f2ece1]" : "text-[#1b1109]",
               )}
             >
               <LiveModernImmersiveText
@@ -430,7 +430,7 @@ export function ShakespeareModernPanel({
                       isImmersiveEnabled && isActivelyReading
                         ? "opacity-55 hover:opacity-100"
                         : "opacity-100",
-                      isDarkMode ? "hover:bg-[#1b1713]" : "hover:bg-[#f5efe4]",
+                      isDarkMode ? "hover:bg-[#1b1713]" : "hover:bg-[#c1a67d]",
                     ),
               )}
             >
@@ -466,7 +466,7 @@ export function ShakespeareModernPanel({
                   isActive
                     ? isDarkMode
                       ? "text-[#f8f3eb]"
-                      : "text-[#1c1917]"
+                      : "text-[#1b1109]"
                     : isDarkMode
                       ? "text-[#d5cab9]"
                       : "text-[#44392d]",
@@ -555,7 +555,7 @@ export function ShakespeareModernPanel({
                   isImmersiveEnabled
                     ? isDarkMode
                       ? "border-amber-500/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20"
-                      : "border-[#9c7336] bg-[#f3e6cf] text-[#5c3d14] hover:bg-[#ecdcc0]"
+                      : "border-[#9c7336] bg-[#cfb282] text-[#5c3d14] hover:bg-[#c4a471]"
                     : cn(subtleBorderClass, actionBtnClass),
                 )}
               >
@@ -590,7 +590,7 @@ export function ShakespeareModernPanel({
               viewTab === "focus"
                 ? isDarkMode
                   ? "border-amber-300 text-[#f5efe6]"
-                  : "border-[#78350f] text-[#1c1917]"
+                  : "border-[#78350f] text-[#1b1109]"
                 : cn("border-transparent", mutedTextClass, "hover:text-current"),
             )}
           >
@@ -604,7 +604,7 @@ export function ShakespeareModernPanel({
               viewTab === "scene"
                 ? isDarkMode
                   ? "border-amber-300 text-[#f5efe6]"
-                  : "border-[#78350f] text-[#1c1917]"
+                  : "border-[#78350f] text-[#1b1109]"
                 : cn("border-transparent", mutedTextClass, "hover:text-current"),
             )}
           >

@@ -67,7 +67,7 @@ This skill is tailored to **Google Antigravity** (remote Linux VM or local works
    - Check `/home/antigravity/upload/` or workspace files; parse `.epub` semantically via `server/epubParser.ts` or `.txt`/`.html` directly.
 3. **Copyrighted Post-1930 Works (without user-supplied text)**:
    - **Never** fabricate verbatim quotes or claim an adaptation is verbatim text.
-   - Author an **original dramatized visual-novel adaptation** with an explicit `Editorial Note:` as the very first `'narrator'` line in **both** `unabridged.json.gz` and `abridged.json.gz`, plus clear disclosure in `src/data/novels/metadata.ts`.
+   - Author an **original dramatized visual-novel adaptation** with an explicit `Editorial Note:` as the very first `'narrator'` line in **both** `unabridged.json.gz` and `abridged.json.gz`, clear disclosure in `src/data/novels/metadata.ts`, and a verified **`originalPageLength`** integer (standard published print page count of the original work via Google Search grounding).
 4. **Content Safety Guardrail**:
    - Never author dramatized visual-novel scenes or illustrations depicting sexual exploitation or abuse of minors (e.g., *Lolita*). `next_queued_book.ts` skips such ineligible titles automatically.
 
@@ -81,7 +81,7 @@ Store scratch builder scripts in `<artifactDir>/scratch/` (never leave temporary
 - Must be a **keyed JSON object** (`Record<string, Character>`)—never a JSON array.
 - Include `'narrator'` plus every speaking character (audit per-character `speaker_counts` across both editions so no cast member silently has zero lines, especially with translator transliteration variants).
 - `gender` must strictly be `'male'` or `'female'` (or omitted for non-human spirits)—never `'neutral'`.
-- Include `id`, `name`, `color`, `description`, `personality`, `relationships`, `significance`, and `isMain: true` on primary roles.
+- Include `id`, `name`, `color`, `description`, `personality`, `relationships`, `significance`, and `isMain: true` on **Principal Figures** (typically the top 4–6 central roles; `isMain: true` also determines which characters receive portrait sprites in the import/reimport harnesses).
 - Lead sentence of `description` should describe the character themselves with clean age words (`"young"`, `"teenage"`, `"middle-aged"`, `"elderly"`) rather than hyphenated `*-year-old` forms; keep `description`, `personality`, `relationships`, and `significance` rich and accurate because `index_book_search.ts` indexes all four fields into Cloud SQL `book_characters` for global character profile search.
 - Every character must have a real 15+ alphanumeric ElevenLabs `voiceId`, human-readable `voiceName`, and `voiceProvider: "ElevenLabs"` (see Step 6).
 
@@ -133,6 +133,7 @@ Antigravity's `generate_image` tool uses current Gemini image generation (`gemin
   thumb.save(f"static-media/images/covers/thumbs/{book_id}.jpg", "JPEG", quality=72, optimize=True, progressive=True)
   ```
 - Call `view_file` on `static-media/images/covers/<book-id>.jpg` to visually verify **100% exact spelling of the title and author**, well-filled upper/lower composition, full-bleed framing, and zero outer borders or faux signatures (crop and re-save if a thin edge margin or corner signature appears).
+- **Character Portrait Sprites (Harness Policy)**: When character portrait sprites (`novels/<book-id>/sprites/<charId>.jpg`) are generated via the shared import/reimport harnesses (`selectSpriteTargetCharacterIds`), portraits are generated **only for Principal Figures (`isMain: true`)**, prioritized by speaking frequency and capped at `MAX_SPRITES_PER_BOOK = 15`, skipping supporting figures and `'narrator'` (while preserving existing S3 sprites at `$0` on reimports).
 
 --------------------------------------------------------------------------------
 
@@ -141,6 +142,7 @@ Antigravity's `generate_image` tool uses current Gemini image generation (`gemin
 1. Append a `NovelMetadata` entry to `NOVELS_METADATA`:
    - Required fields: `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `wikipediaUrl`, `wikidataId`, `openLibraryWorkId`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, `hideChapterNumbering: true`, `importedAt`.
    - **Translator (`translatedBy`)**: Whenever the edition is an English translation of a non-English work, populate `translatedBy` with the verified translator's canonical name (extracted from Standard Ebooks URL slugs, Gutenberg headers/Gutendex, front matter, or verified against the opening text; omit for works originally written in English).
+   - **Original Page Length (`originalPageLength`) & 50% Adaptation Sizing**: For every adapted / editorial-adaptation book, resolve `originalPageLength` (integer `15`–`10000`) *before* outlining via the **two-stage lookup** (`lookupOriginalPageLengthWithGrounding` / `lookupOriginalPageLengthsBatchWithGrounding` / `researchAdaptationMaterial`): free Wikidata + English Wikipedia Infobox + Open Library median first pass, followed by batched Google Search–grounded Gemini fallback (10 books/call in batch backfill via `POST /internal/catalog/backfill-original-page-length`). Use `computeAdaptationLengthPlan(originalPageLength)` to scale chapters (`3–36`), scenes/chapter (`3–7`), and lines/scene (`7–22` at `45–75` words/entry) so the full adaptation targets **50% of the original book's print page length** (at 250 words/page). Omit `originalPageLength` on verbatim public-domain editions.
    - **Canonical Work Authority IDs (`wikidataId`, `openLibraryWorkId`) & `wikipediaUrl`**: Always preserve any `wikidataId` (`Q...`) and `openLibraryWorkId` (`OL...W`) already attached to the queue item or existing book, and resolve missing values via `server/workAuthorityResolver.ts` (Wikidata/Open Library/Wikipedia — never invent or guess IDs). Verify `goodreadsRating` and `goodreadsUrl` via `google_search` rather than guessing; keep `homepage` pointing to the canonical source edition URL (Standard Ebooks / Gutenberg / Wikisource) and `wikipediaUrl` pointing to the English Wikipedia article.
    - **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy:
      `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.

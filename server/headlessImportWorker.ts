@@ -34,8 +34,11 @@ import type {
 } from "./sourceDiscoveryAndCleaning.ts";
 
 export const HEADLESS_WORKER_STATE_S3_KEY = "import-scratch/headless-worker/state.json";
+export const HEADLESS_WORKER_BATCH_HISTORY_S3_KEY =
+  "import-scratch/headless-worker/batch-history.json";
 
 const MAX_BATCH_ITEMS = 250;
+const MAX_BATCH_HISTORY_ENTRIES = 100;
 const MAX_ITEM_LOGS = 80;
 const STEP_MAX_RETRIES = 4;
 
@@ -58,6 +61,7 @@ export type HeadlessBatchItemStatus =
   | "paused";
 
 export interface HeadlessBatchSettings {
+  concurrency: number;
   autoPublish: boolean;
   continueOnError: boolean;
   includeAbridged: boolean;
@@ -105,10 +109,48 @@ export interface HeadlessWorkerState {
   finishedAt: number | null;
   startedByUid?: string;
   activeItemId: string | null;
+  activeItemIds: string[];
   skipRequestedItemId: string | null;
+  skipRequestedItemIds: string[];
   notice: string | null;
   settings: HeadlessBatchSettings;
   items: HeadlessBatchItemState[];
+}
+
+export interface HeadlessBatchHistoryItemSummary {
+  itemId: string;
+  jobId?: string;
+  novelId?: string;
+  title: string;
+  author: string;
+  mode: BatchImportMode;
+  status: HeadlessBatchItemStatus;
+  statusMessage: string;
+  progressPercent: number;
+  actualCostUsd: number;
+  completedChapters?: number;
+  totalChapters?: number;
+  error: string | null;
+  publishedNovelId?: string;
+  updatedAt: number;
+}
+
+export interface HeadlessBatchHistoryEntry {
+  batchId: string;
+  mode: BatchImportMode;
+  status: HeadlessWorkerStatus;
+  startedAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+  totalItems: number;
+  completedCount: number;
+  awaitingReviewCount: number;
+  failedCount: number;
+  skippedCount: number;
+  pausedOrPendingCount: number;
+  totalCostUsd: number;
+  notice: string | null;
+  items: HeadlessBatchHistoryItemSummary[];
 }
 
 export interface HeadlessWorkerStatusResponse {
@@ -166,6 +208,10 @@ export interface HeadlessImportWorkerDeps {
     author: string;
     year?: string;
     desiredChapters?: number;
+    originalPageLength?: number | null;
+    wikidataId?: string;
+    wikipediaUrl?: string;
+    openLibraryWorkId?: string;
   }) => Promise<AdaptationResearchResult>;
   captureReimportSnapshot: (novelId: string) => Promise<ReimportSnapshot>;
   analyzeBookSource: (body: {
@@ -176,6 +222,7 @@ export interface HeadlessImportWorkerDeps {
     adaptationMode?: boolean;
     adaptationSynopsis?: string;
     adaptationChapters?: number;
+    originalPageLength?: number | null;
     cleaningOptions?: Partial<SourceCleaningOptions>;
     useAdaptiveSourceParser?: boolean;
     reimportReason?: string | null;
@@ -195,6 +242,7 @@ export interface HeadlessImportWorkerDeps {
       greatestAuthorScore?: number | null;
       goodreadsRating?: number | null;
       goodreadsUrl?: string;
+      originalPageLength?: number | null;
       wikidataId?: string;
       openLibraryWorkId?: string;
       wikipediaUrl?: string;
@@ -217,7 +265,19 @@ export interface HeadlessImportWorkerDeps {
   getBookImportJob: (jobId: string) => Promise<HeadlessJobSnapshotLike | null>;
 }
 
+export const MIN_BATCH_CONCURRENCY = 1;
+export const MAX_BATCH_CONCURRENCY = 10;
+
+function clampBatchConcurrency(value: unknown, fallback = 1): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) {
+    return Math.max(MIN_BATCH_CONCURRENCY, Math.min(MAX_BATCH_CONCURRENCY, Math.round(fallback)));
+  }
+  return Math.max(MIN_BATCH_CONCURRENCY, Math.min(MAX_BATCH_CONCURRENCY, Math.round(num)));
+}
+
 const DEFAULT_HEADLESS_BATCH_SETTINGS: HeadlessBatchSettings = {
+  concurrency: 1,
   autoPublish: true,
   continueOnError: true,
   includeAbridged: true,
@@ -264,10 +324,15 @@ function normalizeHeadlessSettings(
   if (!raw || typeof raw !== "object") {
     return {
       ...base,
+      concurrency: clampBatchConcurrency(base.concurrency, 1),
       reimportOptions: { ...base.reimportOptions },
     };
   }
   return {
+    concurrency: clampBatchConcurrency(
+      raw.concurrency !== undefined ? raw.concurrency : base.concurrency,
+      base.concurrency,
+    ),
     autoPublish: typeof raw.autoPublish === "boolean" ? raw.autoPublish : base.autoPublish,
     continueOnError:
       typeof raw.continueOnError === "boolean" ? raw.continueOnError : base.continueOnError,
@@ -392,7 +457,9 @@ function createEmptyWorkerState(): HeadlessWorkerState {
     updatedAt: Date.now(),
     finishedAt: null,
     activeItemId: null,
+    activeItemIds: [],
     skipRequestedItemId: null,
+    skipRequestedItemIds: [],
     notice: null,
     settings: normalizeHeadlessSettings(null),
     items: [],
@@ -419,7 +486,11 @@ export class HeadlessImportWorker {
   private state: HeadlessWorkerState = createEmptyWorkerState();
   private stateLoadedFromS3 = false;
   private saveChain: Promise<void> = Promise.resolve();
+  private persistQueued = false;
   private activeLoopPromise: Promise<void> | null = null;
+  private loopWakeResolvers: Array<() => void> = [];
+  private lastControlSyncAt = 0;
+  private controlSyncInFlight: Promise<void> | null = null;
   private pauseRequested = false;
 
   // Single-book background job tracking (for BookImporterTab "Run in Background")
@@ -458,6 +529,18 @@ export class HeadlessImportWorker {
       if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
         return null;
       }
+      const activeItemIds: string[] = Array.isArray(parsed.activeItemIds)
+        ? parsed.activeItemIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+        : typeof parsed.activeItemId === "string" && parsed.activeItemId
+          ? [parsed.activeItemId]
+          : [];
+      const skipRequestedItemIds: string[] = Array.isArray(parsed.skipRequestedItemIds)
+        ? parsed.skipRequestedItemIds.filter(
+            (id: unknown): id is string => typeof id === "string" && id.length > 0,
+          )
+        : typeof parsed.skipRequestedItemId === "string" && parsed.skipRequestedItemId
+          ? [parsed.skipRequestedItemId]
+          : [];
       return {
         version: 1,
         batchId: typeof parsed.batchId === "string" ? parsed.batchId : null,
@@ -474,9 +557,10 @@ export class HeadlessImportWorker {
         updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
         finishedAt: typeof parsed.finishedAt === "number" ? parsed.finishedAt : null,
         ...(typeof parsed.startedByUid === "string" ? { startedByUid: parsed.startedByUid } : {}),
-        activeItemId: typeof parsed.activeItemId === "string" ? parsed.activeItemId : null,
-        skipRequestedItemId:
-          typeof parsed.skipRequestedItemId === "string" ? parsed.skipRequestedItemId : null,
+        activeItemId: activeItemIds[0] ?? null,
+        activeItemIds,
+        skipRequestedItemId: skipRequestedItemIds[0] ?? null,
+        skipRequestedItemIds,
         notice: typeof parsed.notice === "string" ? parsed.notice : null,
         settings: normalizeHeadlessSettings(parsed.settings),
         items: parsed.items,
@@ -510,30 +594,87 @@ export class HeadlessImportWorker {
     );
   }
 
+  private wakeBatchLoop(): void {
+    if (this.loopWakeResolvers.length === 0) return;
+    const pending = this.loopWakeResolvers.splice(0);
+    for (const resolve of pending) {
+      try {
+        resolve();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private setActiveItemIds(ids: string[]): void {
+    this.state.activeItemIds = ids;
+    this.state.activeItemId = ids[0] ?? null;
+  }
+
+  private setSkipRequestedItemIds(ids: string[]): void {
+    this.state.skipRequestedItemIds = ids;
+    this.state.skipRequestedItemId = ids[0] ?? null;
+  }
+
+  private isItemSkipRequested(itemId: string): boolean {
+    return (
+      this.state.skipRequestedItemId === itemId ||
+      this.state.skipRequestedItemIds.includes(itemId)
+    );
+  }
+
   private async syncExternalControlSignalsFromS3(): Promise<void> {
-    const remote = await this.readStateFromS3();
-    if (!remote || remote.batchId !== this.state.batchId) return;
-    if (remote.status === "pausing" || remote.status === "paused") {
-      this.pauseRequested = true;
-      this.state.status = "pausing";
+    const now = Date.now();
+    if (now - this.lastControlSyncAt < 3000) return;
+    if (this.controlSyncInFlight) {
+      await this.controlSyncInFlight;
+      return;
     }
-    if (remote.skipRequestedItemId && !this.state.skipRequestedItemId) {
-      this.state.skipRequestedItemId = remote.skipRequestedItemId;
-    }
-    if (remote.settings) {
-      this.state.settings = normalizeHeadlessSettings(remote.settings, this.state.settings);
-    }
+    this.controlSyncInFlight = (async () => {
+      try {
+        this.lastControlSyncAt = Date.now();
+        const remote = await this.readStateFromS3();
+        if (!remote || remote.batchId !== this.state.batchId) return;
+        if (remote.status === "pausing" || remote.status === "paused") {
+          this.pauseRequested = true;
+          this.state.status = "pausing";
+        }
+        const mergedSkips = new Set<string>(this.state.skipRequestedItemIds || []);
+        for (const sid of remote.skipRequestedItemIds || []) {
+          mergedSkips.add(sid);
+        }
+        if (remote.skipRequestedItemId) mergedSkips.add(remote.skipRequestedItemId);
+        if (mergedSkips.size !== (this.state.skipRequestedItemIds?.length || 0)) {
+          this.setSkipRequestedItemIds(Array.from(mergedSkips));
+        }
+        if (remote.settings) {
+          const prevConcurrency = this.state.settings.concurrency;
+          this.state.settings = normalizeHeadlessSettings(remote.settings, this.state.settings);
+          if (this.state.settings.concurrency > prevConcurrency) {
+            this.wakeBatchLoop();
+          }
+        }
+      } finally {
+        this.controlSyncInFlight = null;
+      }
+    })();
+    await this.controlSyncInFlight;
   }
 
   private persistState(): Promise<void> {
     this.state.updatedAt = Date.now();
-    const snapshotJson = JSON.stringify(this.state);
+    if (this.persistQueued) {
+      return this.saveChain;
+    }
+    this.persistQueued = true;
     this.saveChain = this.saveChain
       .catch(() => {})
       .then(async () => {
+        this.persistQueued = false;
         const s3 = this.deps.getS3Client();
         const bucket = this.deps.getS3Bucket();
         if (!s3 || !bucket) return;
+        const snapshotJson = JSON.stringify(this.state);
         try {
           await s3.send(
             new PutObjectCommand({
@@ -551,6 +692,123 @@ export class HeadlessImportWorker {
         }
       });
     return this.saveChain;
+  }
+
+  private buildBatchHistoryEntry(state: HeadlessWorkerState): HeadlessBatchHistoryEntry | null {
+    if (!state.batchId || state.items.length === 0) return null;
+    let completedCount = 0;
+    let awaitingReviewCount = 0;
+    let failedCount = 0;
+    let skippedCount = 0;
+    let pausedOrPendingCount = 0;
+    let totalCostUsd = 0;
+
+    const items: HeadlessBatchHistoryItemSummary[] = state.items.map((e) => {
+      if (e.status === "completed") completedCount++;
+      else if (e.status === "awaiting_review") awaitingReviewCount++;
+      else if (e.status === "failed") failedCount++;
+      else if (e.status === "skipped") skippedCount++;
+      else pausedOrPendingCount++;
+      totalCostUsd += Number(e.actualCostUsd || 0);
+      return {
+        itemId: e.item.id,
+        ...(e.jobId ? { jobId: e.jobId } : {}),
+        ...(e.publishedNovelId || e.item.novelId
+          ? { novelId: e.publishedNovelId || e.item.novelId }
+          : {}),
+        title: e.item.title,
+        author: e.item.author,
+        mode: e.item.mode,
+        status: e.status,
+        statusMessage: e.statusMessage,
+        progressPercent: e.progressPercent,
+        actualCostUsd: Number(e.actualCostUsd || 0),
+        ...(typeof e.completedChapters === "number"
+          ? { completedChapters: e.completedChapters }
+          : {}),
+        ...(typeof e.totalChapters === "number" ? { totalChapters: e.totalChapters } : {}),
+        error: e.error,
+        ...(e.publishedNovelId ? { publishedNovelId: e.publishedNovelId } : {}),
+        updatedAt: e.updatedAt,
+      };
+    });
+
+    return {
+      batchId: state.batchId,
+      mode: state.mode,
+      status: state.status,
+      startedAt: state.startedAt || state.updatedAt || Date.now(),
+      updatedAt: state.updatedAt || Date.now(),
+      finishedAt: state.finishedAt,
+      totalItems: state.items.length,
+      completedCount,
+      awaitingReviewCount,
+      failedCount,
+      skippedCount,
+      pausedOrPendingCount,
+      totalCostUsd: Number(totalCostUsd.toFixed(4)),
+      notice: state.notice,
+      items,
+    };
+  }
+
+  private async readBatchHistoryFromS3(): Promise<HeadlessBatchHistoryEntry[]> {
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (!s3 || !bucket) return [];
+    try {
+      const res = await s3.send(
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: HEADLESS_WORKER_BATCH_HISTORY_S3_KEY,
+        }),
+      );
+      const text = await res.Body?.transformToString("utf-8");
+      if (!text) return [];
+      const parsed = JSON.parse(text);
+      return Array.isArray(parsed?.batches) ? (parsed.batches as HeadlessBatchHistoryEntry[]) : [];
+    } catch (err: any) {
+      if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
+        console.warn("[HeadlessImportWorker] Failed to read batch history:", err?.message || err);
+      }
+      return [];
+    }
+  }
+
+  private async upsertBatchHistory(stateToRecord: HeadlessWorkerState): Promise<void> {
+    const entry = this.buildBatchHistoryEntry(stateToRecord);
+    if (!entry) return;
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (!s3 || !bucket) return;
+    try {
+      const existing = await this.readBatchHistoryFromS3();
+      const filtered = existing.filter((b) => b.batchId !== entry.batchId);
+      const next = [entry, ...filtered]
+        .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
+        .slice(0, MAX_BATCH_HISTORY_ENTRIES);
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: HEADLESS_WORKER_BATCH_HISTORY_S3_KEY,
+          Body: JSON.stringify({ version: 1, updatedAt: Date.now(), batches: next }),
+          ContentType: "application/json",
+        }),
+      );
+    } catch (err: any) {
+      console.warn("[HeadlessImportWorker] Failed to save batch history:", err?.message || err);
+    }
+  }
+
+  public async getBatchHistory(): Promise<HeadlessBatchHistoryEntry[]> {
+    await this.ensureStateLoaded(true);
+    const archived = await this.readBatchHistoryFromS3();
+    const current = this.buildBatchHistoryEntry(this.state);
+    if (!current) return archived;
+    const merged = [current, ...archived.filter((b) => b.batchId !== current.batchId)];
+    return merged
+      .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
+      .slice(0, MAX_BATCH_HISTORY_ENTRIES);
   }
 
   public async getStatus(): Promise<HeadlessWorkerStatusResponse> {
@@ -575,7 +833,8 @@ export class HeadlessImportWorker {
       const state = await this.ensureStateLoaded();
       if (state.status === "pausing") {
         state.status = "paused";
-        state.activeItemId = null;
+        this.setActiveItemIds([]);
+        this.setSkipRequestedItemIds([]);
         state.notice = "Paused cleanly before server restart.";
         await this.persistState();
         return;
@@ -615,14 +874,15 @@ export class HeadlessImportWorker {
         return;
       }
 
-      state.activeItemId = null;
+      this.setActiveItemIds([]);
+      this.setSkipRequestedItemIds([]);
       state.notice =
         recoveredCount > 0
           ? "Resumed automatically after server restart from S3 checkpoints."
           : "Resumed headless batch worker from S3 state.";
       await this.persistState();
       console.log(
-        `[HeadlessImportWorker] Auto-resuming batch ${state.batchId} (${state.items.length} items) after server boot.`,
+        `[HeadlessImportWorker] Auto-resuming batch ${state.batchId} (${state.items.length} items, concurrency=${state.settings.concurrency}) after server boot.`,
       );
       this.ensureWorkerLoopRunning();
     } catch (err: any) {
@@ -696,6 +956,7 @@ export class HeadlessImportWorker {
       } else {
         this.state.notice = `Appended ${additions.length} book${additions.length === 1 ? "" : "s"} to running server batch.`;
         await this.persistState();
+        this.wakeBatchLoop();
       }
       return this.getStatus();
     }
@@ -706,6 +967,10 @@ export class HeadlessImportWorker {
       );
       err.status = 409;
       throw err;
+    }
+
+    if (this.state.batchId && this.state.items.length > 0) {
+      await this.upsertBatchHistory(this.state);
     }
 
     this.pauseRequested = false;
@@ -719,7 +984,9 @@ export class HeadlessImportWorker {
       finishedAt: null,
       startedByUid: params.startedByUid,
       activeItemId: null,
+      activeItemIds: [],
       skipRequestedItemId: null,
+      skipRequestedItemIds: [],
       notice: null,
       settings: normalizeHeadlessSettings(params.settings),
       items: sanitizedItems.map(toItemState),
@@ -736,12 +1003,14 @@ export class HeadlessImportWorker {
       this.pauseRequested = true;
       this.state.status = "pausing";
       this.state.notice =
-        "Pause requested — finishing the current step cleanly and saving the S3 checkpoint…";
+        "Pause requested — finishing active steps cleanly and saving S3 checkpoints…";
       await this.persistState();
+      this.wakeBatchLoop();
     } else if (this.state.status === "running" || this.state.status === "pausing") {
       this.pauseRequested = false;
       this.state.status = "paused";
-      this.state.activeItemId = null;
+      this.setActiveItemIds([]);
+      this.setSkipRequestedItemIds([]);
       this.state.notice = "Batch paused (S3 checkpoints preserved).";
       await this.persistState();
     }
@@ -776,14 +1045,18 @@ export class HeadlessImportWorker {
     settingsPatch: Partial<HeadlessBatchSettings>,
   ): Promise<HeadlessWorkerStatusResponse> {
     await this.ensureStateLoaded(true);
+    const prevConcurrency = this.state.settings.concurrency;
     this.state.settings = normalizeHeadlessSettings(settingsPatch, this.state.settings);
     await this.persistState();
+    if (this.activeLoopPromise && this.state.settings.concurrency > prevConcurrency) {
+      this.wakeBatchLoop();
+    }
     return this.getStatus();
   }
 
   public async skipItem(itemId?: string): Promise<HeadlessWorkerStatusResponse> {
     await this.ensureStateLoaded(true);
-    const targetId = (itemId || this.state.activeItemId || "").trim();
+    const targetId = (itemId || this.state.activeItemIds[0] || this.state.activeItemId || "").trim();
     if (!targetId) {
       const err: any = new Error("No active or target item to skip.");
       err.status = 400;
@@ -796,8 +1069,12 @@ export class HeadlessImportWorker {
       throw err;
     }
 
-    if (this.state.activeItemId === targetId && (this.activeLoopPromise || this.isRemotelyActive())) {
-      this.state.skipRequestedItemId = targetId;
+    const isCurrentlyActive =
+      this.state.activeItemIds.includes(targetId) || this.state.activeItemId === targetId;
+
+    if (isCurrentlyActive && (this.activeLoopPromise || this.isRemotelyActive())) {
+      const nextSkips = Array.from(new Set([...(this.state.skipRequestedItemIds || []), targetId]));
+      this.setSkipRequestedItemIds(nextSkips);
       this.state.notice = `Skipping "${entry.item.title}" after the current step finishes…`;
       await this.persistState();
     } else if (entry.status === "pending" || entry.status === "paused" || entry.status === "failed") {
@@ -893,6 +1170,7 @@ export class HeadlessImportWorker {
         this.finalizeBatchStatus();
       }
       await this.persistState();
+      void this.upsertBatchHistory(this.state);
       return this.getStatus();
     } catch (err: any) {
       entry.error = err?.message || "Failed to publish staged book";
@@ -921,6 +1199,9 @@ export class HeadlessImportWorker {
       err.status = 409;
       throw err;
     }
+    if (this.state.batchId && this.state.items.length > 0) {
+      await this.upsertBatchHistory(this.state);
+    }
     this.pauseRequested = false;
     this.state = createEmptyWorkerState();
     await this.persistState();
@@ -928,17 +1209,22 @@ export class HeadlessImportWorker {
   }
 
   private ensureWorkerLoopRunning(): void {
-    if (this.activeLoopPromise) return;
+    if (this.activeLoopPromise) {
+      this.wakeBatchLoop();
+      return;
+    }
     this.activeLoopPromise = this.runBatchLoop()
       .catch((err) => {
         console.error("[HeadlessImportWorker] Unhandled loop error:", err);
         this.state.status = "failed";
         this.state.notice = err?.message || "Headless worker encountered an unexpected error.";
-        this.state.activeItemId = null;
+        this.setActiveItemIds([]);
+        this.setSkipRequestedItemIds([]);
         void this.persistState();
       })
       .finally(() => {
         this.activeLoopPromise = null;
+        this.wakeBatchLoop();
       });
   }
 
@@ -959,6 +1245,7 @@ export class HeadlessImportWorker {
           items.filter((e) => e.status === "pending" || e.status === "paused").length
         } remaining.`;
       }
+      void this.upsertBatchHistory(this.state);
       return;
     }
 
@@ -967,6 +1254,7 @@ export class HeadlessImportWorker {
     this.state.notice = `Batch finished: ${completed} published${
       review > 0 ? `, ${review} awaiting review` : ""
     }${failed > 0 ? `, ${failed} failed` : ""}.`;
+    void this.upsertBatchHistory(this.state);
   }
 
   private async runWithRetry<T>(
@@ -1000,39 +1288,90 @@ export class HeadlessImportWorker {
     this.state.status = "running";
     await this.persistState();
 
-    while (true) {
-      if (this.pauseRequested) {
-        break;
-      }
-      const nextEntry = this.state.items.find(
-        (e) => e.status === "pending" || e.status === "paused",
+    const runningTasks = new Map<string, Promise<void>>();
+    let stopSchedulingAfterError = false;
+
+    const launchEntry = (entry: HeadlessBatchItemState) => {
+      const itemId = entry.item.id;
+      const wasPausedWithCheckpoint = Boolean(
+        entry.status === "paused" && entry.jobId && entry.hasScratchCheckpoint !== false,
       );
-      if (!nextEntry) {
+      // Claim synchronously before any await so no two parallel slots pick the same book
+      entry.status = wasPausedWithCheckpoint ? "running" : "resolving";
+      entry.error = null;
+      entry.statusMessage = wasPausedWithCheckpoint
+        ? "Resuming from S3 checkpoint…"
+        : entry.item.mode === "reimport"
+          ? "Inspecting existing S3 assets…"
+          : "Resolving book source…";
+      entry.updatedAt = Date.now();
+
+      this.setActiveItemIds([...runningTasks.keys(), itemId]);
+      void this.persistState();
+
+      const task = this.processSingleBatchItem(entry, wasPausedWithCheckpoint)
+        .then((outcome) => {
+          if (outcome === "failed" && !this.state.settings.continueOnError) {
+            stopSchedulingAfterError = true;
+            this.state.notice = `Stopped scheduling after "${entry.item.title}" failed (Continue on error is off).`;
+          }
+        })
+        .catch((err: any) => {
+          entry.status = "failed";
+          entry.error = err?.message || "Unexpected worker error";
+          entry.statusMessage = "Failed — click Retry or open in Single Importer";
+          this.appendItemLog(entry, `ERROR: ${entry.error}`);
+          if (!this.state.settings.continueOnError) {
+            stopSchedulingAfterError = true;
+            this.state.notice = `Stopped scheduling after "${entry.item.title}" failed (Continue on error is off).`;
+          }
+        })
+        .finally(() => {
+          runningTasks.delete(itemId);
+          this.setActiveItemIds(Array.from(runningTasks.keys()));
+          if (this.isItemSkipRequested(itemId)) {
+            this.setSkipRequestedItemIds(
+              (this.state.skipRequestedItemIds || []).filter((id) => id !== itemId),
+            );
+          }
+          void this.persistState();
+          this.wakeBatchLoop();
+        });
+
+      runningTasks.set(itemId, task);
+    };
+
+    while (true) {
+      await this.syncExternalControlSignalsFromS3();
+      const targetConcurrency = clampBatchConcurrency(this.state.settings.concurrency, 1);
+
+      while (
+        !this.pauseRequested &&
+        !stopSchedulingAfterError &&
+        runningTasks.size < targetConcurrency
+      ) {
+        const nextEntry = this.state.items.find(
+          (e) =>
+            (e.status === "pending" || e.status === "paused") &&
+            !runningTasks.has(e.item.id),
+        );
+        if (!nextEntry) break;
+        launchEntry(nextEntry);
+      }
+
+      if (runningTasks.size === 0) {
         break;
       }
 
-      this.state.activeItemId = nextEntry.item.id;
-      this.state.skipRequestedItemId = null;
-      await this.persistState();
-
-      const outcome = await this.processSingleBatchItem(nextEntry);
-
-      this.state.activeItemId = null;
-      if (this.state.skipRequestedItemId === nextEntry.item.id) {
-        this.state.skipRequestedItemId = null;
-      }
-      await this.persistState();
-
-      if (outcome === "paused") {
-        break;
-      }
-      if (outcome === "failed" && !this.state.settings.continueOnError) {
-        this.state.notice = `Stopped after "${nextEntry.item.title}" failed (Continue on error is off).`;
-        break;
-      }
+      // Wait for any active book to finish OR a live concurrency increase / append / pause signal
+      const wakePromise = new Promise<void>((resolve) => {
+        this.loopWakeResolvers.push(resolve);
+      });
+      await Promise.race([...runningTasks.values(), wakePromise]);
     }
 
-    this.state.activeItemId = null;
+    this.setActiveItemIds([]);
+    this.setSkipRequestedItemIds([]);
     this.finalizeBatchStatus();
     this.pauseRequested = false;
     await this.persistState();
@@ -1040,10 +1379,11 @@ export class HeadlessImportWorker {
 
   private async processSingleBatchItem(
     entry: HeadlessBatchItemState,
+    resumeFromPausedCheckpoint = false,
   ): Promise<"completed" | "awaiting_review" | "failed" | "skipped" | "paused"> {
     const item = entry.item;
     const isReimport = item.mode === "reimport";
-    const isSkipped = () => this.state.skipRequestedItemId === item.id;
+    const isSkipped = () => this.isItemSkipRequested(item.id);
     const isPaused = () => this.pauseRequested;
 
     try {
@@ -1053,7 +1393,7 @@ export class HeadlessImportWorker {
       if (
         entry.jobId &&
         entry.hasScratchCheckpoint !== false &&
-        (entry.status === "paused" || entry.status === "failed")
+        (resumeFromPausedCheckpoint || entry.status === "paused" || entry.status === "failed")
       ) {
         const existingJob = await this.deps.getBookImportJob(entry.jobId).catch(() => null);
         if (existingJob && existingJob.hasScratchCheckpoint && existingJob.status !== "completed") {
@@ -1134,6 +1474,7 @@ export class HeadlessImportWorker {
         let resolvedYear = item.year || "";
         let resolvedGrRating = item.goodreadsRating ?? null;
         let resolvedGrUrl = item.goodreadsUrl || "";
+        let resolvedOriginalPageLength: number | null = null;
         let resolvedBookScore = item.greatestBooksScore ?? null;
         let resolvedAuthorScore = item.greatestAuthorScore ?? null;
 
@@ -1152,10 +1493,16 @@ export class HeadlessImportWorker {
             title: item.title,
             author: item.author,
             year: item.year,
-            desiredChapters: ADAPTATION_BOUNDS.defaultChapters,
+            originalPageLength: resolvedOriginalPageLength ?? undefined,
+            wikidataId: item.wikidataId,
+            openLibraryWorkId: item.openLibraryWorkId,
+            wikipediaUrl: item.wikipediaUrl,
           });
           const chapters = research.recommendedChapters
-            ? closestAdaptationChapterPreset(research.recommendedChapters)
+            ? Math.max(
+                ADAPTATION_BOUNDS.minChapters,
+                Math.min(ADAPTATION_BOUNDS.maxChapters, Math.round(research.recommendedChapters)),
+              )
             : ADAPTATION_BOUNDS.defaultChapters;
           if (research.culture) resolvedCulture = research.culture;
           if (!resolvedYear && research.year) resolvedYear = research.year;
@@ -1165,6 +1512,9 @@ export class HeadlessImportWorker {
           if (!resolvedGrUrl && research.goodreadsUrl) {
             resolvedGrUrl = research.goodreadsUrl;
           }
+          if (resolvedOriginalPageLength == null && research.originalPageLength != null) {
+            resolvedOriginalPageLength = research.originalPageLength;
+          }
           if (resolvedBookScore == null && research.suggestedGreatestBooksScore != null) {
             resolvedBookScore = research.suggestedGreatestBooksScore;
           }
@@ -1172,9 +1522,12 @@ export class HeadlessImportWorker {
             resolvedAuthorScore = research.suggestedGreatestAuthorScore;
           }
 
+          const targetPageNote = research.targetAdaptationPages
+            ? `, target ~${research.targetAdaptationPages} pp. (50%)`
+            : "";
           this.appendItemLog(
             entry,
-            `Adaptation brief ready (${chapters} chapters, culture=${resolvedCulture}). Analyzing…`,
+            `Adaptation brief ready (${chapters} chapters, culture=${resolvedCulture}${resolvedOriginalPageLength ? `, origPages=${resolvedOriginalPageLength}${targetPageNote}` : ""}). Analyzing…`,
           );
           entry.statusMessage = `Analyzing ${chapters}-chapter editorial adaptation…`;
           entry.progressPercent = 8;
@@ -1184,6 +1537,7 @@ export class HeadlessImportWorker {
             adaptationMode: true,
             adaptationSynopsis: research.synopsisBrief,
             adaptationChapters: chapters,
+            originalPageLength: resolvedOriginalPageLength ?? undefined,
             titleHint: research.title || item.title,
             authorHint: research.author || item.author,
             yearHint: resolvedYear || undefined,
@@ -1446,6 +1800,7 @@ export class HeadlessImportWorker {
             greatestAuthorScore: finalAuthorScore,
             goodreadsRating: resolvedGrRating,
             goodreadsUrl: resolvedGrUrl || undefined,
+            originalPageLength: resolvedOriginalPageLength,
             wikidataId: item.wikidataId || undefined,
             openLibraryWorkId: item.openLibraryWorkId || undefined,
             wikipediaUrl: item.wikipediaUrl || undefined,

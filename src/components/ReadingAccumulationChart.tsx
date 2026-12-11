@@ -105,7 +105,7 @@ const AccumulationTooltip: React.FC<AccumulationTooltipProps> = ({
         'rounded-lg border px-3 py-2 shadow-lg text-xs font-sans min-w-[168px] max-w-[230px]',
         isDarkMode
           ? 'bg-[#1a1612]/96 border-[#383027] text-[#ece6dd]'
-          : 'bg-white/98 border-[#dcd2c3] text-[#1a1a1a]',
+          : 'bg-[#decaa9]/98 border-[#dcd2c3] text-[#1b1109]',
       )}
     >
       <div
@@ -317,10 +317,10 @@ export const ReadingAccumulationChart: React.FC<ReadingAccumulationChartProps> =
                 metric === 'pages'
                   ? isDarkMode
                     ? 'bg-[#2a231c] text-white shadow-sm'
-                    : 'bg-white text-[#1a1a1a] shadow-sm'
+                    : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                   : isDarkMode
                     ? 'text-[#9c9284] hover:text-white'
-                    : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                    : 'text-[#5c5348] hover:text-[#241910]',
               )}
             >
               <FileText className="w-3 h-3 shrink-0" />
@@ -335,10 +335,10 @@ export const ReadingAccumulationChart: React.FC<ReadingAccumulationChartProps> =
                 metric === 'time'
                   ? isDarkMode
                     ? 'bg-[#2a231c] text-white shadow-sm'
-                    : 'bg-white text-[#1a1a1a] shadow-sm'
+                    : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                   : isDarkMode
                     ? 'text-[#9c9284] hover:text-white'
-                    : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                    : 'text-[#5c5348] hover:text-[#241910]',
               )}
             >
               <Clock3 className="w-3 h-3 shrink-0" />
@@ -382,10 +382,10 @@ export const ReadingAccumulationChart: React.FC<ReadingAccumulationChartProps> =
                 activeRange === opt.id
                   ? isDarkMode
                     ? 'bg-[#2a231c] text-white shadow-sm'
-                    : 'bg-white text-[#1a1a1a] shadow-sm'
+                    : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                   : isDarkMode
                     ? 'text-[#9c9284] hover:text-white'
-                    : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                    : 'text-[#5c5348] hover:text-[#241910]',
               )}
             >
               {opt.label}
@@ -402,7 +402,7 @@ export const ReadingAccumulationChart: React.FC<ReadingAccumulationChartProps> =
         )}
       >
         <span>
-          <strong className={cn('font-semibold', isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]')}>
+          <strong className={cn('font-semibold', isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]')}>
             {isTime
               ? formatDurationCompact(series.totalSeconds)
               : `${formatPageCount(series.totalPages)} ${
@@ -527,7 +527,7 @@ export const ReadingAccumulationChart: React.FC<ReadingAccumulationChartProps> =
             'w-full rounded-lg border border-dashed flex flex-col items-center justify-center text-center px-5 gap-1.5',
             isDarkMode
               ? 'border-[#2e2822] bg-[#14110e]/70 text-[#9c9284]'
-              : 'border-[#e2dad0] bg-[#faf7f2]/80 text-[#6b6257]',
+              : 'border-[#e2dad0] bg-[#d6bf9b]/80 text-[#6b6257]',
           )}
         >
           <TrendingUp className="w-4 h-4 opacity-60" />

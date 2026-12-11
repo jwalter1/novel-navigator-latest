@@ -543,16 +543,16 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
 
   const modalBgClass = isDarkMode
     ? "bg-[#191613] text-[#ece6dd] border border-[#3d342b]"
-    : "bg-white text-[#2c241a] border border-[#d4c5b0]";
-  const borderClass = isDarkMode ? "border-[#2e2822]" : "border-gray-100";
-  const subSurfaceClass = isDarkMode ? "bg-[#141210]" : "bg-gray-50";
+    : "bg-[#decaa9] text-[#21150c] border border-[#96784e]";
+  const borderClass = isDarkMode ? "border-[#2e2822]" : "border-[#b39770]";
+  const subSurfaceClass = isDarkMode ? "bg-[#141210]" : "bg-[#d7c09c]";
   const inputClass = isDarkMode
     ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#786c5e] focus:border-[#8b7355]"
-    : "bg-gray-50 border-gray-200 text-[#2c241a] placeholder:text-gray-400 focus:border-[#8b7355]";
+    : "bg-[#d7c09c] border-[#a4875e] text-[#21150c] placeholder:text-gray-400 focus:border-[#8b7355]";
   const mutedTextClass = isDarkMode ? "text-[#a89f91]" : "text-gray-500";
   const subtleOutlineBtnClass = isDarkMode
     ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#2a231c] hover:text-white dark:bg-transparent dark:hover:bg-[#2a231c] dark:hover:text-white"
-    : "border-[#d4c5b0] bg-transparent text-[#2c241a] hover:bg-[#f5efe6] hover:text-[#1a140f] dark:bg-transparent dark:hover:bg-[#f5efe6] dark:hover:text-[#1a140f]";
+    : "border-[#96784e] bg-transparent text-[#21150c] hover:bg-[#f5efe6] hover:text-[#1a140f] dark:bg-transparent dark:hover:bg-[#f5efe6] dark:hover:text-[#1a140f]";
 
   return (
     <AnimatePresence>
@@ -602,7 +602,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                     "-ml-2 h-9 w-9 rounded-none shrink-0 cursor-pointer",
                     isDarkMode
                       ? "text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                      : "text-[#2c241a] hover:bg-gray-100 hover:text-[#1a1a1a] dark:hover:bg-gray-100 dark:hover:text-[#1a1a1a]",
+                      : "text-[#21150c] hover:bg-[#bca076] hover:text-[#241910] dark:hover:bg-gray-100 dark:hover:text-[#241910]",
                   )}
                 >
                   <ChevronLeft className="w-5 h-5" />
@@ -642,7 +642,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                   "h-9 w-9 rounded-none",
                   isDarkMode
                     ? "text-[#ece6dd] hover:bg-white/10 hover:text-white"
-                    : "text-[#2c241a] hover:bg-gray-100 hover:text-[#1a1a1a]",
+                    : "text-[#21150c] hover:bg-[#bca076] hover:text-[#241910]",
                 )}
               />
               <Button
@@ -655,7 +655,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                   "h-9 w-9 rounded-none shrink-0 cursor-pointer",
                   isDarkMode
                     ? "text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                    : "text-[#2c241a] hover:bg-gray-100 hover:text-[#1a1a1a] dark:hover:bg-gray-100 dark:hover:text-[#1a1a1a]",
+                    : "text-[#21150c] hover:bg-[#bca076] hover:text-[#241910] dark:hover:bg-gray-100 dark:hover:text-[#241910]",
                 )}
               >
                 <X className="w-5 h-5" />
@@ -716,7 +716,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                       "p-3 text-xs border rounded space-y-1.5",
                       isDarkMode
                         ? "bg-[#2b2215] border-[#594423] text-[#f0d095]"
-                        : "bg-amber-50 border-amber-200 text-amber-900",
+                        : "bg-[#d5bb90] border-amber-200 text-amber-900",
                     )}
                   >
                     <div className="flex items-center justify-between font-semibold">
@@ -781,7 +781,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                         "w-full h-10 px-3 border rounded-none text-sm outline-none",
                         isDarkMode
                           ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd] [color-scheme:dark]"
-                          : "bg-white border-[#d4c5b0] text-[#2c241a] [color-scheme:light]",
+                          : "bg-[#decaa9] border-[#96784e] text-[#21150c] [color-scheme:light]",
                       )}
                     >
                       <option value="male">Male</option>
@@ -808,7 +808,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                         "w-full h-10 px-3 border rounded-none text-sm outline-none",
                         isDarkMode
                           ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd] [color-scheme:dark]"
-                          : "bg-white border-[#d4c5b0] text-[#2c241a] [color-scheme:light]",
+                          : "bg-[#decaa9] border-[#96784e] text-[#21150c] [color-scheme:light]",
                       )}
                     >
                       <option value="young">Young</option>
@@ -833,7 +833,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                         "w-full h-10 px-3 border rounded-none text-sm outline-none",
                         isDarkMode
                           ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd] [color-scheme:dark]"
-                          : "bg-white border-[#d4c5b0] text-[#2c241a] [color-scheme:light]",
+                          : "bg-[#decaa9] border-[#96784e] text-[#21150c] [color-scheme:light]",
                       )}
                     >
                       <option value="american">American</option>
@@ -1157,7 +1157,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                             "text-[10px] px-2 py-0.5 border cursor-pointer transition-colors",
                             isDarkMode
                               ? "border-[#3d342b] text-[#cfc7bc] hover:bg-[#2a231c]"
-                              : "border-[#d4c5b0] text-[#5c5347] hover:bg-[#f5efe6]",
+                              : "border-[#96784e] text-[#5c5347] hover:bg-[#f5efe6]",
                           )}
                         >
                           All
@@ -1183,7 +1183,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                                 ? "border-[#8b7355] bg-[#8b7355] text-white"
                                 : isDarkMode
                                   ? "border-[#352c23] bg-[#191613] text-[#d4c5b0] hover:border-[#8b7355]"
-                                  : "border-[#dcd2c2] bg-white text-[#5c4e3e] hover:border-[#8b7355]",
+                                  : "border-[#dcd2c2] bg-[#decaa9] text-[#3d2817] hover:border-[#8b7355]",
                             )}
                           >
                             {tag}
@@ -1240,7 +1240,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                                 "px-3 py-1.5 sticky top-0 z-10 border-b flex items-center justify-between gap-2",
                                 isDarkMode
                                   ? "bg-[#221d18] border-[#2e2822]"
-                                  : "bg-gray-100/95 border-gray-200",
+                                  : "bg-[#c8af89]/95 border-[#a4875e]",
                               )}
                             >
                               <span className="text-[9px] font-black uppercase tracking-widest text-[#8b7355] inline-flex items-center gap-1.5">
@@ -1278,7 +1278,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                                       isAssigned &&
                                         (isDarkMode
                                           ? "bg-[#26201a]"
-                                          : "bg-white"),
+                                          : "bg-[#decaa9]"),
                                     )}
                                     onClick={() => void handleSelectLibraryVoice(voice)}
                                   >
@@ -1390,7 +1390,7 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                                           "h-8 w-8 rounded-none shrink-0 cursor-pointer",
                                           isDarkMode
                                             ? "text-[#cfc3b3] hover:text-white hover:bg-[#2f2821] dark:hover:bg-[#2f2821] dark:hover:text-white"
-                                            : "text-[#5c4e3e] hover:text-[#1a140f] hover:bg-[#efe6d8] dark:hover:bg-[#efe6d8] dark:hover:text-[#1a140f]",
+                                            : "text-[#3d2817] hover:text-[#1a140f] hover:bg-[#efe6d8] dark:hover:bg-[#efe6d8] dark:hover:text-[#1a140f]",
                                         )}
                                         onClick={(e) =>
                                           handlePreviewLibraryVoice(e, voice)

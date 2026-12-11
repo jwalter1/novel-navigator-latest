@@ -239,10 +239,10 @@ const SearchableListSelect: React.FC<SearchableListSelectProps> = ({
             selectedLabel
               ? isDarkMode
                 ? 'bg-[#221c15] border-amber-500/50 text-amber-100'
-                : 'bg-amber-50/90 border-amber-400/70 text-amber-950'
+                : 'bg-[#d5bb90]/90 border-amber-400/70 text-amber-950'
               : isDarkMode
                 ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] hover:border-[#42382f]'
-                : 'bg-white border-[#dcd4c7] text-[#1a1a1a] hover:border-[#c8beae]',
+                : 'bg-[#decaa9] border-[#dcd4c7] text-[#1b1109] hover:border-[#c8beae]',
           )}
         >
           <ListOrdered className="w-3.5 h-3.5 opacity-70 shrink-0" />
@@ -274,7 +274,7 @@ const SearchableListSelect: React.FC<SearchableListSelectProps> = ({
             className={cn(
               'absolute right-7 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer transition-colors',
               mutedText,
-              isDarkMode ? 'hover:text-[#ece6dd]' : 'hover:text-[#1a1a1a]',
+              isDarkMode ? 'hover:text-[#ece6dd]' : 'hover:text-[#241910]',
             )}
           >
             <X className="w-3 h-3" />
@@ -288,7 +288,7 @@ const SearchableListSelect: React.FC<SearchableListSelectProps> = ({
             'absolute left-0 right-0 sm:w-[340px] top-full mt-1.5 rounded-xl border shadow-xl z-40 overflow-hidden font-sans',
             isDarkMode
               ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
-              : 'bg-white/98 border-[#d4c5b0] text-[#1a1a1a] backdrop-blur-md',
+              : 'bg-[#decaa9]/98 border-[#96784e] text-[#1b1109] backdrop-blur-md',
           )}
         >
           <div
@@ -316,7 +316,7 @@ const SearchableListSelect: React.FC<SearchableListSelectProps> = ({
                   'w-full h-8 pl-8 pr-7 rounded-lg text-xs border focus:outline-none focus:ring-1 focus:ring-amber-500',
                   isDarkMode
                     ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#72685c]'
-                    : 'bg-[#faf8f4] border-[#dcd4c7] text-[#1a1a1a] placeholder:text-[#8c8376]',
+                    : 'bg-[#dcc7a5] border-[#dcd4c7] text-[#1b1109] placeholder:text-[#8c8376]',
                 )}
               />
               {filterText && (
@@ -363,11 +363,11 @@ const SearchableListSelect: React.FC<SearchableListSelectProps> = ({
                       isHighlighted
                         ? isDarkMode
                           ? 'bg-[#2a231c] text-[#ece6dd]'
-                          : 'bg-[#f4efe6] text-[#1a1a1a]'
+                          : 'bg-[#c7ae87] text-[#1b1109]'
                         : isSelected
                           ? isDarkMode
                             ? 'bg-amber-500/10 text-amber-200'
-                            : 'bg-amber-50 text-amber-950'
+                            : 'bg-[#d5bb90] text-amber-950'
                           : isDarkMode
                             ? 'text-[#ded6ca] hover:bg-white/[0.04]'
                             : 'text-[#2b2520] hover:bg-black/[0.03]',
@@ -621,7 +621,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
     'h-8.5 rounded-lg font-sans text-xs border shadow-none focus-visible:ring-1 focus-visible:ring-amber-500',
     isDarkMode
       ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#72685c]'
-      : 'bg-white border-[#dcd4c7] text-[#1a1a1a] placeholder:text-[#8c8376]',
+      : 'bg-[#decaa9] border-[#dcd4c7] text-[#1b1109] placeholder:text-[#8c8376]',
   );
 
   const allVisibleNotImportedSelected =
@@ -714,10 +714,10 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                     active
                       ? isDarkMode
                         ? 'bg-[#2a231c] border-amber-500/45 text-amber-200'
-                        : 'bg-white border-amber-400/70 text-amber-950 shadow-2xs'
+                        : 'bg-[#decaa9] border-amber-400/70 text-amber-950 shadow-2xs'
                       : isDarkMode
                         ? 'bg-transparent border-transparent text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/[0.04]'
-                        : 'bg-transparent border-transparent text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/[0.03]',
+                        : 'bg-transparent border-transparent text-[#665e53] hover:text-[#241910] hover:bg-black/[0.03]',
                   )}
                 >
                   {cat.label}
@@ -737,7 +737,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                 className={cn(
                   'inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
                   mutedText,
-                  isDarkMode ? 'hover:text-[#ece6dd]' : 'hover:text-[#1a1a1a]',
+                  isDarkMode ? 'hover:text-[#ece6dd]' : 'hover:text-[#241910]',
                 )}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -816,7 +816,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                         : 'text-amber-800'
                       : isDarkMode
                         ? 'hover:text-[#ece6dd]'
-                        : 'hover:text-[#1a1a1a]',
+                        : 'hover:text-[#241910]',
                   )}
                 >
                   <span>List</span>
@@ -841,7 +841,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                         : 'text-amber-800'
                       : isDarkMode
                         ? 'hover:text-[#ece6dd]'
-                        : 'hover:text-[#1a1a1a]',
+                        : 'hover:text-[#241910]',
                   )}
                 >
                   <span>Books</span>
@@ -866,7 +866,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                         : 'text-amber-800'
                       : isDarkMode
                         ? 'hover:text-[#ece6dd]'
-                        : 'hover:text-[#1a1a1a]',
+                        : 'hover:text-[#241910]',
                   )}
                 >
                   <span>Library</span>
@@ -991,10 +991,10 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                       active
                         ? isDarkMode
                           ? 'bg-[#26201a] text-[#ece6dd]'
-                          : 'bg-white text-[#1a1a1a]'
+                          : 'bg-[#decaa9] text-[#1b1109]'
                         : isDarkMode
                           ? 'text-[#9c9284] hover:text-[#ece6dd]'
-                          : 'text-[#665e53] hover:text-[#1a1a1a]',
+                          : 'text-[#665e53] hover:text-[#241910]',
                     )}
                   >
                     {tab.label} <span className="opacity-65">{tab.count}</span>
@@ -1077,7 +1077,7 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                               mutedText,
                               isDarkMode
                                 ? 'hover:text-[#ece6dd]'
-                                : 'hover:text-[#1a1a1a]',
+                                : 'hover:text-[#241910]',
                             )}
                           >
                             Clear ({selectedKeys.size})

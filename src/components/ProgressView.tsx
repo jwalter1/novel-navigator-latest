@@ -119,7 +119,7 @@ export function ProgressView({
       if (percent < 100) return 'bg-sky-950/60 text-sky-300 border-sky-800/60';
       return 'bg-emerald-950/60 text-emerald-300 border-emerald-800/60';
     }
-    if (percent === 0) return 'bg-gray-100 text-gray-400';
+    if (percent === 0) return 'bg-[#c8af89] text-gray-400';
     if (percent < 25) return 'bg-red-100 text-red-600 border-red-200';
     if (percent < 50) return 'bg-orange-100 text-orange-600 border-orange-200';
     if (percent < 75) return 'bg-yellow-100 text-yellow-600 border-yellow-200';
@@ -156,7 +156,7 @@ export function ProgressView({
             "p-3 md:py-3.5 md:px-4 border-b flex flex-col shrink-0 gap-2.5",
             isDarkMode
               ? "bg-[#1f1a16] border-[#352c23]"
-              : "bg-white/50 border-gray-100",
+              : "bg-white/50 border-[#b39770]",
           )}
         >
           <div className="flex items-center justify-between gap-4">
@@ -178,7 +178,7 @@ export function ProgressView({
                       "pl-8 h-7 focus:ring-amber-500 rounded-lg text-xs",
                       isDarkMode
                         ? "bg-[#141210] border-[#383027] text-[#ece6dd] placeholder:text-[#8c8173]"
-                        : "bg-white/80 border-gray-200",
+                        : "bg-[#decaa9]/80 border-[#a4875e]",
                     )}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -191,7 +191,7 @@ export function ProgressView({
                     "hidden md:inline-flex items-center rounded-lg border p-0.5 h-7 shrink-0",
                     isDarkMode
                       ? "bg-[#141210] border-[#383027]"
-                      : "bg-gray-100/80 border-gray-200",
+                      : "bg-[#c8af89]/80 border-[#a4875e]",
                   )}
                 >
                   <button
@@ -203,7 +203,7 @@ export function ProgressView({
                       !showIncompleteOnly
                         ? isDarkMode
                           ? "bg-[#2c251e] text-[#ece6dd] shadow-sm"
-                          : "bg-white text-gray-900 shadow-sm"
+                          : "bg-[#decaa9] text-gray-900 shadow-sm"
                         : isDarkMode
                           ? "text-[#9c9284] hover:text-[#ece6dd]"
                           : "text-gray-500 hover:text-gray-900",
@@ -220,7 +220,7 @@ export function ProgressView({
                       showIncompleteOnly
                         ? isDarkMode
                           ? "bg-amber-950/70 text-amber-300 shadow-sm"
-                          : "bg-amber-50 text-amber-800 shadow-sm"
+                          : "bg-[#d5bb90] text-amber-800 shadow-sm"
                         : isDarkMode
                           ? "text-[#9c9284] hover:text-[#ece6dd]"
                           : "text-gray-500 hover:text-gray-900",
@@ -239,7 +239,7 @@ export function ProgressView({
                       "uppercase tracking-widest text-[9px] h-4.5 py-0 px-1 font-bold",
                       isDarkMode
                         ? "border-[#383027] text-[#b8afa2]"
-                        : "border-gray-200 text-gray-400",
+                        : "border-[#a4875e] text-gray-400",
                     )}
                   >
                     {version}
@@ -363,7 +363,7 @@ export function ProgressView({
                   "rounded-full w-7 h-7 shrink-0",
                   isDarkMode
                     ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                    : "hover:bg-gray-100 text-gray-500",
+                    : "hover:bg-[#bca076] text-gray-500",
                 )}
                 iconClassName="w-3.5 h-3.5"
               />
@@ -375,7 +375,7 @@ export function ProgressView({
                   "rounded-full w-7 h-7 shrink-0",
                   isDarkMode
                     ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                    : "hover:bg-gray-100 text-gray-500",
+                    : "hover:bg-[#bca076] text-gray-500",
                 )}
               >
                 <X className="w-4 h-4" />
@@ -392,7 +392,7 @@ export function ProgressView({
                   "pl-8 h-8 focus:ring-amber-500 rounded-lg text-xs",
                   isDarkMode
                     ? "bg-[#141210] border-[#383027] text-[#ece6dd] placeholder:text-[#8c8173]"
-                    : "bg-white/80 border-gray-200",
+                    : "bg-[#decaa9]/80 border-[#a4875e]",
                 )}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -405,7 +405,7 @@ export function ProgressView({
                 "inline-flex items-center rounded-lg border p-0.5 h-8 shrink-0",
                 isDarkMode
                   ? "bg-[#141210] border-[#383027]"
-                  : "bg-gray-100/80 border-gray-200",
+                  : "bg-[#c8af89]/80 border-[#a4875e]",
               )}
             >
               <button
@@ -417,7 +417,7 @@ export function ProgressView({
                   !showIncompleteOnly
                     ? isDarkMode
                       ? "bg-[#2c251e] text-[#ece6dd] shadow-sm"
-                      : "bg-white text-gray-900 shadow-sm"
+                      : "bg-[#decaa9] text-gray-900 shadow-sm"
                     : isDarkMode
                       ? "text-[#9c9284] hover:text-[#ece6dd]"
                       : "text-gray-500 hover:text-gray-900",
@@ -434,7 +434,7 @@ export function ProgressView({
                   showIncompleteOnly
                     ? isDarkMode
                       ? "bg-amber-950/70 text-amber-300 shadow-sm"
-                      : "bg-amber-50 text-amber-800 shadow-sm"
+                      : "bg-[#d5bb90] text-amber-800 shadow-sm"
                     : isDarkMode
                       ? "text-[#9c9284] hover:text-[#ece6dd]"
                       : "text-gray-500 hover:text-gray-900",
@@ -513,7 +513,7 @@ export function ProgressView({
                         "flex flex-row items-center justify-between sticky top-0 backdrop-blur-sm py-1 z-10 border-b gap-3",
                         isDarkMode
                           ? "bg-[#141210]/95 border-[#2c251e]"
-                          : "bg-[#fdfcfb]/95 border-gray-100/50",
+                          : "bg-[#fdfcfb]/95 border-[#b39770]/50",
                       )}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -598,11 +598,11 @@ export function ProgressView({
                                   ? "bg-green-50/60 border-green-200 hover:border-green-300"
                                   : scenePercent > 0
                                     ? "bg-blue-50/60 border-blue-200 hover:border-blue-300"
-                                    : "bg-white border-gray-200/80 hover:border-gray-300"
+                                    : "bg-[#decaa9] border-[#a4875e]/80 hover:border-gray-300"
                             )}
                           >
                             {/* Horizontal Slim Progress Bar Line at Very Bottom */}
-                            <div className={cn("absolute bottom-0 left-0 h-[2px] w-full", isDarkMode ? "bg-[#2e2822]" : "bg-gray-100/70")}>
+                            <div className={cn("absolute bottom-0 left-0 h-[2px] w-full", isDarkMode ? "bg-[#2e2822]" : "bg-[#c8af89]/70")}>
                               <div
                                 className={cn(
                                   "h-full transition-all duration-500",
@@ -657,7 +657,7 @@ export function ProgressView({
         <div
           className={cn(
             "p-2.5 border-t flex items-center justify-center gap-5 text-[9px] font-bold tracking-wider uppercase shrink-0",
-            isDarkMode ? "bg-[#1f1a16] border-[#352c23]" : "bg-gray-50 border-gray-100",
+            isDarkMode ? "bg-[#1f1a16] border-[#352c23]" : "bg-[#d7c09c] border-[#b39770]",
           )}
         >
           <div className="flex items-center gap-1.5">

@@ -45,7 +45,7 @@
             document.documentElement.classList.remove('dark');
             document.documentElement.setAttribute('data-splash-theme', 'light');
             var meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', '#f5f5f0');
+            if (meta) meta.setAttribute('content', '#d0ba97');
           }
         } catch (e) {}
       })();
@@ -58,7 +58,7 @@
 
       html[data-splash-theme="light"],
       html[data-splash-theme="light"] body {
-        background-color: #f5f5f0;
+        background-color: #d0ba97;
       }
 
       #nn-cold-splash {
@@ -88,13 +88,29 @@
       }
 
       html[data-splash-theme="light"] #nn-cold-splash {
-        background-color: #f5f5f0;
-        background-image: radial-gradient(
-          circle at 50% 42%,
-          rgba(139, 108, 66, 0.08) 0%,
-          rgba(245, 245, 240, 0) 62%
-        );
-        color: #1a1a1a;
+        background-color: #d0ba97;
+        background-image:
+          linear-gradient(
+            90deg,
+            transparent calc(50% - 1px),
+            rgba(74, 48, 22, 0.14) 50%,
+            rgba(255, 246, 230, 0.18) calc(50% + 1px),
+            transparent calc(50% + 4px)
+          ),
+          linear-gradient(
+            180deg,
+            transparent calc(50% - 1px),
+            rgba(74, 48, 22, 0.14) 50%,
+            rgba(255, 246, 230, 0.18) calc(50% + 1px),
+            transparent calc(50% + 4px)
+          ),
+          radial-gradient(
+            circle at 50% 42%,
+            rgba(92, 58, 26, 0.10) 0%,
+            rgba(208, 186, 151, 0) 64%
+          ),
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23p)' opacity='0.065'/%3E%3C/svg%3E");
+        color: #1b1109;
       }
 
       #nn-cold-splash.nn-splash-exit {
@@ -120,7 +136,7 @@
       }
 
       html[data-splash-theme="light"] .nn-splash-emblem {
-        color: #7c5e36;
+        color: #523418;
       }
 
       .nn-splash-title {
@@ -141,7 +157,7 @@
       }
 
       html[data-splash-theme="light"] .nn-splash-rule {
-        background: rgba(124, 94, 54, 0.34);
+        background: rgba(82, 52, 24, 0.42);
       }
 
       .nn-splash-subtitle {
@@ -155,7 +171,7 @@
       }
 
       html[data-splash-theme="light"] .nn-splash-subtitle {
-        color: rgba(26, 26, 26, 0.68);
+        color: rgba(38, 24, 12, 0.78);
       }
 
       .nn-splash-track {

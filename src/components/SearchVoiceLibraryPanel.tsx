@@ -347,10 +347,10 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
   const labelClass = "text-[10px] font-bold uppercase tracking-widest text-[#8b7355] block mb-1.5";
   const inputClass = isDarkMode
     ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#786c5e] focus:border-[#8b7355] [color-scheme:dark]"
-    : "bg-white border-[#d4c5b0] text-[#2c241a] placeholder:text-gray-400 focus:border-[#8b7355] [color-scheme:light]";
+    : "bg-[#decaa9] border-[#96784e] text-[#21150c] placeholder:text-gray-400 focus:border-[#8b7355] [color-scheme:light]";
   const borderClass = isDarkMode ? "border-[#2e2822]" : "border-[#e3dacb]";
   const mutedTextClass = isDarkMode ? "text-[#a89f91]" : "text-gray-500";
-  const surfaceClass = isDarkMode ? "bg-[#141210]" : "bg-[#faf8f4]";
+  const surfaceClass = isDarkMode ? "bg-[#141210]" : "bg-[#dcc7a5]";
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -545,7 +545,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
               "inline-flex border p-0.5",
               isDarkMode
                 ? "bg-[#141210] border-[#2e2822]"
-                : "bg-[#f4efe6] border-[#d4c5b0]",
+                : "bg-[#c7ae87] border-[#96784e]",
             )}
           >
             <button
@@ -559,7 +559,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                     : "bg-[#1a1a1a] text-white"
                   : isDarkMode
                     ? "text-[#a89f91] hover:text-[#ece6dd]"
-                    : "text-[#5c5347] hover:text-[#1a1a1a]",
+                    : "text-[#5c5347] hover:text-[#241910]",
               )}
             >
               Search Results ({results.length})
@@ -575,7 +575,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                     : "bg-[#1a1a1a] text-white"
                   : isDarkMode
                     ? "text-[#a89f91] hover:text-[#ece6dd]"
-                    : "text-[#5c5347] hover:text-[#1a1a1a]",
+                    : "text-[#5c5347] hover:text-[#241910]",
               )}
             >
               <Pin
@@ -610,7 +610,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                   "text-[10px] px-2 py-0.5 border cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3d342b] text-[#cfc7bc] hover:bg-[#2a231c]"
-                    : "border-[#d4c5b0] text-[#5c5347] hover:bg-[#f5efe6]",
+                    : "border-[#96784e] text-[#5c5347] hover:bg-[#f5efe6]",
                 )}
               >
                 All
@@ -634,7 +634,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                       ? "border-[#8b7355] bg-[#8b7355] text-white"
                       : isDarkMode
                         ? "border-[#352c23] bg-[#191613] text-[#d4c5b0] hover:border-[#8b7355]"
-                        : "border-[#dcd2c2] bg-white text-[#5c4e3e] hover:border-[#8b7355]",
+                        : "border-[#dcd2c2] bg-[#decaa9] text-[#3d2817] hover:border-[#8b7355]",
                   )}
                 >
                   {tag}
@@ -743,7 +743,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                             "inline-flex items-center gap-1 text-[9px] font-sans font-bold uppercase tracking-wider px-1.5 py-0.5 border",
                             isDarkMode
                               ? "border-amber-700/60 text-amber-300 bg-amber-950/40"
-                              : "border-amber-300 text-amber-800 bg-amber-50",
+                              : "border-amber-300 text-amber-800 bg-[#d5bb90]",
                           )}
                         >
                           <Pin className="w-2.5 h-2.5 fill-current" />
@@ -756,7 +756,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                             "text-[9px] font-sans font-bold uppercase tracking-wider px-1.5 py-0.5 border",
                             isDarkMode
                               ? "border-[#3d342b] text-[#c4a77d] bg-[#211c18]"
-                              : "border-[#dcd2c2] text-[#7a6345] bg-[#f4efe6]",
+                              : "border-[#dcd2c2] text-[#7a6345] bg-[#c7ae87]",
                           )}
                         >
                           {formatMetaLabel(voice.category)}
@@ -831,10 +831,10 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                         isPinned
                           ? isDarkMode
                             ? "border-amber-700/70 bg-amber-950/40 text-amber-300 hover:bg-amber-950/60"
-                            : "border-amber-400 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                            : "border-amber-400 bg-[#d5bb90] text-amber-800 hover:bg-amber-100"
                           : isDarkMode
                             ? "border-[#3d342b] bg-transparent text-[#cfc7bc] hover:bg-[#2a231c] hover:text-white"
-                            : "border-[#d4c5b0] bg-white text-[#5c5347] hover:bg-[#f5efe6] hover:text-[#2c241a]",
+                            : "border-[#96784e] bg-[#decaa9] text-[#5c5347] hover:bg-[#f5efe6] hover:text-[#2d1f13]",
                       )}
                     >
                       <Pin
@@ -858,7 +858,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
                         "h-8 px-2.5 rounded-none text-xs gap-1.5 cursor-pointer",
                         isDarkMode
                           ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#2a231c]"
-                          : "border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f5efe6]",
+                          : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#f5efe6]",
                       )}
                       title={isPlaying ? "Stop preview" : `Play sample for ${voice.name}`}
                     >
@@ -909,7 +909,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
           className={cn(
             "px-4 sm:px-6 py-3 sm:py-4 border-t flex justify-end shrink-0",
             borderClass,
-            isDarkMode ? "bg-[#141210]" : "bg-[#fdfbf7]",
+            isDarkMode ? "bg-[#141210]" : "bg-[#decaa9]",
           )}
         >
           <Button
@@ -923,7 +923,7 @@ export const SearchVoiceLibraryPanel: React.FC<SearchVoiceLibraryPanelProps> = (
               "h-10 sm:h-9 px-4 rounded-none text-xs uppercase tracking-widest cursor-pointer w-full sm:w-auto",
               isDarkMode
                 ? "border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c]"
-                : "border-[#d4c5b0] text-[#2c241a] hover:bg-[#f5efe6]",
+                : "border-[#96784e] text-[#21150c] hover:bg-[#f5efe6]",
             )}
           >
             Cancel

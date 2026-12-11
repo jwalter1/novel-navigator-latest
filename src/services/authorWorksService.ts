@@ -518,9 +518,15 @@ export function getCachedAuthorBibliography(
   return clientAuthorCache.get(key) ?? null;
 }
 
+const inFlightAuthorRequests = new Map<string, Promise<AuthorBibliographyResponse>>();
+
 export async function fetchAuthorBibliography(
   authorName: string,
-  options?: { forceRefresh?: boolean },
+  options?: {
+    forceRefresh?: boolean;
+    source?: 'title-page' | 'import-queue';
+    novelId?: string;
+  },
 ): Promise<AuthorBibliographyResponse> {
   hydrateLocalAuthorCacheOnce();
   const cleaned = cleanCanonicalAuthorName(authorName);
@@ -533,48 +539,71 @@ export async function fetchAuthorBibliography(
     const localCached = clientAuthorCache.get(key);
     if (localCached) return localCached;
 
-    const cloudCached = await readAuthorBibliographyFromFirestore(key);
-    if (cloudCached) {
-      saveAuthorCacheLocally(key, cloudCached);
-      return cloudCached;
+    const existingFlight = inFlightAuthorRequests.get(key);
+    if (existingFlight) {
+      return existingFlight;
     }
   }
 
-  const response = await apiFetch('/api/import-queue/author-works', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      author: cleaned,
-      forceRefresh: Boolean(options?.forceRefresh),
-    }),
-  });
+  const runFetch = async (): Promise<AuthorBibliographyResponse> => {
+    if (!options?.forceRefresh) {
+      const cloudCached = await readAuthorBibliographyFromFirestore(key);
+      if (cloudCached) {
+        saveAuthorCacheLocally(key, cloudCached);
+        return cloudCached;
+      }
+    }
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const msg =
-      typeof payload?.message === 'string' && payload.message.trim()
-        ? payload.message
-        : typeof payload?.error === 'string' && payload.error.trim()
-          ? payload.error
-          : 'Could not load full bibliography for this author right now.';
-    throw new Error(msg);
-  }
+    const response = await apiFetch('/api/import-queue/author-works', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        author: cleaned,
+        forceRefresh: Boolean(options?.forceRefresh),
+        ...(options?.source ? { source: options.source } : {}),
+        ...(options?.novelId ? { novelId: options.novelId } : {}),
+      }),
+    });
 
-  const works = sanitizeRemoteWorks(payload?.works);
-  const result: AuthorBibliographyResponse = {
-    canonicalAuthor:
-      typeof payload?.canonicalAuthor === 'string' && payload.canonicalAuthor.trim()
-        ? payload.canonicalAuthor.trim().slice(0, 160)
-        : cleaned,
-    works,
-    updatedAt:
-      typeof payload?.updatedAt === 'number' ? payload.updatedAt : Date.now(),
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const msg =
+        typeof payload?.message === 'string' && payload.message.trim()
+          ? payload.message
+          : typeof payload?.error === 'string' && payload.error.trim()
+            ? payload.error
+            : 'Could not load full bibliography for this author right now.';
+      throw new Error(msg);
+    }
+
+    const works = sanitizeRemoteWorks(payload?.works);
+    const result: AuthorBibliographyResponse = {
+      canonicalAuthor:
+        typeof payload?.canonicalAuthor === 'string' && payload.canonicalAuthor.trim()
+          ? payload.canonicalAuthor.trim().slice(0, 160)
+          : cleaned,
+      works,
+      updatedAt:
+        typeof payload?.updatedAt === 'number' ? payload.updatedAt : Date.now(),
+    };
+
+    saveAuthorCacheLocally(key, result);
+    void writeAuthorBibliographyToFirestore(key, result);
+
+    return result;
   };
 
-  saveAuthorCacheLocally(key, result);
-  void writeAuthorBibliographyToFirestore(key, result);
+  if (options?.forceRefresh) {
+    return runFetch();
+  }
 
-  return result;
+  const promise = runFetch().finally(() => {
+    if (inFlightAuthorRequests.get(key) === promise) {
+      inFlightAuthorRequests.delete(key);
+    }
+  });
+  inFlightAuthorRequests.set(key, promise);
+  return promise;
 }
 
 function compareAuthorWorks(a: UnifiedAuthorWork, b: UnifiedAuthorWork): number {

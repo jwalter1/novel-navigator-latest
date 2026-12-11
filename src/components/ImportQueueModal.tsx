@@ -106,6 +106,10 @@ const LazyBatchImportRunner = React.lazy(() =>
   import('./BatchImportRunner').then((m) => ({ default: m.BatchImportRunner })),
 );
 
+const LazyImportJobsOverview = React.lazy(() =>
+  import('./ImportJobsOverview').then((m) => ({ default: m.ImportJobsOverview })),
+);
+
 interface ImportQueueModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -173,6 +177,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const prefersReducedMotion = useReducedMotion();
   const isAdmin = user?.email === 'jwalter1@gmail.com';
   const [isImporterOpen, setIsImporterOpen] = useState(false);
+  const [isJobsOverviewOpen, setIsJobsOverviewOpen] = useState(false);
   const [importerDraft, setImporterDraft] = useState<BookImportDraft | null>(null);
   const [batchRunnerConfig, setBatchRunnerConfig] = useState<{
     mode: BatchImportMode;
@@ -201,7 +206,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     })),
   );
   const [completedReimportIds, setCompletedReimportIds] = useState<Record<string, string>>({});
-  const [reimportSeverityFilter, setReimportSeverityFilter] = useState<'all' | 'critical' | 'high' | 'standard'>('all');
+  const [reimportSeverityFilter, setReimportSeverityFilter] = useState<'all' | 'critical' | 'high' | 'short' | 'standard'>('all');
   const [isReimportAddOpen, setIsReimportAddOpen] = useState(false);
   const [reimportAddQuery, setReimportAddQuery] = useState('');
   const [busyReimportId, setBusyReimportId] = useState<string | null>(null);
@@ -272,7 +277,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
   // Poll server headless worker status while Import Queue is open for admins
   useEffect(() => {
-    if (!isOpen || !isAdmin || batchRunnerConfig) return;
+    if (!isOpen || !isAdmin || batchRunnerConfig || isJobsOverviewOpen) return;
     let active = true;
     const poll = () => {
       void fetchHeadlessImportStatus()
@@ -289,11 +294,12 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       active = false;
       window.clearInterval(timer);
     };
-  }, [isOpen, isAdmin, batchRunnerConfig]);
+  }, [isOpen, isAdmin, batchRunnerConfig, isJobsOverviewOpen]);
 
   useEffect(() => {
     if (!isOpen) {
       setIsImporterOpen(false);
+      setIsJobsOverviewOpen(false);
       setImporterDraft(null);
       setBatchRunnerConfig(null);
       setIsBatchRunning(false);
@@ -507,7 +513,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const filteredReimportEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return reimportEntries.filter(({ entry, novel }) => {
-      if (reimportSeverityFilter !== 'all' && entry.severity !== reimportSeverityFilter) {
+      if (reimportSeverityFilter === 'short') {
+        if (entry.category !== 'Short Adaptation') return false;
+      } else if (reimportSeverityFilter === 'standard') {
+        if (entry.severity !== 'standard' || entry.category === 'Short Adaptation') return false;
+      } else if (reimportSeverityFilter !== 'all' && entry.severity !== reimportSeverityFilter) {
         return false;
       }
       if (!q) return true;
@@ -1074,7 +1084,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
   const surfaceBg = isDarkMode
     ? 'bg-[#161310] border-[#2e2822] text-[#ece6dd]'
-    : 'bg-[#fcfbf8] border-[#ddd6ca] text-[#1a1a1a]';
+    : 'bg-[#fcfbf8] border-[#ddd6ca] text-[#1b1109]';
   const subtleBg = isDarkMode
     ? 'bg-[#1d1915] border-[#2e2822]'
     : 'bg-[#f4f1ea] border-[#e5dfd4]';
@@ -1083,12 +1093,135 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     'h-8.5 rounded-lg font-sans text-xs border shadow-none focus-visible:ring-1 focus-visible:ring-amber-500',
     isDarkMode
       ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#72685c]'
-      : 'bg-white border-[#dcd4c7] text-[#1a1a1a] placeholder:text-[#8c8376]',
+      : 'bg-[#decaa9] border-[#dcd4c7] text-[#1b1109] placeholder:text-[#8c8376]',
   );
 
-  const isExpandedPanelOpen = isImporterOpen || Boolean(batchRunnerConfig);
+  const isExpandedPanelOpen =
+    isImporterOpen || isJobsOverviewOpen || Boolean(batchRunnerConfig);
 
-  const shellContent = batchRunnerConfig ? (
+  const shellContent = isJobsOverviewOpen ? (
+    <div
+      className={cn(
+        anchorEl
+          ? 'relative w-full max-h-full flex flex-col rounded-xl border shadow-2xl overflow-hidden font-sans min-h-0'
+          : 'relative z-10 w-full max-w-5xl max-h-[min(90vh,var(--modal-safe-max-h))] flex flex-col rounded-2xl border shadow-2xl overflow-hidden font-sans',
+        surfaceBg,
+        isMaximized && 'modal-maximized-panel',
+      )}
+    >
+      {/* Combined Import Status & History Header */}
+      <div
+        className={cn(
+          'px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
+          isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
+        )}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setIsJobsOverviewOpen(false);
+              void syncImportQueueFromCloud({ force: true });
+              refreshReimportQueue(true);
+            }}
+            className={cn(
+              'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
+              isDarkMode
+                ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
+                : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
+            )}
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Queue</span>
+          </Button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Server className="w-4 h-4 text-amber-500 shrink-0" />
+              <h2
+                id="import-queue-title"
+                className="font-serif font-bold text-base sm:text-lg tracking-tight leading-none truncate"
+              >
+                Import Status &amp; History
+              </h2>
+            </div>
+            <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
+              Combined live status and complete history for batch and individual book imports
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <ModalMaximizeButton
+            isMaximized={isMaximized}
+            onToggle={toggleMaximize}
+            className={cn(
+              'p-1.5 rounded-lg transition-colors',
+              isDarkMode
+                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
+            )}
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close Import Status & History"
+            className={cn(
+              'p-1.5 rounded-lg transition-colors cursor-pointer',
+              isDarkMode
+                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
+            )}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Combined Job Status & History Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 custom-scrollbar">
+        <React.Suspense
+          fallback={
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#8b7355]">
+              <Loader2 className="w-5 h-5 animate-spin" />
+              <span>Loading Import Status &amp; History…</span>
+            </div>
+          }
+        >
+          <LazyImportJobsOverview
+            isDarkMode={isDarkMode}
+            onOpenBook={(importedId) => {
+              onClose();
+              onSelectNovel(importedId);
+            }}
+            onOpenInSingleImporter={(draft) => {
+              setIsJobsOverviewOpen(false);
+              setImporterDraft(draft);
+              setIsImporterOpen(true);
+            }}
+            onOpenBatchControls={(mode) => {
+              setIsJobsOverviewOpen(false);
+              setBatchRunnerConfig({
+                mode,
+                items: [],
+                attachToServerBatch: true,
+              });
+            }}
+            onBookImported={async (record) => {
+              await onBookImported?.(record);
+              void syncImportQueueFromCloud({ force: true });
+              refreshReimportQueue(true);
+            }}
+            onHeadlessStatusSync={(res) => {
+              setHeadlessServerBatch(res.state);
+              setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
+            }}
+          />
+        </React.Suspense>
+      </div>
+    </div>
+  ) : batchRunnerConfig ? (
     <div
       className={cn(
         anchorEl
@@ -1131,7 +1264,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer disabled:opacity-45',
               isDarkMode
                 ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
-                : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1173,7 +1306,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               'p-1.5 rounded-lg transition-colors',
               isDarkMode
                 ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           />
           <button
@@ -1184,7 +1317,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               'p-1.5 rounded-lg transition-colors cursor-pointer',
               isDarkMode
                 ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           >
             <X className="w-4 h-4" />
@@ -1260,7 +1393,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
               isDarkMode
                 ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
-                : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -1290,7 +1423,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               'p-1.5 rounded-lg transition-colors',
               isDarkMode
                 ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           />
           <button
@@ -1301,7 +1434,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               'p-1.5 rounded-lg transition-colors cursor-pointer',
               isDarkMode
                 ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           >
             <X className="w-4 h-4" />
@@ -1412,16 +1545,16 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   const liveLabel = isBatchActive
                     ? `Live View (${completedCount}/${batch!.items.length})`
                     : reviewCount > 0
-                      ? `Live View · ${reviewCount} Review`
+                      ? `Job Status · ${reviewCount} Review`
                       : isBatchPausedOrReview
-                        ? `Live View · Paused`
+                        ? `Job Status · Paused`
                         : isBatchFailed
-                          ? `Live View · ${failedCount || 1} Failed`
+                          ? `Job Status · ${failedCount || 1} Failed`
                           : isBatchCompleted
-                            ? `Live View · Done (${completedCount}/${batch!.items.length})`
+                            ? `Job Status · Done (${completedCount}/${batch!.items.length})`
                             : singleJobId
                               ? `Live View (${headlessActiveSingleJobIds.length} Job${headlessActiveSingleJobIds.length === 1 ? '' : 's'})`
-                              : 'Live View';
+                              : 'Job Status & History';
 
                   const buttonToneClass =
                     isBatchActive || Boolean(singleJobId)
@@ -1431,14 +1564,14 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       : isBatchPausedOrReview
                         ? isDarkMode
                           ? 'bg-amber-950/50 border-amber-700/60 text-amber-300 hover:bg-amber-950/80'
-                          : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                          : 'bg-[#d5bb90] border-amber-300 text-amber-800 hover:bg-amber-100'
                         : isBatchFailed
                           ? isDarkMode
                             ? 'bg-rose-950/45 border-rose-800/60 text-rose-300 hover:bg-rose-950/75'
                             : 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
                           : isDarkMode
                             ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
-                            : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]';
+                            : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]';
 
                   return (
                     <Button
@@ -1446,18 +1579,9 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        if (singleJobId) {
-                          setImporterDraft({ jobId: singleJobId });
-                          setIsImporterOpen(true);
-                          return;
-                        }
-                        setBatchRunnerConfig({
-                          mode: batch?.mode || 'import',
-                          items: [],
-                          attachToServerBatch: true,
-                        });
+                        setIsJobsOverviewOpen(true);
                       }}
-                      title="Open the Headless Server Worker Live View to monitor, pause, resume, or inspect background imports"
+                      title="Open combined Import Status & History for all active, paused, review-gated, and completed batch and individual imports"
                       className={cn(
                         'h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
                         buttonToneClass,
@@ -1505,7 +1629,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     'h-8 px-2.5 sm:px-3 rounded-lg text-xs font-medium gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45',
                     isDarkMode
                       ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
-                      : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                      : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
                   )}
                 >
                   {isAddingGreatestBatch ? (
@@ -1552,7 +1676,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     'p-1.5 rounded-lg transition-colors',
                     isDarkMode
                       ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                      : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                      : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
                   )}
                 />
                 <button
@@ -1563,7 +1687,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     'p-1.5 rounded-lg transition-colors cursor-pointer',
                     isDarkMode
                       ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                      : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                      : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
                   )}
                 >
                   <X className="w-4 h-4" />
@@ -1665,7 +1789,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         'max-h-56 overflow-y-auto rounded-lg border divide-y custom-scrollbar',
                         isDarkMode
                           ? 'bg-[#12100d] border-[#2e2822] divide-[#231e19]'
-                          : 'bg-white border-[#dfd7ca] divide-[#efeae0]',
+                          : 'bg-[#decaa9] border-[#dfd7ca] divide-[#efeae0]',
                       )}
                     >
                       {addPickerCandidates.length === 0 ? (
@@ -1697,7 +1821,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                 'px-3 py-2 flex items-center justify-between gap-3 transition-colors',
                                 isDarkMode
                                   ? 'hover:bg-[#1c1814]'
-                                  : 'hover:bg-[#faf7f2]',
+                                  : 'hover:bg-[#efe2cc]',
                               )}
                             >
                               <div className="min-w-0 flex-1">
@@ -1842,10 +1966,10 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         active
                           ? isDarkMode
                             ? 'bg-[#26201a] text-[#ece6dd] shadow-xs'
-                            : 'bg-white text-[#1a1a1a] shadow-xs'
+                            : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                           : isDarkMode
                             ? 'text-[#9c9284] hover:text-[#ece6dd]'
-                            : 'text-[#665e53] hover:text-[#1a1a1a]',
+                            : 'text-[#665e53] hover:text-[#241910]',
                       )}
                     >
                       {tab.label}
@@ -1986,8 +2110,12 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                           label: `Missing Speakers (${reimportEntries.filter((e) => e.entry.severity === 'high').length})`,
                         },
                         {
+                          key: 'short',
+                          label: `Short Adaptations <20% (${reimportEntries.filter((e) => e.entry.category === 'Short Adaptation').length})`,
+                        },
+                        {
                           key: 'standard',
-                          label: `Unchunked / Legacy (${reimportEntries.filter((e) => e.entry.severity === 'standard').length})`,
+                          label: `Unchunked / Legacy (${reimportEntries.filter((e) => e.entry.severity === 'standard' && e.entry.category !== 'Short Adaptation').length})`,
                         },
                       ] as const
                     ).map((f) => {
@@ -2002,7 +2130,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                             active
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-[#f5efe6]'
-                                : 'bg-white text-[#1a1a1a] shadow-xs'
+                                : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                               : mutedText,
                           )}
                         >
@@ -2060,7 +2188,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         'max-h-40 overflow-y-auto rounded-lg border divide-y custom-scrollbar',
                         isDarkMode
                           ? 'bg-[#12100d] border-[#2e2822] divide-[#231e19]'
-                          : 'bg-white border-[#dfd7ca] divide-[#efeae0]',
+                          : 'bg-[#decaa9] border-[#dfd7ca] divide-[#efeae0]',
                       )}
                     >
                       {reimportAddCandidates.length === 0 ? (
@@ -2120,7 +2248,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                           'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
                           isDarkMode
                             ? 'bg-[#231e19] text-[#d5ccc0] hover:bg-[#2d2720]'
-                            : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                            : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
                         )}
                       >
                         Top 3
@@ -2132,7 +2260,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                           'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
                           isDarkMode
                             ? 'bg-[#231e19] text-[#d5ccc0] hover:bg-[#2d2720]'
-                            : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                            : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
                         )}
                       >
                         Top 5
@@ -2150,7 +2278,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                           'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
                           isDarkMode
                             ? 'bg-[#231e19] text-[#d5ccc0] hover:bg-[#2d2720]'
-                            : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                            : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
                         )}
                       >
                         All ({pendingReimportVisibleEntries.length > 0 ? pendingReimportVisibleEntries.length : selectableReimportEntries.length})
@@ -2311,7 +2439,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                     'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 whitespace-nowrap cursor-pointer',
                                     isDarkMode
                                       ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                                      : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                                      : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
                                   )}
                                 >
                                   <span>Open</span>
@@ -2382,7 +2510,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         !showArchivedImported
                           ? isDarkMode
                             ? 'bg-[#2a231c] text-[#f5efe6]'
-                            : 'bg-white text-[#1a1a1a] shadow-xs'
+                            : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                           : mutedText,
                       )}
                     >
@@ -2396,7 +2524,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         showArchivedImported
                           ? isDarkMode
                             ? 'bg-[#2a231c] text-[#f5efe6]'
-                            : 'bg-white text-[#1a1a1a] shadow-xs'
+                            : 'bg-[#decaa9] text-[#1b1109] shadow-xs'
                           : mutedText,
                       )}
                     >
@@ -2426,7 +2554,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
                         isDarkMode
                           ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
-                          : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                          : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
                       )}
                     >
                       Top 3
@@ -2438,7 +2566,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
                         isDarkMode
                           ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
-                          : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                          : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
                       )}
                     >
                       Top 5
@@ -2454,7 +2582,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
                         isDarkMode
                           ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
-                          : 'bg-white border border-[#dfd8cb] text-[#3a332b] hover:bg-[#f0ebe1]',
+                          : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
                       )}
                     >
                       All ({selectableQueuedEntries.length})
@@ -2736,7 +2864,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                   isPinned
                                     ? isDarkMode
                                       ? 'bg-amber-500/15 border-amber-500/45 text-amber-300 hover:bg-amber-500/25'
-                                      : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                                      : 'bg-[#d5bb90] border-amber-300 text-amber-800 hover:bg-amber-100'
                                     : isDarkMode
                                       ? 'border-transparent text-[#9c9284] hover:text-amber-300 hover:bg-white/5'
                                       : 'border-transparent text-[#665e53] hover:text-amber-800 hover:bg-black/5',
@@ -2796,7 +2924,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                         'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
                                         isDarkMode
                                           ? 'bg-amber-950/30 border-amber-700/50 text-amber-300 hover:bg-amber-950/50'
-                                          : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100',
+                                          : 'bg-[#d5bb90] border-amber-300 text-amber-800 hover:bg-amber-100',
                                       )}
                                     >
                                       <Check className="w-3 h-3" />
@@ -2815,7 +2943,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                         'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
                                         isDarkMode
                                           ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                                          : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                                          : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
                                       )}
                                     >
                                       {isBusyReimport ? (
@@ -2842,7 +2970,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                         'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
                                         isDarkMode
                                           ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                                          : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]',
+                                          : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
                                       )}
                                     >
                                       {isBusy ? (
@@ -2865,7 +2993,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                         'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
                                         isDarkMode
                                           ? 'bg-[#1f1b17] border-[#342d26] text-[#c4b9ab] hover:bg-[#2a241e] hover:text-[#ece6dd]'
-                                          : 'bg-white border-[#d9d2c5] text-[#524b42] hover:bg-[#f2ede4] hover:text-[#1a1a1a]',
+                                          : 'bg-[#decaa9] border-[#d9d2c5] text-[#524b42] hover:bg-[#e6d7be] hover:text-[#241910]',
                                       )}
                                     >
                                       {isBusy ? (

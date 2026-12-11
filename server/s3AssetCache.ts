@@ -1,6 +1,8 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
@@ -31,6 +33,7 @@ export interface ServerVocabAiCacheFile {
   bookVersion: "abridged" | "full";
   updatedAt: number;
   entries: Record<string, ServerVocabAiCacheEntry>;
+  curatedWords?: string[];
 }
 
 /**
@@ -280,6 +283,100 @@ async function readExistingVocabCache(params: {
   }
 }
 
+export async function lookupServerVocabAiCache(params: {
+  s3Client: S3Client | null;
+  bucket?: string;
+  key: string;
+  candidates: Array<{ word: string }>;
+  mode: "curate" | "lookup" | "details";
+  targetCount: number;
+}): Promise<{ hit: boolean; entries: ServerVocabAiCacheEntry[] }> {
+  const { s3Client, bucket, key, candidates, mode, targetCount } = params;
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    return { hit: false, entries: [] };
+  }
+
+  const existingFile = await readExistingVocabCache({ s3Client, bucket, key });
+  if (!existingFile?.entries) {
+    return { hit: false, entries: [] };
+  }
+
+  const map = existingFile.entries;
+  const hasLookupData = (e?: ServerVocabAiCacheEntry) =>
+    Boolean(
+      e &&
+        e.definition?.trim() &&
+        Array.isArray(e.synonyms) &&
+        e.synonyms.length > 0,
+    );
+  const hasDetailsData = (e?: ServerVocabAiCacheEntry) =>
+    Boolean(
+      e &&
+        e.etymology?.trim() &&
+        e.exampleSentence?.trim() &&
+        e.definition?.trim(),
+    );
+
+  if (mode === "lookup" || mode === "details") {
+    const matched: ServerVocabAiCacheEntry[] = [];
+    for (const c of candidates) {
+      const normKey = sanitizeNormalizedWordKey(c.word);
+      const cached = normKey ? map[normKey] : undefined;
+      const valid =
+        mode === "details" ? hasDetailsData(cached) : hasLookupData(cached);
+      if (!valid || !cached) {
+        return { hit: false, entries: [] };
+      }
+      matched.push({ ...cached, sourceWord: c.word });
+    }
+    return { hit: matched.length > 0, entries: matched };
+  }
+
+  // mode === "curate": serve cached curated set when a prior full curation exists
+  // or when enough requested candidates already have complete cached definitions.
+  const candidateWordMap = new Map<string, string>();
+  for (const c of candidates) {
+    const normKey = sanitizeNormalizedWordKey(c.word);
+    if (normKey && !candidateWordMap.has(normKey)) {
+      candidateWordMap.set(normKey, c.word);
+    }
+  }
+
+  if (Array.isArray(existingFile.curatedWords) && existingFile.curatedWords.length > 0) {
+    const curatedMatched: ServerVocabAiCacheEntry[] = [];
+    for (const w of existingFile.curatedWords) {
+      const normKey = sanitizeNormalizedWordKey(w);
+      const cached = normKey ? map[normKey] : undefined;
+      if (cached && hasLookupData(cached)) {
+        curatedMatched.push({
+          ...cached,
+          sourceWord: candidateWordMap.get(normKey) || cached.sourceWord,
+        });
+      }
+    }
+    if (curatedMatched.length >= Math.min(targetCount, 8)) {
+      return { hit: true, entries: curatedMatched.slice(0, targetCount) };
+    }
+  }
+
+  const directMatched: ServerVocabAiCacheEntry[] = [];
+  for (const [normKey, origWord] of candidateWordMap.entries()) {
+    const cached = map[normKey];
+    if (cached && hasLookupData(cached)) {
+      directMatched.push({ ...cached, sourceWord: origWord });
+    }
+  }
+  const minThreshold = Math.min(
+    targetCount,
+    Math.max(1, Math.ceil(candidateWordMap.size * 0.5)),
+  );
+  if (directMatched.length >= minThreshold) {
+    return { hit: true, entries: directMatched.slice(0, targetCount) };
+  }
+
+  return { hit: false, entries: [] };
+}
+
 /**
  * Merges server-generated Gemini vocabulary definitions/etymologies/examples into a
  * shared write-once-per-field S3 JSON cache so all readers benefit from prior lookups.
@@ -292,8 +389,18 @@ export async function mergeServerVocabAiCache(params: {
   key: string;
   entries: Array<Record<string, unknown>>;
   allowOverwrite: boolean;
+  recordAsCuratedSet?: boolean;
 }): Promise<number> {
-  const { s3Client, bucket, novelId, bookVersion, key, entries, allowOverwrite } = params;
+  const {
+    s3Client,
+    bucket,
+    novelId,
+    bookVersion,
+    key,
+    entries,
+    allowOverwrite,
+    recordAsCuratedSet = false,
+  } = params;
   if (!Array.isArray(entries) || entries.length === 0) return 0;
 
   const now = Date.now();
@@ -351,7 +458,22 @@ export async function mergeServerVocabAiCache(params: {
     }
   }
 
-  if (changes === 0) return 0;
+  const nextCuratedWords = recordAsCuratedSet
+    ? Array.from(
+        new Set(
+          entries
+            .map((raw) =>
+              sanitizeNormalizedWordKey(
+                (raw as Record<string, unknown>)?.sourceWord ||
+                  (raw as Record<string, unknown>)?.headword,
+              ),
+            )
+            .filter(Boolean),
+        ),
+      ).slice(0, 60)
+    : existingFile?.curatedWords;
+
+  if (changes === 0 && !recordAsCuratedSet) return 0;
 
   const nextFile: ServerVocabAiCacheFile = {
     version: 3,
@@ -359,6 +481,9 @@ export async function mergeServerVocabAiCache(params: {
     bookVersion,
     updatedAt: now,
     entries: map,
+    ...(nextCuratedWords && nextCuratedWords.length > 0
+      ? { curatedWords: nextCuratedWords }
+      : {}),
   };
   const payload = JSON.stringify(nextFile);
 
@@ -391,5 +516,203 @@ export async function mergeServerVocabAiCache(params: {
   } catch (err) {
     console.warn(`[Server Vocab Cache] Local write failed for ${key}:`, err);
     return 0;
+  }
+}
+
+// ============================================================================
+// Reusable Persistent Reference-Data JSON Cache (In-Memory LRU + S3 + Local Fallback)
+// ============================================================================
+
+const PERSISTENT_JSON_MEM_CACHE_MAX = 400;
+const persistentJsonMemCache = new Map<string, { storedAt: number; data: unknown }>();
+const SAFE_CACHE_KEY_RE = /^reference-cache\/[a-z0-9/_-]{3,220}\.json$/i;
+
+function isSafeReferenceCacheKey(key: string): boolean {
+  if (!SAFE_CACHE_KEY_RE.test(key)) return false;
+  if (key.includes("..") || key.includes("//") || key.includes("\\")) return false;
+  return true;
+}
+
+export function sha256CacheHash(input: string, length = 32): string {
+  return crypto
+    .createHash("sha256")
+    .update(input)
+    .digest("hex")
+    .slice(0, Math.max(8, Math.min(64, length)));
+}
+
+export function sanitizeCacheSlug(raw: string, fallback = "item", maxLen = 64): string {
+  const slug = String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, maxLen);
+  return slug || fallback;
+}
+
+function setMemCacheEntry(key: string, data: unknown): void {
+  if (persistentJsonMemCache.has(key)) {
+    persistentJsonMemCache.delete(key);
+  }
+  persistentJsonMemCache.set(key, { storedAt: Date.now(), data });
+  if (persistentJsonMemCache.size > PERSISTENT_JSON_MEM_CACHE_MAX) {
+    const oldest = persistentJsonMemCache.keys().next().value;
+    if (oldest !== undefined) {
+      persistentJsonMemCache.delete(oldest);
+    }
+  }
+}
+
+/**
+ * Reads a JSON object from bounded in-memory cache -> S3 -> local s3_local fallback.
+ * When `maxAgeMs` is provided, entries whose top-level `cachedAt` (ms) is older than
+ * `maxAgeMs` are treated as expired cache misses.
+ */
+export async function readPersistentJsonCache<T>(params: {
+  s3Client: S3Client | null;
+  bucket?: string;
+  key: string;
+  maxAgeMs?: number;
+}): Promise<T | null> {
+  const { s3Client, bucket, key, maxAgeMs } = params;
+  if (!isSafeReferenceCacheKey(key)) return null;
+
+  const isFresh = (candidate: any): boolean => {
+    if (!candidate || typeof candidate !== "object") return false;
+    if (typeof maxAgeMs === "number" && maxAgeMs > 0) {
+      const ts = Number(candidate.cachedAt ?? candidate.updatedAt ?? 0);
+      if (!Number.isFinite(ts) || ts <= 0 || Date.now() - ts > maxAgeMs) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const memHit = persistentJsonMemCache.get(key);
+  if (memHit && isFresh(memHit.data)) {
+    return memHit.data as T;
+  }
+
+  if (s3Client && bucket) {
+    try {
+      const response = await s3Client.send(
+        new GetObjectCommand({ Bucket: bucket, Key: key }),
+      );
+      const text = await response.Body?.transformToString("utf8");
+      if (!text) return null;
+      const parsed = JSON.parse(text);
+      if (!isFresh(parsed)) return null;
+      setMemCacheEntry(key, parsed);
+      return parsed as T;
+    } catch (err: any) {
+      const code = err?.name || err?.Code || err?.$metadata?.httpStatusCode;
+      if (code !== "NoSuchKey" && code !== "NotFound" && code !== 404) {
+        console.warn(`[ReferenceCache] S3 read warning for ${key}:`, err?.message || String(err));
+      }
+    }
+  }
+
+  try {
+    const localPath = resolveConfinedLocalS3Path(key);
+    if (!localPath || !fs.existsSync(localPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(localPath, "utf8"));
+    if (!isFresh(parsed)) return null;
+    setMemCacheEntry(key, parsed);
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists a JSON object to bounded in-memory cache + S3 (or confined s3_local fallback).
+ */
+export async function writePersistentJsonCache(params: {
+  s3Client: S3Client | null;
+  bucket?: string;
+  key: string;
+  data: Record<string, unknown>;
+  maxBytes?: number;
+}): Promise<boolean> {
+  const { s3Client, bucket, key, data, maxBytes = 2 * 1024 * 1024 } = params;
+  if (!isSafeReferenceCacheKey(key)) return false;
+
+  const envelope = {
+    cachedAt: Date.now(),
+    ...data,
+  };
+  const payload = JSON.stringify(envelope);
+  if (Buffer.byteLength(payload, "utf8") > maxBytes) {
+    console.warn(`[ReferenceCache] Skipping oversized cache entry for ${key}`);
+    return false;
+  }
+
+  setMemCacheEntry(key, envelope);
+
+  if (s3Client && bucket) {
+    try {
+      await s3Client.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: Buffer.from(payload, "utf8"),
+          ContentType: "application/json",
+          CacheControl: "no-cache",
+        }),
+      );
+      return true;
+    } catch (err: any) {
+      console.warn(`[ReferenceCache] S3 write failed for ${key}:`, err?.message || String(err));
+      return false;
+    }
+  }
+
+  try {
+    const localPath = resolveConfinedLocalS3Path(key);
+    if (!localPath) return false;
+    fs.mkdirSync(path.dirname(localPath), { recursive: true });
+    const tmpPath = `${localPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, payload, "utf8");
+    fs.renameSync(tmpPath, localPath);
+    return true;
+  } catch (err: any) {
+    console.warn(`[ReferenceCache] Local write failed for ${key}:`, err?.message || String(err));
+    return false;
+  }
+}
+
+/**
+ * Removes a cached reference-data entry from memory + S3 (or confined s3_local fallback).
+ */
+export async function deletePersistentJsonCache(params: {
+  s3Client: S3Client | null;
+  bucket?: string;
+  key: string;
+}): Promise<void> {
+  const { s3Client, bucket, key } = params;
+  if (!isSafeReferenceCacheKey(key)) return;
+
+  persistentJsonMemCache.delete(key);
+
+  if (s3Client && bucket) {
+    try {
+      await s3Client.send(
+        new DeleteObjectCommand({ Bucket: bucket, Key: key }),
+      );
+    } catch {
+      // Ignore missing key on invalidation
+    }
+    return;
+  }
+
+  try {
+    const localPath = resolveConfinedLocalS3Path(key);
+    if (localPath && fs.existsSync(localPath)) {
+      fs.unlinkSync(localPath);
+    }
+  } catch {
+    // Ignore local cleanup errors
   }
 }

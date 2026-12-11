@@ -146,7 +146,7 @@ export function AnnotationDialog({
           'w-full max-w-lg max-h-[var(--modal-safe-max-h)] overflow-y-auto p-6 rounded-xl shadow-2xl border flex flex-col',
           isDarkMode
             ? 'bg-[#191613] border-[#3d342b] text-[#ece6dd]'
-            : 'bg-[#fdfbf7] border-[#d4c5b0] text-[#2c241a]',
+            : 'bg-[#decaa9] border-[#96784e] text-[#21150c]',
           isMaximized && 'modal-maximized-panel',
         )}
         onClick={(e) => e.stopPropagation()}
@@ -169,14 +169,14 @@ export function AnnotationDialog({
             <ModalMaximizeButton
               isMaximized={isMaximized}
               onToggle={toggleMaximize}
-              className="h-8 w-8 rounded-md text-gray-400 hover:text-[#1a1a1a] hover:bg-black/5 dark:hover:text-white dark:hover:bg-white/10"
+              className="h-8 w-8 rounded-md text-gray-400 hover:text-[#241910] hover:bg-black/5 dark:hover:text-white dark:hover:bg-white/10"
               iconClassName="w-3.5 h-3.5"
             />
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="text-gray-400 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer"
+              className="text-gray-400 hover:text-[#241910] dark:hover:text-white cursor-pointer"
               onClick={onClose}
               aria-label="Close dialog"
             >
@@ -202,7 +202,7 @@ export function AnnotationDialog({
                 htmlFor="annotation-note-input"
                 className={cn(
                   'text-[11px] font-semibold uppercase tracking-wider flex items-center gap-1.5',
-                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#5c4e3e]',
+                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#3d2817]',
                 )}
               >
                 <StickyNote className="w-3.5 h-3.5 text-amber-600" />
@@ -227,7 +227,7 @@ export function AnnotationDialog({
                 isMaximized && 'flex-1 min-h-[200px]',
                 isDarkMode
                   ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#786c5e]'
-                  : 'bg-white border-[#d4c5b0] text-[#2c241a] placeholder:text-gray-400',
+                  : 'bg-[#decaa9] border-[#96784e] text-[#21150c] placeholder:text-gray-400',
               )}
             />
           </div>
@@ -238,7 +238,7 @@ export function AnnotationDialog({
                 htmlFor="annotation-tag-input"
                 className={cn(
                   'text-[11px] font-semibold uppercase tracking-wider flex items-center gap-1.5',
-                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#5c4e3e]',
+                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#3d2817]',
                 )}
               >
                 <Tag className="w-3.5 h-3.5 text-amber-600" />
@@ -256,7 +256,7 @@ export function AnnotationDialog({
                       'inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs border font-sans',
                       isDarkMode
                         ? 'bg-[#2a231c] border-[#4a3e34] text-[#e5dccf]'
-                        : 'bg-white border-[#d4c5b0] text-[#3d3225]',
+                        : 'bg-[#decaa9] border-[#96784e] text-[#3d3225]',
                     )}
                   >
                     <span>#{tag}</span>
@@ -293,7 +293,7 @@ export function AnnotationDialog({
                   'h-8 text-xs',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                    : 'bg-white border-[#d4c5b0] text-[#2c241a]',
+                    : 'bg-[#decaa9] border-[#96784e] text-[#21150c]',
                 )}
               />
               <Button
@@ -309,7 +309,7 @@ export function AnnotationDialog({
                   'h-8 px-2.5 text-xs whitespace-nowrap shrink-0 cursor-pointer',
                   isDarkMode
                     ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                    : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f1e9dd]',
+                    : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#f1e9dd]',
                 )}
               >
                 <Plus className="w-3.5 h-3.5 mr-1" />
@@ -350,7 +350,7 @@ export function AnnotationDialog({
                     onClose();
                     onViewAll();
                   }}
-                  className="text-xs px-2 h-8 text-stone-600 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer whitespace-nowrap"
+                  className="text-xs px-2 h-8 text-stone-600 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white cursor-pointer whitespace-nowrap"
                 >
                   View All Saved
                 </Button>

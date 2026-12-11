@@ -29,7 +29,7 @@ export const PrivacyPolicyPage: React.FC = () => {
   }, [doc.title, doc.appName]);
 
   return (
-    <div className="min-h-screen bg-[#faf7f2] text-[#1e1915] dark:bg-[#120f0d] dark:text-[#efe9e0] font-sans antialiased selection:bg-[#7a4b2a]/20 dark:selection:bg-[#d8a978]/25">
+    <div className="min-h-screen bg-[#d6bf9b] text-[#1e1915] dark:bg-[#120f0d] dark:text-[#efe9e0] font-sans antialiased selection:bg-[#7a4b2a]/20 dark:selection:bg-[#d8a978]/25">
       <main className="mx-auto max-w-[760px] px-6 py-14 sm:px-10 sm:py-20">
         <header className="pb-8 border-b border-[#ddd3c5] dark:border-[#2e2721]">
           <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#786c5f] dark:text-[#968979] mb-3.5">
@@ -70,7 +70,7 @@ export const PrivacyPolicyPage: React.FC = () => {
 
         <aside
           aria-label="Privacy at a glance"
-          className="my-10 bg-[#f4efe6] dark:bg-[#1a1613] border-t-2 border-[#1e1915] dark:border-[#efe9e0] border-b border-b-[#ddd3c5] dark:border-b-[#2e2721] px-6 pt-6 pb-2"
+          className="my-10 bg-[#c7ae87] dark:bg-[#1a1613] border-t-2 border-[#1e1915] dark:border-[#efe9e0] border-b border-b-[#ddd3c5] dark:border-b-[#2e2721] px-6 pt-6 pb-2"
         >
           <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#786c5f] dark:text-[#968979] mb-4">
             At a Glance

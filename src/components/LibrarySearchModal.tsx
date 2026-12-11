@@ -23,7 +23,9 @@ import {
 import { cn } from '@/lib/utils';
 import { BookVersion, NovelMetadata } from '../types';
 import { resolveBackendUrl } from '../lib/platform';
-import { resolveCoverThumbnail } from '../lib/resolutionUtils';
+import { resolveCoverThumbnail, sanitizeS3Url } from '../lib/resolutionUtils';
+import { getCachedNovelAssetMetadata } from '../lib/currentlyReadingPreloader';
+import { CachedAsset } from './CachedAsset';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import {
   getBookChats,
@@ -58,6 +60,70 @@ import {
   type RecentSearchSelection,
   type RecentSearchItemKind,
 } from '../lib/recentSearchItems';
+
+function resolveSearchCharacterSpriteUrl(novelId?: string, characterId?: string): string {
+  const safeNovelId = (novelId || '').trim();
+  const safeCharId = (characterId || '').trim();
+  if (!safeNovelId || !safeCharId || safeCharId === 'narrator') return '';
+
+  const cachedBundle = getCachedNovelAssetMetadata(safeNovelId);
+  const bundleUrl =
+    cachedBundle?.s3Sprites?.[safeCharId] ||
+    cachedBundle?.assignmentSprites?.[safeCharId];
+  if (typeof bundleUrl === 'string' && bundleUrl.trim()) {
+    const sanitized = sanitizeS3Url(bundleUrl.trim());
+    if (sanitized) return sanitized;
+  }
+
+  return `/api/s3/get?key=${encodeURIComponent(`novels/${safeNovelId}/sprites/${safeCharId}.jpg`)}`;
+}
+
+interface CharacterSearchAvatarProps {
+  novelId?: string;
+  characterId?: string;
+  name: string;
+  color?: string;
+  isDarkMode: boolean;
+  size?: 'sm' | 'md';
+}
+
+const CharacterSearchAvatar: React.FC<CharacterSearchAvatarProps> = ({
+  novelId,
+  characterId,
+  name,
+  color,
+  isDarkMode,
+  size = 'md',
+}) => {
+  const initial = (name.trim()[0] || '?').toUpperCase();
+  const swatch = color && /^#[0-9a-f]{3,8}$/i.test(color) ? color : '#b45309';
+  const spriteUrl = resolveSearchCharacterSpriteUrl(novelId, characterId);
+  const sizeClass = size === 'sm' ? 'w-8 h-10 text-xs' : 'w-9 h-12 text-xs mt-0.5';
+
+  return (
+    <div
+      className={cn(
+        'relative rounded-md shrink-0 overflow-hidden flex items-center justify-center font-serif font-semibold text-white shadow-inner border',
+        sizeClass,
+        isDarkMode ? 'border-white/10' : 'border-black/15',
+      )}
+      style={{ backgroundColor: swatch }}
+      aria-hidden="true"
+    >
+      <span className="select-none">{initial}</span>
+      {spriteUrl && (
+        <CachedAsset
+          src={spriteUrl}
+          alt={name}
+          store="sprites"
+          hideSpinner
+          smoothFade
+          className="absolute inset-0 w-full h-full object-cover object-top"
+        />
+      )}
+    </div>
+  );
+};
 
 export type UnifiedSearchTab =
   | 'all'
@@ -167,6 +233,17 @@ export interface LibraryPassageJumpTarget {
   matchText?: string;
 }
 
+export interface LibrarySectionBookmarkTarget {
+  kind: 'chapter' | 'scene';
+  novelId: string;
+  version: BookVersion;
+  chapterIndex: number;
+  chapterNumber: number;
+  chapterTitle: string;
+  sceneIndex: number;
+  sceneTitle: string;
+}
+
 export interface LibraryRecentBookItem {
   novel: NovelMetadata;
   timestamp: number;
@@ -187,6 +264,7 @@ interface LibrarySearchModalProps {
   onContinueReading?: (novelId: string, version: BookVersion) => void;
   currentlyReadingNovelIds?: string[];
   onToggleCurrentlyReading?: (novelId: string) => void;
+  onToggleSectionBookmark?: (target: LibrarySectionBookmarkTarget) => Promise<void> | void;
   onJumpToPassage: (target: LibraryPassageJumpTarget) => void;
   highlights?: Highlight[];
   bookmarks?: Bookmark[];
@@ -717,6 +795,59 @@ function formatRecentTimestamp(timestamp: number): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+function normalizeDedupeText(value?: string | null): string {
+  return (value ?? '')
+    .replace(/\[\[\/?H\]\]/gi, '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+function deduplicateSearchItems<T>(
+  items: readonly T[],
+  getKeys: (item: T) => string[],
+  getPriority?: (item: T) => number,
+): T[] {
+  if (items.length <= 1) return items.length === 0 ? [] : [...items];
+  const result: T[] = [];
+  const priorities: number[] = [];
+  const slotByKey = new Map<string, number>();
+
+  for (const item of items) {
+    const keys = getKeys(item).filter(Boolean);
+    let existingIdx: number | undefined;
+    for (const k of keys) {
+      const found = slotByKey.get(k);
+      if (found !== undefined) {
+        existingIdx = found;
+        break;
+      }
+    }
+
+    const priority = getPriority ? getPriority(item) : 0;
+    if (existingIdx === undefined) {
+      const slotIdx = result.length;
+      result.push(item);
+      priorities.push(priority);
+      for (const k of keys) {
+        slotByKey.set(k, slotIdx);
+      }
+    } else {
+      if (priority > priorities[existingIdx]) {
+        result[existingIdx] = item;
+        priorities[existingIdx] = priority;
+      }
+      for (const k of keys) {
+        if (!slotByKey.has(k)) {
+          slotByKey.set(k, existingIdx);
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
 export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   isOpen,
   onClose,
@@ -727,6 +858,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   onContinueReading,
   currentlyReadingNovelIds,
   onToggleCurrentlyReading,
+  onToggleSectionBookmark,
   onJumpToPassage,
   highlights: highlightsProp,
   bookmarks: bookmarksProp,
@@ -916,6 +1048,23 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
 
   const effectiveHighlights = highlightsProp ?? fallbackHighlights;
   const effectiveBookmarks = bookmarksProp ?? fallbackBookmarks;
+
+  const bookmarkedSectionKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const b of effectiveBookmarks) {
+      if (b.dialogueIndex !== 0) continue;
+      const versionKey = b.version || '*';
+      keys.add(`${b.novelId}|${versionKey}|${b.chapterIndex}|${b.sceneIndex}`);
+    }
+    return keys;
+  }, [effectiveBookmarks]);
+
+  const isSectionBookmarked = useCallback(
+    (novelId: string, version: BookVersion, chapterIndex: number, sceneIndex: number) =>
+      bookmarkedSectionKeys.has(`${novelId}|${version}|${chapterIndex}|${sceneIndex}`) ||
+      bookmarkedSectionKeys.has(`${novelId}|*|${chapterIndex}|${sceneIndex}`),
+    [bookmarkedSectionKeys],
+  );
 
   const matchedSaved = useMemo(() => {
     if (!shouldMatchSaved) return [];
@@ -1274,79 +1423,6 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         }
         setFetchedScopesKey(resolvedKey);
         setFetchedScopes(new Set(fetchedScopesRef.current));
-
-        // Stage 2: Seamlessly blend in semantic + literary query expansion results for All or Full Text scope
-        if (
-          opts.progressiveSemantic &&
-          !opts.append &&
-          (opts.scope === 'all' || opts.scope === 'text') &&
-          opts.mode === 'keyword' &&
-          shouldRunSemanticStage(trimmed, Boolean(opts.exact))
-        ) {
-          const isSparse = data.totalMatches <= 3;
-          const settleDelayMs = isSparse ? 80 : 320;
-          setIsEnhancingSemantic(true);
-
-          semanticTimerRef.current = window.setTimeout(() => {
-            semanticTimerRef.current = null;
-            if (generation !== searchGenerationRef.current) return;
-
-            const semController = new AbortController();
-            semanticAbortRef.current = semController;
-
-            const semParams = new URLSearchParams({
-              q: trimmed,
-              mode: 'hybrid',
-              scope: 'text',
-              limit: String(PAGE_SIZE),
-              offset: '0',
-            });
-            if (opts.novelId) semParams.set('novelId', opts.novelId);
-            if (opts.author) semParams.set('author', opts.author);
-
-            void (async () => {
-              try {
-                const semRes = await fetch(
-                  resolveBackendUrl(`/api/library-search?${semParams.toString()}`),
-                  { signal: semController.signal },
-                );
-                if (!semRes.ok) return;
-                const semData = await parseSearchJsonSafely<LibrarySearchApiResponse>(semRes);
-                if (
-                  !semData ||
-                  semController.signal.aborted ||
-                  generation !== searchGenerationRef.current
-                ) {
-                  return;
-                }
-
-                if (semData.semanticUsed || semData.matches.length > data.matches.length) {
-                  setPassages(semData.matches);
-                  setTotalPassages(semData.totalMatches);
-                  setTotalPassagesCapped(Boolean(semData.totalCapped));
-                  setHasMorePassages(Boolean(semData.hasMore));
-                  setActivePassageMode('hybrid');
-                  if (Array.isArray(semData.expandedTerms) && semData.expandedTerms.length > 0) {
-                    setExpandedTerms(semData.expandedTerms);
-                  }
-                  if (!data.autoCorrectedFrom && semData.autoCorrectedFrom) {
-                    setAutoCorrectedFrom(semData.autoCorrectedFrom);
-                    setEffectiveQuery(semData.effectiveQuery || semData.query);
-                  }
-                  if (!data.didYouMean && semData.didYouMean) {
-                    setDidYouMean(semData.didYouMean);
-                  }
-                }
-              } catch {
-                // Non-fatal: Stage 1 exact results stay intact
-              } finally {
-                if (!semController.signal.aborted && generation === searchGenerationRef.current) {
-                  setIsEnhancingSemantic(false);
-                }
-              }
-            })();
-          }, settleDelayMs);
-        }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         setErrorMsg(
@@ -1361,6 +1437,79 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     [cancelSemanticStage, clearServerResults],
   );
+
+  // Explicit user-triggered semantic + literary query expansion search (never auto-fired on typing)
+  const triggerSemanticSearch = useCallback(async () => {
+    const trimmed = trimmedQuery;
+    if (trimmed.length < 2 || isEnhancingSemantic) return;
+
+    cancelSemanticStage();
+    const generation = searchGenerationRef.current;
+    const semController = new AbortController();
+    semanticAbortRef.current = semController;
+    setIsEnhancingSemantic(true);
+    setErrorMsg(null);
+
+    const semParams = new URLSearchParams({
+      q: trimmed,
+      mode: 'hybrid',
+      scope: 'text',
+      limit: String(PAGE_SIZE),
+      offset: '0',
+    });
+    if (selectedNovelId) semParams.set('novelId', selectedNovelId);
+    if (selectedAuthor) semParams.set('author', selectedAuthor);
+
+    try {
+      const semRes = await fetch(
+        resolveBackendUrl(`/api/library-search?${semParams.toString()}`),
+        { signal: semController.signal },
+      );
+      if (!semRes.ok) {
+        const payload = await parseSearchJsonSafely<{ error?: string }>(semRes);
+        throw new Error(payload?.error || 'Unable to run semantic search right now.');
+      }
+      const semData = await parseSearchJsonSafely<LibrarySearchApiResponse>(semRes);
+      if (
+        !semData ||
+        semController.signal.aborted ||
+        generation !== searchGenerationRef.current
+      ) {
+        return;
+      }
+
+      setPassages(semData.matches);
+      setTotalPassages(semData.totalMatches);
+      setTotalPassagesCapped(Boolean(semData.totalCapped));
+      setHasMorePassages(Boolean(semData.hasMore));
+      setActivePassageMode('hybrid');
+      setIndexedBookCount(semData.indexedBookCount);
+      if (Array.isArray(semData.expandedTerms) && semData.expandedTerms.length > 0) {
+        setExpandedTerms(semData.expandedTerms);
+      }
+      if (semData.autoCorrectedFrom) {
+        setAutoCorrectedFrom((prev) => prev || semData.autoCorrectedFrom || null);
+        setEffectiveQuery((prev) => prev || semData.effectiveQuery || semData.query);
+      }
+      if (semData.didYouMean) {
+        setDidYouMean((prev) => prev || semData.didYouMean || null);
+      }
+      fetchedScopesRef.current = new Set(fetchedScopesRef.current);
+      fetchedScopesRef.current.add('text');
+      setFetchedScopes(new Set(fetchedScopesRef.current));
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError' || semController.signal.aborted) {
+        return;
+      }
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to run semantic search right now.',
+      );
+    } finally {
+      if (!semController.signal.aborted && generation === searchGenerationRef.current) {
+        setIsEnhancingSemantic(false);
+      }
+    }
+  }, [trimmedQuery, isEnhancingSemantic, selectedNovelId, selectedAuthor, cancelSemanticStage]);
 
   // Scoped debounced search: runs ONLY for the selected tab's item type (and fetches on demand when switching tabs)
   useEffect(() => {
@@ -1431,7 +1580,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         offset: 0,
         append: false,
         exact: exactOverride,
-        progressiveSemantic: activeServerScope === 'all' || activeServerScope === 'text',
+        progressiveSemantic: false,
         searchKey: currentSearchKey,
       });
     };
@@ -1473,54 +1622,150 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
   }, [isOpen, cancelSemanticStage]);
 
+  const dedupedBooks = useMemo(
+    () => deduplicateSearchItems(matchedBooks, (b) => [`id:${b.id}`]),
+    [matchedBooks],
+  );
+
+  const dedupedCharacters = useMemo(
+    () =>
+      deduplicateSearchItems(characters, (c) => [
+        `cid:${c.novelId}:${normalizeDedupeText(c.characterId)}`,
+        `vis:${c.novelId}:${normalizeDedupeText(c.name)}:${normalizeDedupeText(c.snippet)}`,
+      ]),
+    [characters],
+  );
+
+  const dedupedSaved = useMemo(
+    () =>
+      deduplicateSearchItems(matchedSaved, (sv) => [
+        `id:${sv.id}`,
+        `vis:${sv.kind}|${sv.novelId}|${normalizeDedupeText(sv.chapterTitle)}|${normalizeDedupeText(sv.sceneTitle)}|${normalizeDedupeText(sv.snippet)}|${normalizeDedupeText(sv.noteSnippet)}|${normalizeDedupeText(sv.aiInsightSnippet)}`,
+      ]),
+    [matchedSaved],
+  );
+
+  const dedupedChats = useMemo(
+    () =>
+      deduplicateSearchItems(matchedChats, (chat) => [
+        `id:${chat.id}`,
+        `vis:${chat.novelId}|${normalizeDedupeText(chat.title)}|${normalizeDedupeText(chat.chapterTitle)}|${normalizeDedupeText(chat.snippet)}`,
+      ]),
+    [matchedChats],
+  );
+
+  const dedupedChapters = useMemo(
+    () =>
+      deduplicateSearchItems(
+        chapters,
+        (ch) => [
+          `id:${ch.id}`,
+          `sec:${ch.novelId}|${ch.version}|${ch.chapterIndex}`,
+          `vis:${ch.novelId}|${ch.chapterNumber}|${normalizeDedupeText(ch.chapterTitle)}`,
+        ],
+        (ch) =>
+          (isSectionBookmarked(ch.novelId, ch.version, ch.chapterIndex, 0) ? 10 : 0) +
+          (ch.version === 'unabridged' ? 2 : 0),
+      ),
+    [chapters, isSectionBookmarked],
+  );
+
+  const dedupedScenes = useMemo(
+    () =>
+      deduplicateSearchItems(
+        scenes,
+        (sc) => [
+          `id:${sc.id}`,
+          `sec:${sc.novelId}|${sc.version}|${sc.chapterIndex}|${sc.sceneIndex}`,
+          `vis:${sc.novelId}|${sc.chapterNumber}|${normalizeDedupeText(sc.chapterTitle)}|${normalizeDedupeText(sc.sceneTitle || sc.title)}`,
+        ],
+        (sc) =>
+          (isSectionBookmarked(sc.novelId, sc.version, sc.chapterIndex, sc.sceneIndex) ? 10 : 0) +
+          (sc.version === 'unabridged' ? 2 : 0),
+      ),
+    [scenes, isSectionBookmarked],
+  );
+
+  const dedupedPassages = useMemo(
+    () =>
+      deduplicateSearchItems(
+        passages,
+        (p) => [
+          `id:${p.novelId}:${p.id}`,
+          `loc:${p.novelId}|${p.version}|${p.chapterIndex}|${p.sceneIndex}|${p.dialogueIndex}`,
+          `vis:${p.novelId}|${p.chapterNumber}|${normalizeDedupeText(p.chapterTitle)}|${normalizeDedupeText(p.sceneTitle)}|${normalizeDedupeText(p.speakerName)}|${normalizeDedupeText(p.snippet || p.text)}`,
+        ],
+        (p) =>
+          (p.matchSource === 'hybrid' ? 4 : p.matchSource === 'exact' ? 3 : 1) +
+          (p.version === 'unabridged' ? 2 : 0),
+      ),
+    [passages],
+  );
+
   const visibleBooks = useMemo(
-    () => (activeTab === 'all' ? matchedBooks.slice(0, 4) : activeTab === 'books' ? matchedBooks : []),
-    [activeTab, matchedBooks],
+    () =>
+      activeTab === 'all'
+        ? dedupedBooks.slice(0, 4)
+        : activeTab === 'books'
+          ? dedupedBooks
+          : [],
+    [activeTab, dedupedBooks],
   );
   const visibleCharacters = useMemo(
     () =>
       activeTab === 'all'
-        ? characters.slice(0, 4)
+        ? dedupedCharacters.slice(0, 4)
         : activeTab === 'characters'
-          ? characters
+          ? dedupedCharacters
           : [],
-    [activeTab, characters],
+    [activeTab, dedupedCharacters],
   );
   const visibleSaved = useMemo(
     () =>
       activeTab === 'all'
-        ? matchedSaved.slice(0, 3)
+        ? dedupedSaved.slice(0, 3)
         : activeTab === 'saved'
-          ? matchedSaved
+          ? dedupedSaved
           : [],
-    [activeTab, matchedSaved],
+    [activeTab, dedupedSaved],
   );
   const visibleChats = useMemo(
     () =>
       activeTab === 'all'
-        ? matchedChats.slice(0, 2)
+        ? dedupedChats.slice(0, 2)
         : activeTab === 'companion'
-          ? matchedChats
+          ? dedupedChats
           : [],
-    [activeTab, matchedChats],
+    [activeTab, dedupedChats],
   );
   const visibleChapters = useMemo(
-    () => (activeTab === 'all' ? chapters.slice(0, 4) : activeTab === 'chapters' ? chapters : []),
-    [activeTab, chapters],
+    () =>
+      activeTab === 'all'
+        ? dedupedChapters.slice(0, 4)
+        : activeTab === 'chapters'
+          ? dedupedChapters
+          : [],
+    [activeTab, dedupedChapters],
   );
   const visibleScenes = useMemo(
-    () => (activeTab === 'all' ? scenes.slice(0, 4) : activeTab === 'scenes' ? scenes : []),
-    [activeTab, scenes],
+    () =>
+      activeTab === 'all'
+        ? dedupedScenes.slice(0, 4)
+        : activeTab === 'scenes'
+          ? dedupedScenes
+          : [],
+    [activeTab, dedupedScenes],
   );
   const visiblePassages = useMemo(
-    () => (activeTab === 'all' || activeTab === 'text' ? passages : []),
-    [activeTab, passages],
+    () => (activeTab === 'all' || activeTab === 'text' ? dedupedPassages : []),
+    [activeTab, dedupedPassages],
   );
 
   const unifiedRanking = useMemo(() => {
     if (activeTab !== 'all' || query.trim().length < 2) {
       return {
         topMatch: null,
+        topMatches: [],
         categoryOrder: [
           'books',
           'characters',
@@ -1557,40 +1802,39 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     visiblePassages,
   ]);
 
-  const topMatchItem = useMemo<FlatNavItem | null>(() => {
-    const top = unifiedRanking.topMatch;
-    if (!top || activeTab !== 'all') return null;
+  const topMatchItems = useMemo<FlatNavItem[]>(() => {
+    if (activeTab !== 'all' || unifiedRanking.topMatches.length === 0) return [];
 
-    if (top.category === 'books') {
-      const book = visibleBooks.find((b) => `book:${b.id}` === top.itemKey);
-      return book ? { type: 'book', key: top.itemKey, book } : null;
+    const resolved: FlatNavItem[] = [];
+    for (const top of unifiedRanking.topMatches) {
+      if (top.category === 'books') {
+        const book = visibleBooks.find((b) => `book:${b.id}` === top.itemKey);
+        if (book) resolved.push({ type: 'book', key: top.itemKey, book });
+      } else if (top.category === 'characters') {
+        const ch = visibleCharacters.find(
+          (c) => `character:${c.novelId}:${c.characterId}` === top.itemKey,
+        );
+        if (ch) resolved.push({ type: 'character', key: top.itemKey, item: ch });
+      } else if (top.category === 'saved') {
+        const sv = visibleSaved.find((s) => s.id === top.itemKey);
+        if (sv) resolved.push({ type: 'saved', key: top.itemKey, item: sv });
+      } else if (top.category === 'companion') {
+        const chat = visibleChats.find((c) => c.id === top.itemKey);
+        if (chat) resolved.push({ type: 'chat', key: top.itemKey, item: chat });
+      } else if (top.category === 'chapters') {
+        const ch = visibleChapters.find((c) => `chapter:${c.id}` === top.itemKey);
+        if (ch) resolved.push({ type: 'chapter', key: top.itemKey, item: ch });
+      } else if (top.category === 'scenes') {
+        const sc = visibleScenes.find((s) => `scene:${s.id}` === top.itemKey);
+        if (sc) resolved.push({ type: 'scene', key: top.itemKey, item: sc });
+      } else {
+        const p = visiblePassages.find((item) => `passage:${item.novelId}:${item.id}` === top.itemKey);
+        if (p) resolved.push({ type: 'passage', key: top.itemKey, item: p });
+      }
     }
-    if (top.category === 'characters') {
-      const ch = visibleCharacters.find(
-        (c) => `character:${c.novelId}:${c.characterId}` === top.itemKey,
-      );
-      return ch ? { type: 'character', key: top.itemKey, item: ch } : null;
-    }
-    if (top.category === 'saved') {
-      const sv = visibleSaved.find((s) => s.id === top.itemKey);
-      return sv ? { type: 'saved', key: top.itemKey, item: sv } : null;
-    }
-    if (top.category === 'companion') {
-      const chat = visibleChats.find((c) => c.id === top.itemKey);
-      return chat ? { type: 'chat', key: top.itemKey, item: chat } : null;
-    }
-    if (top.category === 'chapters') {
-      const ch = visibleChapters.find((c) => `chapter:${c.id}` === top.itemKey);
-      return ch ? { type: 'chapter', key: top.itemKey, item: ch } : null;
-    }
-    if (top.category === 'scenes') {
-      const sc = visibleScenes.find((s) => `scene:${s.id}` === top.itemKey);
-      return sc ? { type: 'scene', key: top.itemKey, item: sc } : null;
-    }
-    const p = visiblePassages.find((item) => `passage:${item.novelId}:${item.id}` === top.itemKey);
-    return p ? { type: 'passage', key: top.itemKey, item: p } : null;
+    return resolved;
   }, [
-    unifiedRanking.topMatch,
+    unifiedRanking.topMatches,
     activeTab,
     visibleBooks,
     visibleCharacters,
@@ -1601,44 +1845,57 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     visiblePassages,
   ]);
 
-  const topMatchKey = topMatchItem?.key ?? null;
+  const topMatchKeys = useMemo(
+    () => new Set(topMatchItems.map((item) => item.key)),
+    [topMatchItems],
+  );
 
   const sectionBooks = useMemo(
-    () => (topMatchKey ? visibleBooks.filter((b) => `book:${b.id}` !== topMatchKey) : visibleBooks),
-    [visibleBooks, topMatchKey],
+    () =>
+      topMatchKeys.size > 0
+        ? visibleBooks.filter((b) => !topMatchKeys.has(`book:${b.id}`))
+        : visibleBooks,
+    [visibleBooks, topMatchKeys],
   );
   const sectionCharacters = useMemo(
     () =>
-      topMatchKey
+      topMatchKeys.size > 0
         ? visibleCharacters.filter(
-            (c) => `character:${c.novelId}:${c.characterId}` !== topMatchKey,
+            (c) => !topMatchKeys.has(`character:${c.novelId}:${c.characterId}`),
           )
         : visibleCharacters,
-    [visibleCharacters, topMatchKey],
+    [visibleCharacters, topMatchKeys],
   );
   const sectionSaved = useMemo(
-    () => (topMatchKey ? visibleSaved.filter((s) => s.id !== topMatchKey) : visibleSaved),
-    [visibleSaved, topMatchKey],
+    () =>
+      topMatchKeys.size > 0 ? visibleSaved.filter((s) => !topMatchKeys.has(s.id)) : visibleSaved,
+    [visibleSaved, topMatchKeys],
   );
   const sectionChats = useMemo(
-    () => (topMatchKey ? visibleChats.filter((c) => c.id !== topMatchKey) : visibleChats),
-    [visibleChats, topMatchKey],
+    () =>
+      topMatchKeys.size > 0 ? visibleChats.filter((c) => !topMatchKeys.has(c.id)) : visibleChats,
+    [visibleChats, topMatchKeys],
   );
   const sectionChapters = useMemo(
     () =>
-      topMatchKey ? visibleChapters.filter((c) => `chapter:${c.id}` !== topMatchKey) : visibleChapters,
-    [visibleChapters, topMatchKey],
+      topMatchKeys.size > 0
+        ? visibleChapters.filter((c) => !topMatchKeys.has(`chapter:${c.id}`))
+        : visibleChapters,
+    [visibleChapters, topMatchKeys],
   );
   const sectionScenes = useMemo(
-    () => (topMatchKey ? visibleScenes.filter((s) => `scene:${s.id}` !== topMatchKey) : visibleScenes),
-    [visibleScenes, topMatchKey],
+    () =>
+      topMatchKeys.size > 0
+        ? visibleScenes.filter((s) => !topMatchKeys.has(`scene:${s.id}`))
+        : visibleScenes,
+    [visibleScenes, topMatchKeys],
   );
   const sectionPassages = useMemo(
     () =>
-      topMatchKey
-        ? visiblePassages.filter((p) => `passage:${p.novelId}:${p.id}` !== topMatchKey)
+      topMatchKeys.size > 0
+        ? visiblePassages.filter((p) => !topMatchKeys.has(`passage:${p.novelId}:${p.id}`))
         : visiblePassages,
-    [visiblePassages, topMatchKey],
+    [visiblePassages, topMatchKeys],
   );
 
   const fallbackRecentBooks = useMemo<LibraryRecentBookItem[]>(() => {
@@ -2284,8 +2541,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
 
     const list: FlatNavItem[] = [];
-    if (topMatchItem) {
-      list.push(topMatchItem);
+    for (const item of topMatchItems) {
+      list.push(item);
     }
 
     for (const category of unifiedRanking.categoryOrder) {
@@ -2327,7 +2584,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   }, [
     query,
     activeEmptyRecentItems,
-    topMatchItem,
+    topMatchItems,
     unifiedRanking.categoryOrder,
     sectionBooks,
     sectionCharacters,
@@ -2724,14 +2981,22 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   }, [activeIndex]);
 
   const activeFilterCount = (selectedAuthor ? 1 : 0) + (selectedNovelId ? 1 : 0);
+  const displayTotalBooks = dedupedBooks.length;
+  const displayTotalCharacters = hasMoreCharacters ? totalCharacters : dedupedCharacters.length;
+  const displayTotalSaved = dedupedSaved.length;
+  const displayTotalChats = dedupedChats.length;
+  const displayTotalChapters = hasMoreChapters ? totalChapters : dedupedChapters.length;
+  const displayTotalScenes = hasMoreScenes ? totalScenes : dedupedScenes.length;
+  const displayTotalPassages =
+    hasMorePassages || totalPassagesCapped ? totalPassages : dedupedPassages.length;
   const totalAllCount =
-    matchedBooks.length +
-    totalCharacters +
-    matchedSaved.length +
-    matchedChats.length +
-    totalChapters +
-    totalScenes +
-    totalPassages;
+    displayTotalBooks +
+    displayTotalCharacters +
+    displayTotalSaved +
+    displayTotalChats +
+    displayTotalChapters +
+    displayTotalScenes +
+    displayTotalPassages;
   const hasAnyResults = flatItems.length > 0;
   const highlightQuery = activeServerScope !== null && effectiveQuery ? effectiveQuery : query;
 
@@ -2753,7 +3018,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Books',
       count: isSearchActive
         ? shouldMatchBooks
-          ? matchedBooks.length
+          ? displayTotalBooks
           : undefined
         : recentItemsByTab.books.length,
     },
@@ -2762,7 +3027,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Characters',
       count: isSearchActive
         ? hasServerScopeForCurrentKey('characters')
-          ? totalCharacters
+          ? displayTotalCharacters
           : undefined
         : recentItemsByTab.characters.length,
     },
@@ -2771,7 +3036,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Chapters',
       count: isSearchActive
         ? hasServerScopeForCurrentKey('chapters')
-          ? totalChapters
+          ? displayTotalChapters
           : undefined
         : recentItemsByTab.chapters.length,
     },
@@ -2780,7 +3045,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Scenes',
       count: isSearchActive
         ? hasServerScopeForCurrentKey('scenes')
-          ? totalScenes
+          ? displayTotalScenes
           : undefined
         : recentItemsByTab.scenes.length,
     },
@@ -2789,7 +3054,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Full Text',
       count: isSearchActive
         ? hasServerScopeForCurrentKey('text')
-          ? totalPassages
+          ? displayTotalPassages
           : undefined
         : recentItemsByTab.text.length,
       capped:
@@ -2800,7 +3065,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Saved',
       count: isSearchActive
         ? shouldMatchSaved
-          ? matchedSaved.length
+          ? displayTotalSaved
           : undefined
         : recentItemsByTab.saved.length,
     },
@@ -2809,7 +3074,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       label: 'Companion',
       count: isSearchActive
         ? shouldMatchChats
-          ? matchedChats.length
+          ? displayTotalChats
           : undefined
         : recentItemsByTab.companion.length,
     },
@@ -2870,7 +3135,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
             : 'max-w-3xl max-h-[86vh] rounded-xl',
         isDarkMode
           ? 'bg-[#15120f] border-[#2e2822] text-[#ece6dd]'
-          : 'bg-[#faf8f5] border-[#e4ddd3] text-[#1c1814]',
+          : 'bg-[#dcc7a5] border-[#ad9168] text-[#1c1814]',
       )}
     >
       {/* Header + Unified Search Input + Scope Tabs */}
@@ -2878,7 +3143,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         className={cn(
           'px-4 pb-0 border-b shrink-0',
           isInline ? 'pt-2' : 'pt-3.5',
-          isDarkMode ? 'border-[#28221c] bg-[#191511]' : 'border-[#e8e2d8] bg-white',
+          isDarkMode ? 'border-[#28221c] bg-[#191511]' : 'border-[#e8e2d8] bg-[#decaa9]',
         )}
       >
         {!isInline && (
@@ -2906,7 +3171,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     showFilters || activeFilterCount > 0
                       ? isDarkMode
                         ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
-                        : 'bg-amber-50 border-amber-300 text-amber-900'
+                        : 'bg-[#d5bb90] border-amber-300 text-amber-900'
                       : isDarkMode
                         ? 'bg-transparent border-[#2e2822] text-[#a79c8e] hover:text-[#ece6dd] hover:bg-[#241f1a]'
                         : 'bg-transparent border-[#e2dad0] text-[#5c5349] hover:text-[#1c1814] hover:bg-[#f4efe7]',
@@ -2925,7 +3190,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     'p-1.5 rounded-md',
                     isDarkMode
                       ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-[#241f1a]'
-                      : 'text-[#6e6459] hover:text-[#1c1814] hover:bg-[#efeae2]',
+                      : 'text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
                   )}
                 />
                 <button
@@ -2936,7 +3201,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     'p-1.5 rounded-md transition-colors cursor-pointer',
                     isDarkMode
                       ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-[#241f1a]'
-                      : 'text-[#6e6459] hover:text-[#1c1814] hover:bg-[#efeae2]',
+                      : 'text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
                   )}
                 >
                   <X className="w-4 h-4" />
@@ -2950,7 +3215,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 'flex items-center gap-2 h-10 px-3 rounded-lg border transition-colors',
                 isDarkMode
                   ? 'bg-[#120f0c] border-[#332c25] focus-within:border-amber-500/60'
-                  : 'bg-[#faf8f5] border-[#dcd3c6] focus-within:border-amber-700/60',
+                  : 'bg-[#dcc7a5] border-[#dcd3c6] focus-within:border-amber-700/60',
               )}
             >
               <Search
@@ -2972,7 +3237,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-sans font-medium shrink-0 transition-colors cursor-pointer border',
                     isDarkMode
                       ? 'bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25'
-                      : 'bg-amber-50 border-amber-300/80 text-amber-900 hover:bg-amber-100/80',
+                      : 'bg-[#d5bb90] border-amber-300/80 text-amber-900 hover:bg-amber-100/80',
                   )}
                 >
                   <span>{SEARCH_TAB_LABELS[activeTab]}</span>
@@ -3062,7 +3327,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           : 'border-amber-700 text-amber-950'
                         : isDarkMode
                           ? 'border-transparent text-[#9c9284] hover:text-[#ece6dd]'
-                          : 'border-transparent text-[#6e6459] hover:text-[#1c1814]',
+                          : 'border-transparent text-[#4e3621] hover:text-[#1c1814]',
                     )}
                   >
                     <span>{tab.label}</span>
@@ -3107,7 +3372,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   showFilters || activeFilterCount > 0
                     ? isDarkMode
                       ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
-                      : 'bg-amber-50 border-amber-300 text-amber-900'
+                      : 'bg-[#d5bb90] border-amber-300 text-amber-900'
                     : isDarkMode
                       ? 'bg-transparent border-[#2e2822] text-[#a79c8e] hover:text-[#ece6dd] hover:bg-[#241f1a]'
                       : 'bg-transparent border-[#e2dad0] text-[#5c5349] hover:text-[#1c1814] hover:bg-[#f4efe7]',
@@ -3127,7 +3392,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   'p-1.5 rounded-md transition-colors cursor-pointer',
                   isDarkMode
                     ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-[#241f1a]'
-                    : 'text-[#6e6459] hover:text-[#1c1814] hover:bg-[#efeae2]',
+                    : 'text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
                 )}
               >
                 <X className="w-3.5 h-3.5" />
@@ -3155,7 +3420,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   'h-8 px-2.5 rounded-md text-xs font-sans border outline-none cursor-pointer',
                   isDarkMode
                     ? 'bg-[#120f0c] border-[#332c25] text-[#ece6dd]'
-                    : 'bg-white border-[#dcd3c6] text-[#1c1814]',
+                    : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814]',
                 )}
               >
                 <option value="">All authors ({authorsList.length})</option>
@@ -3183,7 +3448,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   'h-8 px-2.5 rounded-md text-xs font-sans border outline-none cursor-pointer',
                   isDarkMode
                     ? 'bg-[#120f0c] border-[#332c25] text-[#ece6dd]'
-                    : 'bg-white border-[#dcd3c6] text-[#1c1814]',
+                    : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814]',
                 )}
               >
                 <option value="">
@@ -3245,7 +3510,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         : 'border-amber-700 text-amber-950'
                       : isDarkMode
                         ? 'border-transparent text-[#9c9284] hover:text-[#ece6dd]'
-                        : 'border-transparent text-[#6e6459] hover:text-[#1c1814]',
+                        : 'border-transparent text-[#4e3621] hover:text-[#1c1814]',
                   )}
                 >
                   <span>{tab.label}</span>
@@ -3332,10 +3597,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                   isActive
                                     ? isDarkMode
                                       ? 'bg-[#211c17] border-amber-500/45'
-                                      : 'bg-white border-amber-700/45 shadow-sm'
+                                      : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                                     : isDarkMode
                                       ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                                      : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                                      : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                                 )}
                               >
                                 <button
@@ -3372,7 +3637,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                     <div
                                       className={cn(
                                         'text-[11px] font-sans truncate mt-0.5 tabular-nums',
-                                        isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                                        isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                                       )}
                                     >
                                       {recent.locationText
@@ -3470,19 +3735,15 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                               return renderBookThumb(sel.novelId);
                             }
                             if (sel.kind === 'character') {
-                              const initial = (sel.title.trim()[0] || '?').toUpperCase();
-                              const swatch =
-                                sel.color && /^#[0-9a-f]{3,8}$/i.test(sel.color)
-                                  ? sel.color
-                                  : '#b45309';
                               return (
-                                <div
-                                  className="w-7 h-7 rounded-md shrink-0 flex items-center justify-center font-serif font-semibold text-xs text-white shadow-inner"
-                                  style={{ backgroundColor: swatch }}
-                                  aria-hidden="true"
-                                >
-                                  {initial}
-                                </div>
+                                <CharacterSearchAvatar
+                                  novelId={sel.novelId}
+                                  characterId={sel.characterId}
+                                  name={sel.title}
+                                  color={sel.color}
+                                  isDarkMode={isDarkMode}
+                                  size="sm"
+                                />
                               );
                             }
                             if (sel.kind === 'highlight') {
@@ -3492,7 +3753,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                     'w-7 h-7 rounded-md shrink-0 flex items-center justify-center border',
                                     isDarkMode
                                       ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                                      : 'bg-amber-50 border-amber-200 text-amber-800',
+                                      : 'bg-[#d5bb90] border-amber-200 text-amber-800',
                                   )}
                                   aria-hidden="true"
                                 >
@@ -3561,10 +3822,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isActive
                                   ? isDarkMode
                                     ? 'bg-[#211c17] border-amber-500/45'
-                                    : 'bg-white border-amber-700/45 shadow-sm'
+                                    : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                                   : isDarkMode
                                     ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                                    : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                                    : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                               )}
                             >
                               <button
@@ -3601,7 +3862,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                   <div
                                     className={cn(
                                       'text-[11px] font-sans truncate mt-0.5 tabular-nums',
-                                      isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                                      isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                                     )}
                                   >
                                     {sel.subtitle ? `${sel.subtitle} · ` : ''}
@@ -3660,6 +3921,70 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                     </button>
                                   );
                                 })()}
+                                {(sel.kind === 'chapter' || sel.kind === 'scene') &&
+                                  sel.jumpTarget &&
+                                  onToggleSectionBookmark &&
+                                  (() => {
+                                    const jt = sel.jumpTarget;
+                                    const targetSceneIdx = sel.kind === 'chapter' ? 0 : jt.sceneIndex;
+                                    const isBookmarked = isSectionBookmarked(
+                                      jt.novelId,
+                                      jt.version,
+                                      jt.chapterIndex,
+                                      targetSceneIdx,
+                                    );
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void onToggleSectionBookmark({
+                                            kind: sel.kind as 'chapter' | 'scene',
+                                            novelId: jt.novelId,
+                                            version: jt.version,
+                                            chapterIndex: jt.chapterIndex,
+                                            chapterNumber: jt.chapterIndex + 1,
+                                            chapterTitle: jt.chapterTitle,
+                                            sceneIndex: targetSceneIdx,
+                                            sceneTitle:
+                                              sel.kind === 'scene'
+                                                ? jt.sceneTitle || sel.title
+                                                : '',
+                                          });
+                                        }}
+                                        aria-label={
+                                          isBookmarked
+                                            ? `Remove bookmark for ${sel.title}`
+                                            : `Bookmark ${sel.kind === 'chapter' ? 'chapter' : 'scene'} ${sel.title}`
+                                        }
+                                        aria-pressed={isBookmarked}
+                                        title={
+                                          isBookmarked
+                                            ? 'Remove bookmark'
+                                            : sel.kind === 'chapter'
+                                              ? 'Bookmark chapter'
+                                              : 'Bookmark scene'
+                                        }
+                                        className={cn(
+                                          'p-1 rounded-md border transition-colors cursor-pointer',
+                                          isBookmarked
+                                            ? isDarkMode
+                                              ? 'text-amber-300 bg-amber-500/15 border-amber-500/35 hover:bg-amber-500/25'
+                                              : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
+                                            : isDarkMode
+                                              ? 'text-[#8e8477] border-transparent hover:text-[#ece6dd] hover:bg-[#2a241e]'
+                                              : 'text-[#776d61] border-transparent hover:text-[#1c1814] hover:bg-[#efeae2]',
+                                        )}
+                                      >
+                                        <BookmarkIcon
+                                          className={cn(
+                                            'w-3.5 h-3.5',
+                                            isBookmarked && 'fill-current',
+                                          )}
+                                        />
+                                      </button>
+                                    );
+                                  })()}
                                 {entry.removable && (
                                   <button
                                     type="button"
@@ -3734,7 +4059,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 'px-2.5 py-1 rounded-md text-xs font-serif border transition-colors cursor-pointer inline-flex items-center gap-1.5',
                                 isDarkMode
                                   ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40 hover:text-amber-200'
-                                  : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
+                                  : 'bg-[#decaa9] border-[#ad9168] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
                               )}
                             >
                               <span>{example.label}</span>
@@ -3757,14 +4082,15 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     <p
                       className={cn(
                         'text-xs font-sans leading-relaxed mb-5',
-                        isDarkMode ? 'text-[#968c7f]' : 'text-[#6f655a]',
+                        isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                       )}
                     >
                       {activeTab === 'all' || activeTab === 'text' ? (
                         <>
-                          Combines instant exact, typo-tolerant, and semantic search automatically.
-                          Wrap text in <span className="font-mono">&ldquo;quotes&rdquo;</span> for
-                          strict exact phrases.
+                          Runs instant exact and typo-tolerant keyword search. Trigger Semantic
+                          Search anytime to search passages by meaning. Wrap text in{' '}
+                          <span className="font-mono">&ldquo;quotes&rdquo;</span> for strict exact
+                          phrases.
                         </>
                       ) : (
                         <>
@@ -3791,7 +4117,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                               'px-2.5 py-1.5 rounded-md text-xs font-serif border transition-colors cursor-pointer inline-flex items-center gap-1.5',
                               isDarkMode
                                 ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40 hover:text-amber-200'
-                                : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
+                                : 'bg-[#decaa9] border-[#ad9168] text-[#3a332b] hover:border-amber-700/40 hover:text-amber-900',
                             )}
                           >
                             <span>{example.label}</span>
@@ -3810,7 +4136,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     'rounded-lg border px-3 py-2 text-xs font-sans flex flex-wrap items-center justify-between gap-2',
                     isDarkMode
                       ? 'bg-amber-500/10 border-amber-500/25 text-amber-100'
-                      : 'bg-amber-50/90 border-amber-200 text-amber-950',
+                      : 'bg-[#d5bb90]/90 border-amber-200 text-amber-950',
                   )}
                 >
                   <span>
@@ -3833,7 +4159,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     'rounded-lg border px-3 py-2 text-xs font-sans flex items-center gap-2',
                     isDarkMode
                       ? 'bg-[#1b1713] border-[#2f2821] text-[#cfc6b9]'
-                      : 'bg-white border-[#e4ddd3] text-[#3d362e]',
+                      : 'bg-[#decaa9] border-[#ad9168] text-[#3d362e]',
                   )}
                 >
                   <span>Did you mean</span>
@@ -3861,7 +4187,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   <div
                     className={cn(
                       'text-[11px] font-sans flex flex-wrap items-center gap-1.5',
-                      isDarkMode ? 'text-[#9a9083]' : 'text-[#6e6459]',
+                      isDarkMode ? 'text-[#9a9083]' : 'text-[#4e3621]',
                     )}
                   >
                     <Sparkles className="w-3 h-3 opacity-75 shrink-0" />
@@ -3878,7 +4204,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           'px-1.5 py-0.5 rounded border text-[11px] transition-colors cursor-pointer',
                           isDarkMode
                             ? 'bg-[#1c1814] border-[#2e2822] text-[#d6cdc0] hover:border-amber-500/40'
-                            : 'bg-white border-[#e4ddd3] text-[#3a332b] hover:border-amber-700/40',
+                            : 'bg-[#decaa9] border-[#ad9168] text-[#3a332b] hover:border-amber-700/40',
                         )}
                       >
                         {term}
@@ -3909,8 +4235,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         offset: 0,
                         append: false,
                         exact: exactOverride,
-                        progressiveSemantic:
-                          activeServerScope === 'all' || activeServerScope === 'text',
+                        progressiveSemantic: false,
                         searchKey: currentSearchKey,
                       })
                     }
@@ -3937,7 +4262,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     <p
                       className={cn(
                         'text-xs font-sans',
-                        isDarkMode ? 'text-[#9c9284]' : 'text-[#6f655a]',
+                        isDarkMode ? 'text-[#9c9284]' : 'text-[#4e3621]',
                       )}
                     >
                       {isEnhancingSemantic && !isLoading
@@ -3976,59 +4301,111 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     <p
                       className={cn(
                         'text-xs font-sans',
-                        isDarkMode ? 'text-[#968c7f]' : 'text-[#6f655a]',
+                        isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                       )}
                     >
                       {activeTab === 'saved'
                         ? 'Highlights, notes, tags, and bookmarks you save while reading will appear here.'
                         : activeTab === 'companion'
                           ? 'Saved AI Reading Companion conversations will appear here as you chat about books.'
-                          : 'Try fewer words, broader phrasing, or clearing active author/book filters.'}
+                          : 'Try fewer words, broader phrasing, clearing filters, or running semantic search by meaning.'}
                     </p>
+                    {(activeTab === 'all' || activeTab === 'text') &&
+                      activePassageMode !== 'hybrid' &&
+                      shouldRunSemanticStage(trimmedQuery, exactOverride) && (
+                        <div className="mt-4 flex justify-center">
+                          <button
+                            type="button"
+                            onClick={() => void triggerSemanticSearch()}
+                            disabled={isEnhancingSemantic}
+                            className={cn(
+                              'px-3.5 py-2 rounded-md text-xs font-sans font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap',
+                              isDarkMode
+                                ? 'bg-[#211c17] border-amber-500/40 text-amber-200 hover:bg-[#2a231c] hover:border-amber-400/60'
+                                : 'bg-[#decaa9] border-[#8c5a2b]/50 text-[#2d1a0a] hover:bg-[#d2ba92]',
+                            )}
+                          >
+                            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                            <span>Run Semantic Search</span>
+                          </button>
+                        </div>
+                      )}
                   </div>
                 )}
 
-              {/* Subtle summary bar */}
-              {isSearchActive && hasAnyResults && activeTab === 'all' && (
-                <div
-                  className={cn(
-                    'flex items-center justify-between text-[11px] font-sans -mb-1',
-                    isDarkMode ? 'text-[#968c7f]' : 'text-[#6f655a]',
-                  )}
-                >
-                  <span className="tabular-nums">
-                    {totalPassagesCapped
-                      ? `${totalAllCount.toLocaleString()}+`
-                      : totalAllCount.toLocaleString()}{' '}
-                    results
-                    {indexedBookCount && indexedBookCount > 0
-                      ? ` across ${indexedBookCount.toLocaleString()} books`
-                      : ''}
-                  </span>
-                  {(isLoading || isEnhancingSemantic) && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                      {isLoading
-                        ? 'Searching characters, chapters & text...'
-                        : 'Blending semantic matches...'}
+              {/* Subtle summary bar + on-demand Semantic Search trigger */}
+              {isSearchActive &&
+                hasAnyResults &&
+                (activeTab === 'all' || activeTab === 'text') && (
+                  <div
+                    className={cn(
+                      'flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans -mb-1',
+                      isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
+                    )}
+                  >
+                    <span className="tabular-nums">
+                      {activeTab === 'all' ? (
+                        <>
+                          {totalPassagesCapped
+                            ? `${totalAllCount.toLocaleString()}+`
+                            : totalAllCount.toLocaleString()}{' '}
+                          results
+                          {indexedBookCount && indexedBookCount > 0
+                            ? ` across ${indexedBookCount.toLocaleString()} books`
+                            : ''}
+                        </>
+                      ) : (
+                        <>
+                          {totalPassagesCapped
+                            ? `${displayTotalPassages.toLocaleString()}+`
+                            : displayTotalPassages.toLocaleString()}{' '}
+                          {displayTotalPassages === 1 ? 'passage' : 'passages'}
+                        </>
+                      )}
                     </span>
-                  )}
-                </div>
-              )}
 
-              {isSearchActive && hasAnyResults && activeTab === 'text' && isEnhancingSemantic && (
-                <div
-                  className={cn(
-                    'flex items-center justify-end text-[11px] font-sans -mb-1',
-                    isDarkMode ? 'text-[#968c7f]' : 'text-[#6f655a]',
-                  )}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    Blending semantic matches...
-                  </span>
-                </div>
-              )}
+                    <div className="flex items-center gap-2">
+                      {isLoading ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Searching characters, chapters &amp; text...
+                        </span>
+                      ) : isEnhancingSemantic ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Running semantic search...
+                        </span>
+                      ) : activePassageMode === 'hybrid' ? (
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 font-medium',
+                            isDarkMode ? 'text-amber-300/90' : 'text-amber-900',
+                          )}
+                        >
+                          <Sparkles className="w-3 h-3 shrink-0" />
+                          Semantic matches included
+                        </span>
+                      ) : (
+                        shouldRunSemanticStage(trimmedQuery, exactOverride) && (
+                          <button
+                            type="button"
+                            onClick={() => void triggerSemanticSearch()}
+                            className={cn(
+                              'px-2.5 py-1 rounded-md text-[11px] font-sans font-medium border transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap',
+                              isDarkMode
+                                ? 'bg-[#1c1814] border-amber-500/35 text-amber-200 hover:bg-[#251f19] hover:border-amber-400/60'
+                                : 'bg-[#e6d5b8] border-[#8c5a2b]/45 text-[#3a2210] hover:bg-[#dac39d]',
+                            )}
+                            title="Search passages by meaning and literary themes using AI embeddings"
+                          >
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                            <span>Semantic Search</span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+                )}
 
               {(() => {
                 const renderBookCard = (book: NovelMetadata) => {
@@ -4046,10 +4423,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
                       <button
@@ -4071,7 +4448,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                             <span
                               className={cn(
                                 'text-xs font-sans',
-                                isDarkMode ? 'text-[#9c9284]' : 'text-[#6e6459]',
+                                isDarkMode ? 'text-[#9c9284]' : 'text-[#4e3621]',
                               )}
                             >
                               {renderPlainHighlight(book.author, highlightQuery, isDarkMode)}
@@ -4082,7 +4459,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                             <p
                               className={cn(
                                 'text-xs font-sans line-clamp-1 mt-0.5',
-                                isDarkMode ? 'text-[#8e8477]' : 'text-[#6f655a]',
+                                isDarkMode ? 'text-[#8e8477]' : 'text-[#4e3621]',
                               )}
                             >
                               {book.description}
@@ -4118,7 +4495,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                   : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
                                 : isDarkMode
                                   ? 'text-[#a29789] border-[#332c25] bg-[#1e1a15]/70 hover:text-[#f2ece4] hover:border-[#4b4238] hover:bg-[#2a241e]'
-                                  : 'text-[#6e6459] border-[#e2d9cc] bg-[#faf7f2] hover:text-[#1c1814] hover:border-[#cfc4b6] hover:bg-[#efeae2]',
+                                  : 'text-[#4e3621] border-[#e2d9cc] bg-[#d6bf9b] hover:text-[#1c1814] hover:border-[#cfc4b6] hover:bg-[#efeae2]',
                             )}
                           >
                             {isCurrentlyReading ? (
@@ -4150,9 +4527,6 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   const key = `character:${char.novelId}:${char.characterId}`;
                   const idx = indexByKey.get(key) ?? -1;
                   const isActive = idx === activeIndex;
-                  const initial = (char.name.trim()[0] || '?').toUpperCase();
-                  const swatch =
-                    char.color && /^#[0-9a-f]{3,8}$/i.test(char.color) ? char.color : '#b45309';
 
                   return (
                     <button
@@ -4166,19 +4540,20 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
-                      <div
-                        className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center font-serif font-semibold text-xs text-white mt-0.5 shadow-inner"
-                        style={{ backgroundColor: swatch }}
-                        aria-hidden="true"
-                      >
-                        {initial}
-                      </div>
+                      <CharacterSearchAvatar
+                        novelId={char.novelId}
+                        characterId={char.characterId}
+                        name={char.name}
+                        color={char.color}
+                        isDarkMode={isDarkMode}
+                        size="md"
+                      />
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-baseline justify-between gap-2">
@@ -4227,7 +4602,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         <div
                           className={cn(
                             'text-xs font-sans mt-0.5 truncate',
-                            isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                            isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                           )}
                         >
                           {char.bookTitle}
@@ -4267,10 +4642,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
                       <div
@@ -4279,7 +4654,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           isHighlight
                             ? isDarkMode
                               ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
-                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-[#d5bb90] border-amber-200 text-amber-800'
                             : isDarkMode
                               ? 'bg-sky-500/15 border-sky-500/30 text-sky-300'
                               : 'bg-sky-50 border-sky-200 text-sky-800',
@@ -4425,10 +4800,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
                       <div
@@ -4478,7 +4853,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         <div
                           className={cn(
                             'text-[11px] font-sans mt-0.5 truncate',
-                            isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                            isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                           )}
                         >
                           {chat.bookTitle}
@@ -4514,25 +4889,33 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   const key = `chapter:${ch.id}`;
                   const idx = indexByKey.get(key) ?? -1;
                   const isActive = idx === activeIndex;
+                  const isBookmarked = isSectionBookmarked(
+                    ch.novelId,
+                    ch.version,
+                    ch.chapterIndex,
+                    0,
+                  );
                   return (
-                    <button
+                    <div
                       key={key}
-                      type="button"
                       data-result-index={idx}
                       onMouseEnter={() => idx >= 0 && setActiveIndex(idx)}
-                      onClick={() => handleActivateItem({ type: 'chapter', key, item: ch })}
                       className={cn(
-                        'w-full text-left rounded-lg border px-3 py-2.5 transition-colors cursor-pointer flex items-center justify-between gap-3 group',
+                        'w-full rounded-lg border px-3 py-2.5 transition-colors flex items-center justify-between gap-2.5 group',
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
-                      <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => handleActivateItem({ type: 'chapter', key, item: ch })}
+                        className="min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none"
+                      >
                         <div className="flex items-baseline gap-2 flex-wrap">
                           <span
                             className={cn(
@@ -4554,23 +4937,68 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         <div
                           className={cn(
                             'text-xs font-sans mt-0.5 truncate',
-                            isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                            isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                           )}
                         >
                           {ch.bookTitle} · {ch.bookAuthor}
                         </div>
-                      </div>
-                      <ArrowRight
-                        className={cn(
-                          'w-3.5 h-3.5 shrink-0 transition-transform',
-                          isActive
-                            ? isDarkMode
-                              ? 'text-amber-300 translate-x-0.5'
-                              : 'text-amber-800 translate-x-0.5'
-                            : 'opacity-0 group-hover:opacity-60',
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onToggleSectionBookmark && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onToggleSectionBookmark({
+                                kind: 'chapter',
+                                novelId: ch.novelId,
+                                version: ch.version,
+                                chapterIndex: ch.chapterIndex,
+                                chapterNumber: ch.chapterNumber,
+                                chapterTitle: ch.chapterTitle,
+                                sceneIndex: 0,
+                                sceneTitle: '',
+                              });
+                            }}
+                            aria-label={
+                              isBookmarked
+                                ? `Remove bookmark for Chapter ${ch.chapterNumber}: ${ch.chapterTitle}`
+                                : `Bookmark Chapter ${ch.chapterNumber}: ${ch.chapterTitle}`
+                            }
+                            aria-pressed={isBookmarked}
+                            title={isBookmarked ? 'Remove bookmark' : 'Bookmark chapter'}
+                            className={cn(
+                              'h-7 px-2 rounded-md border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                              isBookmarked
+                                ? isDarkMode
+                                  ? 'text-amber-300 bg-amber-500/15 border-amber-500/35 hover:bg-amber-500/25'
+                                  : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
+                                : isDarkMode
+                                  ? 'text-[#a29789] border-[#332c25] bg-[#1e1a15]/70 hover:text-[#f2ece4] hover:border-[#4b4238] hover:bg-[#2a241e]'
+                                  : 'text-[#4e3621] border-[#e2d9cc] bg-[#d6bf9b] hover:text-[#1c1814] hover:border-[#cfc4b6] hover:bg-[#efeae2]',
+                            )}
+                          >
+                            <BookmarkIcon
+                              className={cn('w-3.5 h-3.5 shrink-0', isBookmarked && 'fill-current')}
+                            />
+                            <span className="hidden sm:inline">
+                              {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                            </span>
+                          </button>
                         )}
-                      />
-                    </button>
+                        <ArrowRight
+                          className={cn(
+                            'w-3.5 h-3.5 shrink-0 transition-transform pointer-events-none',
+                            isActive
+                              ? isDarkMode
+                                ? 'text-amber-300 translate-x-0.5'
+                                : 'text-amber-800 translate-x-0.5'
+                              : 'opacity-0 group-hover:opacity-60',
+                          )}
+                        />
+                      </div>
+                    </div>
                   );
                 };
 
@@ -4578,58 +5006,108 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   const key = `scene:${sc.id}`;
                   const idx = indexByKey.get(key) ?? -1;
                   const isActive = idx === activeIndex;
+                  const isBookmarked = isSectionBookmarked(
+                    sc.novelId,
+                    sc.version,
+                    sc.chapterIndex,
+                    sc.sceneIndex,
+                  );
+                  const sceneDisplayTitle = sc.sceneTitle || sc.title;
                   return (
-                    <button
+                    <div
                       key={key}
-                      type="button"
                       data-result-index={idx}
                       onMouseEnter={() => idx >= 0 && setActiveIndex(idx)}
-                      onClick={() => handleActivateItem({ type: 'scene', key, item: sc })}
                       className={cn(
-                        'w-full text-left rounded-lg border px-3 py-2.5 transition-colors cursor-pointer flex items-center justify-between gap-3 group',
+                        'w-full rounded-lg border px-3 py-2.5 transition-colors flex items-center justify-between gap-2.5 group',
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
-                      <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => handleActivateItem({ type: 'scene', key, item: sc })}
+                        className="min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none"
+                      >
                         <div
                           className={cn(
                             'font-serif font-semibold text-sm',
                             isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
                           )}
                         >
-                          {renderPlainHighlight(
-                            sc.sceneTitle || sc.title,
-                            highlightQuery,
-                            isDarkMode,
-                          )}
+                          {renderPlainHighlight(sceneDisplayTitle, highlightQuery, isDarkMode)}
                         </div>
                         <div
                           className={cn(
                             'text-xs font-sans mt-0.5 truncate',
-                            isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                            isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                           )}
                         >
                           {sc.bookTitle} · Ch. {sc.chapterNumber}
                           {sc.chapterTitle ? ` (${sc.chapterTitle})` : ''}
                         </div>
-                      </div>
-                      <ArrowRight
-                        className={cn(
-                          'w-3.5 h-3.5 shrink-0 transition-transform',
-                          isActive
-                            ? isDarkMode
-                              ? 'text-amber-300 translate-x-0.5'
-                              : 'text-amber-800 translate-x-0.5'
-                            : 'opacity-0 group-hover:opacity-60',
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onToggleSectionBookmark && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onToggleSectionBookmark({
+                                kind: 'scene',
+                                novelId: sc.novelId,
+                                version: sc.version,
+                                chapterIndex: sc.chapterIndex,
+                                chapterNumber: sc.chapterNumber,
+                                chapterTitle: sc.chapterTitle,
+                                sceneIndex: sc.sceneIndex,
+                                sceneTitle: sceneDisplayTitle,
+                              });
+                            }}
+                            aria-label={
+                              isBookmarked
+                                ? `Remove bookmark for scene ${sceneDisplayTitle}`
+                                : `Bookmark scene ${sceneDisplayTitle}`
+                            }
+                            aria-pressed={isBookmarked}
+                            title={isBookmarked ? 'Remove bookmark' : 'Bookmark scene'}
+                            className={cn(
+                              'h-7 px-2 rounded-md border text-[11px] font-sans font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                              isBookmarked
+                                ? isDarkMode
+                                  ? 'text-amber-300 bg-amber-500/15 border-amber-500/35 hover:bg-amber-500/25'
+                                  : 'text-amber-800 bg-amber-100/90 border-amber-300 hover:bg-amber-200/80'
+                                : isDarkMode
+                                  ? 'text-[#a29789] border-[#332c25] bg-[#1e1a15]/70 hover:text-[#f2ece4] hover:border-[#4b4238] hover:bg-[#2a241e]'
+                                  : 'text-[#4e3621] border-[#e2d9cc] bg-[#d6bf9b] hover:text-[#1c1814] hover:border-[#cfc4b6] hover:bg-[#efeae2]',
+                            )}
+                          >
+                            <BookmarkIcon
+                              className={cn('w-3.5 h-3.5 shrink-0', isBookmarked && 'fill-current')}
+                            />
+                            <span className="hidden sm:inline">
+                              {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                            </span>
+                          </button>
                         )}
-                      />
-                    </button>
+                        <ArrowRight
+                          className={cn(
+                            'w-3.5 h-3.5 shrink-0 transition-transform pointer-events-none',
+                            isActive
+                              ? isDarkMode
+                                ? 'text-amber-300 translate-x-0.5'
+                                : 'text-amber-800 translate-x-0.5'
+                              : 'opacity-0 group-hover:opacity-60',
+                          )}
+                        />
+                      </div>
+                    </div>
                   );
                 };
 
@@ -4655,10 +5133,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isActive
                           ? isDarkMode
                             ? 'bg-[#211c17] border-amber-500/45'
-                            : 'bg-white border-amber-700/45 shadow-sm'
+                            : 'bg-[#decaa9] border-amber-700/45 shadow-sm'
                           : isDarkMode
                             ? 'bg-[#191511] border-[#29231d] hover:border-[#3b332b]'
-                            : 'bg-white/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
+                            : 'bg-[#decaa9]/80 border-[#e7e0d6] hover:border-[#cfc4b6]',
                       )}
                     >
                       {renderBookThumb(item.novelId)}
@@ -4677,7 +5155,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                             <span
                               className={cn(
                                 'text-xs font-sans truncate',
-                                isDarkMode ? 'text-[#9c9284]' : 'text-[#6e6459]',
+                                isDarkMode ? 'text-[#9c9284]' : 'text-[#4e3621]',
                               )}
                             >
                               {item.bookAuthor}
@@ -4782,14 +5260,14 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <h3
                             className={cn(
                               'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                              isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                             )}
                           >
                             <BookOpen className="w-3.5 h-3.5" />
                             <span>Books</span>
-                            <span className="tabular-nums opacity-75">({matchedBooks.length})</span>
+                            <span className="tabular-nums opacity-75">({displayTotalBooks})</span>
                           </h3>
-                          {activeTab === 'all' && matchedBooks.length > visibleBooks.length && (
+                          {activeTab === 'all' && displayTotalBooks > visibleBooks.length && (
                             <button
                               type="button"
                               onClick={() => handleSwitchTab('books')}
@@ -4798,7 +5276,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              See all {matchedBooks.length} books
+                              See all {displayTotalBooks} books
                             </button>
                           )}
                         </div>
@@ -4819,16 +5297,16 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <h3
                             className={cn(
                               'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                              isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                             )}
                           >
                             <Users className="w-3.5 h-3.5" />
                             <span>Characters</span>
                             <span className="tabular-nums opacity-75">
-                              ({totalCharacters.toLocaleString()})
+                              ({displayTotalCharacters.toLocaleString()})
                             </span>
                           </h3>
-                          {activeTab === 'all' && totalCharacters > visibleCharacters.length && (
+                          {activeTab === 'all' && displayTotalCharacters > visibleCharacters.length && (
                             <button
                               type="button"
                               onClick={() => handleSwitchTab('characters')}
@@ -4837,7 +5315,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              See all {totalCharacters.toLocaleString()} characters
+                              See all {displayTotalCharacters.toLocaleString()} characters
                             </button>
                           )}
                         </div>
@@ -4866,7 +5344,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-sans font-medium border transition-colors cursor-pointer disabled:opacity-50',
                                 isDarkMode
                                   ? 'bg-[#1c1814] border-[#332c25] text-[#ece6dd] hover:border-amber-500/45'
-                                  : 'bg-white border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
+                                  : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
                               )}
                             >
                               {isLoadingMore ? (
@@ -4896,16 +5374,16 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <h3
                             className={cn(
                               'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                              isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                             )}
                           >
                             <Highlighter className="w-3.5 h-3.5" />
                             <span>Highlights &amp; Bookmarks</span>
                             <span className="tabular-nums opacity-75">
-                              ({matchedSaved.length.toLocaleString()})
+                              ({displayTotalSaved.toLocaleString()})
                             </span>
                           </h3>
-                          {activeTab === 'all' && matchedSaved.length > visibleSaved.length && (
+                          {activeTab === 'all' && displayTotalSaved > visibleSaved.length && (
                             <button
                               type="button"
                               onClick={() => handleSwitchTab('saved')}
@@ -4914,7 +5392,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              See all {matchedSaved.length.toLocaleString()} saved
+                              See all {displayTotalSaved.toLocaleString()} saved
                             </button>
                           )}
                         </div>
@@ -4935,16 +5413,16 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <h3
                             className={cn(
                               'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                              isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                             )}
                           >
                             <MessageSquare className="w-3.5 h-3.5" />
                             <span>AI Companion</span>
                             <span className="tabular-nums opacity-75">
-                              ({matchedChats.length.toLocaleString()})
+                              ({displayTotalChats.toLocaleString()})
                             </span>
                           </h3>
-                          {activeTab === 'all' && matchedChats.length > visibleChats.length && (
+                          {activeTab === 'all' && displayTotalChats > visibleChats.length && (
                             <button
                               type="button"
                               onClick={() => handleSwitchTab('companion')}
@@ -4953,7 +5431,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              See all {matchedChats.length.toLocaleString()} conversations
+                              See all {displayTotalChats.toLocaleString()} conversations
                             </button>
                           )}
                         </div>
@@ -4974,16 +5452,16 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <h3
                             className={cn(
                               'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                              isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                             )}
                           >
                             <BookMarked className="w-3.5 h-3.5" />
                             <span>Chapters</span>
                             <span className="tabular-nums opacity-75">
-                              ({totalChapters.toLocaleString()})
+                              ({displayTotalChapters.toLocaleString()})
                             </span>
                           </h3>
-                          {activeTab === 'all' && totalChapters > visibleChapters.length && (
+                          {activeTab === 'all' && displayTotalChapters > visibleChapters.length && (
                             <button
                               type="button"
                               onClick={() => handleSwitchTab('chapters')}
@@ -4992,7 +5470,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              See all {totalChapters.toLocaleString()} chapters
+                              See all {displayTotalChapters.toLocaleString()} chapters
                             </button>
                           )}
                         </div>
@@ -5021,7 +5499,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-sans font-medium border transition-colors cursor-pointer disabled:opacity-50',
                                 isDarkMode
                                   ? 'bg-[#1c1814] border-[#332c25] text-[#ece6dd] hover:border-amber-500/45'
-                                  : 'bg-white border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
+                                  : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
                               )}
                             >
                               {isLoadingMore ? (
@@ -5047,16 +5525,16 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <h3
                             className={cn(
                               'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                              isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                             )}
                           >
                             <Clapperboard className="w-3.5 h-3.5" />
                             <span>Scenes</span>
                             <span className="tabular-nums opacity-75">
-                              ({totalScenes.toLocaleString()})
+                              ({displayTotalScenes.toLocaleString()})
                             </span>
                           </h3>
-                          {activeTab === 'all' && totalScenes > visibleScenes.length && (
+                          {activeTab === 'all' && displayTotalScenes > visibleScenes.length && (
                             <button
                               type="button"
                               onClick={() => handleSwitchTab('scenes')}
@@ -5065,7 +5543,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              See all {totalScenes.toLocaleString()} scenes
+                              See all {displayTotalScenes.toLocaleString()} scenes
                             </button>
                           )}
                         </div>
@@ -5092,7 +5570,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                                 'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-sans font-medium border transition-colors cursor-pointer disabled:opacity-50',
                                 isDarkMode
                                   ? 'bg-[#1c1814] border-[#332c25] text-[#ece6dd] hover:border-amber-500/45'
-                                  : 'bg-white border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
+                                  : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
                               )}
                             >
                               {isLoadingMore ? (
@@ -5121,7 +5599,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         <h3
                           className={cn(
                             'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                            isDarkMode ? 'text-[#a29789]' : 'text-[#6e6459]',
+                            isDarkMode ? 'text-[#a29789]' : 'text-[#4e3621]',
                           )}
                         >
                           <FileText className="w-3.5 h-3.5" />
@@ -5129,12 +5607,12 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           <span className="tabular-nums opacity-75">
                             (
                             {totalPassagesCapped
-                              ? `${totalPassages.toLocaleString()}+`
-                              : totalPassages.toLocaleString()}
+                              ? `${displayTotalPassages.toLocaleString()}+`
+                              : displayTotalPassages.toLocaleString()}
                             )
                           </span>
                         </h3>
-                        {activeTab === 'all' && totalPassages > visiblePassages.length && (
+                        {activeTab === 'all' && displayTotalPassages > visiblePassages.length && (
                           <button
                             type="button"
                             onClick={() => handleSwitchTab('text')}
@@ -5170,7 +5648,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                               'inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-sans font-medium border transition-colors cursor-pointer disabled:opacity-50',
                               isDarkMode
                                 ? 'bg-[#1c1814] border-[#332c25] text-[#ece6dd] hover:border-amber-500/45'
-                                : 'bg-white border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
+                                : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814] hover:border-amber-700/45',
                             )}
                           >
                             {isLoadingMore ? (
@@ -5190,31 +5668,46 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
 
                 return (
                   <>
-                    {/* TOP MATCH SECTION (most likely match across categories in All view) */}
-                    {topMatchItem && (
-                      <section aria-label="Top match" className="space-y-2">
-                        <div className="flex items-center justify-between">
-                          <h3
-                            className={cn(
-                              'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5',
-                              isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
-                            )}
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Top Match</span>
-                            <span
+                    {/* TOP MATCHES SECTION (up to 3 highest-confidence matches across categories in All view) */}
+                    {topMatchItems.length > 0 && (() => {
+                      const uniqueCategoryLabels = Array.from(
+                        new Set(topMatchItems.map((entry) => getTopMatchCategoryLabel(entry))),
+                      );
+                      return (
+                        <section
+                          aria-label={topMatchItems.length === 1 ? 'Top match' : 'Top matches'}
+                          className="space-y-2"
+                        >
+                          <div className="flex items-center justify-between">
+                            <h3
                               className={cn(
-                                'font-normal',
-                                isDarkMode ? 'text-[#968c7f]' : 'text-[#6e6459]',
+                                'text-[11px] font-sans font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 flex-wrap',
+                                isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              · {getTopMatchCategoryLabel(topMatchItem)}
-                            </span>
-                          </h3>
-                        </div>
-                        {renderTopMatchCard(topMatchItem)}
-                      </section>
-                    )}
+                              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                              <span>{topMatchItems.length === 1 ? 'Top Match' : 'Top Matches'}</span>
+                              {topMatchItems.length > 1 && (
+                                <span className="tabular-nums opacity-75">
+                                  ({topMatchItems.length})
+                                </span>
+                              )}
+                              <span
+                                className={cn(
+                                  'font-normal',
+                                  isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
+                                )}
+                              >
+                                · {uniqueCategoryLabels.join(' · ')}
+                              </span>
+                            </h3>
+                          </div>
+                          <div className="space-y-1.5">
+                            {topMatchItems.map((entry) => renderTopMatchCard(entry))}
+                          </div>
+                        </section>
+                      );
+                    })()}
 
                     {/* DYNAMICALLY RANKED CATEGORY SECTIONS */}
                     {unifiedRanking.categoryOrder.map(renderCategorySection)}

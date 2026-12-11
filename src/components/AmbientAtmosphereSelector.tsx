@@ -227,7 +227,7 @@ export const AmbientAtmosphereSelector: React.FC<
           aria-label="Ambient Atmosphere selector"
           title={tooltipText}
           className={cn(
-            "bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 flex md:hidden items-center gap-1.5 shrink-0 transition-colors cursor-pointer",
+            "bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 flex md:hidden items-center gap-1.5 shrink-0 transition-colors cursor-pointer",
             isActive && "text-amber-300 border-amber-300/40 bg-[#241e18]/90",
           )}
         >
@@ -256,10 +256,10 @@ export const AmbientAtmosphereSelector: React.FC<
             isActive
               ? isDarkMode
                 ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                : "border-[#9c7840] bg-[#f3e6cf] text-[#5c3d14]"
+                : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
               : isDarkMode
                 ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                : "border-[#dfd5c5] bg-white text-[#5c4e3e] hover:text-black hover:bg-[#f2ece1]",
+                : "border-[#a4875e] bg-[#decaa9] text-[#3d2817] hover:text-black hover:bg-[#bca076]",
           )}
         >
           {renderAtmosphereIcon(displayIconId, "w-3.5 h-3.5 shrink-0")}
@@ -323,7 +323,7 @@ export const AmbientAtmosphereSelector: React.FC<
                       "px-2 py-1 rounded text-[10px] font-semibold uppercase tracking-wide border transition-colors cursor-pointer",
                       isDarkMode
                         ? "border-[#382f25] text-[#c2b5a3] hover:bg-[#2a2219] hover:text-white"
-                        : "border-[#dfd5c5] text-[#6b5b49] hover:bg-[#f1e9db] hover:text-black",
+                        : "border-[#a4875e] text-[#6b5b49] hover:bg-[#f1e9db] hover:text-black",
                     )}
                   >
                     Mute
@@ -355,10 +355,10 @@ export const AmbientAtmosphereSelector: React.FC<
                   type === "ambient-auto"
                     ? isDarkMode
                       ? "bg-[#2a2219] border-amber-500/60 text-[#f5efe6]"
-                      : "bg-[#f6eddc] border-amber-700/55 text-[#2c241a]"
+                      : "bg-[#e5d4b7] border-amber-700/55 text-[#21150c]"
                     : isDarkMode
                       ? "bg-[#201b16] border-[#332a21] text-[#cfc5b7] hover:bg-[#28211a]"
-                      : "bg-white/80 border-[#e2d8cb] text-[#4e4234] hover:bg-[#f5eee1]",
+                      : "bg-[#decaa9]/80 border-[#a78a61] text-[#4e4234] hover:bg-[#f5eee1]",
                 )}
               >
                 <div className="flex items-center justify-between gap-2">
@@ -436,14 +436,14 @@ export const AmbientAtmosphereSelector: React.FC<
                         isManualSelected
                           ? isDarkMode
                             ? "bg-[#2a2219] border-amber-500/60 text-[#f5efe6]"
-                            : "bg-[#f6eddc] border-amber-700/55 text-[#2c241a]"
+                            : "bg-[#e5d4b7] border-amber-700/55 text-[#21150c]"
                           : isAutoTarget
                             ? isDarkMode
                               ? "bg-[#231d17] border-amber-500/35 text-amber-200"
                               : "bg-[#f8f2e6] border-amber-600/35 text-[#3c2d1d]"
                             : isDarkMode
                               ? "bg-[#1e1914] border-[#312820] text-[#c7bdb0] hover:bg-[#27201a]"
-                              : "bg-white/80 border-[#e2d8cb] text-[#4e4234] hover:bg-[#f5eee1]",
+                              : "bg-[#decaa9]/80 border-[#a78a61] text-[#4e4234] hover:bg-[#f5eee1]",
                       )}
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -508,10 +508,10 @@ export const AmbientAtmosphereSelector: React.FC<
                         isSelected
                           ? isDarkMode
                             ? "bg-[#2a2219] border-amber-500/60 text-[#f5efe6]"
-                            : "bg-[#f6eddc] border-amber-700/55 text-[#2c241a]"
+                            : "bg-[#e5d4b7] border-amber-700/55 text-[#21150c]"
                           : isDarkMode
                             ? "bg-[#1e1914] border-[#312820] text-[#c7bdb0] hover:bg-[#27201a]"
-                            : "bg-white/80 border-[#e2d8cb] text-[#4e4234] hover:bg-[#f5eee1]",
+                            : "bg-[#decaa9]/80 border-[#a78a61] text-[#4e4234] hover:bg-[#f5eee1]",
                       )}
                     >
                       <span className="truncate">

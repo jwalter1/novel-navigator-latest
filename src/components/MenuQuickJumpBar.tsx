@@ -120,8 +120,8 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
           "flex items-center h-10 w-full border transition-colors",
           disabled && "opacity-50 pointer-events-none",
           isDarkMode
-            ? "border-[#4a3f35] bg-[#161310]/80 text-[#ece6dd] focus-within:border-[#d4c5b0]"
-            : "border-[#1a1a1a] bg-white text-[#1a1a1a] focus-within:ring-1 focus-within:ring-[#1a1a1a]",
+            ? "border-[#4a3f35] bg-[#161310]/80 text-[#ece6dd] focus-within:border-[#bfa580]"
+            : "border-[#1a1a1a] bg-[#decaa9] text-[#1b1109] focus-within:ring-1 focus-within:ring-[#1a1a1a]",
         )}
       >
         <Search
@@ -147,7 +147,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
             "flex-1 min-w-0 h-full px-2.5 bg-transparent text-xs sm:text-sm font-sans outline-none",
             isDarkMode
               ? "text-[#ece6dd] placeholder:text-[#9c8e7e]"
-              : "text-[#1a1a1a] placeholder:text-[#786b59]",
+              : "text-[#1b1109] placeholder:text-[#786b59]",
           )}
         />
         {query && (
@@ -162,7 +162,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
               "p-1.5 cursor-pointer transition-colors shrink-0",
               isDarkMode
                 ? "text-[#a99b89] hover:text-white"
-                : "text-[#6e604f] hover:text-[#1a1a1a]",
+                : "text-[#6e604f] hover:text-[#241910]",
             )}
           >
             <X className="w-3.5 h-3.5" />
@@ -180,7 +180,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
             "h-full px-2.5 border-l text-[11px] font-sans font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors",
             isDarkMode
               ? "border-[#4a3f35] text-[#cfc3b3] hover:bg-white/10 hover:text-white"
-              : "border-[#d4c5b0] text-[#5c4e3e] hover:bg-gray-100 hover:text-[#1a1a1a]",
+              : "border-[#96784e] text-[#3d2817] hover:bg-[#bca076] hover:text-[#241910]",
           )}
         >
           Browse All
@@ -193,7 +193,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
             "absolute left-0 right-0 top-full mt-1 z-50 border shadow-2xl max-h-64 overflow-y-auto",
             isDarkMode
               ? "bg-[#181512] border-[#4a3f35] text-[#ece6dd] custom-scrollbar-light"
-              : "bg-[#fdfbf7] border-[#1a1a1a] text-[#2c241a] custom-scrollbar",
+              : "bg-[#decaa9] border-[#1a1a1a] text-[#21150c] custom-scrollbar",
           )}
         >
           {matches.length === 0 ? (
@@ -224,7 +224,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
                       "w-full min-h-[46px] px-3.5 py-2 text-left flex items-center justify-between gap-2 border-b last:border-b-0 transition-colors cursor-pointer",
                       isDarkMode
                         ? "border-[#2f2821] text-[#ece6dd] hover:bg-[#28211b] hover:text-white"
-                        : "border-[#e8e0d2] text-[#2c241a] hover:bg-[#f2eadc] hover:text-[#14110e]",
+                        : "border-[#e8e0d2] text-[#21150c] hover:bg-[#f2eadc] hover:text-[#14110e]",
                       isActive &&
                         (isDarkMode
                           ? "bg-[#28211b] text-white"

@@ -672,15 +672,20 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     return estimateImportCost(analysis.metrics, options, {
       existingSpriteCount:
         isReimportMode && reimportOptions.preserveSpritesAndCharacterIds
-          ? reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0
+          ? reimportSnapshot?.characterAudit.principalSpriteCharacterIds?.length ??
+            reimportSnapshot?.characterAudit.spriteCharacterIds.length ??
+            0
           : 0,
       preserveExistingSprites: Boolean(
         isReimportMode && reimportOptions.preserveSpritesAndCharacterIds,
       ),
       estimatedCastSize:
-        isReimportMode && reimportSnapshot && reimportSnapshot.characterCount > 0
-          ? Math.max(1, reimportSnapshot.characterCount - 1)
+        isReimportMode &&
+        reimportSnapshot &&
+        (reimportSnapshot.characterAudit.principalCharacterIds?.length || 0) > 0
+          ? reimportSnapshot.characterAudit.principalCharacterIds!.length
           : undefined,
+      originalPageLength: adaptationResearch?.originalPageLength ?? null,
     });
   }, [
     analysis,
@@ -688,6 +693,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     isReimportMode,
     reimportOptions.preserveSpritesAndCharacterIds,
     reimportSnapshot,
+    adaptationResearch?.originalPageLength,
   ]);
 
   // Headless Server Background Runner + Live Polling (survives closing tab/modal & restarts)
@@ -851,7 +857,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         title: cleanTitle,
         author: cleanAuthor,
         year: yearHint.trim() || undefined,
-        desiredChapters: adaptationChapters,
+        // Let the server auto-size chapter count to ~50% of the book's original page length
+        desiredChapters:
+          adaptationChapters !== ADAPTATION_BOUNDS.defaultChapters
+            ? adaptationChapters
+            : undefined,
       });
       setAdaptationResearch(research);
       if (research.title) setTitleHint(research.title);
@@ -859,13 +869,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       if (research.year) setYearHint(research.year);
       if (research.culture) setCulture(research.culture);
       if (research.recommendedChapters) {
-        const closest = [...ADAPTATION_BOUNDS.chapterPresets].reduce((prev, curr) =>
-          Math.abs(curr - research.recommendedChapters) <
-          Math.abs(prev - research.recommendedChapters)
-            ? curr
-            : prev,
+        const clamped = Math.max(
+          ADAPTATION_BOUNDS.minChapters,
+          Math.min(ADAPTATION_BOUNDS.maxChapters, Math.round(research.recommendedChapters)),
         );
-        setAdaptationChapters(closest);
+        setAdaptationChapters(clamped);
       }
       if (research.synopsisBrief) {
         setAdaptationSynopsis(research.synopsisBrief);
@@ -900,6 +908,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     adaptationMode?: boolean;
     adaptationSynopsis?: string;
     adaptationChapters?: number;
+    originalPageLength?: number | null;
     recleanToken?: string;
     customCleaningOptions?: SourceCleaningOptions;
   }) => {
@@ -925,6 +934,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         adaptationMode: payload.adaptationMode,
         adaptationSynopsis: payload.adaptationSynopsis,
         adaptationChapters: payload.adaptationChapters,
+        originalPageLength: payload.originalPageLength,
         recleanToken: payload.recleanToken,
         cleaningOptions: payload.adaptationMode ? undefined : activeCleaning,
         useAdaptiveSourceParser: isReimportMode ? reimportOptions.useAdaptiveSourceParser : true,
@@ -1076,6 +1086,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         greatestAuthorScore: parseOptionalInt(greatestAuthorScoreInput, 1, 100),
         goodreadsRating: parseOptionalFloat(goodreadsRatingInput, 0, 5),
         goodreadsUrl: goodreadsUrlInput.trim() || undefined,
+        originalPageLength:
+          options.bookMode === "editorial_adaptation"
+            ? adaptationResearch?.originalPageLength ?? undefined
+            : undefined,
         wikidataId: wikidataIdHint.trim() || undefined,
         openLibraryWorkId: openLibraryWorkIdHint.trim() || undefined,
         wikipediaUrl: wikipediaUrlHint.trim() || undefined,
@@ -1210,11 +1224,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   return (
     <div className="flex-1 flex flex-col space-y-6">
       {/* Architecture Banner */}
-      <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Cloud className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
-            <h3 className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6]">
+            <h3 className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6]">
               Direct Cloud Book Importer (S3 Scratch + Validation Harness + Review Gate)
             </h3>
           </div>
@@ -1319,49 +1333,49 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             </div>
           ) : reimportSnapshot ? (
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
-              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+              <div className="p-2 rounded bg-[#decaa9]/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
                 <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
                   Cover &amp; Thumb
                 </div>
-                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                <div className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                   {reimportSnapshot.cover.exists
                     ? `${Math.round(reimportSnapshot.cover.bytes / 1024)} KB`
                     : "Missing"}
                   {reimportSnapshot.cover.thumbnailExists ? " + Thumb" : ""}
                 </div>
               </div>
-              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+              <div className="p-2 rounded bg-[#decaa9]/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
                 <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
                   Bespoke Plates
                 </div>
-                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                <div className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                   {reimportSnapshot.themes.bespokeThemeKeys.length} themes (
                   {reimportSnapshot.themes.s3FallbackPlateCount} S3)
                 </div>
               </div>
-              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+              <div className="p-2 rounded bg-[#decaa9]/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
                 <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
                   Sprites &amp; Cast
                 </div>
-                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                <div className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                   {reimportSnapshot.characterAudit.spriteCharacterIds.length} sprites ·{" "}
                   {reimportSnapshot.characterCount} chars
                 </div>
               </div>
-              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+              <div className="p-2 rounded bg-[#decaa9]/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
                 <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
                   Valid Voices
                 </div>
-                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                <div className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                   {reimportSnapshot.characterAudit.validVoiceCharacterIds.length} /{" "}
                   {reimportSnapshot.characterCount} valid
                 </div>
               </div>
-              <div className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
+              <div className="p-2 rounded bg-[#decaa9]/80 dark:bg-[#191613] border border-emerald-200/80 dark:border-emerald-900/50">
                 <div className="text-[10px] uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b]">
                   Stale to Purge
                 </div>
-                <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                <div className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                   {reimportSnapshot.staleAssets.audioCount} audio ·{" "}
                   {reimportSnapshot.staleAssets.sceneBackgroundCount} scenes
                 </div>
@@ -1483,7 +1497,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       )}
 
       {retryNotice && (
-        <div className="p-3.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2.5">
+        <div className="p-3.5 rounded-lg bg-[#d5bb90] dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2.5">
           <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
           <span className="flex-1">{retryNotice}</span>
         </div>
@@ -1505,7 +1519,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
       {/* Resumable S3 Scratch Drafts Shelf (Survives Restarts & Browser Refreshes) */}
       {otherResumableDrafts.length > 0 && (
-        <div className="bg-amber-50/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/50 rounded-lg p-4 space-y-2.5">
+        <div className="bg-[#d5bb90]/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/50 rounded-lg p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
               <RefreshCw className="w-3.5 h-3.5" />
@@ -1515,7 +1529,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               Full S3 status records survive server restarts &amp; page reloads
             </span>
           </div>
-          <div className="divide-y divide-amber-200/70 dark:divide-amber-900/40 bg-white/80 dark:bg-[#191613] rounded border border-amber-200/70 dark:border-amber-900/40">
+          <div className="divide-y divide-amber-200/70 dark:divide-amber-900/40 bg-[#decaa9]/80 dark:bg-[#191613] rounded border border-amber-200/70 dark:border-amber-900/40">
             {otherResumableDrafts.map((draft) => (
               <div
                 key={draft.jobId}
@@ -1523,10 +1537,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+                    <span className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6] truncate">
                       {draft.title}
                     </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
                       {draft.progressPercent}% · {draft.lastResumableStage || draft.stage}
                     </span>
                     {(draft.errorCount || 0) > 0 && (
@@ -1623,7 +1637,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             </span>
           </button>
           {showCompletedScratch && (
-            <div className="divide-y divide-emerald-200/70 dark:divide-emerald-900/40 bg-white/80 dark:bg-[#191613] rounded border border-emerald-200/70 dark:border-emerald-900/40">
+            <div className="divide-y divide-emerald-200/70 dark:divide-emerald-900/40 bg-[#decaa9]/80 dark:bg-[#191613] rounded border border-emerald-200/70 dark:border-emerald-900/40">
               {completedScratchJobs.map((job) => (
                 <div
                   key={job.jobId}
@@ -1631,10 +1645,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+                      <span className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6] truncate">
                         {job.title}
                       </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
                         import-scratch/{job.jobId}/
                       </span>
                       {(job.logs?.length || 0) > 0 && (
@@ -1778,7 +1792,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         "px-2.5 py-1 rounded border text-[11px] font-medium transition-colors",
                         errorQueueFilter === tab.id
                           ? "bg-red-700 text-white border-red-700"
-                          : "bg-white/80 dark:bg-[#191613] text-[#4e4336] dark:text-[#c9beaf] border-red-200/80 dark:border-red-900/50 hover:bg-red-100/60 dark:hover:bg-red-950/30",
+                          : "bg-[#decaa9]/80 dark:bg-[#191613] text-[#4e4336] dark:text-[#c9beaf] border-red-200/80 dark:border-red-900/50 hover:bg-red-100/60 dark:hover:bg-red-950/30",
                       )}
                     >
                       {tab.label}
@@ -1787,11 +1801,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 </div>
 
                 {filteredEntries.length === 0 ? (
-                  <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b] py-3 text-center bg-white/70 dark:bg-[#191613] rounded border border-red-200/60 dark:border-red-900/40">
+                  <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b] py-3 text-center bg-[#decaa9]/70 dark:bg-[#191613] rounded border border-red-200/60 dark:border-red-900/40">
                     No error queue entries in this view.
                   </div>
                 ) : (
-                  <div className="max-h-80 overflow-y-auto divide-y divide-red-200/70 dark:divide-red-900/40 bg-white/85 dark:bg-[#191613] rounded border border-red-200/70 dark:border-red-900/40 custom-scrollbar">
+                  <div className="max-h-80 overflow-y-auto divide-y divide-red-200/70 dark:divide-red-900/40 bg-[#decaa9]/85 dark:bg-[#191613] rounded border border-red-200/70 dark:border-red-900/40 custom-scrollbar">
                     {filteredEntries.slice(0, 60).map((entry: ImportErrorQueueEntry) => {
                       const matchingDraft = scratchDrafts.find((d) => d.jobId === entry.jobId);
                       const paramEntries = Object.entries(entry.params || {}).filter(
@@ -1813,7 +1827,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                 >
                                   {entry.severity}
                                 </span>
-                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#4a3f32] dark:text-[#d5c8b6]">
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#4a3f32] dark:text-[#d5c8b6]">
                                   {entry.code}
                                 </span>
                                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300">
@@ -1824,14 +1838,14 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                     {entry.status}
                                   </span>
                                 )}
-                                <span className="font-serif font-semibold text-[#2c241a] dark:text-[#f5efe6] truncate">
+                                <span className="font-serif font-semibold text-[#21150c] dark:text-[#f5efe6] truncate">
                                   {entry.title}
                                 </span>
                                 <span className="text-[10px] font-mono text-[#7c6f60] dark:text-[#9c8f7f]">
                                   ({entry.novelId} · {entry.jobId})
                                 </span>
                               </div>
-                              <p className="text-xs text-[#2c241a] dark:text-[#efe7dc] break-words">
+                              <p className="text-xs text-[#21150c] dark:text-[#efe7dc] break-words">
                                 {entry.message}
                               </p>
                               {paramEntries.length > 0 && (
@@ -1938,7 +1952,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
       {/* Active Import Progress, Resumable Controls & Pre-Publish Review Gate */}
       {activeJob && (
-        <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#c5b095] dark:border-[#4b3e30] rounded-lg p-5 space-y-4 shadow-sm">
+        <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#c5b095] dark:border-[#4b3e30] rounded-lg p-5 space-y-4 shadow-sm">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -1951,10 +1965,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 ) : (
                   <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                 )}
-                <h4 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6] truncate">
+                <h4 className="font-serif font-bold text-base text-[#21150c] dark:text-[#f5efe6] truncate">
                   {activeJob.title}
                 </h4>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
                   {activeJob.novelId}
                 </span>
                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#8b7355]/15 text-[#6b5335] dark:text-[#d4b88c]">
@@ -2039,7 +2053,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <span>{activeJob.progressPercent}% complete</span>
               <span>
                 Live spend:{" "}
-                <strong className="font-mono text-[#2c241a] dark:text-[#f5efe6]">
+                <strong className="font-mono text-[#21150c] dark:text-[#f5efe6]">
                   {formatUsd(activeJob.actualCostUsd)}
                 </strong>{" "}
                 / est. {formatUsd(activeJob.estimate.expectedUsd)}
@@ -2049,41 +2063,41 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
           {/* Live Token & Cloud Usage Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+            <div className="p-2.5 rounded bg-[#decaa9]/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
               <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                 Input Tokens
               </div>
-              <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+              <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6] mt-0.5">
                 {formatCompactNumber(activeJob.actualUsage.textInputTokens)}
               </div>
             </div>
-            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+            <div className="p-2.5 rounded bg-[#decaa9]/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
               <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                 Output + Thinking
               </div>
-              <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+              <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6] mt-0.5">
                 {formatCompactNumber(
                   activeJob.actualUsage.textOutputTokens +
                     activeJob.actualUsage.textThinkingTokens,
                 )}
               </div>
             </div>
-            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+            <div className="p-2.5 rounded bg-[#decaa9]/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
               <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                 S3 Checkpoints
               </div>
-              <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+              <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6] mt-0.5">
                 {activeJob.actualUsage.s3PutCount} PUTs ·{" "}
                 {activeJob.actualUsage.s3BytesUploaded > 0
                   ? `${Math.max(1, Math.round(activeJob.actualUsage.s3BytesUploaded / 1024))} KB`
                   : "0 KB"}
               </div>
             </div>
-            <div className="p-2.5 rounded bg-white/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
+            <div className="p-2.5 rounded bg-[#decaa9]/70 dark:bg-[#191613] border border-[#e5dac8] dark:border-[#2e261f]">
               <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                 Firebase Catalog
               </div>
-              <div className="font-semibold text-[#2c241a] dark:text-[#f5efe6] mt-0.5">
+              <div className="font-semibold text-[#21150c] dark:text-[#f5efe6] mt-0.5">
                 {firestoreSaveStatus === "saved"
                   ? "Synced"
                   : firestoreSaveStatus === "saving"
@@ -2099,10 +2113,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
           {/* PRE-PUBLISH REVIEW GATE */}
           {activeJob.status === "awaiting_review" && activeJob.reviewDraft && (
-            <div className="border-t border-[#d4c5b0] dark:border-[#3a2f24] pt-4 space-y-5">
+            <div className="border-t border-[#96784e] dark:border-[#3a2f24] pt-4 space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
-                  <h5 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-2">
+                  <h5 className="font-serif font-bold text-base text-[#21150c] dark:text-[#f5efe6] flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                     Pre-Publish Review Gate
                   </h5>
@@ -2149,7 +2163,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     "p-3.5 rounded-lg border text-xs space-y-2",
                     activeJob.reviewDraft.validationReport.passed
                       ? "bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-200"
-                      : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800/60 text-amber-900 dark:text-amber-200",
+                      : "bg-[#d5bb90]/80 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800/60 text-amber-900 dark:text-amber-200",
                   )}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -2188,7 +2202,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                               <span className="font-mono uppercase text-[10px] opacity-80 shrink-0">
                                 [{iss.severity}]
                               </span>
-                              <span className="font-mono text-[10px] px-1 rounded bg-black/5 dark:bg-white/10 shrink-0">
+                              <span className="font-mono text-[10px] px-1 rounded bg-black/5 dark:bg-[#decaa9]/10 shrink-0">
                                 {iss.code}
                               </span>
                               <span>{iss.message}</span>
@@ -2198,7 +2212,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                 {paramPairs.map(([k, v]) => (
                                   <span
                                     key={k}
-                                    className="font-mono text-[9.5px] px-1 py-0.2 rounded bg-black/5 dark:bg-white/10 opacity-85"
+                                    className="font-mono text-[9.5px] px-1 py-0.2 rounded bg-black/5 dark:bg-[#decaa9]/10 opacity-85"
                                   >
                                     {k}={Array.isArray(v) ? `[${v.join(",")}]` : String(v)}
                                   </span>
@@ -2216,9 +2230,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               {/* Cover Preview + Vision Critic & Editable Metadata Grid */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 {/* Cover Preview + Regenerate */}
-                <div className="p-3.5 rounded-lg bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-3">
+                <div className="p-3.5 rounded-lg bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                       <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
                       Cover Candidate (v{activeJob.reviewDraft.coverRevision})
                     </span>
@@ -2236,7 +2250,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     )}
                   </div>
 
-                  <div className="aspect-[2/3] w-full max-w-[200px] mx-auto rounded-md overflow-hidden border border-[#d4c5b0] dark:border-[#352c23] bg-[#ebe3d4] dark:bg-[#120f0d] flex items-center justify-center">
+                  <div className="aspect-[2/3] w-full max-w-[200px] mx-auto rounded-md overflow-hidden border border-[#96784e] dark:border-[#352c23] bg-[#bc9f75] dark:bg-[#120f0d] flex items-center justify-center">
                     {coverPreviewUrl ? (
                       <img
                         src={coverPreviewUrl}
@@ -2262,7 +2276,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                       value={customCoverNote}
                       onChange={(e) => setCustomCoverNote(e.target.value)}
                       placeholder="Optional visual tweak (e.g. darker sea, gold serif title)..."
-                      className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                     />
                     <Button
                       size="sm"
@@ -2282,7 +2296,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 </div>
 
                 {/* Metadata, Scores & Goodreads */}
-                <div className="lg:col-span-2 p-3.5 rounded-lg bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-3">
+                <div className="lg:col-span-2 p-3.5 rounded-lg bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <div className="sm:col-span-2">
                       <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
@@ -2292,7 +2306,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         type="text"
                         value={reviewTitle}
                         onChange={(e) => setReviewTitle(e.target.value)}
-                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                     <div>
@@ -2303,7 +2317,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         type="text"
                         value={reviewYear}
                         onChange={(e) => setReviewYear(e.target.value)}
-                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                   </div>
@@ -2317,7 +2331,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         type="text"
                         value={reviewAuthor}
                         onChange={(e) => setReviewAuthor(e.target.value)}
-                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                     <div>
@@ -2328,7 +2342,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         type="text"
                         value={reviewShortOverview}
                         onChange={(e) => setReviewShortOverview(e.target.value)}
-                        className="w-full h-8 px-2.5 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                   </div>
@@ -2341,7 +2355,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                       rows={2}
                       value={reviewDescription}
                       onChange={(e) => setReviewDescription(e.target.value)}
-                      className="w-full p-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      className="w-full p-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                     />
                   </div>
 
@@ -2357,7 +2371,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewBookScore}
                         onChange={(e) => setReviewBookScore(e.target.value)}
                         placeholder="e.g. 88"
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
                       />
                     </div>
                     <div>
@@ -2371,7 +2385,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewAuthorScore}
                         onChange={(e) => setReviewAuthorScore(e.target.value)}
                         placeholder="e.g. 92"
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
                       />
                     </div>
                     <div>
@@ -2386,7 +2400,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewGrRating}
                         onChange={(e) => setReviewGrRating(e.target.value)}
                         placeholder="4.12"
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
                       />
                     </div>
                     <div>
@@ -2398,7 +2412,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewGrUrl}
                         onChange={(e) => setReviewGrUrl(e.target.value)}
                         placeholder="https://goodreads.com/..."
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                   </div>
@@ -2414,7 +2428,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewTranslatedBy}
                         onChange={(e) => setReviewTranslatedBy(e.target.value)}
                         placeholder="e.g. Constance Garnett"
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                     <div>
@@ -2426,7 +2440,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewWikidataId}
                         onChange={(e) => setReviewWikidataId(e.target.value)}
                         placeholder="e.g. Q214371"
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
                       />
                     </div>
                     <div>
@@ -2438,7 +2452,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewOpenLibraryWorkId}
                         onChange={(e) => setReviewOpenLibraryWorkId(e.target.value)}
                         placeholder="e.g. OL468431W"
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
                       />
                     </div>
                     <div>
@@ -2450,7 +2464,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         value={reviewWikipediaUrl}
                         onChange={(e) => setReviewWikipediaUrl(e.target.value)}
                         placeholder="https://en.wikipedia.org/wiki/..."
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                   </div>
@@ -2459,7 +2473,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   {activeJob.reviewDraft.characters.length > 0 && (
                     <div className="pt-2 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                           <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
                           Cast Sprites &amp; Voices ({activeJob.reviewDraft.characters.length})
                           {((activeJob.reviewDraft.spritesGeneratedCount || 0) > 0 ||
@@ -2494,7 +2508,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                             >
                               <div className="col-span-5 flex items-center gap-2 min-w-0">
                                 {!isNarrator && (
-                                  <div className="w-8 h-10 rounded overflow-hidden shrink-0 border border-[#d4c5b0] dark:border-[#352c23] bg-[#f4efe4] dark:bg-[#211c18] flex items-center justify-center">
+                                  <div className="w-8 h-10 rounded overflow-hidden shrink-0 border border-[#96784e] dark:border-[#352c23] bg-[#f4efe4] dark:bg-[#211c18] flex items-center justify-center">
                                     {spriteUrl ? (
                                       <img
                                         src={spriteUrl}
@@ -2510,7 +2524,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                 )}
                                 <div className="min-w-0 flex-1">
                                   <div className="truncate">
-                                    <span className="font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                                    <span className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
                                       {ch.name}
                                     </span>{" "}
                                     <span className="text-[10px] text-[#8b7355]">
@@ -2539,7 +2553,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                         type="button"
                                         disabled={Boolean(regeneratingSpriteCharId)}
                                         onClick={() => void handleRegenerateSprite(ch.id)}
-                                        className="text-[10px] text-[#8b7355] hover:text-[#2c241a] dark:hover:text-[#f5efe6] underline disabled:opacity-50 inline-flex items-center gap-0.5 cursor-pointer"
+                                        className="text-[10px] text-[#8b7355] hover:text-[#2d1f13] dark:hover:text-[#f5efe6] underline disabled:opacity-50 inline-flex items-center gap-0.5 cursor-pointer"
                                       >
                                         {isRegenThis ? (
                                           <>
@@ -2566,7 +2580,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                   }))
                                 }
                                 placeholder="Voice Name"
-                                className="col-span-3 h-7 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-[11px]"
+                                className="col-span-3 h-7 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-[11px]"
                               />
                               <input
                                 type="text"
@@ -2578,7 +2592,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                                   }))
                                 }
                                 placeholder="ElevenLabs Voice ID"
-                                className="col-span-4 h-7 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-[10px] font-mono"
+                                className="col-span-4 h-7 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-[10px] font-mono"
                               />
                             </div>
                           );
@@ -2676,7 +2690,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#f5efe5] dark:bg-[#191613] border border-[#e0d4c2] dark:border-[#352c23] text-[11px] text-[#6b5d4d] dark:text-[#b8aa98]">
               <span>
                 Scratch &amp; logs preserved in S3:{" "}
-                <code className="font-mono text-[#2c241a] dark:text-[#efe7dc]">
+                <code className="font-mono text-[#21150c] dark:text-[#efe7dc]">
                   import-scratch/{activeJob.jobId}/
                 </code>
               </span>
@@ -2741,7 +2755,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     return (
                       <div
                         key={errEntry.id}
-                        className="p-2 rounded bg-white/80 dark:bg-[#191613] border border-red-200/60 dark:border-red-900/40 space-y-1 text-[11px]"
+                        className="p-2 rounded bg-[#decaa9]/80 dark:bg-[#191613] border border-red-200/60 dark:border-red-900/40 space-y-1 text-[11px]"
                       >
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-mono uppercase text-[9.5px] px-1 rounded bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-300">
@@ -2756,7 +2770,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                             </span>
                           )}
                         </div>
-                        <div className="text-[#2c241a] dark:text-[#efe7dc] break-words">
+                        <div className="text-[#21150c] dark:text-[#efe7dc] break-words">
                           {errEntry.message}
                         </div>
                         {paramPairs.length > 0 && (
@@ -2838,13 +2852,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       )}
 
       {/* Step 1: Choose Source */}
-      <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-4">
+      <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-[#8b7355] text-white text-xs font-bold flex items-center justify-center">
               1
             </span>
-            <h3 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6]">
+            <h3 className="font-serif font-bold text-base text-[#21150c] dark:text-[#f5efe6]">
               Choose Book Source
             </h3>
           </div>
@@ -2865,8 +2879,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className={cn(
                   "px-2.5 py-1.5 text-[11px] font-semibold rounded flex items-center gap-1.5 transition-colors",
                   sourceMode === mode.id
-                    ? "bg-white dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] shadow-sm"
-                    : "text-[#5c4d3c] dark:text-[#b8aa98] hover:text-[#2c241a] dark:hover:text-white",
+                    ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
+                    : "text-[#5c4d3c] dark:text-[#b8aa98] hover:text-[#2d1f13] dark:hover:text-white",
                 )}
               >
                 <mode.icon className="w-3.5 h-3.5" />
@@ -2884,7 +2898,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search Standard Ebooks, Project Gutenberg, Wikisource & Internet Archive..."
-                className="flex-1 h-10 px-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+                className="flex-1 h-10 px-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm text-[#21150c] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
               />
               <Button
                 type="submit"
@@ -2933,17 +2947,17 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             </div>
 
             {searchResults.length > 0 && (
-              <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-white dark:bg-[#191613] max-h-72 overflow-y-auto custom-scrollbar">
+              <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-[#decaa9] dark:bg-[#191613] max-h-72 overflow-y-auto custom-scrollbar">
                 {searchResults.map((book) => {
                   const badge = ARCHIVE_BADGE_STYLES[book.source];
                   return (
                     <div
                       key={`${book.source}-${book.id}`}
-                      className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#faf6ef] dark:hover:bg-[#221d18] transition-colors"
+                      className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#f0e4ce] dark:hover:bg-[#221d18] transition-colors"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-serif font-semibold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+                          <span className="font-serif font-semibold text-sm text-[#21150c] dark:text-[#f5efe6] truncate">
                             {book.title}
                           </span>
                           <span
@@ -2954,7 +2968,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                           >
                             {book.sourceLabel}
                           </span>
-                          <span className="px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[10px] font-mono uppercase text-[#6b5d4d] dark:text-[#b8aa98] shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[10px] font-mono uppercase text-[#6b5d4d] dark:text-[#b8aa98] shrink-0">
                             {book.format}
                           </span>
                         </div>
@@ -3000,7 +3014,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
                 placeholder="https://standardebooks.org/ebooks/.../downloads/....epub?source=download (supports .epub, .txt, .html)"
-                className="flex-1 h-10 px-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+                className="flex-1 h-10 px-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm text-[#21150c] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
               />
               <Button
                 type="button"
@@ -3067,7 +3081,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   setUploadedFileName(null);
                 }}
                 placeholder="Or paste raw public-domain book text here..."
-                className="w-full p-3 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono text-[#2c241a] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+                className="w-full p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs font-mono text-[#21150c] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
               />
             )}
 
@@ -3118,7 +3132,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   value={titleHint}
                   onChange={(e) => setTitleHint(e.target.value)}
                   placeholder="e.g. Beloved, The Catcher in the Rye"
-                  className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                  className="w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm"
                 />
               </div>
               <div>
@@ -3130,7 +3144,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   value={authorHint}
                   onChange={(e) => setAuthorHint(e.target.value)}
                   placeholder="e.g. Toni Morrison"
-                  className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                  className="w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -3143,7 +3157,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     value={yearHint}
                     onChange={(e) => setYearHint(e.target.value)}
                     placeholder="1987"
-                    className="w-full h-9 px-2 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                    className="w-full h-9 px-2 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm"
                   />
                 </div>
                 <div>
@@ -3153,17 +3167,24 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   <select
                     value={adaptationChapters}
                     onChange={(e) => setAdaptationChapters(Number(e.target.value))}
-                    className="w-full h-9 px-1.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                    className="w-full h-9 px-1.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs"
                   >
-                    {ADAPTATION_BOUNDS.chapterPresets.map((n) => (
-                      <option key={n} value={n}>
-                        {n === ADAPTATION_BOUNDS.defaultChapters
-                          ? `${n} ch (Default)`
-                          : n === ADAPTATION_BOUNDS.maxChapters
-                            ? `${n} ch (Max)`
-                            : `${n} ch`}
-                      </option>
-                    ))}
+                    {Array.from(
+                      new Set([...ADAPTATION_BOUNDS.chapterPresets, adaptationChapters]),
+                    )
+                      .sort((a, b) => a - b)
+                      .map((n) => (
+                        <option key={n} value={n}>
+                          {adaptationResearch?.recommendedChapters === n &&
+                          adaptationResearch?.originalPageLength
+                            ? `${n} ch (50% target)`
+                            : n === ADAPTATION_BOUNDS.defaultChapters
+                              ? `${n} ch (Default)`
+                              : n === ADAPTATION_BOUNDS.maxChapters
+                                ? `${n} ch (Max)`
+                                : `${n} ch`}
+                        </option>
+                      ))}
                   </select>
                 </div>
               </div>
@@ -3173,7 +3194,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               value={adaptationSynopsis}
               onChange={(e) => setAdaptationSynopsis(e.target.value)}
               placeholder="Optional thematic focus, key settings, or chapter outline notes — or click Research Material below to auto-build a grounded brief..."
-              className="w-full p-2.5 rounded-md bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs leading-relaxed"
+              className="w-full p-2.5 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs leading-relaxed"
             />
 
             {adaptationResearch && (
@@ -3183,9 +3204,16 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                     Grounded Adaptation Brief Ready
                   </div>
-                  <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                  <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 tabular-nums">
                     {adaptationResearch.keyCharacters.length} characters ·{" "}
                     {adaptationResearch.chapterOutline.length} chapter beats
+                    {adaptationResearch.originalPageLength != null
+                      ? ` · Original ${adaptationResearch.originalPageLength.toLocaleString()} pp.${
+                          adaptationResearch.targetAdaptationPages
+                            ? ` → Target ~${adaptationResearch.targetAdaptationPages.toLocaleString()} pp. (50%)`
+                            : ""
+                        }`
+                      : ""}
                     {adaptationResearch.goodreadsRating != null
                       ? ` · Goodreads ${adaptationResearch.goodreadsRating}`
                       : ""}
@@ -3250,6 +3278,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     adaptationMode: true,
                     adaptationSynopsis: adaptationSynopsis.trim() || undefined,
                     adaptationChapters,
+                    originalPageLength: adaptationResearch?.originalPageLength ?? undefined,
                     titleHint: titleHint.trim(),
                     authorHint: authorHint.trim(),
                     yearHint: yearHint.trim() || undefined,
@@ -3271,13 +3300,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
       {/* Step 2: Configure Import, Mode & Interactive Cost Estimator */}
       {analysis && liveEstimate && (
-        <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-5">
+        <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="w-6 h-6 rounded-full bg-[#8b7355] text-white text-xs font-bold flex items-center justify-center">
                 2
               </span>
-              <h3 className="font-serif font-bold text-base text-[#2c241a] dark:text-[#f5efe6]">
+              <h3 className="font-serif font-bold text-base text-[#21150c] dark:text-[#f5efe6]">
                 Configure Import &amp; Cost Estimator
               </h3>
             </div>
@@ -3290,12 +3319,12 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
           {/* Deep Source Cleaning & Boundary Trim Panel */}
           {analysis.cleaningReport && (
-            <div className="rounded-lg bg-white dark:bg-[#191613] border border-[#dfd2bc] dark:border-[#332a21] p-3.5 space-y-3">
+            <div className="rounded-lg bg-[#decaa9] dark:bg-[#191613] border border-[#dfd2bc] dark:border-[#332a21] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => setShowCleaningPanel((v) => !v)}
-                  className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5 hover:underline"
+                  className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5 hover:underline"
                 >
                   <Scissors className="w-3.5 h-3.5 text-[#8b7355]" />
                   Deep Source Cleaning &amp; Boundary Trim
@@ -3333,7 +3362,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               {showCleaningPanel && (
                 <div className="space-y-3 pt-1">
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
-                    <div className="p-2.5 rounded bg-[#faf6ef] dark:bg-[#14110e] border border-[#e8dec9] dark:border-[#2a221b]">
+                    <div className="p-2.5 rounded bg-[#d9c3a0] dark:bg-[#14110e] border border-[#e8dec9] dark:border-[#2a221b]">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
                         Cleaned Opening
                       </div>
@@ -3341,7 +3370,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         {analysis.cleaningReport.openingSnippet}
                       </p>
                     </div>
-                    <div className="p-2.5 rounded bg-[#faf6ef] dark:bg-[#14110e] border border-[#e8dec9] dark:border-[#2a221b]">
+                    <div className="p-2.5 rounded bg-[#d9c3a0] dark:bg-[#14110e] border border-[#e8dec9] dark:border-[#2a221b]">
                       <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
                         Cleaned Closing
                       </div>
@@ -3352,7 +3381,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
-                    <label className="flex items-center gap-2 text-xs text-[#2c241a] dark:text-[#f5efe6] cursor-pointer h-8">
+                    <label className="flex items-center gap-2 text-xs text-[#21150c] dark:text-[#f5efe6] cursor-pointer h-8">
                       <input
                         type="checkbox"
                         checked={cleaningOptions.stripFrontBackMatter}
@@ -3366,7 +3395,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                       />
                       <span>Strip Front &amp; Back Matter</span>
                     </label>
-                    <label className="flex items-center gap-2 text-xs text-[#2c241a] dark:text-[#f5efe6] cursor-pointer h-8">
+                    <label className="flex items-center gap-2 text-xs text-[#21150c] dark:text-[#f5efe6] cursor-pointer h-8">
                       <input
                         type="checkbox"
                         checked={cleaningOptions.scrubOcrArtifacts}
@@ -3391,7 +3420,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                           setCleaningOptions((c) => ({ ...c, startMarker: e.target.value }))
                         }
                         placeholder="e.g. Call me Ishmael."
-                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                        className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                       />
                     </div>
                     <div className="flex items-end gap-2">
@@ -3406,7 +3435,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                             setCleaningOptions((c) => ({ ...c, endMarker: e.target.value }))
                           }
                           placeholder="e.g. THE END"
-                          className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                          className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
                         />
                       </div>
                       <Button
@@ -3438,7 +3467,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 "rounded-lg border p-3 text-xs space-y-1.5",
                 analysis.sourceParseReport.passed
                   ? "bg-emerald-50/60 dark:bg-emerald-950/15 border-emerald-200 dark:border-emerald-900/50 text-emerald-950 dark:text-emerald-100"
-                  : "bg-amber-50/70 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/60 text-amber-950 dark:text-amber-100",
+                  : "bg-[#d5bb90]/70 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/60 text-amber-950 dark:text-amber-100",
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3454,7 +3483,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
-                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-[#decaa9]/10">
                     Parser:{" "}
                     {analysis.sourceParseReport.method === "epub_semantic"
                       ? "EPUB Semantic Spine"
@@ -3462,10 +3491,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         ? "Adaptive Spec LLM"
                         : "Heuristic"}
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-[#decaa9]/10">
                     Score: {analysis.sourceParseReport.score}/100
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                  <span className="px-1.5 py-0.5 rounded bg-black/5 dark:bg-[#decaa9]/10">
                     Reparse Retries: {analysis.sourceParseReport.roundsUsed}/
                     {analysis.sourceParseReport.maxRounds}
                   </span>
@@ -3517,12 +3546,12 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                         "p-3 rounded-md border text-left transition-colors",
                         active
                           ? "bg-[#f3ebdc] dark:bg-[#2b231b] border-[#8b7355] ring-1 ring-[#8b7355]/40"
-                          : "bg-white dark:bg-[#191613] border-[#e0d4c0] dark:border-[#2e261f] hover:border-[#8b7355]/60",
+                          : "bg-[#decaa9] dark:bg-[#191613] border-[#e0d4c0] dark:border-[#2e261f] hover:border-[#8b7355]/60",
                         disabled && "opacity-45 cursor-not-allowed",
                       )}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                        <span className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6]">
                           {meta.label}
                         </span>
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#8b7355]/15 text-[#6b5335] dark:text-[#d4b88c]">
@@ -3549,7 +3578,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 type="text"
                 value={titleHint}
                 onChange={(e) => setTitleHint(e.target.value)}
-                className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                className="w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm"
               />
             </div>
             <div>
@@ -3560,7 +3589,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 type="text"
                 value={authorHint}
                 onChange={(e) => setAuthorHint(e.target.value)}
-                className="w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                className="w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm"
               />
             </div>
             <div>
@@ -3576,7 +3605,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   setNovelIdInput(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
                 }}
                 className={cn(
-                  "w-full h-9 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono",
+                  "w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs font-mono",
                   isReimportMode && "opacity-75 cursor-not-allowed",
                 )}
               />
@@ -3591,7 +3620,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   value={yearHint}
                   onChange={(e) => setYearHint(e.target.value)}
                   placeholder="1883"
-                  className="w-full h-9 px-2 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-sm"
+                  className="w-full h-9 px-2 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm"
                 />
               </div>
               <div>
@@ -3601,7 +3630,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 <select
                   value={culture}
                   onChange={(e) => setCulture(e.target.value)}
-                  className="w-full h-9 px-1.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                  className="w-full h-9 px-1.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs"
                 >
                   {CULTURE_OPTIONS.map((c) => (
                     <option key={c.value} value={c.value}>
@@ -3626,7 +3655,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 value={greatestBooksScoreInput}
                 onChange={(e) => setGreatestBooksScoreInput(e.target.value)}
                 placeholder="Auto-filled if ranked"
-                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
               />
             </div>
             <div>
@@ -3640,7 +3669,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 value={greatestAuthorScoreInput}
                 onChange={(e) => setGreatestAuthorScoreInput(e.target.value)}
                 placeholder="Auto-filled if ranked"
-                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
               />
             </div>
             <div>
@@ -3655,7 +3684,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 value={goodreadsRatingInput}
                 onChange={(e) => setGoodreadsRatingInput(e.target.value)}
                 placeholder="Optional (e.g. 4.18)"
-                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs font-mono"
               />
             </div>
             <div>
@@ -3667,14 +3696,14 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 value={goodreadsUrlInput}
                 onChange={(e) => setGoodreadsUrlInput(e.target.value)}
                 placeholder="https://goodreads.com/book/..."
-                className="w-full h-8 px-2.5 rounded bg-white dark:bg-[#191613] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                className="w-full h-8 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs"
               />
             </div>
           </div>
 
           {/* Pipeline Feature Toggles */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.runValidationHarness}
@@ -3684,7 +3713,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#8b7355]" />
                   Validation &amp; Auto-Repair Harness
                 </div>
@@ -3694,7 +3723,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.pauseForReview}
@@ -3704,7 +3733,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <Eye className="w-3.5 h-3.5 text-[#8b7355]" />
                   Pre-Publish Review Gate
                 </div>
@@ -3714,7 +3743,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.includeAbridged}
@@ -3724,7 +3753,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-[#8b7355]" />
                   Generate Abridged Edition
                 </div>
@@ -3734,7 +3763,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.generateCover}
@@ -3748,7 +3777,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
                   Generate 3:4 Cover + Thumb
                 </div>
@@ -3758,7 +3787,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.runCoverCritic}
@@ -3769,7 +3798,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#8b7355]" />
                   Multimodal Cover Vision QA
                 </div>
@@ -3779,7 +3808,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={Boolean(options.generateSprites)}
@@ -3789,21 +3818,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <ImageIcon className="w-3.5 h-3.5 text-[#8b7355]" />
-                  Character Portrait Sprites (Max 15)
+                  Character Portrait Sprites (Principal Figures)
                 </div>
                 <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
                   {isReimportMode &&
                   reimportOptions.preserveSpritesAndCharacterIds &&
                   (reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0) > 0
-                    ? `Preserves ${reimportSnapshot?.characterAudit.spriteCharacterIds.length} existing S3 sprite(s) at $0; generates 3:4 portraits for missing/new top cast (up to 15 max).`
-                    : "Generates 3:4 literary portraits for up to 15 top non-narrator characters ($0.039 each), optimizes JPEGs & binds assignments."}
+                    ? `Preserves ${reimportSnapshot?.characterAudit.spriteCharacterIds.length} existing S3 sprite(s) at $0; generates 3:4 portraits only for missing Principal Figures (up to 15 max).`
+                    : "Generates 3:4 literary portraits only for Principal Figures (isMain, up to 15 max, $0.039 each), optimizes JPEGs & binds assignments."}
                 </p>
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.autoAssignVoices}
@@ -3814,7 +3843,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
                   Voices + LLM Audit + S3 Sync
                 </div>
@@ -3826,7 +3855,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.indexForSearch}
@@ -3841,7 +3870,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <Search className="w-3.5 h-3.5 text-[#8b7355]" />
                   Index for Unified Search
                 </div>
@@ -3853,7 +3882,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
+            <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input
                 type="checkbox"
                 checked={options.generateEmbeddings}
@@ -3864,7 +3893,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 className="mt-0.5 accent-[#8b7355]"
               />
               <div className="min-w-0">
-                <div className="text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-1.5">
+                <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-[#8b7355]" />
                   Semantic Search Vectors
                 </div>
@@ -3874,8 +3903,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </label>
 
-            <div className="p-3 rounded-md bg-white dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f]">
-              <label className="block text-xs font-semibold text-[#2c241a] dark:text-[#f5efe6] mb-1">
+            <div className="p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f]">
+              <label className="block text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] mb-1">
                 Chapter Scope
               </label>
               <select
@@ -3887,7 +3916,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     maxChapters: val === "all" ? null : Number.parseInt(val, 10),
                   }));
                 }}
-                className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                className="w-full h-8 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
               >
                 <option value="all">Full book ({analysis.metrics.chapterCount} chapters)</option>
                 {[1, 3, 5, 10, 20]
@@ -3910,7 +3939,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   Estimated Import Cost
                 </div>
                 <div className="flex items-baseline gap-2.5">
-                  <span className="font-mono font-bold text-2xl text-[#2c241a] dark:text-[#f5efe6]">
+                  <span className="font-mono font-bold text-2xl text-[#21150c] dark:text-[#f5efe6]">
                     {formatUsd(liveEstimate.expectedUsd)}
                   </span>
                   <span className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
@@ -3920,29 +3949,29 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
 
               <div className="grid grid-cols-3 gap-3 text-xs">
-                <div className="px-3 py-2 rounded bg-white/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
+                <div className="px-3 py-2 rounded bg-[#decaa9]/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
                   <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                     Est. Tokens
                   </div>
-                  <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6]">
                     {formatCompactNumber(
                       liveEstimate.totalInputTokens + liveEstimate.totalOutputTokens,
                     )}
                   </div>
                 </div>
-                <div className="px-3 py-2 rounded bg-white/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
+                <div className="px-3 py-2 rounded bg-[#decaa9]/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
                   <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                     Est. Time
                   </div>
-                  <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6]">
                     {formatEstimatedDuration(liveEstimate.estimatedDurationSeconds)}
                   </div>
                 </div>
-                <div className="px-3 py-2 rounded bg-white/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
+                <div className="px-3 py-2 rounded bg-[#decaa9]/80 dark:bg-[#221d18] border border-[#e5dac8] dark:border-[#2e261f]">
                   <div className="text-[10px] uppercase tracking-wider text-[#8b7355] dark:text-[#a89b8b]">
                     S3 Footprint
                   </div>
-                  <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                  <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6]">
                     {liveEstimate.estimatedS3StorageKb >= 1024
                       ? `${(liveEstimate.estimatedS3StorageKb / 1024).toFixed(2)} MB`
                       : `${liveEstimate.estimatedS3StorageKb} KB`}
@@ -3988,10 +4017,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-medium text-[#2c241a] dark:text-[#f5efe6]">
+                        <span className="font-medium text-[#21150c] dark:text-[#f5efe6]">
                           {item.label}
                         </span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2a221b] text-[#6b5d4d] dark:text-[#b8aa98]">
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2a221b] text-[#6b5d4d] dark:text-[#b8aa98]">
                           {item.modelOrResource}
                         </span>
                       </div>
@@ -4002,7 +4031,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                       )}
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="font-mono font-semibold text-[#2c241a] dark:text-[#f5efe6]">
+                      <div className="font-mono font-semibold text-[#21150c] dark:text-[#f5efe6]">
                         {item.enabled ? formatUsd(item.estimatedUsd) : "$0.00"}
                       </div>
                       <div className="text-[10px] text-[#7a6b5a] dark:text-[#9c8f7f]">
@@ -4015,17 +4044,17 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             )}
 
             {showChapterPreview && (
-              <div className="p-3 border-t border-[#e5dac8] dark:border-[#2e261f] bg-white dark:bg-[#161310] max-h-48 overflow-y-auto custom-scrollbar">
+              <div className="p-3 border-t border-[#e5dac8] dark:border-[#2e261f] bg-[#decaa9] dark:bg-[#161310] max-h-48 overflow-y-auto custom-scrollbar">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
                   {analysis.metrics.chaptersPreview.map((ch) => (
                     <div
                       key={ch.index}
                       className={cn(
-                        "flex items-center justify-between px-2 py-1 rounded bg-[#faf6ef] dark:bg-[#201b17]",
+                        "flex items-center justify-between px-2 py-1 rounded bg-[#d9c3a0] dark:bg-[#201b17]",
                         options.maxChapters && ch.index > options.maxChapters && "opacity-40",
                       )}
                     >
-                      <span className="truncate text-[#2c241a] dark:text-[#e8dfd2]">
+                      <span className="truncate text-[#21150c] dark:text-[#e8dfd2]">
                         {ch.index}. {ch.title}
                       </span>
                       <span className="font-mono text-[#7a6b5a] dark:text-[#9c8f7f] ml-2 shrink-0">
@@ -4085,10 +4114,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       )}
 
       {/* Cloud-Imported Books Catalog */}
-      <div className="bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-3">
+      <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] flex items-center gap-2">
+            <h3 className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6] flex items-center gap-2">
               <Cloud className="w-4 h-4 text-[#8b7355]" />
               Cloud-Imported Books ({cloudBooks.length})
             </h3>
@@ -4112,12 +4141,12 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         </div>
 
         {cloudBooks.length === 0 ? (
-          <div className="p-6 text-center rounded border border-dashed border-[#d4c5b0] dark:border-[#352c23] text-xs text-[#7a6b5a] dark:text-[#9c8f7f]">
+          <div className="p-6 text-center rounded border border-dashed border-[#96784e] dark:border-[#352c23] text-xs text-[#7a6b5a] dark:text-[#9c8f7f]">
             No cloud-imported books yet. Search Project Gutenberg, paste a URL, upload a file, or
             launch an Editorial Adaptation above.
           </div>
         ) : (
-          <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-white dark:bg-[#191613]">
+          <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-[#decaa9] dark:bg-[#191613]">
             {cloudBooks.map((book) => (
               <div
                 key={book.id}
@@ -4125,10 +4154,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               >
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6]">
+                    <span className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6]">
                       {book.metadata.title}
                     </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
                       {book.id}
                     </span>
                     {book.greatestBooksScore != null && (

@@ -447,9 +447,12 @@ export interface TopMatchSelection {
 
 export interface UnifiedRankingResult {
   topMatch: TopMatchSelection | null;
+  topMatches: TopMatchSelection[];
   categoryOrder: SearchCategoryId[];
   categoryScores: Record<SearchCategoryId, number>;
 }
+
+const MAX_TOP_MATCHES = 3;
 
 export function computeUnifiedRanking(params: {
   query: string;
@@ -464,7 +467,8 @@ export function computeUnifiedRanking(params: {
 }): UnifiedRankingResult {
   const q = parseRankQuery(params.query, params.effectiveQuery);
 
-  const bestByCategory: Partial<Record<SearchCategoryId, TopMatchSelection>> = {};
+  const allCandidates: Array<TopMatchSelection & { orderIndex: number }> = [];
+  let matchedCategoryCount = 0;
   const scores: Record<SearchCategoryId, number> = {
     books: 0,
     characters: 0,
@@ -476,97 +480,145 @@ export function computeUnifiedRanking(params: {
   };
 
   if (params.books.length > 0) {
-    let best = { key: `book:${params.books[0].id}`, score: 0 };
-    for (const book of params.books.slice(0, 4)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.books.slice(0, 4).forEach((book, idx) => {
       const s = scoreBookConfidence(book, q);
-      if (s > best.score) best = { key: `book:${book.id}`, score: s };
-    }
-    scores.books = best.score;
-    bestByCategory.books = { category: 'books', itemKey: best.key, score: best.score };
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'books',
+        itemKey: `book:${book.id}`,
+        score: s,
+        orderIndex: idx,
+      });
+    });
+    scores.books = bestScore;
   }
 
   if (params.characters.length > 0) {
-    let best = {
-      key: `character:${params.characters[0].novelId}:${params.characters[0].characterId}`,
-      score: 0,
-    };
-    for (const ch of params.characters.slice(0, 4)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.characters.slice(0, 4).forEach((ch, idx) => {
       const s = scoreCharacterConfidence(ch, q);
-      if (s > best.score) {
-        best = { key: `character:${ch.novelId}:${ch.characterId}`, score: s };
-      }
-    }
-    scores.characters = best.score;
-    bestByCategory.characters = { category: 'characters', itemKey: best.key, score: best.score };
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'characters',
+        itemKey: `character:${ch.novelId}:${ch.characterId}`,
+        score: s,
+        orderIndex: idx,
+      });
+    });
+    scores.characters = bestScore;
   }
 
   if (params.saved.length > 0) {
-    let best = { key: params.saved[0].id, score: 0 };
-    for (const sv of params.saved.slice(0, 3)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.saved.slice(0, 3).forEach((sv, idx) => {
       const s = scoreSavedConfidence(sv, q);
-      if (s > best.score) best = { key: sv.id, score: s };
-    }
-    scores.saved = best.score;
-    bestByCategory.saved = { category: 'saved', itemKey: best.key, score: best.score };
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'saved',
+        itemKey: sv.id,
+        score: s,
+        orderIndex: idx,
+      });
+    });
+    scores.saved = bestScore;
   }
 
   if (params.chats.length > 0) {
-    let best = { key: params.chats[0].id, score: 0 };
-    for (const chat of params.chats.slice(0, 2)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.chats.slice(0, 2).forEach((chat, idx) => {
       const s = scoreChatConfidence(chat, q);
-      if (s > best.score) best = { key: chat.id, score: s };
-    }
-    scores.companion = best.score;
-    bestByCategory.companion = { category: 'companion', itemKey: best.key, score: best.score };
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'companion',
+        itemKey: chat.id,
+        score: s,
+        orderIndex: idx,
+      });
+    });
+    scores.companion = bestScore;
   }
 
   if (params.chapters.length > 0) {
-    let best = { key: `chapter:${params.chapters[0].id}`, score: 0 };
-    for (const ch of params.chapters.slice(0, 4)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.chapters.slice(0, 4).forEach((ch, idx) => {
       const s = scoreChapterConfidence(ch, q);
-      if (s > best.score) best = { key: `chapter:${ch.id}`, score: s };
-    }
-    scores.chapters = best.score;
-    bestByCategory.chapters = { category: 'chapters', itemKey: best.key, score: best.score };
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'chapters',
+        itemKey: `chapter:${ch.id}`,
+        score: s,
+        orderIndex: idx,
+      });
+    });
+    scores.chapters = bestScore;
   }
 
   if (params.scenes.length > 0) {
-    let best = { key: `scene:${params.scenes[0].id}`, score: 0 };
-    for (const sc of params.scenes.slice(0, 4)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.scenes.slice(0, 4).forEach((sc, idx) => {
       const s = scoreSceneConfidence(sc, q);
-      if (s > best.score) best = { key: `scene:${sc.id}`, score: s };
-    }
-    scores.scenes = best.score;
-    bestByCategory.scenes = { category: 'scenes', itemKey: best.key, score: best.score };
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'scenes',
+        itemKey: `scene:${sc.id}`,
+        score: s,
+        orderIndex: idx,
+      });
+    });
+    scores.scenes = bestScore;
   }
 
   if (params.passages.length > 0) {
-    let best = { key: `passage:${params.passages[0].novelId}:${params.passages[0].id}`, score: 0 };
-    for (const p of params.passages.slice(0, 4)) {
+    matchedCategoryCount += 1;
+    let bestScore = 0;
+    params.passages.slice(0, 4).forEach((p, idx) => {
       const s = scorePassageConfidence(p, q);
-      if (s > best.score) {
-        best = { key: `passage:${p.novelId}:${p.id}`, score: s };
-      }
-    }
-    scores.text = best.score;
-    bestByCategory.text = { category: 'text', itemKey: best.key, score: best.score };
-  }
-
-  const activeCandidates = DEFAULT_CATEGORY_ORDER
-    .map((cat) => bestByCategory[cat])
-    .filter((entry): entry is TopMatchSelection => Boolean(entry));
-
-  // Promote a single Top Match when multiple categories matched and confidence is clear
-  let topMatch: TopMatchSelection | null = null;
-  if (activeCandidates.length >= 2) {
-    const sortedCandidates = [...activeCandidates].sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return DEFAULT_CATEGORY_ORDER.indexOf(a.category) - DEFAULT_CATEGORY_ORDER.indexOf(b.category);
+      if (s > bestScore) bestScore = s;
+      allCandidates.push({
+        category: 'text',
+        itemKey: `passage:${p.novelId}:${p.id}`,
+        score: s,
+        orderIndex: idx,
+      });
     });
-    if (sortedCandidates[0] && sortedCandidates[0].score >= 45) {
-      topMatch = sortedCandidates[0];
+    scores.text = bestScore;
+  }
+
+  // Promote up to 3 high-confidence Top Matches when multiple categories matched
+  let topMatches: TopMatchSelection[] = [];
+  if (matchedCategoryCount >= 2) {
+    const seenKeys = new Set<string>();
+    const sortedCandidates = allCandidates
+      .filter((entry) => entry.score >= 45)
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const catDiff =
+          DEFAULT_CATEGORY_ORDER.indexOf(a.category) -
+          DEFAULT_CATEGORY_ORDER.indexOf(b.category);
+        if (catDiff !== 0) return catDiff;
+        return a.orderIndex - b.orderIndex;
+      });
+
+    for (const candidate of sortedCandidates) {
+      if (seenKeys.has(candidate.itemKey)) continue;
+      seenKeys.add(candidate.itemKey);
+      topMatches.push({
+        category: candidate.category,
+        itemKey: candidate.itemKey,
+        score: candidate.score,
+      });
+      if (topMatches.length >= MAX_TOP_MATCHES) break;
     }
   }
+
+  const topMatch = topMatches[0] ?? null;
 
   // Order remaining categories by relevance score descending, keeping familiar tie-break order
   const categoryOrder = [...DEFAULT_CATEGORY_ORDER].sort((a, b) => {
@@ -585,6 +637,7 @@ export function computeUnifiedRanking(params: {
 
   return {
     topMatch,
+    topMatches,
     categoryOrder,
     categoryScores: scores,
   };

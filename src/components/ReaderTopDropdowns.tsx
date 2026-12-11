@@ -526,8 +526,8 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
           ref={chapterBtnRef}
           variant="ghost"
           className={cn(
-            "bg-[#16120e]/70 text-[#ece6dd]/95 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-2 transition-colors flex-1 shrink-0 md:flex-initial md:w-48 justify-between touch-pan-x",
-            isTopChapterMenuOpen && "bg-[#241e18]/95 border-[#d4c5b0]/55 text-white",
+            "bg-[#16120e]/70 text-[#ece6dd]/95 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-2 transition-colors flex-1 shrink-0 md:flex-initial md:w-48 justify-between touch-pan-x",
+            isTopChapterMenuOpen && "bg-[#241e18]/95 border-[#96784e]/55 text-white",
           )}
           title={`${currentChapter?.title || "Chapter"} — Select Chapter (Quick Jump: Ctrl/Cmd+K)`}
           onClick={() => {
@@ -555,8 +555,8 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
           ref={sceneBtnRef}
           variant="ghost"
           className={cn(
-            "bg-[#16120e]/70 text-[#ece6dd]/95 border border-[#d4c5b0]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-2 transition-colors flex-1 shrink-0 md:flex-initial md:w-64 justify-between touch-pan-x",
-            isTopSceneMenuOpen && "bg-[#241e18]/95 border-[#d4c5b0]/55 text-white",
+            "bg-[#16120e]/70 text-[#ece6dd]/95 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-2 transition-colors flex-1 shrink-0 md:flex-initial md:w-64 justify-between touch-pan-x",
+            isTopSceneMenuOpen && "bg-[#241e18]/95 border-[#96784e]/55 text-white",
           )}
           title={`${currentScene?.title || "Scene"} — Select Scene (Quick Jump: Ctrl/Cmd+K)`}
           onClick={() => {

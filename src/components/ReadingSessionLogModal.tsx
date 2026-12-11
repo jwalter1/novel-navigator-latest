@@ -478,7 +478,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
           'grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x border',
           isDarkMode
             ? 'bg-[#1b1713] border-[#2c241c] divide-[#2c241c]'
-            : 'bg-white border-[#e2dacb] divide-[#e2dacb]',
+            : 'bg-[#decaa9] border-[#e2dacb] divide-[#e2dacb]',
         )}
       >
         <div className={cn(compact ? 'p-3.5' : 'p-4', 'space-y-1')}>
@@ -577,10 +577,10 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                       scopeFilter === 'all'
                         ? isDarkMode
                           ? 'bg-[#2a231c] text-white'
-                          : 'bg-white text-[#1c1917] shadow-sm'
+                          : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                         : isDarkMode
                           ? 'text-[#9e8f7c] hover:text-white'
-                          : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                          : 'text-[#6e5f4d] hover:text-[#241910]',
                     )}
                   >
                     All Books
@@ -593,10 +593,10 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                       scopeFilter === 'current'
                         ? isDarkMode
                           ? 'bg-[#2a231c] text-white'
-                          : 'bg-white text-[#1c1917] shadow-sm'
+                          : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                         : isDarkMode
                           ? 'text-[#9e8f7c] hover:text-white'
-                          : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                          : 'text-[#6e5f4d] hover:text-[#241910]',
                     )}
                     title={activeNovelTitle || 'This Book'}
                   >
@@ -612,7 +612,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                     'h-8 px-2.5 text-xs border focus:outline-none max-w-[220px]',
                     isDarkMode
                       ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                      : 'bg-white border-[#d6cebe] text-[#1c1917]',
+                      : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
                   )}
                 >
                   <option value="all">All Books ({allSessions.length})</option>
@@ -636,10 +636,10 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                   isBatchOpen
                     ? isDarkMode
                       ? 'bg-[#2a231c] border-[#463a2d] text-white'
-                      : 'bg-[#f3efe6] border-[#c4b8a5] text-[#1c1917]'
+                      : 'bg-[#f3efe6] border-[#c4b8a5] text-[#1b1109]'
                     : isDarkMode
                       ? 'bg-[#120f0c] border-[#2c241c] text-[#cfc5b7] hover:bg-[#1e1914] hover:text-white'
-                      : 'bg-white border-[#d6cebe] text-[#4a3f35] hover:bg-[#f5f1e8] hover:text-[#1c1917]',
+                      : 'bg-[#decaa9] border-[#9b7d53] text-[#4a3f35] hover:bg-[#c8af89] hover:text-[#241910]',
                 )}
               >
                 <Trash2 className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
@@ -664,7 +664,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                   'pl-8 h-8 text-xs rounded-none',
                   isDarkMode
                     ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59]'
-                    : 'bg-white border-[#d6cebe] text-[#1c1917] placeholder:text-[#8c7e6d]',
+                    : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109] placeholder:text-[#8c7e6d]',
                 )}
               />
             </div>
@@ -677,7 +677,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                 'border p-3.5 space-y-3',
                 isDarkMode
                   ? 'bg-[#1b1713] border-[#2c241c]'
-                  : 'bg-white border-[#e2dacb]',
+                  : 'bg-[#decaa9] border-[#e2dacb]',
               )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-inherit">
@@ -749,7 +749,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                         'h-8 px-2 text-xs border focus:outline-none flex-1 min-w-0 tabular-nums',
                         isDarkMode
                           ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                          : 'bg-[#fcfaf6] border-[#d6cebe] text-[#1c1917]',
+                          : 'bg-[#fcfaf6] border-[#9b7d53] text-[#1b1109]',
                       )}
                     >
                       {distinctDays.map((d) => (
@@ -777,7 +777,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                         'h-8 px-2.5 border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40',
                         isDarkMode
                           ? 'bg-[#120f0c] border-[#3d3028] text-red-400 hover:bg-red-500/10'
-                          : 'bg-white border-[#d6cebe] text-red-700 hover:bg-red-50',
+                          : 'bg-[#decaa9] border-[#9b7d53] text-red-700 hover:bg-red-50',
                       )}
                     >
                       Delete Day
@@ -805,7 +805,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                         'h-8 px-2 text-xs border focus:outline-none flex-1 min-w-0 tabular-nums',
                         isDarkMode
                           ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                          : 'bg-[#fcfaf6] border-[#d6cebe] text-[#1c1917]',
+                          : 'bg-[#fcfaf6] border-[#9b7d53] text-[#1b1109]',
                       )}
                     >
                       {distinctNovels.map((b) => (
@@ -822,7 +822,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                         'h-8 px-2.5 border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40',
                         isDarkMode
                           ? 'bg-[#120f0c] border-[#3d3028] text-red-400 hover:bg-red-500/10'
-                          : 'bg-white border-[#d6cebe] text-red-700 hover:bg-red-50',
+                          : 'bg-[#decaa9] border-[#9b7d53] text-red-700 hover:bg-red-50',
                       )}
                     >
                       Delete Book
@@ -842,7 +842,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                 'border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3',
                 isDarkMode
                   ? 'bg-[#241614] border-red-500/40 text-[#f3ede4]'
-                  : 'bg-red-50 border-red-300 text-[#1c1917]',
+                  : 'bg-red-50 border-red-300 text-[#1b1109]',
               )}
             >
               <div className="text-xs leading-relaxed">
@@ -876,7 +876,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                     'h-8 px-3 border text-xs font-medium whitespace-nowrap cursor-pointer',
                     isDarkMode
                       ? 'bg-[#1b1713] border-[#3a3026] text-[#cfc5b7] hover:text-white'
-                      : 'bg-white border-[#d6cebe] text-[#4a3f35] hover:text-[#1c1917]',
+                      : 'bg-[#decaa9] border-[#9b7d53] text-[#4a3f35] hover:text-[#241910]',
                   )}
                 >
                   Cancel
@@ -894,14 +894,14 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
             'border px-6 py-12 text-center space-y-2',
             isDarkMode
               ? 'bg-[#1b1713]/60 border-[#2c241c] text-[#b5a48e]'
-              : 'bg-white/70 border-[#e2dacb] text-[#6e5f4d]',
+              : 'bg-[#decaa9]/70 border-[#e2dacb] text-[#6e5f4d]',
           )}
         >
           <History className="w-7 h-7 mx-auto opacity-50 mb-2" />
           <p
             className={cn(
               'font-serif text-lg font-semibold',
-              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]',
+              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
             )}
           >
             No reading sessions recorded yet
@@ -917,13 +917,13 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
             'border px-6 py-10 text-center space-y-2',
             isDarkMode
               ? 'bg-[#1b1713]/60 border-[#2c241c] text-[#b5a48e]'
-              : 'bg-white/70 border-[#e2dacb] text-[#6e5f4d]',
+              : 'bg-[#decaa9]/70 border-[#e2dacb] text-[#6e5f4d]',
           )}
         >
           <p
             className={cn(
               'font-serif text-base font-semibold',
-              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]',
+              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
             )}
           >
             {scopeFilter === 'current' && !searchQuery.trim()
@@ -1010,7 +1010,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                   'divide-y border',
                   isDarkMode
                     ? 'bg-[#1b1713] border-[#2c241c] divide-[#2c241c]'
-                    : 'bg-white border-[#e2dacb] divide-[#e2dacb]',
+                    : 'bg-[#decaa9] border-[#e2dacb] divide-[#e2dacb]',
                 )}
               >
                 {group.sessions.map((session) => {
@@ -1049,7 +1049,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                                   'font-serif text-base font-bold text-left truncate inline-flex items-center gap-1 hover:underline underline-offset-4 transition-colors',
                                   isDarkMode
                                     ? 'text-[#ece6dd] hover:text-white'
-                                    : 'text-[#1c1917] hover:text-black',
+                                    : 'text-[#1b1109] hover:text-black',
                                 )}
                               >
                                 <span className="truncate">
@@ -1108,7 +1108,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                             <div
                               className={cn(
                                 'text-base font-sans font-semibold tracking-tight leading-snug',
-                                isDarkMode ? 'text-[#f3ede4]' : 'text-[#1c1917]',
+                                isDarkMode ? 'text-[#f3ede4]' : 'text-[#1b1109]',
                               )}
                             >
                               {formatPageCount(wordsToPages(session.wordsRead))}{' '}
@@ -1151,7 +1151,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                             <div
                               className={cn(
                                 'text-base font-sans font-semibold tracking-tight leading-snug',
-                                isDarkMode ? 'text-[#f3ede4]' : 'text-[#1c1917]',
+                                isDarkMode ? 'text-[#f3ede4]' : 'text-[#1b1109]',
                               )}
                             >
                               {formatSessionDuration(session.durationSeconds)}
@@ -1223,7 +1223,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                 'border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums',
                 isDarkMode
                   ? 'bg-[#1b1713] border-[#2c241c] text-[#b5a48e]'
-                  : 'bg-white border-[#e2dacb] text-[#5e5040]',
+                  : 'bg-[#decaa9] border-[#e2dacb] text-[#5e5040]',
               )}
             >
               <span>
@@ -1245,7 +1245,7 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                     'h-8 px-3 border text-xs font-semibold cursor-pointer whitespace-nowrap',
                     isDarkMode
                       ? 'bg-[#2a231c] border-[#3d3328] text-white hover:bg-[#352c23]'
-                      : 'bg-[#faf8f4] border-[#d6cebe] text-[#1c1917] hover:bg-[#f0ebe2]',
+                      : 'bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109] hover:bg-[#f0ebe2]',
                   )}
                 >
                   Load Next{' '}
@@ -1360,7 +1360,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
               'w-full max-w-3xl max-h-[min(86vh,var(--modal-safe-max-h))] border shadow-2xl flex flex-col overflow-hidden',
               isDarkMode
                 ? 'bg-[#161310] border-[#332a22] text-[#ece6dd]'
-                : 'bg-[#fbf9f5] border-[#d6cebe] text-[#1c1917]',
+                : 'bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]',
               isMaximized && 'modal-maximized-panel',
             )}
           >
@@ -1368,7 +1368,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
             <div
               className={cn(
                 'px-6 py-5 border-b flex items-start justify-between gap-4 shrink-0',
-                isDarkMode ? 'border-[#2a231c]' : 'border-[#e6dfd3]',
+                isDarkMode ? 'border-[#2a231c]' : 'border-[#ae926a]',
               )}
             >
               <div className="space-y-1 min-w-0">
@@ -1408,7 +1408,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                     'h-9 w-9 rounded-none transition-colors',
                     isDarkMode
                       ? 'text-[#c9beae] hover:bg-[#241e19] hover:text-white'
-                      : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917]',
+                      : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
                   )}
                 />
                 <Button
@@ -1421,7 +1421,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                     'h-9 w-9 rounded-none shrink-0 transition-colors',
                     isDarkMode
                       ? 'text-[#c9beae] hover:bg-[#241e19] hover:text-white dark:hover:bg-[#241e19] dark:hover:text-white'
-                      : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-[#1c1917] dark:hover:bg-[#ebe5da] dark:hover:text-[#1c1917]',
+                      : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]',
                   )}
                 >
                   <X className="w-4 h-4" />
@@ -1435,7 +1435,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                 'px-6 py-2.5 border-b flex items-center gap-2 shrink-0',
                 isDarkMode
                   ? 'bg-[#13100d] border-[#2a231c]'
-                  : 'bg-[#f5f1e8] border-[#e6dfd3]',
+                  : 'bg-[#cbb38e] border-[#ae926a]',
               )}
             >
               <button
@@ -1446,10 +1446,10 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                   activeView === 'timeline'
                     ? isDarkMode
                       ? 'bg-[#2a231c] border-[#3d3328] text-white'
-                      : 'bg-white border-[#d6cebe] text-[#1c1917]'
+                      : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]'
                     : isDarkMode
                       ? 'border-transparent text-[#9e8f7c] hover:text-white'
-                      : 'border-transparent text-[#6e5f4d] hover:text-[#1c1917]',
+                      : 'border-transparent text-[#6e5f4d] hover:text-[#241910]',
                 )}
               >
                 <Clock className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
@@ -1463,10 +1463,10 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                   activeView === 'log'
                     ? isDarkMode
                       ? 'bg-[#2a231c] border-[#3d3328] text-white'
-                      : 'bg-white border-[#d6cebe] text-[#1c1917]'
+                      : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]'
                     : isDarkMode
                       ? 'border-transparent text-[#9e8f7c] hover:text-white'
-                      : 'border-transparent text-[#6e5f4d] hover:text-[#1c1917]',
+                      : 'border-transparent text-[#6e5f4d] hover:text-[#241910]',
                 )}
               >
                 <History className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
@@ -1519,7 +1519,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                 'px-6 py-3.5 border-t flex items-center justify-end shrink-0',
                 isDarkMode
                   ? 'border-[#2a231c] bg-[#13100d]'
-                  : 'border-[#e6dfd3] bg-[#f5f1e8]',
+                  : 'border-[#ae926a] bg-[#cbb38e]',
               )}
             >
               <Button

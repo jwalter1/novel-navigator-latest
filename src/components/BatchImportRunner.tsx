@@ -77,6 +77,7 @@ interface BatchImportRunnerProps {
 }
 
 const DEFAULT_SETTINGS: HeadlessBatchSettingsDto = {
+  concurrency: 1,
   autoPublish: true,
   includeAbridged: true,
   generateCover: true,
@@ -274,7 +275,16 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     isAttachedToServer && serverState?.batchId ? serverState.mode : mode;
   const displayedItems: HeadlessBatchItemStateDto[] =
     isAttachedToServer && serverState?.batchId ? serverState.items : stagedItems;
-  const activeItemId = isAttachedToServer ? serverState?.activeItemId || null : null;
+  const activeItemIds: string[] = isAttachedToServer
+    ? serverState?.activeItemIds && serverState.activeItemIds.length > 0
+      ? serverState.activeItemIds
+      : serverState?.activeItemId
+        ? [serverState.activeItemId]
+        : []
+    : [];
+  const activeItemIdSet = useMemo(() => new Set(activeItemIds), [activeItemIds]);
+  const activeItemId = activeItemIds[0] || null;
+  const effectiveConcurrency = Math.max(1, Math.min(10, Math.round(settings.concurrency || 1)));
   const isRunning = isAttachedToServer && isServerWorkerBusy;
   const isPauseRequested = isAttachedToServer && serverState?.status === "pausing";
   const batchNotice = localNotice || (isAttachedToServer ? serverState?.notice || null : null);
@@ -366,12 +376,13 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     }
   };
 
-  const handleSkipCurrent = async () => {
-    if (!activeItemId || isSubmittingAction) return;
+  const handleSkipCurrent = async (targetItemId?: string) => {
+    const idToSkip = targetItemId || activeItemId;
+    if (!idToSkip || isSubmittingAction) return;
     setLocalNotice(null);
     setIsSubmittingAction(true);
     try {
-      const res = await skipHeadlessImportItem(activeItemId);
+      const res = await skipHeadlessImportItem(idToSkip);
       applyServerResponse(res, true);
     } catch (err: any) {
       setLocalNotice(err?.message || "Failed to skip active book.");
@@ -545,7 +556,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
 
   const cardBg = isDarkMode
     ? "bg-[#1b1713] border-[#2f2922]"
-    : "bg-white border-[#e2dacd]";
+    : "bg-[#decaa9] border-[#e2dacd]";
   const subtlePanelBg = isDarkMode
     ? "bg-[#14110e] border-[#2a241e]"
     : "bg-[#f6f2ea] border-[#e5dfd3]";
@@ -593,7 +604,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                 "h-7.5 px-2.5 text-[11px] font-semibold rounded-lg gap-1 cursor-pointer",
                 isDarkMode
                   ? "bg-sky-950/60 border-sky-700/60 text-sky-200 hover:bg-sky-900/60"
-                  : "bg-white border-sky-300 text-sky-800 hover:bg-sky-100",
+                  : "bg-[#decaa9] border-sky-300 text-sky-800 hover:bg-sky-100",
               )}
             >
               <Eye className="w-3 h-3" />
@@ -678,18 +689,26 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               <span className="inline-flex items-center gap-1">
                 <DollarSign className="w-3 h-3 text-emerald-500" />
                 Actual spend:{" "}
-                <strong className={isDarkMode ? "text-[#ece6dd]" : "text-[#1a1a1a]"}>
+                <strong className={isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]"}>
                   {formatUsd(stats.totalCostUsd)}
                 </strong>
               </span>
               <span>·</span>
               <span>
                 Mode:{" "}
-                <strong className={isDarkMode ? "text-[#ece6dd]" : "text-[#1a1a1a]"}>
+                <strong className={isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]"}>
                   {settings.autoPublish
                     ? "Straight-Through (Auto-Approve)"
                     : "Review Gate (Manual Approval)"}
                 </strong>
+              </span>
+              <span>·</span>
+              <span>
+                Concurrency:{" "}
+                <strong className={isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]"}>
+                  {effectiveConcurrency}×
+                </strong>
+                {isRunning && activeItemIds.length > 0 ? ` (${activeItemIds.length} active)` : ""}
               </span>
               <span>·</span>
               <span>
@@ -713,7 +732,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   "h-8 px-2.5 text-xs rounded-lg gap-1.5 cursor-pointer",
                   isDarkMode
                     ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
-                    : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                    : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
                 )}
               >
                 <RefreshCw className={cn("w-3.5 h-3.5", isLoadingStatus && "animate-spin")} />
@@ -729,7 +748,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                 "h-8 px-2.5 text-xs rounded-lg gap-1.5 cursor-pointer",
                 isDarkMode
                   ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
-                  : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                  : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
               )}
             >
               <Settings2 className="w-3.5 h-3.5" />
@@ -788,7 +807,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   "h-8 px-2.5 text-xs font-medium rounded-lg gap-1.5 cursor-pointer",
                   isDarkMode
                     ? "bg-[#221d18] border-[#352e27] text-[#b8afa2] hover:text-rose-300 hover:bg-[#2b251f]"
-                    : "bg-white border-[#d9d2c5] text-[#5a5248] hover:text-rose-700 hover:bg-[#f2ede4]",
+                    : "bg-[#decaa9] border-[#d9d2c5] text-[#5a5248] hover:text-rose-700 hover:bg-[#e6d7be]",
                 )}
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -808,7 +827,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     "h-8 px-2.5 text-xs font-medium rounded-lg gap-1.5 cursor-pointer",
                     isDarkMode
                       ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
-                      : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                      : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
                   )}
                 >
                   <SkipForward className="w-3.5 h-3.5" />
@@ -861,7 +880,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
             "rounded-lg border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
             isDarkMode
               ? "bg-[#191612] border-[#2e2822]"
-              : "bg-[#faf7f2] border-[#e5ded2]",
+              : "bg-[#d6bf9b] border-[#e5ded2]",
           )}
         >
           <div className="min-w-0">
@@ -901,7 +920,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   ? "bg-emerald-600 text-white shadow-xs"
                   : isDarkMode
                     ? "text-[#a89e92] hover:text-[#ece6dd]"
-                    : "text-[#63594d] hover:text-[#1f1b16]",
+                    : "text-[#63594d] hover:text-[#241910]",
               )}
             >
               <Rocket className="w-3 h-3" />
@@ -918,7 +937,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   ? "bg-amber-600 text-white shadow-xs"
                   : isDarkMode
                     ? "text-[#a89e92] hover:text-[#ece6dd]"
-                    : "text-[#63594d] hover:text-[#1f1b16]",
+                    : "text-[#63594d] hover:text-[#241910]",
               )}
             >
               <Eye className="w-3 h-3" />
@@ -927,12 +946,87 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           </div>
         </div>
 
+        {/* Always-Visible Parallel Concurrency Control (1–10) */}
+        <div
+          className={cn(
+            "rounded-lg border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
+            isDarkMode
+              ? "bg-[#191612] border-[#2e2822]"
+              : "bg-[#d6bf9b] border-[#e5ded2]",
+          )}
+        >
+          <div className="min-w-0">
+            <div className="text-xs font-semibold flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Parallel Concurrency</span>
+              <span className={cn("font-mono text-[11px] font-semibold tabular-nums", isDarkMode ? "text-amber-300" : "text-amber-800")}>
+                {effectiveConcurrency} {effectiveConcurrency === 1 ? "book" : "books"} at a time
+              </span>
+            </div>
+            <p className={cn("text-[11px] mt-0.5", mutedText)}>
+              {effectiveConcurrency === 1
+                ? "Sequential processing (1 book at a time). Increase up to 10 to run imports in parallel — adjustable live."
+                : effectiveConcurrency <= 4
+                  ? `Running up to ${effectiveConcurrency} books concurrently on the server with serialized catalog publishing.`
+                  : `High parallelism (${effectiveConcurrency}×): automatic retry/backoff handles Gemini rate limits; S3 catalog writes stay serialized.`}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2.5 flex-wrap shrink-0 self-start sm:self-center">
+            <input
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={effectiveConcurrency}
+              aria-label="Parallel import concurrency"
+              onChange={(e) =>
+                void handleUpdateSetting({ concurrency: Number(e.target.value) })
+              }
+              className="w-24 sm:w-28 accent-amber-600 cursor-pointer"
+            />
+            <div
+              role="group"
+              aria-label="Concurrency presets"
+              className={cn(
+                "inline-flex items-center p-0.5 rounded-lg border",
+                isDarkMode
+                  ? "bg-[#12100d] border-[#2e2822]"
+                  : "bg-[#efe9df] border-[#d9d0c1]",
+              )}
+            >
+              {[1, 2, 3, 5, 10].map((preset) => {
+                const selected = effectiveConcurrency === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => void handleUpdateSetting({ concurrency: preset })}
+                    className={cn(
+                      "px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors cursor-pointer",
+                      selected
+                        ? "bg-amber-600 text-white shadow-xs"
+                        : isDarkMode
+                          ? "text-[#a89e92] hover:text-[#ece6dd]"
+                          : "text-[#63594d] hover:text-[#241910]",
+                    )}
+                  >
+                    {preset}×
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
         {/* Overall Progress Bar */}
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] tabular-nums">
             <span className={mutedText}>
               {isRunning
-                ? "Server background worker running sequentially (survives closing tab)…"
+                ? effectiveConcurrency > 1
+                  ? `Server background worker running ${activeItemIds.length} of up to ${effectiveConcurrency} books in parallel (survives closing tab)…`
+                  : "Server background worker running sequentially (survives closing tab)…"
                 : stats.total > 0 && stats.completed === stats.total
                   ? "All books in batch completed!"
                   : stats.paused > 0
@@ -967,7 +1061,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               "text-xs px-3 py-2 rounded-lg border flex items-center justify-between gap-2",
               isDarkMode
                 ? "bg-amber-950/25 border-amber-800/45 text-amber-200"
-                : "bg-amber-50 border-amber-200 text-amber-900",
+                : "bg-[#d5bb90] border-amber-200 text-amber-900",
             )}
           >
             <span>{batchNotice}</span>
@@ -1062,7 +1156,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   <span>
                     <strong className="block font-medium">Generate Character Sprites</strong>
                     <span className={cn("text-[11px]", mutedText)}>
-                      Creates missing cast portraits (JPEG, max 15)
+                      Creates missing Principal Figure portraits (JPEG, max 15)
                     </span>
                   </span>
                 </label>
@@ -1259,7 +1353,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     "h-8 px-3 text-xs rounded-lg gap-1.5 cursor-pointer",
                     isDarkMode
                       ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
-                      : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                      : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
                   )}
                 >
                   <RefreshCw className={cn("w-3.5 h-3.5", isLoadingStatus && "animate-spin")} />
@@ -1271,7 +1365,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
         ) : (
           displayedItems.map((entry, idx) => {
             const { item } = entry;
-            const isActive = activeItemId === item.id;
+            const isActive = activeItemIdSet.has(item.id);
             const isPublishing = publishingIds.has(item.id);
             const isLogExpanded = expandedLogIds.has(item.id);
             const canReorder = !isAttachedToServer && !isRunning && entry.status === "pending";
@@ -1291,7 +1385,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     label: "Awaiting Review",
                     className: isDarkMode
                       ? "bg-amber-950/50 text-amber-300 border-amber-700/50"
-                      : "bg-amber-50 text-amber-800 border-amber-300",
+                      : "bg-[#d5bb90] text-amber-800 border-amber-300",
                   };
                 case "resolving":
                 case "running":
@@ -1306,7 +1400,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     label: "Paused",
                     className: isDarkMode
                       ? "bg-amber-950/40 text-amber-200 border-amber-700/40"
-                      : "bg-amber-50 text-amber-800 border-amber-200",
+                      : "bg-[#d5bb90] text-amber-800 border-amber-200",
                   };
                 case "failed":
                   return {
@@ -1464,6 +1558,25 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
 
                   {/* Row Actions */}
                   <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                    {isActive && isRunning && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isSubmittingAction}
+                        onClick={() => void handleSkipCurrent(item.id)}
+                        title="Skip this active book after its current step finishes"
+                        className={cn(
+                          "h-7.5 px-2 text-[11px] font-medium rounded-lg gap-1 cursor-pointer",
+                          isDarkMode
+                            ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+                            : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
+                        )}
+                      >
+                        <SkipForward className="w-3 h-3" />
+                        <span>Skip</span>
+                      </Button>
+                    )}
                     {entry.status === "awaiting_review" && entry.jobId && (
                       <>
                         <Button
@@ -1494,7 +1607,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                               "h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer",
                               isDarkMode
                                 ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
-                                : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                                : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
                             )}
                           >
                             <Eye className="w-3 h-3" />
@@ -1536,7 +1649,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                             "h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer",
                             isDarkMode
                               ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
-                              : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                              : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
                           )}
                         >
                           <RotateCcw className="w-3 h-3" />
@@ -1557,7 +1670,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                               "h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer",
                               isDarkMode
                                 ? "bg-[#221d18] border-[#352e27] text-amber-300 hover:bg-[#2b251f]"
-                                : "bg-white border-[#d9d2c5] text-amber-800 hover:bg-[#f2ede4]",
+                                : "bg-[#decaa9] border-[#d9d2c5] text-amber-800 hover:bg-[#e6d7be]",
                             )}
                           >
                             <Cloud className="w-3 h-3" />
@@ -1575,7 +1688,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                           "h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer",
                           isDarkMode
                             ? "text-[#a99f91] hover:text-[#ece6dd] hover:bg-white/5"
-                            : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
+                            : "text-[#665e53] hover:text-[#241910] hover:bg-black/5",
                         )}
                       >
                         <span>Logs ({entry.logs.length})</span>
@@ -1599,7 +1712,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                             "p-1 rounded-md cursor-pointer disabled:opacity-30",
                             isDarkMode
                               ? "text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/5"
-                              : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
+                              : "text-[#665e53] hover:text-[#241910] hover:bg-black/5",
                           )}
                         >
                           <ArrowUp className="w-3.5 h-3.5" />
@@ -1614,7 +1727,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                             "p-1 rounded-md cursor-pointer disabled:opacity-30",
                             isDarkMode
                               ? "text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/5"
-                              : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
+                              : "text-[#665e53] hover:text-[#241910] hover:bg-black/5",
                           )}
                         >
                           <ArrowDown className="w-3.5 h-3.5" />

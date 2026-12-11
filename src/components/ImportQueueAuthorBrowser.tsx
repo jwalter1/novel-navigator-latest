@@ -277,10 +277,10 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
             hasSelection
               ? isDarkMode
                 ? 'bg-[#221c15] border-amber-500/50 text-amber-200 pr-7'
-                : 'bg-amber-50/90 border-amber-400/70 text-amber-900 pr-7'
+                : 'bg-[#d5bb90]/90 border-amber-400/70 text-amber-900 pr-7'
               : isDarkMode
                 ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] hover:border-[#42392f]'
-                : 'bg-white border-[#dcd4c7] text-[#1a1a1a] hover:border-[#c8beae]',
+                : 'bg-[#decaa9] border-[#dcd4c7] text-[#1b1109] hover:border-[#c8beae]',
           )}
         >
           <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -331,7 +331,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
             'absolute top-full left-0 mt-1.5 z-40 w-full sm:w-[26rem] max-w-[calc(100vw-2.5rem)] rounded-lg border shadow-xl overflow-hidden font-sans text-xs backdrop-blur-md',
             isDarkMode
               ? 'bg-[#1a1612]/98 border-[#3b332a] text-[#ece6dd]'
-              : 'bg-white/98 border-[#d4c5b0] text-[#1a1a1a]',
+              : 'bg-[#decaa9]/98 border-[#96784e] text-[#1b1109]',
           )}
         >
           {/* Search Input */}
@@ -363,7 +363,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
                   'w-full h-7.5 pl-7 pr-6 rounded-md border text-xs focus:outline-none focus:ring-1 focus:ring-amber-500',
                   isDarkMode
                     ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#72685c]'
-                    : 'bg-[#faf7f2] border-[#dcd3c4] text-[#1a1a1a] placeholder:text-[#8c8376]',
+                    : 'bg-[#d6bf9b] border-[#dcd3c4] text-[#1b1109] placeholder:text-[#8c8376]',
                 )}
               />
               {filterText && (
@@ -378,7 +378,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
                     'absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer',
                     isDarkMode
                       ? 'text-[#9c9284] hover:text-[#ece6dd]'
-                      : 'text-[#7a7064] hover:text-[#1a1a1a]',
+                      : 'text-[#7a7064] hover:text-[#241910]',
                   )}
                 >
                   <X className="w-3 h-3" />
@@ -393,7 +393,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
               'px-3 py-1.5 border-b flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wider select-none',
               isDarkMode
                 ? 'bg-[#14110e] border-[#2c251e] text-[#9c9284]'
-                : 'bg-[#f8f4ed] border-[#e8dfd1] text-[#73695d]',
+                : 'bg-[#d4bc97] border-[#e8dfd1] text-[#73695d]',
             )}
           >
             <button
@@ -412,7 +412,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
                     : 'text-amber-800'
                   : isDarkMode
                     ? 'hover:text-[#ece6dd]'
-                    : 'hover:text-[#1a1a1a]',
+                    : 'hover:text-[#241910]',
               )}
             >
               <span>Author</span>
@@ -444,7 +444,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
                     : 'text-amber-800'
                   : isDarkMode
                     ? 'hover:text-[#ece6dd]'
-                    : 'hover:text-[#1a1a1a]',
+                    : 'hover:text-[#241910]',
               )}
             >
               <span>Score</span>
@@ -510,7 +510,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
                         isHighlighted
                           ? isDarkMode
                             ? 'bg-[#2a231c] text-[#ece6dd]'
-                            : 'bg-[#f2ede4] text-[#1a1a1a]'
+                            : 'bg-[#d0ba97] text-[#1b1109]'
                           : isDarkMode
                             ? 'text-[#d9d0c3]'
                             : 'text-[#26211b]',
@@ -582,7 +582,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
                       highlightedIndex === filteredEntries.length
                         ? isDarkMode
                           ? 'bg-[#2a231c] text-amber-300'
-                          : 'bg-[#f2ede4] text-amber-900'
+                          : 'bg-[#d0ba97] text-amber-900'
                         : isDarkMode
                           ? 'text-amber-300/90'
                           : 'text-amber-800',
@@ -697,7 +697,10 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
       setIsLoadingWorks(true);
 
       try {
-        const result = await fetchAuthorBibliography(cleaned, options);
+        const result = await fetchAuthorBibliography(cleaned, {
+          ...options,
+          source: 'import-queue',
+        });
         if (requestIdRef.current !== reqId) return;
         setCanonicalAuthor(result.canonicalAuthor || cleaned);
         setFetchedWorks(result.works);
@@ -885,7 +888,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
     'h-8.5 rounded-lg font-sans text-xs border shadow-none focus-visible:ring-1 focus-visible:ring-amber-500',
     isDarkMode
       ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#72685c]'
-      : 'bg-white border-[#dcd4c7] text-[#1a1a1a] placeholder:text-[#8c8376]',
+      : 'bg-[#decaa9] border-[#dcd4c7] text-[#1b1109] placeholder:text-[#8c8376]',
   );
 
   const selectedDirectoryValue = useMemo(() => {
@@ -962,7 +965,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                 'h-8.5 px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45',
                 isDarkMode
                   ? 'bg-[#2a241e] hover:bg-[#352e27] text-[#ece6dd]'
-                  : 'bg-[#e9e2d6] hover:bg-[#dfd6c6] text-[#1a1a1a]',
+                  : 'bg-[#e9e2d6] hover:bg-[#dfd6c6] text-[#1b1109]',
               )}
             >
               Look up
@@ -980,7 +983,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                 className={cn(
                   'inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer',
                   mutedText,
-                  isDarkMode ? 'hover:text-[#ece6dd]' : 'hover:text-[#1a1a1a]',
+                  isDarkMode ? 'hover:text-[#ece6dd]' : 'hover:text-[#241910]',
                 )}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -1042,7 +1045,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                       mutedText,
                       isDarkMode
                         ? 'hover:text-[#ece6dd] hover:bg-white/10'
-                        : 'hover:text-[#1a1a1a] hover:bg-black/5',
+                        : 'hover:text-[#241910] hover:bg-black/5',
                     )}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
@@ -1091,7 +1094,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
               <span className={cn('text-xs', mutedText)}>
                 Look up complete bibliography for{' '}
                 <strong
-                  className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}
+                  className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}
                 >
                   {authorQuery.trim()}
                 </strong>
@@ -1146,7 +1149,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                         : 'text-amber-800'
                       : isDarkMode
                         ? 'hover:text-[#ece6dd]'
-                        : 'hover:text-[#1a1a1a]',
+                        : 'hover:text-[#241910]',
                   )}
                 >
                   <span>Author</span>
@@ -1172,7 +1175,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                         : 'text-amber-800'
                       : isDarkMode
                         ? 'hover:text-[#ece6dd]'
-                        : 'hover:text-[#1a1a1a]',
+                        : 'hover:text-[#241910]',
                   )}
                 >
                   <span>Score</span>
@@ -1301,10 +1304,10 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                         active
                           ? isDarkMode
                             ? 'bg-[#26201a] text-[#ece6dd]'
-                            : 'bg-white text-[#1a1a1a]'
+                            : 'bg-[#decaa9] text-[#1b1109]'
                           : isDarkMode
                             ? 'text-[#9c9284] hover:text-[#ece6dd]'
-                            : 'text-[#665e53] hover:text-[#1a1a1a]',
+                            : 'text-[#665e53] hover:text-[#241910]',
                       )}
                     >
                       {tab.label} <span className="opacity-65">{tab.count}</span>
@@ -1425,7 +1428,7 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                               mutedText,
                               isDarkMode
                                 ? 'hover:text-[#ece6dd]'
-                                : 'hover:text-[#1a1a1a]',
+                                : 'hover:text-[#241910]',
                             )}
                           >
                             Clear ({selectedKeys.size})

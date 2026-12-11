@@ -112,13 +112,13 @@ export const VocabWordTooltip: React.FC<VocabWordTooltipProps> = ({
         "fixed z-[215] pointer-events-none max-w-[276px] min-w-[188px] border px-3 py-2.5 shadow-[0_14px_34px_rgba(0,0,0,0.24)] backdrop-blur-md transition-opacity duration-150",
         isDarkMode
           ? "bg-[#1a1714]/96 border-[#3d342b] text-[#ece6dd]"
-          : "bg-[#fbf9f5]/98 border-[#d4c5b0] text-[#2c241a]",
+          : "bg-[#dcc7a5]/98 border-[#96784e] text-[#21150c]",
       )}
     >
       <div
         className={cn(
           "pb-1.5 mb-1.5 border-b flex items-baseline justify-between gap-2",
-          isDarkMode ? "border-[#3d342b]/80" : "border-[#d4c5b0]/65",
+          isDarkMode ? "border-[#3d342b]/80" : "border-[#96784e]/65",
         )}
       >
         <span className="font-serif font-bold text-[15px] leading-tight truncate">
@@ -140,7 +140,7 @@ export const VocabWordTooltip: React.FC<VocabWordTooltipProps> = ({
         <p
           className={cn(
             "text-[12.5px] leading-snug font-serif line-clamp-4",
-            isDarkMode ? "text-[#ede6db]" : "text-[#1c1917]",
+            isDarkMode ? "text-[#ede6db]" : "text-[#1b1109]",
           )}
         >
           {definition}

@@ -861,7 +861,7 @@ export function RelationshipMapModal({
       <div
         className={cn(
           'rounded-full shrink-0 flex items-center justify-center text-white font-bold font-sans overflow-hidden border',
-          isDarkMode ? 'border-[#332a22]' : 'border-[#d6cebe]',
+          isDarkMode ? 'border-[#332a22]' : 'border-[#9b7d53]',
           sizeClass,
           textClass,
         )}
@@ -912,7 +912,7 @@ export function RelationshipMapModal({
             'relative w-full max-w-7xl h-[92vh] max-h-[min(900px,var(--modal-safe-max-h))] shadow-2xl flex flex-col overflow-hidden border',
             isDarkMode
               ? 'bg-[#141210] border-[#2c241c] text-[#ece6dd]'
-              : 'bg-[#fbf9f5] border-[#d6cebe] text-[#1c1917]',
+              : 'bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]',
             isMaximized && 'modal-maximized-panel',
           )}
         >
@@ -922,7 +922,7 @@ export function RelationshipMapModal({
               'px-4 sm:px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
               isDarkMode
                 ? 'border-[#2c241c] bg-[#191613]'
-                : 'border-[#e6dfd3] bg-[#f7f4ee]',
+                : 'border-[#ae926a] bg-[#d0ba97]',
             )}
           >
             <div className="flex items-center gap-3 min-w-0">
@@ -931,7 +931,7 @@ export function RelationshipMapModal({
                   'w-9 h-9 border flex items-center justify-center shrink-0',
                   isDarkMode
                     ? 'bg-[#241e19] border-[#382e24] text-[#d4c5b0]'
-                    : 'bg-white border-[#d6cebe] text-[#78350f]',
+                    : 'bg-[#decaa9] border-[#9b7d53] text-[#78350f]',
                 )}
               >
                 <Network className="w-4 h-4" />
@@ -977,7 +977,7 @@ export function RelationshipMapModal({
                   'flex items-center border p-0.5',
                   isDarkMode
                     ? 'border-[#2c241c] bg-[#120f0d]'
-                    : 'border-[#d6cebe] bg-white',
+                    : 'border-[#9b7d53] bg-[#decaa9]',
                 )}
               >
                 <button
@@ -987,7 +987,7 @@ export function RelationshipMapModal({
                     'p-1.5 transition-colors',
                     isDarkMode
                       ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                      : 'text-[#4a3f35] hover:bg-[#efeae0] hover:text-black',
+                      : 'text-[#4a3f35] hover:bg-[#b99d73] hover:text-black',
                   )}
                   title="Zoom Out"
                   aria-label="Zoom out"
@@ -1004,7 +1004,7 @@ export function RelationshipMapModal({
                     'p-1.5 transition-colors',
                     isDarkMode
                       ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                      : 'text-[#4a3f35] hover:bg-[#efeae0] hover:text-black',
+                      : 'text-[#4a3f35] hover:bg-[#b99d73] hover:text-black',
                   )}
                   title="Zoom In"
                   aria-label="Zoom in"
@@ -1021,7 +1021,7 @@ export function RelationshipMapModal({
                     'p-1.5 transition-colors',
                     isDarkMode
                       ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                      : 'text-[#4a3f35] hover:bg-[#efeae0] hover:text-black',
+                      : 'text-[#4a3f35] hover:bg-[#b99d73] hover:text-black',
                   )}
                   title="Reset Canvas Center"
                   aria-label="Reset view"
@@ -1037,7 +1037,7 @@ export function RelationshipMapModal({
                   'w-9 h-9 rounded-none transition-colors',
                   isDarkMode
                     ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                    : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black',
+                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black',
                 )}
               />
 
@@ -1050,7 +1050,7 @@ export function RelationshipMapModal({
                   'w-9 h-9 rounded-none transition-colors',
                   isDarkMode
                     ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                    : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black',
+                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black',
                 )}
               >
                 <X className="w-4 h-4" />
@@ -1066,13 +1066,13 @@ export function RelationshipMapModal({
                 'hidden lg:flex w-64 shrink-0 flex-col min-h-0 border-r',
                 isDarkMode
                   ? 'border-[#2c241c] bg-[#171411]'
-                  : 'border-[#e6dfd3] bg-[#f5f1e8]',
+                  : 'border-[#ae926a] bg-[#cbb38e]',
               )}
             >
               <div
                 className={cn(
                   'p-3 border-b shrink-0 space-y-2',
-                  isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                  isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                 )}
               >
                 <div className="flex items-center justify-between text-[11px] uppercase tracking-widest font-sans font-semibold opacity-70">
@@ -1100,7 +1100,7 @@ export function RelationshipMapModal({
                       'w-full h-9 pl-8 pr-7 text-xs font-sans border outline-none transition-colors',
                       isDarkMode
                         ? 'bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59] focus:border-[#8b7355]'
-                        : 'bg-white border-[#d6cebe] text-[#1c1917] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]',
+                        : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109] placeholder:text-[#8c7d6b] focus:border-[#6e5f4d]',
                     )}
                   />
                   {castSearchQuery && (
@@ -1148,10 +1148,10 @@ export function RelationshipMapModal({
                           isFocused
                             ? isDarkMode
                               ? 'bg-[#26201b] text-[#ece6dd]'
-                              : 'bg-white text-[#1c1917]'
+                              : 'bg-[#decaa9] text-[#1b1109]'
                             : isDarkMode
                               ? 'text-[#cfc5b7] hover:bg-[#1e1915] hover:text-white'
-                              : 'text-[#2e2720] hover:bg-[#efeae0] hover:text-black',
+                              : 'text-[#2e2720] hover:bg-[#b99d73] hover:text-black',
                         )}
                       >
                         {renderAvatarBadge(char, 'w-7 h-7', 'text-[10px]')}
@@ -1191,7 +1191,7 @@ export function RelationshipMapModal({
                   'px-3.5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs font-sans shrink-0 relative z-20',
                   isDarkMode
                     ? 'border-[#2c241c] bg-[#171411]'
-                    : 'border-[#e6dfd3] bg-[#f8f5ee]',
+                    : 'border-[#ae926a] bg-[#f8f5ee]',
                 )}
               >
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1204,7 +1204,7 @@ export function RelationshipMapModal({
                         'h-8 px-2.5 border flex items-center gap-1.5 text-xs font-serif font-semibold transition-colors whitespace-nowrap shrink-0 max-w-[200px]',
                         isDarkMode
                           ? 'bg-[#241e19] border-[#3d3329] text-[#ece6dd] hover:bg-[#2c241c]'
-                          : 'bg-white border-[#c9beae] text-[#1c1917] hover:bg-[#efeae0]',
+                          : 'bg-[#decaa9] border-[#c9beae] text-[#1b1109] hover:bg-[#b99d73]',
                       )}
                     >
                       <Crosshair
@@ -1225,13 +1225,13 @@ export function RelationshipMapModal({
                           'absolute left-0 top-full mt-1.5 w-72 max-h-56 sm:max-h-72 border shadow-2xl flex flex-col overflow-hidden z-50',
                           isDarkMode
                             ? 'bg-[#191613] border-[#382e24] text-[#ece6dd]'
-                            : 'bg-white border-[#c9beae] text-[#1c1917]',
+                            : 'bg-[#decaa9] border-[#c9beae] text-[#1b1109]',
                         )}
                       >
                         <div
                           className={cn(
                             'p-2 border-b',
-                            isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+                            isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
                           )}
                         >
                           <input
@@ -1244,7 +1244,7 @@ export function RelationshipMapModal({
                               'w-full h-8 px-2.5 text-xs border outline-none',
                               isDarkMode
                                 ? 'bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59]'
-                                : 'bg-[#fbf9f5] border-[#d6cebe] text-[#1c1917] placeholder:text-[#8c7d6b]',
+                                : 'bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109] placeholder:text-[#8c7d6b]',
                             )}
                           />
                         </div>
@@ -1268,10 +1268,10 @@ export function RelationshipMapModal({
                                   active
                                     ? isDarkMode
                                       ? 'bg-[#2a231d] font-semibold'
-                                      : 'bg-[#f5f1e8] font-semibold'
+                                      : 'bg-[#cbb38e] font-semibold'
                                     : isDarkMode
                                       ? 'hover:bg-[#241e19]'
-                                      : 'hover:bg-[#f7f4ee]',
+                                      : 'hover:bg-[#e6d7be]',
                                 )}
                               >
                                 <div className="flex items-center gap-2 min-w-0">
@@ -1298,7 +1298,7 @@ export function RelationshipMapModal({
                         'h-8 px-2.5 border flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 max-w-[190px]',
                         isDarkMode
                           ? 'border-[#332a22] bg-[#1e1915] text-[#d4c5b0] hover:bg-[#2a231d] hover:text-white'
-                          : 'border-[#d6cebe] bg-white text-[#4a3f35] hover:bg-[#efeae0] hover:text-black',
+                          : 'border-[#9b7d53] bg-[#decaa9] text-[#4a3f35] hover:bg-[#b99d73] hover:text-black',
                       )}
                       title={`Return focus to ${previousFocusChar.name}`}
                     >
@@ -1317,7 +1317,7 @@ export function RelationshipMapModal({
                           'inline-flex items-center border p-0.5 shrink-0',
                           isDarkMode
                             ? 'border-[#332a22] bg-[#120f0d]'
-                            : 'border-[#d6cebe] bg-white',
+                            : 'border-[#9b7d53] bg-[#decaa9]',
                         )}
                       >
                         <button
@@ -1329,7 +1329,7 @@ export function RelationshipMapModal({
                               ? 'bg-amber-700 text-white font-semibold'
                               : isDarkMode
                                 ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                                : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                                : 'text-[#6e5f4d] hover:text-[#241910]',
                           )}
                         >
                           Principal ({mainCharIds.size})
@@ -1342,10 +1342,10 @@ export function RelationshipMapModal({
                             castScope === 'all'
                               ? isDarkMode
                                 ? 'bg-[#2c241c] text-[#ece6dd] font-semibold'
-                                : 'bg-[#ebe5da] text-[#1c1917] font-semibold'
+                                : 'bg-[#ebe5da] text-[#1b1109] font-semibold'
                               : isDarkMode
                                 ? 'text-[#9e8f7c] hover:text-[#ece6dd]'
-                                : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                                : 'text-[#6e5f4d] hover:text-[#241910]',
                           )}
                         >
                           All Cast ({characterList.length})
@@ -1376,7 +1376,7 @@ export function RelationshipMapModal({
                           ? 'bg-amber-700 border-amber-700 text-white font-semibold'
                           : isDarkMode
                             ? 'bg-transparent border-[#332a22] text-[#cfc5b7] hover:bg-[#241e19] hover:text-white'
-                            : 'bg-white border-[#d6cebe] text-[#2e2720] hover:bg-[#efeae0] hover:text-black',
+                            : 'bg-[#decaa9] border-[#9b7d53] text-[#2e2720] hover:bg-[#b99d73] hover:text-black',
                       )}
                     >
                       All Ties ({allSubgraphLinks.length})
@@ -1403,7 +1403,7 @@ export function RelationshipMapModal({
                               ? 'text-white font-semibold border-transparent'
                               : isDarkMode
                                 ? 'bg-transparent border-[#332a22] text-[#cfc5b7] hover:bg-[#241e19] hover:text-white'
-                                : 'bg-white border-[#d6cebe] text-[#2e2720] hover:bg-[#efeae0] hover:text-black',
+                                : 'bg-[#decaa9] border-[#9b7d53] text-[#2e2720] hover:bg-[#b99d73] hover:text-black',
                           )}
                           style={
                             active
@@ -1437,7 +1437,7 @@ export function RelationshipMapModal({
                         'h-7 w-7 border flex items-center justify-center disabled:opacity-35 transition-colors',
                         isDarkMode
                           ? 'border-[#332a22] hover:bg-[#241e19]'
-                          : 'border-[#d6cebe] bg-white hover:bg-[#efeae0]',
+                          : 'border-[#9b7d53] bg-[#decaa9] hover:bg-[#b99d73]',
                       )}
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
@@ -1451,7 +1451,7 @@ export function RelationshipMapModal({
                         'h-7 w-7 border flex items-center justify-center disabled:opacity-35 transition-colors',
                         isDarkMode
                           ? 'border-[#332a22] hover:bg-[#241e19]'
-                          : 'border-[#d6cebe] bg-white hover:bg-[#efeae0]',
+                          : 'border-[#9b7d53] bg-[#decaa9] hover:bg-[#b99d73]',
                       )}
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -2020,7 +2020,7 @@ export function RelationshipMapModal({
                         'px-3 py-1.5 text-[11px] font-sans border pointer-events-auto flex items-center gap-2',
                         isDarkMode
                           ? 'bg-[#1a1612]/90 border-[#332a22] text-[#cfc5b7]'
-                          : 'bg-white/90 border-[#d6cebe] text-[#4a3f35]',
+                          : 'bg-[#decaa9]/90 border-[#9b7d53] text-[#4a3f35]',
                       )}
                     >
                       <span>
@@ -2048,7 +2048,7 @@ export function RelationshipMapModal({
                         'px-4 py-2 text-xs font-sans border pointer-events-auto flex flex-wrap items-center gap-2',
                         isDarkMode
                           ? 'bg-[#1a1612]/90 border-[#332a22] text-[#cfc5b7]'
-                          : 'bg-white/90 border-[#d6cebe] text-[#4a3f35]',
+                          : 'bg-[#decaa9]/90 border-[#9b7d53] text-[#4a3f35]',
                       )}
                     >
                       <span>
@@ -2078,7 +2078,7 @@ export function RelationshipMapModal({
                     'hidden sm:block absolute bottom-3 left-3 pointer-events-none text-[11px] font-sans px-3 py-1.5 border backdrop-blur-sm',
                     isDarkMode
                       ? 'bg-[#171411]/85 border-[#2c241c] text-[#a89985]'
-                      : 'bg-white/85 border-[#d6cebe] text-[#5c4d3c]',
+                      : 'bg-[#decaa9]/85 border-[#9b7d53] text-[#5c4d3c]',
                   )}
                 >
                   Click any character to focus on them · Solid lines show direct ties; curved arcs show ties among attached characters
@@ -2090,7 +2090,7 @@ export function RelationshipMapModal({
             <div
               className={cn(
                 'w-full h-[44%] md:h-auto md:w-80 lg:w-[390px] border-t md:border-t-0 md:border-l flex flex-col shrink-0 overflow-y-auto',
-                isDarkMode ? 'border-[#2c241c] bg-[#171411]' : 'border-[#e6dfd3] bg-white',
+                isDarkMode ? 'border-[#2c241c] bg-[#171411]' : 'border-[#ae926a] bg-[#decaa9]',
               )}
             >
               {activeSelectedLink && (
@@ -2099,7 +2099,7 @@ export function RelationshipMapModal({
                     'flex items-center border-b px-3 py-2 gap-1.5 shrink-0 text-xs font-sans',
                     isDarkMode
                       ? 'border-[#2c241c] bg-[#1a1714]'
-                      : 'border-[#e6dfd3] bg-[#f7f4ee]',
+                      : 'border-[#ae926a] bg-[#d0ba97]',
                   )}
                 >
                   <button
@@ -2111,7 +2111,7 @@ export function RelationshipMapModal({
                         ? 'bg-amber-700 text-white font-semibold'
                         : isDarkMode
                           ? 'text-[#cfc5b7] hover:bg-[#241e19] hover:text-white'
-                          : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black',
+                          : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black',
                     )}
                   >
                     <UserCheck className="w-3.5 h-3.5 shrink-0" />
@@ -2126,7 +2126,7 @@ export function RelationshipMapModal({
                         ? 'bg-amber-700 text-white font-semibold'
                         : isDarkMode
                           ? 'text-[#cfc5b7] hover:bg-[#241e19] hover:text-white'
-                          : 'text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black',
+                          : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black',
                     )}
                   >
                     <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
@@ -2191,7 +2191,7 @@ export function RelationshipMapModal({
                               'absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full border flex items-center justify-center',
                               isDarkMode
                                 ? 'bg-[#231e19] border-white/10 text-amber-400'
-                                : 'bg-white border-stone-200 text-amber-700',
+                                : 'bg-[#decaa9] border-stone-200 text-amber-700',
                             )}
                           >
                             <ArrowRightLeft className="w-3 h-3" />
@@ -2237,7 +2237,7 @@ export function RelationshipMapModal({
                             'p-3.5 border leading-relaxed text-xs font-serif',
                             isDarkMode
                               ? 'bg-white/[0.03] border-white/10 text-stone-200'
-                              : 'bg-[#fbf9f5] border-[#e2dacb] text-stone-800',
+                              : 'bg-[#dcc7a5] border-[#e2dacb] text-stone-800',
                           )}
                         >
                           {activeSelectedLink.description}
@@ -2319,7 +2319,7 @@ export function RelationshipMapModal({
                               'w-full text-xs rounded-none flex items-center justify-center gap-2',
                               isDarkMode
                                 ? 'border-[#332a22] hover:bg-[#241e19] hover:text-white'
-                                : 'border-[#d6cebe] hover:bg-[#efeae0] hover:text-black',
+                                : 'border-[#9b7d53] hover:bg-[#b99d73] hover:text-black',
                             )}
                           >
                             <Crosshair className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -2335,7 +2335,7 @@ export function RelationshipMapModal({
                               'w-full text-xs rounded-none flex items-center justify-center gap-2',
                               isDarkMode
                                 ? 'border-[#332a22] hover:bg-[#241e19] hover:text-white'
-                                : 'border-[#d6cebe] hover:bg-[#efeae0] hover:text-black',
+                                : 'border-[#9b7d53] hover:bg-[#b99d73] hover:text-black',
                             )}
                           >
                             <Crosshair className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -2392,7 +2392,7 @@ export function RelationshipMapModal({
                           'w-full h-8 px-3 border text-xs font-sans font-medium flex items-center justify-center gap-1.5 transition-colors',
                           isDarkMode
                             ? 'border-[#332a22] bg-[#1e1915] text-[#d4c5b0] hover:bg-[#2a231d] hover:text-white'
-                            : 'border-[#d6cebe] bg-[#f7f4ee] text-[#4a3f35] hover:bg-[#ebe5da] hover:text-black',
+                            : 'border-[#9b7d53] bg-[#d0ba97] text-[#4a3f35] hover:bg-[#b4976c] hover:text-black',
                         )}
                       >
                         <Users className="w-3.5 h-3.5 shrink-0 text-amber-600" />
@@ -2486,7 +2486,7 @@ export function RelationshipMapModal({
                                   'p-3 border text-left transition-colors space-y-2',
                                   isDarkMode
                                     ? 'bg-[#1b1713] border-[#2c241c]'
-                                    : 'bg-[#fbf9f5] border-[#e2dacb]',
+                                    : 'bg-[#dcc7a5] border-[#e2dacb]',
                                 )}
                               >
                                 <div className="flex items-center justify-between gap-2">
@@ -2536,7 +2536,7 @@ export function RelationshipMapModal({
                                       'text-[11px] font-sans font-semibold flex items-center gap-1 px-2 py-1 border transition-colors whitespace-nowrap shrink-0',
                                       isDarkMode
                                         ? 'border-[#332a22] text-[#d4c5b0] hover:bg-[#26201b] hover:text-white'
-                                        : 'border-[#d6cebe] text-[#5c4d3c] bg-white hover:bg-[#efeae0] hover:text-black',
+                                        : 'border-[#9b7d53] text-[#5c4d3c] bg-[#decaa9] hover:bg-[#b99d73] hover:text-black',
                                     )}
                                   >
                                     <span>Inspect Perspectives</span>
@@ -2549,7 +2549,7 @@ export function RelationshipMapModal({
                                       'text-[11px] font-sans font-semibold flex items-center gap-1 px-2 py-1 border transition-colors whitespace-nowrap shrink-0',
                                       isDarkMode
                                         ? 'border-[#332a22] text-amber-400 hover:bg-[#26201b] hover:text-amber-300'
-                                        : 'border-[#d6cebe] text-amber-800 bg-white hover:bg-[#efeae0] hover:text-amber-950',
+                                        : 'border-[#9b7d53] text-amber-800 bg-[#decaa9] hover:bg-[#b99d73] hover:text-amber-950',
                                     )}
                                   >
                                     <Crosshair className="w-3 h-3 shrink-0" />
@@ -2595,7 +2595,7 @@ export function RelationshipMapModal({
                                 'p-3 border text-left transition-colors space-y-1.5',
                                 isDarkMode
                                   ? 'bg-[#1b1713] border-[#2c241c]'
-                                  : 'bg-[#fbf9f5] border-[#e2dacb]',
+                                  : 'bg-[#dcc7a5] border-[#e2dacb]',
                               )}
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -2648,7 +2648,7 @@ export function RelationshipMapModal({
                                     'text-[11px] font-sans font-semibold flex items-center gap-1 px-2 py-1 border transition-colors whitespace-nowrap shrink-0',
                                     isDarkMode
                                       ? 'border-[#332a22] text-[#d4c5b0] hover:bg-[#26201b] hover:text-white'
-                                      : 'border-[#d6cebe] text-[#5c4d3c] bg-white hover:bg-[#efeae0] hover:text-black',
+                                      : 'border-[#9b7d53] text-[#5c4d3c] bg-[#decaa9] hover:bg-[#b99d73] hover:text-black',
                                   )}
                                 >
                                   <span>Inspect Perspectives</span>

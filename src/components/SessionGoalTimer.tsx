@@ -203,7 +203,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
               ? "border-amber-400/65 text-amber-200 hover:bg-[#241e18]/90"
               : isActive
                 ? "border-amber-400/45 text-[#f5efe6] hover:bg-[#241e18]/90"
-                : "border-[#d4c5b0]/25 text-[#ece6dd]/85 hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45",
+                : "border-[#96784e]/25 text-[#ece6dd]/85 hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45",
         )
       : variant === "menu"
         ? cn(
@@ -215,10 +215,10 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
               : isActive
                 ? darkSurface
                   ? "border-amber-500/50 bg-amber-500/10 text-amber-200"
-                  : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14]"
+                  : "border-[#b88946] bg-[#d2b688] text-[#5c3d14]"
                 : darkSurface
                   ? "border-[#3a3128] bg-[#191511] text-[#d6cdc0] hover:bg-[#241e18] hover:text-white"
-                  : "border-[#d8cebe] bg-white text-[#3d3328] hover:bg-[#f2ece1] hover:text-black",
+                  : "border-[#9b7d53] bg-[#decaa9] text-[#3d3328] hover:bg-[#bca076] hover:text-black",
           )
         : cn(
             "relative overflow-hidden h-7 px-2.5 rounded-none border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors tabular-nums",
@@ -229,14 +229,14 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
               : isFinalMinute
                 ? darkSurface
                   ? "border-amber-400/60 bg-amber-500/15 text-amber-200"
-                  : "border-amber-600 bg-amber-50 text-amber-900"
+                  : "border-amber-600 bg-[#d5bb90] text-amber-900"
                 : isActive
                   ? darkSurface
                     ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/15"
-                    : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14] hover:bg-[#efe0c4]"
+                    : "border-[#b88946] bg-[#d2b688] text-[#5c3d14] hover:bg-[#efe0c4]"
                   : darkSurface
                     ? "border-[#332b23] bg-[#1b1714] text-[#d6cdc0] hover:bg-[#28221c] hover:text-white"
-                    : "border-[#dfd5c5] bg-white text-[#3d3328] hover:bg-[#f2ece1] hover:text-black",
+                    : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:bg-[#bca076] hover:text-black",
           );
 
   return (
@@ -327,14 +327,14 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
               "z-[130] border shadow-xl font-sans transition-colors",
               darkSurface
                 ? "bg-[#181410] border-[#383027] text-[#f3ede3]"
-                : "bg-[#fbf9f5] border-[#d8cebe] text-[#1c1917]",
+                : "bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]",
             )}
           >
             {/* Header */}
             <div
               className={cn(
                 "flex items-center justify-between px-4 py-3 border-b",
-                darkSurface ? "border-[#2c251e]" : "border-[#e6ddd0]",
+                darkSurface ? "border-[#2c251e]" : "border-[#ae926a]",
               )}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -402,7 +402,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                                 : "border-[#9c6b27] bg-[#f4e8d2] text-[#5c3d14] font-semibold"
                               : darkSurface
                                 ? "border-[#302820] bg-[#1e1a15] text-[#cfc5b7] hover:border-[#4d4134] hover:text-white"
-                                : "border-[#dfd5c5] bg-white text-[#3d3328] hover:border-[#b8a993] hover:text-black",
+                                : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:border-[#b8a993] hover:text-black",
                           )}
                         >
                           {mins}m
@@ -455,7 +455,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         "h-8 w-8 border flex items-center justify-center cursor-pointer transition-colors",
                         darkSurface
                           ? "border-[#302820] bg-[#1e1a15] text-[#cfc5b7] hover:text-white"
-                          : "border-[#dfd5c5] bg-white text-[#3d3328] hover:text-black",
+                          : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:text-black",
                       )}
                     >
                       <Minus className="w-3 h-3" />
@@ -478,7 +478,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         "h-8 w-16 border text-center text-xs font-mono font-semibold tabular-nums focus:outline-none",
                         darkSurface
                           ? "border-[#383027] bg-[#14110e] text-[#f3ede3] focus:border-[#d4a052]"
-                          : "border-[#d8cebe] bg-white text-[#1c1917] focus:border-[#9c6b27]",
+                          : "border-[#9b7d53] bg-[#decaa9] text-[#1b1109] focus:border-[#9c6b27]",
                       )}
                     />
                     <button
@@ -491,7 +491,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         "h-8 w-8 border flex items-center justify-center cursor-pointer transition-colors",
                         darkSurface
                           ? "border-[#302820] bg-[#1e1a15] text-[#cfc5b7] hover:text-white"
-                          : "border-[#dfd5c5] bg-white text-[#3d3328] hover:text-black",
+                          : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:text-black",
                       )}
                     >
                       <Plus className="w-3 h-3" />
@@ -521,7 +521,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       "w-full h-8 px-2.5 border text-xs focus:outline-none",
                       darkSurface
                         ? "border-[#302820] bg-[#14110e] text-[#f3ede3] placeholder:text-[#6e6458] focus:border-[#d4a052]"
-                        : "border-[#dfd5c5] bg-white text-[#1c1917] placeholder:text-[#a29584] focus:border-[#9c6b27]",
+                        : "border-[#a4875e] bg-[#decaa9] text-[#1b1109] placeholder:text-[#a29584] focus:border-[#9c6b27]",
                     )}
                   />
                 </div>
@@ -647,7 +647,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                               : "text-emerald-700"
                             : darkSurface
                               ? "text-[#f5efe6]"
-                              : "text-[#1c1917]",
+                              : "text-[#1b1109]",
                         )}
                       >
                         {formatCountdownClock(timer.remainingSeconds)}
@@ -749,7 +749,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                           "h-8 border text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors",
                           darkSurface
                             ? "border-[#383027] bg-[#1e1a15] text-[#e0d7ca] hover:bg-[#2a241e] hover:text-white"
-                            : "border-[#dfd5c5] bg-white text-[#2c241a] hover:bg-[#f2ece1]",
+                            : "border-[#a4875e] bg-[#decaa9] text-[#21150c] hover:bg-[#bca076]",
                         )}
                       >
                         <Plus className="w-3 h-3" />
@@ -809,7 +809,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       }
                       className="accent-[#b07a30] cursor-pointer"
                     />
-                    <span className={darkSurface ? "text-[#b8afa2]" : "text-[#5c4e3e]"}>
+                    <span className={darkSurface ? "text-[#b8afa2]" : "text-[#3d2817]"}>
                       Chime
                     </span>
                   </label>
@@ -825,7 +825,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       }
                       className="accent-[#b07a30] cursor-pointer"
                     />
-                    <span className={darkSurface ? "text-[#b8afa2]" : "text-[#5c4e3e]"}>
+                    <span className={darkSurface ? "text-[#b8afa2]" : "text-[#3d2817]"}>
                       Pause audio at 00:00
                     </span>
                   </label>
@@ -866,7 +866,7 @@ export const SessionGoalCompletionBanner: React.FC<
             "fixed top-[max(1rem,calc(env(safe-area-inset-top)+0.5rem))] left-1/2 -translate-x-1/2 z-[150] w-[calc(100vw-2rem)] max-w-md border shadow-2xl px-4 py-3.5 font-sans",
             isDarkMode
               ? "bg-[#1a1612]/96 border-[#d4a052]/55 text-[#f5efe6] backdrop-blur-md"
-              : "bg-[#fbf9f5]/96 border-[#b88946] text-[#1c1917] backdrop-blur-md",
+              : "bg-[#dcc7a5]/96 border-[#b88946] text-[#1b1109] backdrop-blur-md",
           )}
         >
           <div className="flex items-start justify-between gap-3">
@@ -888,7 +888,7 @@ export const SessionGoalCompletionBanner: React.FC<
                 <p
                   className={cn(
                     "text-xs mt-0.5 leading-snug",
-                    isDarkMode ? "text-[#b8afa2]" : "text-[#5c4e3e]",
+                    isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                   )}
                 >
                   You reached your{" "}
@@ -920,7 +920,7 @@ export const SessionGoalCompletionBanner: React.FC<
                       "h-7 px-2.5 border text-[11px] font-semibold cursor-pointer transition-colors",
                       isDarkMode
                         ? "border-[#3a3128] bg-[#221d18] text-[#e0d7ca] hover:text-white"
-                        : "border-[#d8cebe] bg-white text-[#2c241a] hover:bg-[#f2ece1]",
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#21150c] hover:bg-[#bca076]",
                     )}
                   >
                     +5 Min

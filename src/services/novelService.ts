@@ -42,6 +42,11 @@ function normalizeImportedRecord(raw: any): ImportedCatalogRecord | null {
       ...(typeof meta.translatedBy === 'string' && meta.translatedBy.trim()
         ? { translatedBy: meta.translatedBy.trim().slice(0, 160) }
         : {}),
+      ...(typeof meta.originalPageLength === 'number' &&
+      Number.isFinite(meta.originalPageLength) &&
+      meta.originalPageLength > 0
+        ? { originalPageLength: Math.round(meta.originalPageLength) }
+        : {}),
       year: String(meta.year || ''),
       description: String(meta.description || ''),
       coverImage: String(meta.coverImage || ''),
@@ -100,6 +105,11 @@ export async function saveImportedCatalogRecord(
       author: String(record.metadata.author || 'Unknown Author').slice(0, 180),
       ...(typeof record.metadata.translatedBy === 'string' && record.metadata.translatedBy.trim()
         ? { translatedBy: record.metadata.translatedBy.trim().slice(0, 160) }
+        : {}),
+      ...(typeof record.metadata.originalPageLength === 'number' &&
+      Number.isFinite(record.metadata.originalPageLength) &&
+      record.metadata.originalPageLength > 0
+        ? { originalPageLength: Math.round(record.metadata.originalPageLength) }
         : {}),
       year: String(record.metadata.year || '').slice(0, 40),
       description: String(record.metadata.description || '').slice(0, 2000),

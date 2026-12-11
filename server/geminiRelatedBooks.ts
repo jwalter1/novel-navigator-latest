@@ -665,3 +665,88 @@ export async function getOrGenerateRelatedBooks(
     inFlightRequests.delete(inflightKey);
   }
 }
+
+const MAX_CACHED_UNIMPORTED_PER_NOVEL = 60;
+
+/**
+ * Merges newly discovered unimported related books (from "Load More") into a novel's
+ * persistent S3 + memory related-books cache so subsequent page loads and other users
+ * immediately receive them without re-calling Gemini.
+ */
+export async function appendDiscoveredRelatedBooksToCache(
+  rawNovelId: string,
+  newBooks: GeminiRelatedUnimportedBook[],
+  deps: RelatedBooksDeps,
+): Promise<boolean> {
+  if (!rawNovelId || !Array.isArray(newBooks) || newBooks.length === 0) {
+    return false;
+  }
+  let cleanNovelId: string;
+  try {
+    cleanNovelId = validateNovelId(rawNovelId);
+  } catch {
+    return false;
+  }
+
+  try {
+    const existing =
+      memoryCache.get(cleanNovelId)?.data ||
+      (await readCacheFromS3(cleanNovelId, deps));
+
+    const base: CachedRelatedBooksResult = existing
+      ? {
+          ...existing,
+          imported: [...existing.imported],
+          unimported: [...existing.unimported],
+        }
+      : {
+          version: CACHE_SCHEMA_VERSION,
+          novelId: cleanNovelId,
+          generatedAt: new Date().toISOString(),
+          model: RELATED_BOOKS_MODEL,
+          catalogCount: 0,
+          imported: [],
+          unimported: [],
+        };
+
+    const seenKeys = new Set<string>(
+      base.unimported.map((b) => normalizeBookKey(b.title, b.author)),
+    );
+    const seenTitles = new Set<string>(
+      base.unimported.map((b) => normalizeTitleOnly(b.title)),
+    );
+
+    let added = 0;
+    for (const item of newBooks) {
+      if (!item?.title || !item?.author) continue;
+      if (base.unimported.length >= MAX_CACHED_UNIMPORTED_PER_NOVEL) break;
+      const key = normalizeBookKey(item.title, item.author);
+      const titleKey = normalizeTitleOnly(item.title);
+      if (seenKeys.has(key) || (titleKey && seenTitles.has(titleKey))) continue;
+      seenKeys.add(key);
+      if (titleKey) seenTitles.add(titleKey);
+      base.unimported.push({
+        id: item.id,
+        title: item.title,
+        author: item.author,
+        year: item.year || "",
+        genre: item.genre || "Literature",
+        blurb: item.blurb || `A related work by ${item.author}.`,
+        reason: item.reason || item.genre || "Shared Themes",
+      });
+      added += 1;
+    }
+
+    if (added === 0) return false;
+
+    await writeCacheToS3(cleanNovelId, base, deps);
+    setMemoryCache(cleanNovelId, base);
+    return true;
+  } catch (err) {
+    console.warn(
+      `[RelatedBooks] Failed to merge discovered books into S3 cache for ${cleanNovelId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  }
+}

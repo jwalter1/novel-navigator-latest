@@ -31,8 +31,8 @@ export const SupportPage: React.FC = () => {
   }, [doc.title, doc.appName]);
 
   return (
-    <div className="min-h-screen bg-[#faf7f2] text-[#1e1915] dark:bg-[#120f0d] dark:text-[#efe9e0] font-sans antialiased">
-      <header className="border-b border-[#ddd3c5] dark:border-[#2e2721] bg-[#faf7f2] dark:bg-[#120f0d]">
+    <div className="min-h-screen bg-[#d6bf9b] text-[#1e1915] dark:bg-[#120f0d] dark:text-[#efe9e0] font-sans antialiased">
+      <header className="border-b border-[#ddd3c5] dark:border-[#2e2721] bg-[#d6bf9b] dark:bg-[#120f0d]">
         <div className="mx-auto max-w-[1080px] px-6 md:px-10 py-5 flex items-center justify-between gap-8">
           <a
             href="/marketing"

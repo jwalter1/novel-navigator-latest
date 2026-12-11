@@ -179,10 +179,10 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
             selectedAuthor
               ? isDarkMode
                 ? 'bg-[#221c15] border border-amber-500/50 text-amber-200 pr-7'
-                : 'bg-amber-50/90 border border-amber-600/45 text-amber-900 pr-7'
+                : 'light-reading-sheet-active text-[#5c360c] pr-7'
               : isDarkMode
                 ? 'bg-[#1a1714] border border-[#2e2822] text-[#ece6dd] hover:border-[#3d342a]'
-                : 'bg-[#fbf9f5] border border-[#d8cebe] text-[#231e18] hover:border-[#c4b6a1] hover:bg-[#fdfbf8]',
+                : 'light-vellum-btn text-[#1b1109]',
           )}
         >
           <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -213,7 +213,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
               'absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded transition-colors cursor-pointer',
               isDarkMode
                 ? 'text-amber-200/80 hover:text-amber-100 hover:bg-amber-500/20'
-                : 'text-amber-800/80 hover:text-amber-950 hover:bg-amber-200/60',
+                : 'text-[#6b3f0e]/85 hover:text-[#3d2205] hover:bg-[#9c631c]/15',
             )}
           >
             <X className="w-3 h-3" />
@@ -229,21 +229,21 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
             'absolute top-full left-0 mt-1.5 z-50 w-full sm:w-64 rounded-lg border shadow-xl overflow-hidden font-sans text-xs backdrop-blur-md',
             isDarkMode
               ? 'bg-[#1a1714]/98 border-[#3d342a] text-[#ece6dd]'
-              : 'bg-[#fbf9f5]/98 border-[#d4c8b6] text-[#1f1b16]',
+              : 'bg-[#f0e2c8]/96 border-[#8e6d42]/55 text-[#1b1109] shadow-[0_14px_34px_-12px_rgba(38,22,8,0.34)]',
           )}
         >
           {/* Filterable Search Input */}
           <div
             className={cn(
               'p-2 border-b',
-              isDarkMode ? 'border-[#2c251e]' : 'border-[#e6ddd0]',
+              isDarkMode ? 'border-[#2c251e]' : 'border-[#8f6d43]/35',
             )}
           >
             <div className="relative">
               <Search
                 className={cn(
                   'w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none',
-                  isDarkMode ? 'text-[#9c9284]' : 'text-[#6e6459]',
+                  isDarkMode ? 'text-[#9c9284]' : 'text-[#5b4027]',
                 )}
               />
               <input
@@ -261,7 +261,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                   'w-full h-7.5 pl-7 pr-6 rounded-md border text-xs focus:outline-none focus:ring-1 focus:ring-amber-600',
                   isDarkMode
                     ? 'bg-[#12100d] border-[#312a23] text-[#ece6dd] placeholder:text-[#7a7064]'
-                    : 'bg-[#f4efe6] border-[#d8cebe] text-[#1f1b16] placeholder:text-[#756a5d]',
+                    : 'light-vellum-inset text-[#1b1109] placeholder:text-[#664b31]',
                 )}
               />
               {query && (
@@ -276,7 +276,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                     'absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer',
                     isDarkMode
                       ? 'text-[#9c9284] hover:text-[#ece6dd]'
-                      : 'text-[#6e6459] hover:text-[#1f1b16]',
+                      : 'text-[#5b4027] hover:text-[#1b1109]',
                   )}
                 >
                   <X className="w-3 h-3" />
@@ -296,7 +296,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
               <div
                 className={cn(
                   'px-2.5 py-5 text-center text-xs',
-                  isDarkMode ? 'text-[#9c9284]' : 'text-[#685e52]',
+                  isDarkMode ? 'text-[#9c9284]' : 'text-[#4a331f]',
                 )}
               >
                 No authors matching “{query.trim()}”
@@ -325,14 +325,14 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                       isHighlighted
                         ? isDarkMode
                           ? 'bg-[#2a231c] text-[#ece6dd]'
-                          : 'bg-[#ede6d8] text-[#1f1b16]'
+                          : 'bg-[#dfc9a5]/85 text-[#1b1109]'
                         : isDarkMode
                           ? 'text-[#d9d0c3]'
-                          : 'text-[#332c24]',
+                          : 'text-[#2b1d10]',
                       isSelected &&
                         (isDarkMode
                           ? 'text-amber-300 font-medium'
-                          : 'text-amber-800 font-medium'),
+                          : 'text-[#7a4813] font-medium'),
                     )}
                   >
                     <span className="flex items-center gap-1.5 min-w-0 truncate">
@@ -342,7 +342,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                           isSelected
                             ? isDarkMode
                               ? 'text-amber-400 opacity-100'
-                              : 'text-amber-700 opacity-100'
+                              : 'text-[#8a5418] opacity-100'
                             : 'opacity-0',
                         )}
                       />
@@ -351,7 +351,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                     <span
                       className={cn(
                         'text-[11px] shrink-0',
-                        isDarkMode ? 'text-[#9c9284]' : 'text-[#685e52]',
+                        isDarkMode ? 'text-[#9c9284]' : 'text-[#5b4027]',
                       )}
                     >
                       ({count})

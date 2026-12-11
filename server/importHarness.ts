@@ -14,6 +14,8 @@ import type { Chapter, Character } from "../src/types.ts";
 import {
   ADAPTATION_BOUNDS,
   MAX_SPRITES_PER_BOOK,
+  computeAdaptationLengthPlan,
+  type AdaptationLengthPlan,
   type ImportBookMode,
   type ImportPipelineOptions,
 } from "../src/lib/importCostEstimator.ts";
@@ -31,6 +33,15 @@ import {
 } from "../src/lib/voiceMatcher.ts";
 import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
 import { DEFAULT_NARRATOR_VOICE } from "../src/data/voiceAssignments.ts";
+import { withApiCostContext } from "./apiCostTracker.ts";
+import {
+  isAdaptedBookMetadata,
+  lookupOriginalPageLengthWithGrounding,
+  lookupOriginalPageLengthsBatchWithGrounding,
+  normalizeOriginalPageLength,
+  type OriginalPageLengthLookupResult,
+  type OriginalPageLengthSource,
+} from "./originalPageLengthLookup.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -39,7 +50,17 @@ export const SPRITE_BATCH_SIZE = 2;
 export const VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE = 100;
 export const VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE = 30;
 export const VALIDATOR_MAX_DIALOGS_PER_SCENE = VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE;
-export { MAX_SPRITES_PER_BOOK };
+export {
+  MAX_SPRITES_PER_BOOK,
+  computeAdaptationLengthPlan,
+  isAdaptedBookMetadata,
+  lookupOriginalPageLengthWithGrounding,
+  lookupOriginalPageLengthsBatchWithGrounding,
+  normalizeOriginalPageLength,
+  type AdaptationLengthPlan,
+  type OriginalPageLengthLookupResult,
+  type OriginalPageLengthSource,
+};
 
 export type HarnessPipelineStage =
   | "metadata"
@@ -786,6 +807,7 @@ export function validateBookDraft(input: {
   shortOverview?: string;
   genre?: string[];
   greatestBooksScore?: number | null;
+  originalPageLength?: number | null;
   requireAssignedVoices?: boolean;
   previousRepairedChapterIds?: number[];
   repairRoundsUsed?: number;
@@ -1171,16 +1193,21 @@ export function validateBookDraft(input: {
       }
     }
 
-    // Expanded Editorial Adaptation depth check (ensures rich multi-scene dramatization per chapter)
+    // Expanded Editorial Adaptation depth check (scaled to 50% of originalPageLength when known)
     if (input.bookMode === "editorial_adaptation") {
-      const minScenes = Math.max(4, ADAPTATION_BOUNDS.minScenesPerChapter - 1);
-      const minLines = minScenes * 10;
+      const lengthPlan = computeAdaptationLengthPlan(
+        input.originalPageLength ?? null,
+        input.chapters.length,
+      );
+      const minScenes = Math.max(2, lengthPlan.minScenesPerChapter - 1);
+      const minLines = Math.max(16, minScenes * Math.max(6, lengthPlan.minDialogsPerScene - 2));
+      const minRecommendedWords = Math.max(650, Math.round(lengthPlan.targetWordsPerChapter * 0.52));
       if (scenes.length < minScenes || totalDialogueLines < minLines) {
         issues.push({
           severity: "error",
           chapterId: expectedId,
           code: "ADAPTATION_UNDER_EXPANDED",
-          message: `Chapter ${expectedId} has only ${scenes.length} scenes / ${totalDialogueLines} lines (expanded adaptation target: ${ADAPTATION_BOUNDS.minScenesPerChapter}–${ADAPTATION_BOUNDS.maxScenesPerChapter} scenes, >=${minLines} lines).`,
+          message: `Chapter ${expectedId} has only ${scenes.length} scenes / ${totalDialogueLines} lines (adaptation target: ${lengthPlan.minScenesPerChapter}–${lengthPlan.maxScenesPerChapter} scenes, >=${minLines} lines${lengthPlan.originalPageLength ? ` for 50% of ${lengthPlan.originalPageLength}-page original` : ""}).`,
           params: {
             chapterId: expectedId,
             sceneCount: scenes.length,
@@ -1188,19 +1215,21 @@ export function validateBookDraft(input: {
             totalDialogueLines,
             minLines,
             chapterWordCount,
+            targetWordsPerChapter: lengthPlan.targetWordsPerChapter,
           },
         });
         failingChapters.add(expectedId);
-      } else if (chapterWordCount < 1400) {
+      } else if (chapterWordCount < minRecommendedWords) {
         issues.push({
           severity: "warning",
           chapterId: expectedId,
           code: "ADAPTATION_THIN_PROSE",
-          message: `Chapter ${expectedId} has ${chapterWordCount} words (recommended ~2,400–3,800 words for maximally expanded adaptation).`,
+          message: `Chapter ${expectedId} has ${chapterWordCount} words (target ~${lengthPlan.targetWordsPerChapter.toLocaleString()} words/chapter${lengthPlan.originalPageLength ? ` toward ~${lengthPlan.targetPages} adapted pages, 50% of ${lengthPlan.originalPageLength} pp. original` : ""}).`,
           params: {
             chapterId: expectedId,
             chapterWordCount,
-            minRecommendedWords: 1400,
+            minRecommendedWords,
+            targetWordsPerChapter: lengthPlan.targetWordsPerChapter,
           },
         });
       }
@@ -1462,8 +1491,15 @@ export async function critiqueCoverWithVision(
   author: string,
 ): Promise<CoverCriticResult> {
   try {
-    const resp = await gAI.models.generateContent({
-      model: "gemini-4-hydrogen",
+    const resp = await withApiCostContext(
+      {
+        module: "Import Harness",
+        purpose: "Cover Art Vision Quality Audit",
+        callType: "text",
+      },
+      () =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
       contents: [
         {
           role: "user",
@@ -1510,7 +1546,8 @@ Evaluate strictly:
           ],
         },
       },
-    });
+    }),
+    );
 
     const parsed = JSON.parse(resp.text || "{}");
     const hasWhiteBorder = Boolean(parsed.hasWhiteBorder);
@@ -1657,17 +1694,20 @@ export function selectSpriteTargetCharacterIds(
     preserveExistingSprites?: boolean;
     speakingCounts?: Record<string, number>;
     maxSprites?: number;
+    principalOnly?: boolean;
   },
 ): {
   targetIds: string[];
   skippedExistingIds: string[];
   eligibleCount: number;
+  principalCount: number;
   maxSprites: number;
 } {
   const existingSet = new Set(
     (options?.existingSpriteIds || []).map((id) => String(id || "").trim()).filter(Boolean),
   );
   const preserveExisting = options?.preserveExistingSprites === true;
+  const principalOnly = options?.principalOnly !== false;
   const speakingCounts = options?.speakingCounts || {};
   const maxSprites =
     typeof options?.maxSprites === "number" && Number.isFinite(options.maxSprites) && options.maxSprites > 0
@@ -1681,7 +1721,7 @@ export function selectSpriteTargetCharacterIds(
     return /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(id);
   });
 
-  // Prioritize main characters and highest speaking frequency first, capped at maxSprites (default 15).
+  // Sort Principal Figures (isMain) and highest speaking frequency first.
   eligible.sort((a, b) => {
     const mainDiff = Number(Boolean(b.isMain)) - Number(Boolean(a.isMain));
     if (mainDiff !== 0) return mainDiff;
@@ -1690,18 +1730,24 @@ export function selectSpriteTargetCharacterIds(
     return a.id.localeCompare(b.id);
   });
 
-  const preservedExistingCount = preserveExisting
-    ? eligible.filter((char) => existingSet.has(char.id)).length
+  const principals = eligible.filter((ch) => Boolean(ch.isMain));
+  // Only generate sprites for Principal Figures (isMain === true) by default, capped at maxSprites (default 15).
+  const generationCandidates = principalOnly ? principals : eligible;
+
+  const skippedExistingIds = preserveExisting
+    ? eligible.filter((char) => existingSet.has(char.id)).map((char) => char.id)
+    : [];
+  const preservedCandidateCount = preserveExisting
+    ? generationCandidates.filter((char) => existingSet.has(char.id)).length
     : 0;
-  const remainingNewBudget = Math.max(0, maxSprites - preservedExistingCount);
+  const remainingNewBudget = Math.max(0, maxSprites - preservedCandidateCount);
 
   const targetIds: string[] = [];
-  const skippedExistingIds: string[] = [];
-
-  for (const char of eligible) {
+  for (const char of generationCandidates) {
     if (preserveExisting && existingSet.has(char.id)) {
-      skippedExistingIds.push(char.id);
-    } else if (targetIds.length < remainingNewBudget) {
+      continue;
+    }
+    if (targetIds.length < remainingNewBudget) {
       targetIds.push(char.id);
     }
   }
@@ -1710,6 +1756,7 @@ export function selectSpriteTargetCharacterIds(
     targetIds,
     skippedExistingIds,
     eligibleCount: eligible.length,
+    principalCount: principals.length,
     maxSprites,
   };
 }
@@ -1798,6 +1845,7 @@ export async function generateCharacterSpriteWithGemini(params: {
   stylePrompt: string;
   character: Character;
   customPromptNote?: string;
+  novelId?: string;
 }): Promise<{
   buffer: Buffer;
   contentType: string;
@@ -1811,14 +1859,23 @@ export async function generateCharacterSpriteWithGemini(params: {
     params.customPromptNote,
   );
 
-  const response: any = await params.gAI.models.generateContent({
-    model: "gemini-3.1-flash-lite-image",
-    contents: { parts: [{ text: prompt }] },
-    config: {
-      responseModalities: ["IMAGE"],
-      imageConfig: { aspectRatio: "3:4" },
-    } as any,
-  });
+  const response: any = await withApiCostContext(
+    {
+      module: "Import Harness",
+      purpose: "Generate Character Sprite",
+      callType: "image",
+      novelId: params.novelId,
+    },
+    () =>
+      params.gAI.models.generateContent({
+        model: "gemini-3.1-flash-lite-image",
+        contents: { parts: [{ text: prompt }] },
+        config: {
+          responseModalities: ["IMAGE"],
+          imageConfig: { aspectRatio: "3:4" },
+        } as any,
+      }),
+  );
 
   const parts: any[] = response?.candidates?.[0]?.content?.parts || [];
   let base64Image = "";
@@ -2105,8 +2162,15 @@ export async function matchAndAuditElevenLabsVoices(
           description: String(v.description || "").trim().slice(0, 120),
         }));
 
-      const resp = await gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
+      const resp = await withApiCostContext(
+        {
+          module: "Import Harness",
+          purpose: "Audit ElevenLabs Voice Cast",
+          callType: "text",
+        },
+        () =>
+          gAI.models.generateContent({
+            model: "gemini-4-hydrogen",
         contents: `Audit the assigned ElevenLabs voices for "${context.title}" by ${context.author} (accent preference: ${preferredAccent}).
 Keep strong existing assignments (especially narrator "${DEFAULT_NARRATOR_VOICE.voiceName}" unless unsuitable). ONLY propose a replacement in "replacements" if an assigned voice has a novelty/gimmick name (e.g. cartoon, vampire, wizard, kids teacher, sleep/ASMR, ad promo), wrong gender, or clear age mismatch (e.g. old voice on young character). Every replacement voiceId MUST come from "Available Replacement Voices" and MUST be unique across the cast.
 
@@ -2137,7 +2201,8 @@ ${JSON.stringify(unusedCandidates)}`,
             required: ["replacements", "auditNote"],
           },
         },
-      });
+      }),
+      );
 
       usageMetadata = resp.usageMetadata;
       const parsed = JSON.parse(resp.text || "{}");

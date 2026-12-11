@@ -958,7 +958,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
           : 'w-full sm:max-w-[min(95vw,1380px)] h-[100dvh] sm:h-auto sm:max-h-[min(92vh,var(--modal-safe-max-h))] flex flex-col rounded-none sm:rounded-xl border-0 sm:border shadow-2xl overflow-hidden',
         isDarkMode
           ? 'bg-[#15171c] border-[#2b2f3a] text-slate-100'
-          : 'bg-[#fcfcfb] border-slate-200 text-slate-900',
+          : 'bg-[#fcfcfb] border-[#a4875e] text-slate-900',
         isMaximized && 'modal-maximized-panel',
       )}
     >
@@ -966,7 +966,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
             <div
               className={cn(
                 'px-3 sm:px-4 pt-[max(0.5rem,calc(env(safe-area-inset-top)+0.35rem))] sm:pt-2.5 pb-2 border-b shrink-0',
-                isDarkMode ? 'border-[#262a34]' : 'border-slate-200',
+                isDarkMode ? 'border-[#262a34]' : 'border-[#a4875e]',
               )}
             >
               <div className="flex items-center justify-between gap-2">
@@ -1028,10 +1028,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         isViewingOtherUser
                           ? isDarkMode
                             ? 'bg-amber-500/10 border-amber-500/35 text-amber-100'
-                            : 'bg-amber-50 border-amber-300/80 text-amber-950'
+                            : 'bg-[#d5bb90] border-amber-300/80 text-amber-950'
                           : isDarkMode
                             ? 'bg-[#101216] border-[#262a34] text-slate-300'
-                            : 'bg-slate-100/80 border-slate-200 text-slate-700',
+                            : 'bg-slate-100/80 border-[#a4875e] text-slate-700',
                       )}
                     >
                       <Users
@@ -1056,7 +1056,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           'h-6 px-1.5 rounded border text-[11px] font-sans max-w-[170px] truncate cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500',
                           isDarkMode
                             ? 'bg-[#15171c] border-[#2e3340] text-slate-100'
-                            : 'bg-white border-slate-300 text-slate-900',
+                            : 'bg-[#decaa9] border-[#96784e] text-slate-900',
                         )}
                       >
                         <option value="__self__">My History</option>
@@ -1125,7 +1125,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           : 'bg-amber-100/80 text-amber-900'
                         : isDarkMode
                           ? 'text-slate-300 hover:text-white hover:bg-white/10'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100',
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-[#bca076]',
                     )}
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
@@ -1143,7 +1143,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       'hidden sm:inline-flex h-7 w-7 rounded-md shrink-0',
                       isDarkMode
                         ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
+                        : 'text-slate-500 hover:text-slate-900 hover:bg-[#bca076]',
                     )}
                     iconClassName="w-3.5 h-3.5"
                   />
@@ -1158,7 +1158,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                       'h-8 w-8 sm:h-7 sm:w-7 rounded-md shrink-0 cursor-pointer',
                       isDarkMode
                         ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
+                        : 'text-slate-500 hover:text-slate-900 hover:bg-[#bca076]',
                     )}
                   >
                     <X className="w-3.5 h-3.5" />
@@ -1174,10 +1174,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     isViewingOtherUser
                       ? isDarkMode
                         ? 'bg-amber-500/10 border-amber-500/35 text-amber-100'
-                        : 'bg-amber-50 border-amber-300/80 text-amber-950'
+                        : 'bg-[#d5bb90] border-amber-300/80 text-amber-950'
                       : isDarkMode
                         ? 'bg-[#101216] border-[#262a34] text-slate-300'
-                        : 'bg-slate-100/80 border-slate-200 text-slate-700',
+                        : 'bg-slate-100/80 border-[#a4875e] text-slate-700',
                   )}
                 >
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -1190,7 +1190,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         'h-6 px-1.5 rounded border text-[11px] font-sans min-w-0 flex-1 truncate cursor-pointer focus:outline-none',
                         isDarkMode
                           ? 'bg-[#15171c] border-[#2e3340] text-slate-100'
-                          : 'bg-white border-slate-300 text-slate-900',
+                          : 'bg-[#decaa9] border-[#96784e] text-slate-900',
                       )}
                     >
                       <option value="__self__">My History</option>
@@ -1241,7 +1241,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     'grid grid-cols-4 sm:inline-flex items-center p-0.5 rounded-md border text-[11px] font-sans w-full sm:w-auto sm:shrink-0 sm:order-2',
                     isDarkMode
                       ? 'bg-[#101216] border-[#262a34]'
-                      : 'bg-slate-100 border-slate-200',
+                      : 'bg-slate-100 border-[#a4875e]',
                   )}
                 >
                   {(
@@ -1267,7 +1267,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         windowFilter === value
                           ? isDarkMode
                             ? 'bg-[#252934] text-white'
-                            : 'bg-white text-slate-900 shadow-xs'
+                            : 'bg-[#decaa9] text-slate-900 shadow-xs'
                           : isDarkMode
                             ? 'text-slate-400 hover:text-slate-200'
                             : 'text-slate-600 hover:text-slate-900',
@@ -1291,7 +1291,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         'grid grid-cols-2 sm:inline-flex items-center p-0.5 rounded-md border text-[11px] font-sans w-full sm:w-auto sm:shrink-0',
                         isDarkMode
                           ? 'bg-[#101216] border-[#262a34]'
-                          : 'bg-slate-100 border-slate-200',
+                          : 'bg-slate-100 border-[#a4875e]',
                       )}
                     >
                       <button
@@ -1302,7 +1302,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           scope === 'current'
                             ? isDarkMode
                               ? 'bg-[#252934] text-white'
-                              : 'bg-white text-slate-900 shadow-xs'
+                              : 'bg-[#decaa9] text-slate-900 shadow-xs'
                             : isDarkMode
                               ? 'text-slate-400 hover:text-slate-200'
                               : 'text-slate-600 hover:text-slate-900',
@@ -1323,7 +1323,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           scope === 'all'
                             ? isDarkMode
                               ? 'bg-[#252934] text-white'
-                              : 'bg-white text-slate-900 shadow-xs'
+                              : 'bg-[#decaa9] text-slate-900 shadow-xs'
                             : isDarkMode
                               ? 'text-slate-400 hover:text-slate-200'
                               : 'text-slate-600 hover:text-slate-900',
@@ -1343,7 +1343,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         'h-8 sm:h-7 px-2 rounded-md border text-xs sm:text-[11px] font-sans w-full sm:w-auto sm:max-w-[180px] truncate cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500',
                         isDarkMode
                           ? 'bg-[#101216] border-[#2a2f3b] text-slate-200'
-                          : 'bg-white border-slate-200 text-slate-800',
+                          : 'bg-[#decaa9] border-[#a4875e] text-slate-800',
                       )}
                     >
                       <option value="all">All books ({distinctBooks.length})</option>
@@ -1372,7 +1372,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         'h-8 sm:h-7 pl-8 sm:pl-7 pr-7 text-xs sm:text-[11px] font-sans rounded-md',
                         isDarkMode
                           ? 'bg-[#101216] border-[#2a2f3b] text-slate-100 placeholder:text-slate-500'
-                          : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400',
+                          : 'bg-[#decaa9] border-[#a4875e] text-slate-900 placeholder:text-slate-400',
                       )}
                     />
                     {searchQuery && (
@@ -1405,7 +1405,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                   'sm:hidden shrink-0 border-b flex items-center gap-1.5 px-2.5 py-1.5 overflow-x-auto no-scrollbar touch-pan-x overscroll-x-contain',
                   isDarkMode
                     ? 'bg-[#121419] border-[#262a34]'
-                    : 'bg-[#f7f6f2] border-slate-200',
+                    : 'bg-[#f7f6f2] border-[#a4875e]',
                 )}
               >
                 {dailyTimeline.map((day) => {
@@ -1431,10 +1431,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           : day.inWindow
                             ? isDarkMode
                               ? 'bg-[#171a21] border-[#262a34] text-slate-200'
-                              : 'bg-white border-slate-200 text-slate-800'
+                              : 'bg-[#decaa9] border-[#a4875e] text-slate-800'
                             : isDarkMode
                               ? 'bg-transparent border-[#222630] text-slate-400'
-                              : 'bg-transparent border-slate-200/70 text-slate-500',
+                              : 'bg-transparent border-[#a4875e]/70 text-slate-500',
                       )}
                     >
                       <div className="flex items-baseline justify-between gap-2 text-[11px] font-sans leading-none whitespace-nowrap">
@@ -1502,13 +1502,13 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     'hidden sm:flex sm:w-[138px] lg:w-[152px] shrink-0 border-r flex-col min-h-0',
                     isDarkMode
                       ? 'bg-[#121419] border-[#262a34]'
-                      : 'bg-[#f7f6f2] border-slate-200',
+                      : 'bg-[#f7f6f2] border-[#a4875e]',
                   )}
                 >
                   <div
                     className={cn(
                       'px-2.5 py-1.5 border-b shrink-0 flex items-baseline justify-between gap-1 text-[10.5px] font-sans',
-                      isDarkMode ? 'border-[#232732]' : 'border-slate-200/90',
+                      isDarkMode ? 'border-[#232732]' : 'border-[#a4875e]/90',
                     )}
                   >
                     <span
@@ -1753,7 +1753,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         'text-xs cursor-pointer',
                         isDarkMode
                           ? 'border-[#333846] text-slate-200 hover:bg-white/10'
-                          : 'border-slate-300 text-slate-800 hover:bg-slate-100',
+                          : 'border-[#96784e] text-slate-800 hover:bg-[#bca076]',
                       )}
                     >
                       Try again
@@ -1804,7 +1804,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                               'text-xs cursor-pointer',
                               isDarkMode
                                 ? 'border-[#333846] text-slate-200 hover:bg-white/10'
-                                : 'border-slate-300 text-slate-800 hover:bg-slate-100',
+                                : 'border-[#96784e] text-slate-800 hover:bg-[#bca076]',
                             )}
                           >
                             Show last 7 days
@@ -1818,7 +1818,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                               'text-xs cursor-pointer',
                               isDarkMode
                                 ? 'border-[#333846] text-slate-200 hover:bg-white/10'
-                                : 'border-slate-300 text-slate-800 hover:bg-slate-100',
+                                : 'border-[#96784e] text-slate-800 hover:bg-[#bca076]',
                             )}
                           >
                             Show all time
@@ -1844,7 +1844,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                             'text-xs cursor-pointer',
                             isDarkMode
                               ? 'border-[#333846] text-slate-200 hover:bg-white/10'
-                              : 'border-slate-300 text-slate-800 hover:bg-slate-100',
+                              : 'border-[#96784e] text-slate-800 hover:bg-[#bca076]',
                           )}
                         >
                           Reset filters
@@ -1861,7 +1861,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                         'sticky top-0 z-10 border-b text-[11px] font-semibold uppercase tracking-wider backdrop-blur-md',
                         isDarkMode
                           ? 'bg-[#15171c]/95 border-[#262a34] text-slate-400'
-                          : 'bg-[#f8f7f4]/95 border-slate-200 text-slate-500',
+                          : 'bg-[#f8f7f4]/95 border-[#a4875e] text-slate-500',
                       )}
                     >
                       <tr>
@@ -1921,7 +1921,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                               'border-b',
                               isDarkMode
                                 ? 'bg-[#121419] border-[#262a34]'
-                                : 'bg-[#f4f2ec]/90 border-slate-200',
+                                : 'bg-[#f4f2ec]/90 border-[#a4875e]',
                             )}
                           >
                             <td colSpan={5} className="py-2 px-3 sm:px-5">
@@ -2040,10 +2040,10 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                     isRowExpanded
                                       ? isDarkMode
                                         ? 'bg-[#1c202a]/90'
-                                        : 'bg-amber-50/45'
+                                        : 'bg-[#d5bb90]/45'
                                       : isDarkMode
                                         ? 'hover:bg-white/[0.03]'
-                                        : 'hover:bg-slate-50/90',
+                                        : 'hover:bg-[#c8af89]/90',
                                   )}
                                 >
                                   {/* Time Column */}
@@ -2248,7 +2248,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                           'inline-flex items-center justify-center gap-0.5 h-7 px-2 rounded-md border text-[11px] font-sans font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
                                           isDarkMode
                                             ? 'border-[#323746] text-slate-200 hover:bg-white/10 hover:text-white'
-                                            : 'border-slate-200 text-slate-700 hover:bg-slate-100 hover:text-slate-950',
+                                            : 'border-[#a4875e] text-slate-700 hover:bg-[#bca076] hover:text-slate-950',
                                         )}
                                         title={
                                           isMulti
@@ -2305,7 +2305,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                     className={cn(
                                       isDarkMode
                                         ? 'bg-[#111318]/90'
-                                        : 'bg-[#faf8f4]/90',
+                                        : 'bg-[#dcc7a5]/90',
                                     )}
                                   >
                                     <td
@@ -2317,7 +2317,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                           'pl-7 sm:pl-11 pr-3 sm:pr-5 py-2.5 border-t',
                                           isDarkMode
                                             ? 'border-[#232732]'
-                                            : 'border-slate-200/80',
+                                            : 'border-[#a4875e]/80',
                                         )}
                                       >
                                         <div
@@ -2325,7 +2325,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                             'divide-y rounded-md border overflow-hidden',
                                             isDarkMode
                                               ? 'divide-[#232732] border-[#262a34] bg-[#161920]'
-                                              : 'divide-slate-200/70 border-slate-200 bg-white',
+                                              : 'divide-slate-200/70 border-[#a4875e] bg-[#decaa9]',
                                           )}
                                         >
                                           {group.items.map((entry, idx) => {
@@ -2377,7 +2377,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                                     'group/sub px-3 py-2 flex items-start gap-3 transition-colors',
                                                     isDarkMode
                                                       ? 'hover:bg-white/[0.025]'
-                                                      : 'hover:bg-slate-50/80',
+                                                      : 'hover:bg-[#c8af89]/80',
                                                   )}
                                                 >
                                                   <span
@@ -2461,7 +2461,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                                                         'h-6 w-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
                                                         isDarkMode
                                                           ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                                                          : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100',
+                                                          : 'text-slate-500 hover:text-slate-900 hover:bg-[#bca076]',
                                                       )}
                                                     >
                                                       <ArrowUpRight className="w-3.5 h-3.5" />
@@ -2534,7 +2534,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                           'text-xs font-sans cursor-pointer',
                           isDarkMode
                             ? 'border-[#333846] text-slate-200 hover:bg-white/10'
-                            : 'border-slate-300 text-slate-800 hover:bg-slate-100',
+                            : 'border-[#96784e] text-slate-800 hover:bg-[#bca076]',
                         )}
                       >
                         Show more (
@@ -2558,7 +2558,7 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                 'px-3 sm:px-4 pt-1.5 sm:py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans shrink-0',
                 isDarkMode
                   ? 'border-[#262a34] bg-[#121419] text-slate-400'
-                  : 'border-slate-200 bg-slate-50 text-slate-600',
+                  : 'border-[#a4875e] bg-slate-50 text-slate-600',
               )}
             >
               <span className="hidden sm:inline">

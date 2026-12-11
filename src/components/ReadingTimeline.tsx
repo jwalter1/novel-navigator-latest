@@ -362,7 +362,7 @@ function TooltipBookCover({
           'w-9 h-12 rounded-[3px] overflow-hidden shrink-0 border shadow-sm',
           isDarkMode
             ? 'border-[#3a3026] bg-[#120f0c]'
-            : 'border-[#d6cebe] bg-[#f5f2ed]',
+            : 'border-[#9b7d53] bg-[#d0ba97]',
         )}
       >
         <img
@@ -422,7 +422,7 @@ function BarHoverTooltip({
             : 'left-1/2 -translate-x-1/2',
         isDarkMode
           ? 'bg-[#191511] border-[#3a3026] text-[#ece6dd]'
-          : 'bg-[#fbf9f5] border-[#d8cebe] text-[#1f1b16]',
+          : 'bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]',
       )}
     >
       <div className="flex items-start gap-2.5 min-w-0 mb-2">
@@ -498,7 +498,7 @@ function BarHoverTooltip({
         <div
           className={cn(
             'pt-1 mt-1 border-t flex items-baseline justify-between gap-3',
-            isDarkMode ? 'border-[#2c241c]' : 'border-[#e6dfd3]',
+            isDarkMode ? 'border-[#2c241c]' : 'border-[#ae926a]',
           )}
         >
           <span className={cn('shrink-0', isDarkMode ? 'text-[#b5a48e]' : 'text-[#5e5040]')}>
@@ -547,7 +547,7 @@ function TimelineChartTooltip({
         'border px-3 py-2.5 shadow-lg text-xs font-sans w-[260px]',
         isDarkMode
           ? 'bg-[#191511] border-[#3a3026] text-[#ece6dd]'
-          : 'bg-white border-[#d6cebe] text-[#1c1917]',
+          : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
       )}
     >
       <div className="font-serif font-bold text-sm leading-tight mb-1.5">
@@ -589,7 +589,7 @@ function TimelineChartTooltip({
             <span
               className={cn(
                 'shrink-0 font-semibold',
-                isDarkMode ? 'text-[#f3ede4]' : 'text-[#1c1917]',
+                isDarkMode ? 'text-[#f3ede4]' : 'text-[#1b1109]',
               )}
             >
               {formatSessionDuration(activeBook.seconds)}
@@ -1331,10 +1331,10 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                   range === opt.id
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white'
-                      : 'bg-white text-[#1c1917] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9e8f7c] hover:text-white'
-                      : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                      : 'text-[#6e5f4d] hover:text-[#241910]',
                 )}
               >
                 {opt.label}
@@ -1363,10 +1363,10 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                   scopeFilter === 'all'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white'
-                      : 'bg-white text-[#1c1917] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9e8f7c] hover:text-white'
-                      : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                      : 'text-[#6e5f4d] hover:text-[#241910]',
                 )}
               >
                 All Books
@@ -1381,10 +1381,10 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                   scopeFilter === 'current'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white'
-                      : 'bg-white text-[#1c1917] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9e8f7c] hover:text-white'
-                      : 'text-[#6e5f4d] hover:text-[#1c1917]',
+                      : 'text-[#6e5f4d] hover:text-[#241910]',
                 )}
               >
                 {activeNovelTitle || 'This Book'}
@@ -1399,7 +1399,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                 'h-8 px-2.5 text-xs border focus:outline-none max-w-[200px] cursor-pointer',
                 isDarkMode
                   ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                  : 'bg-white border-[#d6cebe] text-[#1c1917]',
+                  : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
               )}
             >
               <option value="all">All Books ({distinctNovels.length})</option>
@@ -1424,7 +1424,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
               prefersReducedMotion ? 'transition-none' : 'transition-colors',
               isDarkMode
                 ? 'bg-[#1b1713] border-[#2c241c] text-[#cfc5b7] hover:bg-[#241f19] hover:text-white'
-                : 'bg-white border-[#d6cebe] text-[#4a3f35] hover:bg-[#f3efe6] hover:text-[#1c1917]',
+                : 'bg-[#decaa9] border-[#9b7d53] text-[#4a3f35] hover:bg-[#f3efe6] hover:text-[#241910]',
             )}
           >
             <ArrowDownUp className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
@@ -1442,7 +1442,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
           'grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x border',
           isDarkMode
             ? 'bg-[#1b1713] border-[#2c241c] divide-[#2c241c]'
-            : 'bg-white border-[#e2dacb] divide-[#e2dacb]',
+            : 'bg-[#decaa9] border-[#e2dacb] divide-[#e2dacb]',
         )}
       >
         <div className={cn(compact ? 'p-3' : 'p-3.5', 'space-y-1')}>
@@ -1552,14 +1552,14 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
             'border px-6 py-12 text-center space-y-2',
             isDarkMode
               ? 'bg-[#1b1713]/60 border-[#2c241c] text-[#b5a48e]'
-              : 'bg-white/70 border-[#e2dacb] text-[#6e5f4d]',
+              : 'bg-[#decaa9]/70 border-[#e2dacb] text-[#6e5f4d]',
           )}
         >
           <Loader2 className="w-6 h-6 mx-auto animate-spin opacity-70" />
           <p
             className={cn(
               'font-serif text-base font-semibold',
-              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]',
+              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
             )}
           >
             Retrieving your reading timeline
@@ -1571,14 +1571,14 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
             'border px-6 py-12 text-center space-y-2.5',
             isDarkMode
               ? 'bg-[#1b1713]/60 border-[#2c241c] text-[#b5a48e]'
-              : 'bg-white/70 border-[#e2dacb] text-[#6e5f4d]',
+              : 'bg-[#decaa9]/70 border-[#e2dacb] text-[#6e5f4d]',
           )}
         >
           <History className="w-7 h-7 mx-auto opacity-45" />
           <p
             className={cn(
               'font-serif text-lg font-semibold',
-              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]',
+              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
             )}
           >
             Your Reading Timeline is waiting
@@ -1595,13 +1595,13 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
             'border px-6 py-10 text-center space-y-2.5',
             isDarkMode
               ? 'bg-[#1b1713]/60 border-[#2c241c] text-[#b5a48e]'
-              : 'bg-white/70 border-[#e2dacb] text-[#6e5f4d]',
+              : 'bg-[#decaa9]/70 border-[#e2dacb] text-[#6e5f4d]',
           )}
         >
           <p
             className={cn(
               'font-serif text-base font-semibold',
-              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1c1917]',
+              isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
             )}
           >
             {scopeFilter === 'current'
@@ -1646,7 +1646,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
               'border p-4 space-y-3',
               isDarkMode
                 ? 'bg-[#1b1713] border-[#2c241c]'
-                : 'bg-white border-[#e2dacb]',
+                : 'bg-[#decaa9] border-[#e2dacb]',
             )}
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1679,7 +1679,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                     'inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 border whitespace-nowrap shrink-0 cursor-pointer',
                     isDarkMode
                       ? 'bg-[#2a231c] border-[#3d3328] text-[#ece6dd] hover:bg-[#342b22]'
-                      : 'bg-[#f3efe6] border-[#d6cebe] text-[#1c1917] hover:bg-[#ebe5d8]',
+                      : 'bg-[#f3efe6] border-[#9b7d53] text-[#1b1109] hover:bg-[#ebe5d8]',
                   )}
                 >
                   <span>Focused: {formatShortAxisDate(focusedDateKey)}</span>
@@ -1877,7 +1877,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                     prefersReducedMotion ? 'transition-none' : 'transition-colors',
                     isDarkMode
                       ? 'bg-[#1b1713] border-[#2c241c] text-[#cfc5b7] hover:bg-[#241f19] hover:text-white'
-                      : 'bg-white border-[#d6cebe] text-[#4a3f35] hover:bg-[#f3efe6] hover:text-[#1c1917]',
+                      : 'bg-[#decaa9] border-[#9b7d53] text-[#4a3f35] hover:bg-[#f3efe6] hover:text-[#241910]',
                   )}
                 >
                   <ChevronDown
@@ -1903,7 +1903,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                   'rounded-xl border divide-y',
                   isDarkMode
                     ? 'bg-[#1b1713] border-[#2c241c] divide-[#261f18]'
-                    : 'bg-white border-[#e2dacb] divide-[#ece5d7]',
+                    : 'bg-[#decaa9] border-[#e2dacb] divide-[#ece5d7]',
                 )}
               >
                 {/* Shared Aligned 24-Hour Time Axis Header */}
@@ -1959,7 +1959,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                           <h4
                             className={cn(
                               'font-serif text-sm font-bold tracking-tight',
-                              isDarkMode ? 'text-[#f3ede4]' : 'text-[#1c1917]',
+                              isDarkMode ? 'text-[#f3ede4]' : 'text-[#1b1109]',
                             )}
                           >
                             {group.heading}
@@ -2145,7 +2145,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                       'border',
                       isDarkMode
                         ? 'bg-[#1b1713] border-[#2c241c]'
-                        : 'bg-white border-[#e2dacb]',
+                        : 'bg-[#decaa9] border-[#e2dacb]',
                     )}
                   >
                     {/* Date Header + 24h Time-of-Day Ribbon */}
@@ -2155,7 +2155,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                         <h4
                           className={cn(
                             'font-serif text-base font-bold tracking-tight',
-                            isDarkMode ? 'text-[#f3ede4]' : 'text-[#1c1917]',
+                            isDarkMode ? 'text-[#f3ede4]' : 'text-[#1b1109]',
                           )}
                         >
                           {group.heading}
@@ -2312,7 +2312,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                           : 'transition-colors',
                         isDarkMode
                           ? 'border-[#2c241c] bg-[#16120f] text-[#c7b9a5] hover:bg-[#201b16] hover:text-[#f3ede4] focus-visible:ring-[#8b7355]'
-                          : 'border-[#ebe4d6] bg-[#faf7f1] text-[#5e5040] hover:bg-[#f3efe6] hover:text-[#1c1917] focus-visible:ring-[#8b7355]',
+                          : 'border-[#ebe4d6] bg-[#faf7f1] text-[#5e5040] hover:bg-[#f3efe6] hover:text-[#241910] focus-visible:ring-[#8b7355]',
                       )}
                     >
                       <span className="inline-flex items-center gap-2 min-w-0">
@@ -2416,7 +2416,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                                       'font-serif text-sm sm:text-base font-bold text-left inline-flex items-center gap-1 hover:underline underline-offset-4 cursor-pointer truncate',
                                       isDarkMode
                                         ? 'text-[#ece6dd] hover:text-white'
-                                        : 'text-[#1c1917] hover:text-black',
+                                        : 'text-[#1b1109] hover:text-black',
                                     )}
                                   >
                                     <span className="truncate">
@@ -2430,7 +2430,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                                       'font-serif text-sm sm:text-base font-bold truncate',
                                       isDarkMode
                                         ? 'text-[#ece6dd]'
-                                        : 'text-[#1c1917]',
+                                        : 'text-[#1b1109]',
                                     )}
                                   >
                                     {session.novelTitle}
@@ -2496,7 +2496,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                                   'text-sm font-semibold',
                                   isDarkMode
                                     ? 'text-[#f3ede4]'
-                                    : 'text-[#1c1917]',
+                                    : 'text-[#1b1109]',
                                 )}
                               >
                                 {formatSessionDuration(session.durationSeconds)}
@@ -3014,11 +3014,11 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
   return (
     <div
       className={cn(
-        'rounded-lg border transition-colors font-sans',
+        'rounded-xl border transition-colors font-sans',
         compact ? 'px-3 py-2' : 'px-3.5 py-2.5',
         isDarkMode
           ? 'bg-[#16181e] border-[#262a34] text-slate-100'
-          : 'bg-[#fbf9f5] border-[#ddd4c5] text-[#1f1b16]',
+          : 'light-vellum-card text-[#1b1109]',
       )}
     >
       {/* Main Compact Row: Title/Date | Inline 24h Bar (md+) | Stats & Full Timeline */}
@@ -3029,19 +3029,19 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <Clock
               className={cn(
                 'w-3.5 h-3.5 shrink-0',
-                isDarkMode ? 'text-amber-500' : 'text-amber-700',
+                isDarkMode ? 'text-amber-500' : 'text-[#8c5319]',
               )}
             />
             <span
               className={cn(
                 'font-semibold whitespace-nowrap',
-                isDarkMode ? 'text-slate-100' : 'text-[#1f1b16]',
+                isDarkMode ? 'text-slate-100' : 'text-[#1b1109]',
               )}
             >
               Today
             </span>
             <span
-              className={isDarkMode ? 'text-slate-600' : 'text-[#b7aa97]'}
+              className={isDarkMode ? 'text-slate-600' : 'text-[#7c5d39]'}
               aria-hidden="true"
             >
               ·
@@ -3049,7 +3049,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <span
               className={cn(
                 'whitespace-nowrap',
-                isDarkMode ? 'text-slate-400' : 'text-[#665c50]',
+                isDarkMode ? 'text-slate-400' : 'text-[#4e3621]',
               )}
             >
               {todayFormattedDate}
@@ -3059,14 +3059,14 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
           {/* Mobile-only right summary + button */}
           <div className="flex md:hidden items-center gap-2 shrink-0 text-[11px] tabular-nums">
             {todaySummary.sessionsCount > 0 ? (
-              <span className={isDarkMode ? 'text-slate-300' : 'text-[#4a4238]'}>
+              <span className={isDarkMode ? 'text-slate-300' : 'text-[#332112]'}>
                 <strong className="font-semibold">
                   {formatSessionDuration(todaySummary.totalSeconds)}
                 </strong>{' '}
                 · {formatPageCount(wordsToPages(todaySummary.totalWords))}p
               </span>
             ) : (
-              <span className={isDarkMode ? 'text-slate-500' : 'text-[#6e6459]'}>
+              <span className={isDarkMode ? 'text-slate-500' : 'text-[#4e3621]'}>
                 No sessions
               </span>
             )}
@@ -3076,10 +3076,10 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 onClick={onOpenFullTimeline}
                 className={cn(
                   'h-6 px-2 rounded border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer',
-                  prefersReducedMotion ? 'transition-none' : 'transition-colors',
+                  prefersReducedMotion ? 'transition-none' : 'transition-all',
                   isDarkMode
                     ? 'bg-[#1d2028] border-[#2e3442] text-slate-200 hover:bg-[#262b36]'
-                    : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
+                    : 'light-vellum-btn',
                 )}
               >
                 Full Timeline
@@ -3111,7 +3111,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               width={240}
               height={5}
               rx={1}
-              fill={isDarkMode ? '#0f1116' : '#ebe4d7'}
+              fill={isDarkMode ? '#0f1116' : '#bfa47c'}
             />
             {[60, 120, 180].map((tickX) => (
               <line
@@ -3120,7 +3120,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 y1={0.5}
                 x2={tickX}
                 y2={7.5}
-                stroke={isDarkMode ? '#272c38' : '#d6cab7'}
+                stroke={isDarkMode ? '#272c38' : '#8f6f44'}
                 strokeWidth={0.75}
               />
             ))}
@@ -3189,7 +3189,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
           <div
             className={cn(
               'mt-0.5 flex items-center justify-between text-[9.5px] leading-none tabular-nums',
-              isDarkMode ? 'text-slate-500' : 'text-[#6e6459]',
+              isDarkMode ? 'text-slate-500' : 'text-[#4e3621]',
             )}
           >
             <span>12a</span>
@@ -3212,7 +3212,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               <span
                 className={cn(
                   'font-semibold',
-                  isDarkMode ? 'text-slate-100' : 'text-[#1f1b16]',
+                  isDarkMode ? 'text-slate-100' : 'text-[#1b1109]',
                 )}
               >
                 {formatSessionDuration(todaySummary.totalSeconds)}
@@ -3236,7 +3236,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <span
               className={cn(
                 'text-xs whitespace-nowrap',
-                isDarkMode ? 'text-slate-500' : 'text-[#6e6459]',
+                isDarkMode ? 'text-slate-500' : 'text-[#4e3621]',
               )}
             >
               No reading logged today
@@ -3247,13 +3247,13 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             <button
               type="button"
               onClick={onOpenFullTimeline}
-              className={cn(
-                'h-6.5 px-2.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
-                prefersReducedMotion ? 'transition-none' : 'transition-colors',
-                isDarkMode
-                  ? 'bg-[#1d2028] border-[#2e3442] text-slate-200 hover:bg-[#262b36]'
-                  : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
-              )}
+                className={cn(
+                  'h-6.5 px-2.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+                  prefersReducedMotion ? 'transition-none' : 'transition-all',
+                  isDarkMode
+                    ? 'bg-[#1d2028] border-[#2e3442] text-slate-200 hover:bg-[#262b36]'
+                    : 'light-vellum-btn',
+                )}
             >
               Full Timeline
             </button>
@@ -3266,7 +3266,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         <div
           className={cn(
             'mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] tabular-nums',
-            isDarkMode ? 'border-[#232732]' : 'border-[#eae2d5]',
+            isDarkMode ? 'border-[#232732]' : 'border-[#8f6d43]/35',
           )}
         >
           {todaySummary.books.map((book) => {
@@ -3296,7 +3296,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 <span
                   className={cn(
                     'font-medium truncate max-w-[170px]',
-                    isDarkMode ? 'text-slate-200' : 'text-[#2c241a]',
+                    isDarkMode ? 'text-slate-200' : 'text-[#21150c]',
                   )}
                 >
                   {book.novelTitle}
@@ -3316,7 +3316,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                   'pointer-events-none absolute left-0 top-full mt-2 z-[95] border px-3 py-2.5 shadow-xl text-xs font-sans w-64 rounded-lg text-left',
                   isDarkMode
                     ? 'bg-[#15171c] border-[#2e3442] text-slate-100'
-                    : 'bg-[#fbf9f5] border-[#d8cebe] text-[#1f1b16]',
+                    : 'bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]',
                 )}
               >
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -3344,7 +3344,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                     <div
                       className={cn(
                         'text-[11px] tabular-nums pt-0.5',
-                        isDarkMode ? 'text-slate-300' : 'text-[#4a4238]',
+                        isDarkMode ? 'text-slate-300' : 'text-[#332112]',
                       )}
                     >
                       <span className="font-semibold">

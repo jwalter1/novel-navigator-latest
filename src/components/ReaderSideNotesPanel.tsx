@@ -103,23 +103,23 @@ export function ReaderSideNotesPanel({
 
   const panelSurfaceClass = isDarkMode
     ? "bg-[#141210] border-[#2e261f] text-[#ece6dd]"
-    : "bg-[#fbf9f5] border-[#ded5c6] text-[#2c241a]";
+    : "bg-[#dcc7a5] border-[#ded5c6] text-[#21150c]";
 
   const headerSurfaceClass = isDarkMode
     ? "bg-[#191512] border-[#2e261f]"
-    : "bg-[#f4efe5] border-[#ded5c6]";
+    : "bg-[#c7ae87] border-[#ded5c6]";
 
   const mutedTextClass = isDarkMode ? "text-[#b6a897]" : "text-[#6b5b49]";
   const actionBtnClass = isDarkMode
     ? "text-[#cfc3b3] hover:text-white hover:bg-[#2a231c] dark:hover:bg-[#2a231c] dark:hover:text-white"
-    : "text-[#5c4e3e] hover:text-[#1a140f] hover:bg-[#ebe2d3] dark:hover:bg-[#ebe2d3] dark:hover:text-[#1a140f]";
+    : "text-[#3d2817] hover:text-[#1a140f] hover:bg-[#d8c5a7] dark:hover:bg-[#d8c5a7] dark:hover:text-[#1a140f]";
 
   const renderMarkdownBlock = (markdownText: string) => {
     return (
       <div
         className={cn(
           "text-xs md:text-[13px] leading-relaxed font-sans break-words [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_li]:my-0.5 [&_strong]:font-semibold",
-          isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]",
+          isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]",
         )}
       >
         <Markdown>{markdownText}</Markdown>
@@ -206,7 +206,7 @@ export function ReaderSideNotesPanel({
                     "h-7 px-2.5 text-[11px] rounded-none gap-1.5 cursor-pointer font-sans whitespace-nowrap shrink-0",
                     isDarkMode
                       ? "bg-transparent border-[#4a3e34] text-[#ece6dd] hover:bg-[#2a231c] hover:text-white"
-                      : "bg-transparent border-[#d4c5b0] text-[#2c241a] hover:bg-[#efe6d8] hover:text-[#1a140f]",
+                      : "bg-transparent border-[#96784e] text-[#21150c] hover:bg-[#efe6d8] hover:text-[#1a140f]",
                   )}
                 >
                   <RefreshCw className="w-3 h-3" />
@@ -356,7 +356,7 @@ export function ReaderSideNotesPanel({
                     "h-7 w-7 rounded-none cursor-pointer",
                     isDarkMode
                       ? "text-[#cfc3b3] hover:text-red-300 hover:bg-red-950/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
-                      : "text-[#5c4e3e] hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-50 dark:hover:text-red-700",
+                      : "text-[#3d2817] hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-50 dark:hover:text-red-700",
                   )}
                   onClick={() => onDeleteHighlight(highlight)}
                   title="Delete highlight"
@@ -382,7 +382,7 @@ export function ReaderSideNotesPanel({
               <p
                 className={cn(
                   "text-xs md:text-[13px] leading-relaxed font-sans whitespace-pre-wrap break-words",
-                  isDarkMode ? "text-[#f2ece1]" : "text-[#2c241a]",
+                  isDarkMode ? "text-[#f2ece1]" : "text-[#21150c]",
                 )}
               >
                 {highlight.note}
@@ -453,7 +453,7 @@ export function ReaderSideNotesPanel({
                     "h-7 w-7 rounded-none cursor-pointer",
                     isDarkMode
                       ? "text-[#cfc3b3] hover:text-red-300 hover:bg-red-950/40 dark:hover:bg-red-950/40 dark:hover:text-red-300"
-                      : "text-[#5c4e3e] hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-50 dark:hover:text-red-700",
+                      : "text-[#3d2817] hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-50 dark:hover:text-red-700",
                   )}
                   onClick={() => onDeleteChat(chat)}
                   title="Delete chat session"
@@ -516,7 +516,7 @@ export function ReaderSideNotesPanel({
             <p
               className={cn(
                 "text-xs md:text-[13px] leading-relaxed font-sans whitespace-pre-wrap",
-                isDarkMode ? "text-[#f2ece1]" : "text-[#2c241a]",
+                isDarkMode ? "text-[#f2ece1]" : "text-[#21150c]",
               )}
             >
               {bookmark.note}
@@ -556,7 +556,7 @@ export function ReaderSideNotesPanel({
         title="Open Companion & Notes side panel"
         aria-label="Open Companion & Notes side panel"
         className={cn(
-          "flex items-center gap-2 px-2.5 sm:px-3 py-2.5 bg-[#16120e]/90 hover:bg-[#241e18] text-[#ece6dd] hover:text-white border-[#d4c5b0]/30 backdrop-blur-md shadow-xl cursor-pointer transition-colors font-sans whitespace-nowrap",
+          "flex items-center gap-2 px-2.5 sm:px-3 py-2.5 bg-[#16120e]/90 hover:bg-[#241e18] text-[#ece6dd] hover:text-white border-[#96784e]/30 backdrop-blur-md shadow-xl cursor-pointer transition-colors font-sans whitespace-nowrap",
           collapsedPositionClass,
         )}
       >

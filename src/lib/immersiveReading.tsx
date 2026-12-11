@@ -496,7 +496,7 @@ export function renderImmersiveSegmentedText({
           data-vocab-id={vocabId}
           className={cn(
             "rounded-[2px] px-0 py-0 reader-selection-active",
-            isDarkMode ? "bg-sky-400/35 text-white" : "bg-sky-500/25 text-[#2c241a]",
+            isDarkMode ? "bg-sky-400/35 text-white" : "bg-sky-500/25 text-[#21150c]",
             isSaved && "border-b-2 border-amber-400",
           )}
         >
@@ -513,7 +513,7 @@ export function renderImmersiveSegmentedText({
           data-vocab-id={vocabId}
           className={cn(
             "rounded-xs px-0.5",
-            isDarkMode ? "bg-sky-400/35 text-sky-100" : "bg-sky-200/80 text-[#1c1917]",
+            isDarkMode ? "bg-sky-400/35 text-sky-100" : "bg-sky-200/80 text-[#1b1109]",
             readState === "current" &&
               (isDarkMode ? "ring-1 ring-amber-300" : "ring-1 ring-[#8b5718]"),
           )}
@@ -534,7 +534,7 @@ export function renderImmersiveSegmentedText({
             "rounded-xs px-0.5 py-0.5 border-b transition-colors",
             isDarkMode
               ? "bg-amber-400/25 text-amber-200 border-amber-400/45"
-              : "bg-amber-200/65 text-[#1c1917] border-amber-500/50",
+              : "bg-amber-200/65 text-[#1b1109] border-amber-500/50",
             vocabId &&
               (isDarkMode
                 ? "underline decoration-dotted underline-offset-[5px] decoration-amber-300/70"
@@ -584,10 +584,10 @@ export function renderImmersiveSegmentedText({
             isSaved
               ? isDarkMode
                 ? "bg-amber-400/28 text-amber-100 border-b border-amber-400/55"
-                : "bg-amber-300/65 text-[#1c1917] border-b border-amber-600/50"
+                : "bg-amber-300/65 text-[#1b1109] border-b border-amber-600/50"
               : isDarkMode
                 ? "bg-amber-400/12 text-[#f6efe3]"
-                : "bg-[#e8d5b3]/45 text-[#1c1917]",
+                : "bg-[#e8d5b3]/45 text-[#1b1109]",
             vocabId &&
               (isDarkMode
                 ? "underline decoration-dotted underline-offset-[5px] decoration-amber-400/55"
@@ -623,10 +623,10 @@ export function renderImmersiveSegmentedText({
             isSaved
               ? isDarkMode
                 ? "bg-amber-400/20 text-amber-200/80 border-b border-amber-400/40"
-                : "bg-amber-200/50 text-[#2c241a]/85 border-b border-amber-500/40"
+                : "bg-amber-200/50 text-[#21150c]/85 border-b border-amber-500/40"
               : isDarkMode
                 ? "text-[#e9e0d2]/68"
-                : "text-[#2c241a]/68",
+                : "text-[#21150c]/68",
             vocabId &&
               (isDarkMode
                 ? "underline decoration-dotted underline-offset-[5px] decoration-amber-400/45"

@@ -307,7 +307,7 @@ const LiveActiveRowProgressBar: React.FC<LiveActiveRowProgressBarProps> =
       <div
         className={cn(
           "absolute bottom-0 left-0 right-0 h-[2px] overflow-hidden",
-          isDarkMode ? "bg-[#2c251e]" : "bg-[#ece3d3]",
+          isDarkMode ? "bg-[#2c251e]" : "bg-[#bda178]",
         )}
       >
         <div
@@ -448,7 +448,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
           isActive
             ? isDarkMode
               ? "bg-[#1d1813]/95 border-amber-500/60 shadow-[0_10px_28px_rgba(0,0,0,0.48)] opacity-100"
-              : "bg-white/98 border-[#b88946] shadow-[0_8px_22px_rgba(44,36,26,0.1)] opacity-100"
+              : "light-reading-sheet-active opacity-100"
             : cn(
                 inactiveDimState === "dim"
                   ? "opacity-48 hover:opacity-100"
@@ -458,10 +458,10 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 isPast
                   ? isDarkMode
                     ? "bg-[#14110f]/86 border-[#2b241d] hover:border-[#3e342a] hover:bg-[#191511]/92"
-                    : "bg-[#f8f4ec]/88 border-[#dfd6c6] hover:border-[#cbbca5] hover:bg-[#fcfaf5]/94"
+                    : "light-reading-sheet-past"
                   : isDarkMode
                     ? "bg-[#171410]/90 border-[#2d261f] hover:border-[#42382e] hover:bg-[#1b1713]/94"
-                    : "bg-[#fdfbf7]/92 border-[#ded5c4] hover:border-[#c8b99f] hover:bg-white/96",
+                    : "light-reading-sheet-idle",
               ),
         )}
       >
@@ -482,7 +482,9 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
               aria-hidden="true"
               className={cn(
                 "absolute left-0 top-0 bottom-0 w-[3px] pointer-events-none",
-                isDarkMode ? "bg-amber-400" : "bg-[#9c7336]",
+                isDarkMode
+                  ? "bg-amber-400"
+                  : "bg-gradient-to-b from-[#b0762c] via-[#8c5517] to-[#6d400e]",
               )}
             />
             <PageTurnSheen
@@ -542,10 +544,10 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   isActive
                     ? isDarkMode
                       ? "border-amber-400/70 bg-[#262019]"
-                      : "border-[#9c7336] bg-[#f3ede2]"
+                      : "border-[#9c7336] bg-[#c5ac85]"
                     : isDarkMode
                       ? "border-[#342c24] bg-[#211c17]"
-                      : "border-[#d8cebe] bg-[#efe9dd]",
+                      : "border-[#9b7d53] bg-[#c1a67e]",
                 )}
               >
                 <span
@@ -581,7 +583,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     isActive
                       ? isDarkMode
                         ? "text-amber-200"
-                        : "text-[#2c241a]"
+                        : "text-[#21150c]"
                       : isDarkMode
                         ? "text-[#dfd6c9]"
                         : "text-[#3b3126]",
@@ -646,7 +648,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3a3026] bg-[#1e1a15] text-amber-300 hover:text-amber-200 hover:border-amber-500/50"
-                    : "border-[#d8cebe] bg-white text-[#78531f] hover:text-black hover:border-[#9c7336]",
+                    : "border-[#9b7d53] bg-[#decaa9] text-[#78531f] hover:text-black hover:border-[#9c7336]",
                 )}
               >
                 {playButtonState === "pause" ? (
@@ -682,7 +684,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                    : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                    : "light-vellum-btn",
                 )}
               >
                 <Mic className="w-2.5 h-2.5" />
@@ -700,7 +702,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                     isDarkMode
                       ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                      : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                      : "light-vellum-btn",
                   )}
                 >
                   <RefreshCw className="w-2.5 h-2.5" />
@@ -717,7 +719,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                    : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                    : "light-vellum-btn",
                 )}
               >
                 <BookmarkIcon
@@ -743,7 +745,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                    : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                    : "light-vellum-btn",
                 )}
               >
                 <Highlighter className="w-2.5 h-2.5" />
@@ -764,7 +766,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                    : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                    : "light-vellum-btn",
                 )}
               >
                 <Sparkles className="w-2.5 h-2.5" />
@@ -784,7 +786,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                   isDarkMode
                     ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                    : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                    : "light-vellum-btn",
                 )}
               >
                 {isCopied ? (
@@ -809,7 +811,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                     isDarkMode
                       ? "border-[#3a3026] bg-[#1e1a15] text-[#c7bba9] hover:text-white"
-                      : "border-[#d8cebe] bg-white text-[#5c4e3e] hover:text-black",
+                      : "border-[#9b7d53] bg-[#decaa9] text-[#3d2817] hover:text-black",
                   )}
                 >
                   <Share2 className="w-2.5 h-2.5" />
@@ -923,7 +925,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
             isActive
               ? isDarkMode
                 ? "text-[#f5efe6] selection:bg-amber-500/35"
-                : "text-[#1c1917] selection:bg-amber-300/45"
+                : "text-[#1b1109] selection:bg-amber-300/45"
               : isPast
                 ? isDarkMode
                   ? "text-[#bfb4a6] selection:bg-amber-500/30"
@@ -1022,7 +1024,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 isActive
                   ? isDarkMode
                     ? "text-[#e9e0d3]"
-                    : "text-[#2c241a]"
+                    : "text-[#21150c]"
                   : isDarkMode
                     ? "text-[#bdb1a0]"
                     : "text-[#4e4336]",
@@ -1057,7 +1059,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
               "mt-2 pt-1.5 border-t space-y-1 text-xs font-sans",
               isDarkMode
                 ? "border-[#2c251e] text-[#b8afa2]"
-                : "border-[#eae2d3] text-[#5c4e3e]",
+                : "border-[#ae926a] text-[#3d2817]",
             )}
           >
             {rowBookmarks

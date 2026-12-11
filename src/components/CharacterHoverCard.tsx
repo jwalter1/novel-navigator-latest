@@ -80,7 +80,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
         "relative border shadow-[0_18px_42px_rgba(0,0,0,0.34)] backdrop-blur-md overflow-hidden rounded-none flex flex-col",
         isDarkMode
           ? "bg-[#1a1714]/96 border-[#3d342b] text-[#ece6dd]"
-          : "bg-[#fbf9f5]/96 border-[#d4c5b0] text-[#2c241a]",
+          : "bg-[#dcc7a5]/96 border-[#96784e] text-[#21150c]",
         className,
       )}
     >
@@ -102,7 +102,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
               "relative w-[104px] sm:w-[132px] aspect-[3/4] shrink-0 overflow-hidden border flex items-center justify-center self-start",
               isDarkMode
                 ? "bg-[#1d1915] border-[#3d342b]"
-                : "bg-[#efeae0] border-[#d4c5b0]",
+                : "bg-[#efeae0] border-[#96784e]",
             )}
           >
             <div
@@ -142,7 +142,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
           <div
             className={cn(
               "pb-2 border-b shrink-0 flex items-start justify-between gap-2",
-              isDarkMode ? "border-[#3d342b]/80" : "border-[#d4c5b0]/60",
+              isDarkMode ? "border-[#3d342b]/80" : "border-[#96784e]/60",
             )}
           >
             <div className="min-w-0 flex-1">
@@ -184,7 +184,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
                 "h-6 w-6 flex items-center justify-center shrink-0 transition-colors cursor-pointer",
                 isDarkMode
                   ? "text-[#b6a48e] hover:bg-white/10 hover:text-white"
-                  : "text-[#7a654b] hover:bg-black/5 hover:text-[#2c241a]",
+                  : "text-[#7a654b] hover:bg-black/5 hover:text-[#2d1f13]",
               )}
             >
               <X className="w-3.5 h-3.5" />
@@ -203,7 +203,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
               className={cn(
                 "text-xs leading-relaxed font-serif italic",
                 !showFullDescription && "line-clamp-3",
-                isDarkMode ? "text-[#e5ddd1]" : "text-[#2c241a]/90",
+                isDarkMode ? "text-[#e5ddd1]" : "text-[#21150c]/90",
               )}
             >
               “{character.description}”
@@ -289,7 +289,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
           <div
             className={cn(
               "mt-2.5 pt-2 border-t flex flex-wrap items-center gap-1 shrink-0",
-              isDarkMode ? "border-[#3d342b]/70" : "border-[#d4c5b0]/55",
+              isDarkMode ? "border-[#3d342b]/70" : "border-[#96784e]/55",
             )}
           >
             <span
@@ -317,7 +317,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
                   "text-[10px] font-sans px-1.5 py-0.5 border transition-colors cursor-pointer",
                   isDarkMode
                     ? "border-[#3d342b] text-[#d9cebf] hover:bg-white/10"
-                    : "border-[#d4c5b0] text-[#4a3e30] hover:bg-black/5",
+                    : "border-[#96784e] text-[#4a3e30] hover:bg-black/5",
                 )}
               >
                 {alt.name}
@@ -332,7 +332,7 @@ export const CharacterHoverCard: React.FC<CharacterHoverCardProps> = ({
               "mt-2.5 pt-2 border-t flex items-center justify-between gap-2 text-[10px] font-sans shrink-0",
               isDarkMode
                 ? "border-[#3d342b]/70 text-[#9c8c79]"
-                : "border-[#d4c5b0]/55 text-[#7a654b]",
+                : "border-[#96784e]/55 text-[#7a654b]",
             )}
           >
             {character.voiceName ? (

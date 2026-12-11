@@ -145,17 +145,17 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
           "bg-[#16120e]/70 border backdrop-blur-md px-3 py-1 tracking-wider text-[10px] h-auto rounded-none flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors font-mono tabular-nums cursor-pointer",
           isCustomSpeed
             ? "border-amber-400/50 text-amber-200 hover:bg-[#241e18]/90"
-            : "border-[#d4c5b0]/25 text-[#ece6dd]/90 hover:bg-[#241e18]/90 hover:text-white hover:border-[#d4c5b0]/45",
+            : "border-[#96784e]/25 text-[#ece6dd]/90 hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45",
         )
       : cn(
           "h-8 px-2.5 border text-xs font-mono font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
           isCustomSpeed
             ? darkSurface
               ? "border-amber-500/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20"
-              : "border-[#b88946] bg-[#f5ebd9] text-[#5c3d14] hover:bg-[#eddcc0]"
+              : "border-[#b88946] bg-[#d2b688] text-[#5c3d14] hover:bg-[#eddcc0]"
             : darkSurface
               ? "border-[#332b23] bg-[#1b1714] text-[#ece6dd] hover:bg-[#28221c]"
-              : "border-[#dfd5c5] bg-white text-[#2c241a] hover:bg-[#f2ece1]",
+              : "border-[#a4875e] bg-[#decaa9] text-[#21150c] hover:bg-[#bca076]",
         );
 
   return (
@@ -202,14 +202,14 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
               "z-[130] border shadow-xl font-sans transition-colors",
               darkSurface
                 ? "bg-[#181410] border-[#383027] text-[#f3ede3]"
-                : "bg-[#fbf9f5] border-[#d8cebe] text-[#1c1917]",
+                : "bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109]",
             )}
           >
             {/* Header */}
             <div
               className={cn(
                 "flex items-center justify-between px-3.5 py-2.5 border-b",
-                darkSurface ? "border-[#2c251e]" : "border-[#e6ddd0]",
+                darkSurface ? "border-[#2c251e]" : "border-[#ae926a]",
               )}
             >
               <div className="flex items-center gap-1.5 min-w-0">
@@ -296,7 +296,7 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
                     "h-7 w-7 border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors",
                     darkSurface
                       ? "border-[#332b23] bg-[#1e1a15] text-[#dfd5c7] hover:text-white hover:border-[#4f4235]"
-                      : "border-[#dfd5c5] bg-white text-[#3d3328] hover:text-black hover:border-[#bba992]",
+                      : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:text-black hover:border-[#bba992]",
                   )}
                 >
                   <Minus className="w-3 h-3" />
@@ -329,7 +329,7 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
                     "h-7 w-7 border flex items-center justify-center shrink-0 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-colors",
                     darkSurface
                       ? "border-[#332b23] bg-[#1e1a15] text-[#dfd5c7] hover:text-white hover:border-[#4f4235]"
-                      : "border-[#dfd5c5] bg-white text-[#3d3328] hover:text-black hover:border-[#bba992]",
+                      : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:text-black hover:border-[#bba992]",
                   )}
                 >
                   <Plus className="w-3 h-3" />
@@ -353,7 +353,7 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
                             : "border-[#9c6b27] bg-[#f4e8d2] text-[#5c3d14] font-semibold"
                           : darkSurface
                             ? "border-[#302820] bg-[#1e1a15] text-[#cfc5b7] hover:border-[#4d4134] hover:text-white"
-                            : "border-[#dfd5c5] bg-white text-[#3d3328] hover:border-[#b8a993] hover:text-black",
+                            : "border-[#a4875e] bg-[#decaa9] text-[#3d3328] hover:border-[#b8a993] hover:text-black",
                       )}
                     >
                       {formatReadingSpeed(preset)}

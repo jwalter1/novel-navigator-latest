@@ -315,7 +315,7 @@ export function QuoteShareModal({
 
   const surfaceClass = isDarkMode
     ? "bg-[#15120f] border-[#2e271f] text-[#f3ede3]"
-    : "bg-[#fbf9f5] border-[#ddd4c5] text-[#1e1a16]";
+    : "bg-[#dcc7a5] border-[#a08258] text-[#1e1a16]";
   const hairlineBorder = isDarkMode ? "border-[#2a231c]" : "border-[#e6dfd2]";
   const subtleText = isDarkMode ? "text-[#a69884]" : "text-[#6f6253]";
   const labelText = isDarkMode ? "text-[#9a8b77]" : "text-[#7a6c5b]";
@@ -465,7 +465,7 @@ export function QuoteShareModal({
                               : "border-[#1e1a16] bg-[#1e1a16] text-[#fbf9f5]"
                             : isDarkMode
                               ? "border-[#2c251d] bg-transparent text-[#c8bca9] hover:border-[#4b3f31] hover:text-white"
-                              : "border-[#dfd6c6] bg-white/70 text-[#4c4236] hover:border-[#9e8d77] hover:text-[#1e1a16]",
+                              : "border-[#a4875e] bg-[#decaa9]/70 text-[#4c4236] hover:border-[#9e8d77] hover:text-[#1e1a16]",
                         )}
                       >
                         <span className="inline-flex items-center gap-1.5 font-medium">
@@ -557,7 +557,7 @@ export function QuoteShareModal({
                             : "border-[#1e1a16] bg-[#1e1a16] text-[#fbf9f5]"
                           : isDarkMode
                             ? "border-[#2c251d] text-[#c8bca9] hover:border-[#4b3f31] hover:text-white"
-                            : "border-[#dfd6c6] bg-white/70 text-[#4c4236] hover:border-[#9e8d77]",
+                            : "border-[#a4875e] bg-[#decaa9]/70 text-[#4c4236] hover:border-[#9e8d77]",
                       )}
                     >
                       <ImageIcon className="w-3.5 h-3.5 shrink-0" />
@@ -722,7 +722,7 @@ export function QuoteShareModal({
                         "mt-2 w-full p-2.5 text-sm font-serif border focus:outline-none resize-y",
                         isDarkMode
                           ? "bg-[#1c1813] border-[#382f25] text-[#f3ede3] focus:border-[#c9a46b]"
-                          : "bg-white border-[#d6ccb9] text-[#1e1a16] focus:border-[#1e1a16]",
+                          : "bg-[#decaa9] border-[#d6ccb9] text-[#1e1a16] focus:border-[#1e1a16]",
                       )}
                     />
                   )}
@@ -735,7 +735,7 @@ export function QuoteShareModal({
               className={cn(
                 "p-5 border-t space-y-3 shrink-0",
                 hairlineBorder,
-                isDarkMode ? "bg-[#120f0c]" : "bg-[#f5f1e8]",
+                isDarkMode ? "bg-[#120f0c]" : "bg-[#cbb38e]",
               )}
             >
               {/* Direct Export Actions */}
@@ -769,7 +769,7 @@ export function QuoteShareModal({
                     "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                     isDarkMode
                       ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#62523f] hover:text-white"
-                      : "border-[#d4c9b8] bg-white text-[#2b241d] hover:border-[#1e1a16]",
+                      : "border-[#d4c9b8] bg-[#decaa9] text-[#2b241d] hover:border-[#1e1a16]",
                   )}
                 >
                   {copiedImage ? (
@@ -803,7 +803,7 @@ export function QuoteShareModal({
                       "h-9 px-2 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                       isDarkMode
                         ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#c9a46b] hover:text-white"
-                        : "border-[#d8cebe] bg-white text-[#2c251e] hover:border-[#1e1a16]",
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1e1a16]",
                     )}
                     title="Save Instagram-sized PNG, copy caption, and open Instagram"
                   >
@@ -823,7 +823,7 @@ export function QuoteShareModal({
                       "h-9 px-2 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                       isDarkMode
                         ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#c9a46b] hover:text-white"
-                        : "border-[#d8cebe] bg-white text-[#2c251e] hover:border-[#1e1a16]",
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1e1a16]",
                     )}
                     title="Save & copy 16:9 PNG and open X post composer"
                   >
@@ -843,7 +843,7 @@ export function QuoteShareModal({
                       "h-9 px-2 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                       isDarkMode
                         ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#c9a46b] hover:text-white"
-                        : "border-[#d8cebe] bg-white text-[#2c251e] hover:border-[#1e1a16]",
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1e1a16]",
                     )}
                     title="Save 2:3 Pin PNG, copy caption, and open Pinterest Pin Builder"
                   >

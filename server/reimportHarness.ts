@@ -33,6 +33,7 @@ import {
   loadCatalogBundleFromS3,
   type CatalogStoreDeps,
 } from "./catalogStore.ts";
+import { withApiCostContext } from "./apiCostTracker.ts";
 import {
   AUDITED_GENRES_SET,
   MAX_SPRITES_PER_BOOK,
@@ -47,13 +48,18 @@ import {
   buildRuntimeErrorQueueEntry,
   buildValidationErrorQueueEntries,
   checkLiveImportPrereqs,
+  computeAdaptationLengthPlan,
   computeCharacterSpeakingCounts,
   critiqueCoverWithVision,
   formatErrorParamsCompact,
   formatStepInputCompact,
   generateCharacterSpriteWithGemini,
+  isAdaptedBookMetadata,
   isStandardEbooksUrl,
+  lookupOriginalPageLengthWithGrounding,
+  lookupOriginalPageLengthsBatchWithGrounding,
   matchAndAuditElevenLabsVoices,
+  normalizeOriginalPageLength,
   optimizeCoverWithImageMagick,
   optimizeSpriteWithImageMagick,
   resolveNextHarnessStage,
@@ -61,6 +67,7 @@ import {
   selectSpriteTargetCharacterIds,
   syncVoiceAssignmentsToS3Registry,
   validateBookDraft,
+  type AdaptationLengthPlan,
   type HarnessPipelineStage,
   type ImportErrorKind,
   type ImportErrorParams,
@@ -70,6 +77,8 @@ import {
   type ImportJobStatusRecord,
   type ImportStageRecord,
   type ImportValidationReport,
+  type OriginalPageLengthLookupResult,
+  type OriginalPageLengthSource,
   type PublicDomainSourceArchive,
   type ValidationIssue,
 } from "./importHarness.ts";
@@ -95,13 +104,18 @@ export {
   buildRuntimeErrorQueueEntry,
   buildValidationErrorQueueEntries,
   checkLiveImportPrereqs,
+  computeAdaptationLengthPlan,
   computeCharacterSpeakingCounts,
   critiqueCoverWithVision,
   formatErrorParamsCompact,
   formatStepInputCompact,
   generateCharacterSpriteWithGemini,
+  isAdaptedBookMetadata,
   isStandardEbooksUrl,
+  lookupOriginalPageLengthWithGrounding,
+  lookupOriginalPageLengthsBatchWithGrounding,
   matchAndAuditElevenLabsVoices,
+  normalizeOriginalPageLength,
   optimizeCoverWithImageMagick,
   optimizeSpriteWithImageMagick,
   resolveNextHarnessStage,
@@ -183,6 +197,7 @@ export interface ReimportSnapshot {
     hasOpenLibraryWorkId: boolean;
     hasWikipediaUrl: boolean;
     hasTranslatedBy: boolean;
+    hasOriginalPageLength: boolean;
     canPreserveDirectly: boolean;
   };
   cover: {
@@ -201,10 +216,12 @@ export interface ReimportSnapshot {
   characters: Record<string, Character>;
   characterAudit: {
     totalCharacters: number;
+    principalCharacterIds: string[];
     validVoiceCharacterIds: string[];
     invalidOrMissingVoiceIds: string[];
     sparseProfileIds: string[];
     spriteCharacterIds: string[];
+    principalSpriteCharacterIds: string[];
     orphanSpriteIds: string[];
   };
   staleAssets: {
@@ -485,6 +502,13 @@ export async function captureReimportSnapshot(params: {
       sparseProfileIds.push(cid);
     }
   }
+  const principalCharacterIds = Object.entries(characters)
+    .filter(([cid, c]) => cid !== "narrator" && Boolean(c?.isMain))
+    .map(([cid]) => cid);
+  const principalSet = new Set(principalCharacterIds);
+  const principalSpriteCharacterIds = Array.from(spriteCharIds).filter((cid) =>
+    principalSet.has(cid),
+  );
   const orphanSpriteIds = Array.from(spriteCharIds).filter((cid) => !characters[cid]);
 
   const coverExists = coverJpgHead.exists;
@@ -509,6 +533,8 @@ export async function captureReimportSnapshot(params: {
       hasOpenLibraryWorkId: Boolean(metadata?.openLibraryWorkId),
       hasWikipediaUrl: Boolean(metadata?.wikipediaUrl),
       hasTranslatedBy: Boolean(metadata?.translatedBy),
+      hasOriginalPageLength:
+        typeof metadata?.originalPageLength === "number" && metadata.originalPageLength > 0,
       canPreserveDirectly,
     },
     cover: {
@@ -527,10 +553,12 @@ export async function captureReimportSnapshot(params: {
     characters,
     characterAudit: {
       totalCharacters: Object.keys(characters).length,
+      principalCharacterIds,
       validVoiceCharacterIds,
       invalidOrMissingVoiceIds,
       sparseProfileIds,
       spriteCharacterIds: Array.from(spriteCharIds),
+      principalSpriteCharacterIds,
       orphanSpriteIds,
     },
     staleAssets: {
@@ -974,34 +1002,42 @@ ${reimportReason ? `REIMPORT AUDIT CONTEXT: ${reimportReason}\n` : ""}${
       }
 ${outline}`;
 
-      const resp = await gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              bodyStartLine: { type: Type.INTEGER },
-              bodyEndLine: { type: Type.INTEGER },
-              chapterStartLines: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    line: { type: Type.INTEGER },
-                    title: { type: Type.STRING },
-                  },
-                  required: ["line", "title"],
-                },
-              },
-              parsingNotes: { type: Type.STRING },
-            },
-            required: ["bodyStartLine", "bodyEndLine", "chapterStartLines"],
-          },
+      const resp = await withApiCostContext(
+        {
+          module: "Reimport Harness",
+          purpose: "Audit Book Chapter Structure",
+          callType: "text",
         },
-      });
+        () =>
+          gAI.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: prompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  bodyStartLine: { type: Type.INTEGER },
+                  bodyEndLine: { type: Type.INTEGER },
+                  chapterStartLines: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        line: { type: Type.INTEGER },
+                        title: { type: Type.STRING },
+                      },
+                      required: ["line", "title"],
+                    },
+                  },
+                  parsingNotes: { type: Type.STRING },
+                },
+                required: ["bodyStartLine", "bodyEndLine", "chapterStartLines"],
+              },
+            },
+          }),
+      );
 
       totalPromptTokens += resp.usageMetadata?.promptTokenCount || 0;
       totalOutputTokens += resp.usageMetadata?.candidatesTokenCount || 0;

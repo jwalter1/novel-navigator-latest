@@ -16,6 +16,51 @@ interface CachedMemoryEntry {
 const MEMORY_BLOB_CACHE = new Map<string, CachedMemoryEntry>();
 const IN_FLIGHT_ASSET_FETCHES = new Map<string, Promise<Blob | null>>();
 const DECODED_IMAGE_URLS = new Set<string>();
+const MISSING_ASSET_TTL_MS = 5 * 60 * 1000;
+const MISSING_ASSET_CACHE = new Map<string, number>();
+
+function isKnownMissingAsset(store: AssetStoreType, src: string): boolean {
+  const missingKey = `${store}:${src}`;
+  const expiresAt = MISSING_ASSET_CACHE.get(missingKey);
+  if (!expiresAt) return false;
+  if (Date.now() > expiresAt) {
+    MISSING_ASSET_CACHE.delete(missingKey);
+    return false;
+  }
+  return true;
+}
+
+function markAssetMissing(store: AssetStoreType, src: string): void {
+  MISSING_ASSET_CACHE.set(`${store}:${src}`, Date.now() + MISSING_ASSET_TTL_MS);
+  if (MISSING_ASSET_CACHE.size > 1000) {
+    const oldestKey = MISSING_ASSET_CACHE.keys().next().value;
+    if (oldestKey) MISSING_ASSET_CACHE.delete(oldestKey);
+  }
+}
+
+function clearMissingAsset(store?: AssetStoreType, srcOrKey?: string): void {
+  if (!store && !srcOrKey) {
+    MISSING_ASSET_CACHE.clear();
+    return;
+  }
+  if (store && srcOrKey) {
+    MISSING_ASSET_CACHE.delete(`${store}:${srcOrKey}`);
+    const normalized = normalizeAssetCacheKey(srcOrKey);
+    for (const key of Array.from(MISSING_ASSET_CACHE.keys())) {
+      if (key.startsWith(`${store}:`) && normalizeAssetCacheKey(key.slice(store.length + 1)) === normalized) {
+        MISSING_ASSET_CACHE.delete(key);
+      }
+    }
+    return;
+  }
+  if (store) {
+    for (const key of Array.from(MISSING_ASSET_CACHE.keys())) {
+      if (key.startsWith(`${store}:`)) {
+        MISSING_ASSET_CACHE.delete(key);
+      }
+    }
+  }
+}
 
 function predecodeImageUrl(store: AssetStoreType, objectUrl: string): void {
   if (
@@ -220,6 +265,7 @@ export function evictAssetFromMemoryCache(
   store?: AssetStoreType,
   srcOrKey?: string,
 ) {
+  clearMissingAsset(store, srcOrKey);
   if (!store && !srcOrKey) {
     for (const entry of MEMORY_BLOB_CACHE.values()) {
       URL.revokeObjectURL(entry.objectUrl);
@@ -288,6 +334,9 @@ export async function preloadCachedAsset(
       predecodeImageUrl(store, memEntry.objectUrl);
       return memEntry.blob;
     }
+    if (isKnownMissingAsset(store, src)) {
+      return null;
+    }
   }
 
   const existingPromise = !forceFresh ? IN_FLIGHT_ASSET_FETCHES.get(fullKey) : undefined;
@@ -323,6 +372,9 @@ export async function preloadCachedAsset(
           needsFreshBypass ? { cache: 'no-store' } : undefined,
         );
         if (!response.ok) {
+          if (response.status === 404) {
+            markAssetMissing(store, src);
+          }
           return null;
         }
 
@@ -350,6 +402,7 @@ export async function preloadCachedAsset(
           return null;
         }
 
+        clearMissingAsset(store, src);
         const entry = setMemoryBlob(store, cacheKey, blob);
         predecodeImageUrl(store, entry.objectUrl);
         void saveToCache(store, cacheKey, blob);
@@ -475,6 +528,14 @@ export const CachedAsset: React.FC<CachedAssetProps> = ({
             setError(false);
             setLoading(false);
             setImgLoaded(true);
+          }
+          return;
+        }
+        if (isKnownMissingAsset(store, src)) {
+          if (active) {
+            setError(true);
+            setLoading(false);
+            setDisplayUrl(hideSpinner ? null : src);
           }
           return;
         }

@@ -388,7 +388,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
               "relative w-full max-w-5xl h-[88vh] max-h-[min(820px,var(--modal-safe-max-h))] rounded-xl shadow-2xl border flex flex-col overflow-hidden",
               isDarkMode
                 ? "bg-[#141210] border-[#3d342b] text-[#ece6dd]"
-                : "bg-[#fdfbf7] border-[#d4c5b0] text-[#2c241a]",
+                : "bg-[#decaa9] border-[#96784e] text-[#21150c]",
               isMaximized && "modal-maximized-panel",
             )}
           >
@@ -398,7 +398,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                 "px-4 sm:px-6 py-3.5 border-b flex items-center justify-between gap-3 shrink-0",
                 isDarkMode
                   ? "bg-[#1a1613] border-[#352c23]"
-                  : "bg-[#f6efe4] border-[#e2d8cb]",
+                  : "bg-[#f6efe4] border-[#a78a61]",
               )}
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -407,7 +407,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                     "w-9 h-9 rounded-full flex items-center justify-center shrink-0 border",
                     isDarkMode
                       ? "bg-[#2c241a] border-[#4a3f35] text-amber-300"
-                      : "bg-[#e8ded1] border-[#d4c5b0] text-[#5c4934]",
+                      : "bg-[#e8ded1] border-[#96784e] text-[#5c4934]",
                   )}
                 >
                   <Sparkles className="w-4 h-4" />
@@ -449,7 +449,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                     "md:hidden h-8 px-2.5 text-xs gap-1.5",
                     isDarkMode
                       ? "text-[#ece6dd] hover:bg-white/10"
-                      : "text-[#2c241a] hover:bg-black/5",
+                      : "text-[#21150c] hover:bg-black/5",
                   )}
                 >
                   <History className="w-3.5 h-3.5" />
@@ -492,7 +492,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                             : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
                           : isDarkMode
                             ? "border-[#4a3f35] text-[#ece6dd] hover:bg-white/10"
-                            : "border-[#d4c5b0] text-[#2c241a] hover:bg-[#efe6d8]",
+                            : "border-[#96784e] text-[#21150c] hover:bg-[#efe6d8]",
                       )}
                       title="Save conversation to history"
                     >
@@ -549,7 +549,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                   "w-full md:w-72 shrink-0 border-r flex flex-col min-h-0 transition-all",
                   isDarkMode
                     ? "bg-[#181512] border-[#352c23]"
-                    : "bg-[#f8f3eb] border-[#e2d8cb]",
+                    : "bg-[#d4bc97] border-[#a78a61]",
                   showHistoryMobile
                     ? "flex absolute inset-0 z-20 md:static"
                     : "hidden md:flex",
@@ -558,7 +558,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                 <div
                   className={cn(
                     "p-3 border-b flex items-center justify-between gap-2",
-                    isDarkMode ? "border-[#352c23]" : "border-[#e2d8cb]",
+                    isDarkMode ? "border-[#352c23]" : "border-[#a78a61]",
                   )}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -571,7 +571,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                           "h-7 px-1.5 -ml-1 md:hidden gap-1 text-xs shrink-0",
                           isDarkMode
                             ? "text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                            : "text-[#2c241a] hover:bg-black/5 hover:text-black",
+                            : "text-[#21150c] hover:bg-black/5 hover:text-black",
                         )}
                       >
                         <ChevronLeft className="w-4 h-4" />
@@ -622,7 +622,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                                 : "bg-[#efe5d5] border-[#b09777] shadow-sm"
                               : isDarkMode
                                 ? "bg-[#1e1a16]/60 border-[#2f271f] hover:border-[#4a3f35]"
-                                : "bg-white/70 border-[#e7dfd3] hover:border-[#c8b8a2]",
+                                : "bg-[#decaa9]/70 border-[#e7dfd3] hover:border-[#c8b8a2]",
                           )}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -669,7 +669,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                     "px-4 sm:px-5 py-2.5 border-b text-xs shrink-0 space-y-1.5",
                     isDarkMode
                       ? "bg-[#191613] border-[#302820]"
-                      : "bg-[#faf6ef] border-[#e7dfd3]",
+                      : "bg-[#d9c3a0] border-[#e7dfd3]",
                   )}
                 >
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -708,7 +708,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                                 "px-2 py-0.5 text-xs rounded border outline-none w-44 sm:w-56",
                                 isDarkMode
                                   ? "bg-[#141210] border-[#6b5842] text-[#ece6dd]"
-                                  : "bg-white border-[#b09777] text-[#2c241a]",
+                                  : "bg-[#decaa9] border-[#b09777] text-[#21150c]",
                               )}
                             />
                           </div>
@@ -768,7 +768,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                           "w-12 h-12 rounded-full flex items-center justify-center border",
                           isDarkMode
                             ? "bg-[#211c17] border-[#4a3f35] text-amber-300"
-                            : "bg-[#f3ece1] border-[#d4c5b0] text-[#5c4934]",
+                            : "bg-[#f3ece1] border-[#96784e] text-[#5c4934]",
                         )}
                       >
                         <MessageSquare className="w-6 h-6" />
@@ -800,7 +800,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                               "text-left p-3 rounded-lg border text-xs leading-snug transition-all cursor-pointer",
                               isDarkMode
                                 ? "bg-[#1b1713] border-[#352c23] hover:border-[#8b7355] hover:bg-[#231e19] text-[#ece6dd]"
-                                : "bg-white border-[#e2d8cb] hover:border-[#b09777] hover:bg-[#faf4ea] text-[#2c241a]",
+                                : "bg-[#decaa9] border-[#a78a61] hover:border-[#b09777] hover:bg-[#faf4ea] text-[#21150c]",
                             )}
                           >
                             <span className="text-amber-600 font-bold mr-1.5">
@@ -831,7 +831,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                                   : "bg-[#2c241a] text-[#fdfbf7]"
                                 : isDarkMode
                                   ? "bg-[#1d1915] text-[#ece6dd] border border-[#352c23]"
-                                  : "bg-white text-[#2c241a] border border-[#e2d8cb]",
+                                  : "bg-[#decaa9] text-[#21150c] border border-[#a78a61]",
                             )}
                           >
                             {isUser ? (
@@ -844,7 +844,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                                   "prose prose-sm max-w-none leading-relaxed",
                                   isDarkMode
                                     ? "prose-invert text-[#ece6dd]"
-                                    : "prose-stone text-[#2c241a]",
+                                    : "prose-stone text-[#21150c]",
                                 )}
                               >
                                 <Markdown>{msg.text}</Markdown>
@@ -933,7 +933,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                           "rounded-xl px-4 py-3 text-xs flex items-center gap-2 border",
                           isDarkMode
                             ? "bg-[#1d1915] border-[#352c23] text-[#cfc3b3]"
-                            : "bg-white border-[#e2d8cb] text-[#5c4934]",
+                            : "bg-[#decaa9] border-[#a78a61] text-[#5c4934]",
                         )}
                       >
                         <Loader2 className="w-4 h-4 animate-spin text-amber-500" />
@@ -970,7 +970,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                     "p-3 sm:p-4 border-t shrink-0",
                     isDarkMode
                       ? "bg-[#191613] border-[#352c23]"
-                      : "bg-[#f8f3eb] border-[#e2d8cb]",
+                      : "bg-[#d4bc97] border-[#a78a61]",
                   )}
                 >
                   <div className="flex items-end gap-2">
@@ -990,7 +990,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                         "flex-1 resize-none rounded-lg border px-3.5 py-2.5 text-sm outline-none transition-colors",
                         isDarkMode
                           ? "bg-[#120f0d] border-[#3d342b] text-[#ece6dd] placeholder:text-[#7c7063] focus:border-[#8b7355]"
-                          : "bg-white border-[#d4c5b0] text-[#2c241a] placeholder:text-[#9c8c78] focus:border-[#8b7355]",
+                          : "bg-[#decaa9] border-[#96784e] text-[#21150c] placeholder:text-[#9c8c78] focus:border-[#8b7355]",
                       )}
                     />
                     <Button

@@ -1059,14 +1059,22 @@ async function queryBookSections(params: {
     filterClauses.push(`ib.author = $${queryParams.length}`);
   }
 
-  let matchClause = `(q.tsq <> ''::tsquery AND bs.search_vector @@ q.tsq)`;
-  let rankExpr = `CASE WHEN q.tsq <> ''::tsquery THEN ts_rank_cd(bs.search_vector, q.tsq, 32) ELSE 0 END`;
+  const hasNegation = /(?:^|\s)-\S/.test(normalizedQuery);
+  // Restrict section full-text matching and ranking to weight 'A' (bs.title) so scene searches
+  // match only the scene name rather than keywords in the associated chapter title.
+  const titleVectorExpr = `ts_filter(bs.search_vector, '{a}')`;
+  const titleVectorMatch = hasNegation
+    ? `(q.tsq <> ''::tsquery AND ${titleVectorExpr} @@ q.tsq)`
+    : `(q.tsq <> ''::tsquery AND bs.search_vector @@ q.tsq AND ${titleVectorExpr} @@ q.tsq)`;
+
+  let matchClause = titleVectorMatch;
+  let rankExpr = `CASE WHEN q.tsq <> ''::tsquery THEN ts_rank_cd(${titleVectorExpr}, q.tsq, 32) ELSE 0 END`;
 
   let likeIdx: number | null = null;
   if (likePattern) {
     queryParams.push(likePattern);
     likeIdx = queryParams.length;
-    matchClause = `((q.tsq <> ''::tsquery AND bs.search_vector @@ q.tsq) OR bs.title ILIKE $${likeIdx} ESCAPE '\\')`;
+    matchClause = `(${titleVectorMatch} OR bs.title ILIKE $${likeIdx} ESCAPE '\\')`;
   }
 
   const extraWhere = filterClauses.length > 0 ? `AND ${filterClauses.join(' AND ')}` : '';
@@ -1079,7 +1087,7 @@ async function queryBookSections(params: {
       CASE WHEN bs.title ILIKE $${prefixIdx} ESCAPE '\\' THEN 2.0
            WHEN bs.title ILIKE $${likeIdx} ESCAPE '\\' THEN 1.0
            ELSE 0.0 END
-      + CASE WHEN q.tsq <> ''::tsquery THEN ts_rank_cd(bs.search_vector, q.tsq, 32) ELSE 0 END
+      + CASE WHEN q.tsq <> ''::tsquery THEN ts_rank_cd(${titleVectorExpr}, q.tsq, 32) ELSE 0 END
     )`;
   }
 

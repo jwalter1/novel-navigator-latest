@@ -372,7 +372,7 @@ export function ImportPopularHighlightsPanel({
         'mb-2 rounded-lg border p-2.5 shrink-0 font-sans',
         isDarkMode
           ? 'bg-[#171310] border-[#3d342b] text-[#ece6dd]'
-          : 'bg-[#f8f3eb] border-[#dfd3c2] text-[#2c241a]',
+          : 'bg-[#d4bc97] border-[#dfd3c2] text-[#21150c]',
       )}
     >
       {/* Panel Header */}
@@ -405,7 +405,7 @@ export function ImportPopularHighlightsPanel({
               'flex-1 min-w-0 h-7 rounded-md border px-2 text-[11px] font-sans cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600',
               isDarkMode
                 ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                : 'bg-white border-[#dfd4c5] text-[#2c241a]',
+                : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
             )}
           >
             {sortedNovels.map((n) => (
@@ -426,7 +426,7 @@ export function ImportPopularHighlightsPanel({
             'h-7 rounded-md border px-2 text-[11px] font-sans cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600 shrink-0',
             isDarkMode
               ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-              : 'bg-white border-[#dfd4c5] text-[#2c241a]',
+              : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
           )}
         >
           <option value={5}>5 highlights</option>
@@ -463,7 +463,7 @@ export function ImportPopularHighlightsPanel({
             'flex-1 h-7 text-[11px] font-sans',
             isDarkMode
               ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#7c7063]'
-              : 'bg-white border-[#dfd4c5] text-[#2c241a] placeholder:text-gray-400',
+              : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c] placeholder:text-gray-400',
           )}
         />
         <Button
@@ -504,7 +504,7 @@ export function ImportPopularHighlightsPanel({
                   ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] border-transparent'
                   : isDarkMode
                     ? 'bg-[#211c18] border-[#383027] text-[#bfb3a2] hover:border-amber-500/60'
-                    : 'bg-white border-[#dfd3c3] text-[#5c4e3e] hover:border-amber-600/70',
+                    : 'bg-[#decaa9] border-[#dfd3c3] text-[#3d2817] hover:border-amber-600/70',
               )}
             >
               {preset.label}
@@ -587,7 +587,7 @@ export function ImportPopularHighlightsPanel({
                   'inline-flex items-center gap-1 h-6 px-2 rounded text-[10.5px] font-medium border transition-colors cursor-pointer disabled:opacity-50',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3a3128] text-[#cbbca9] hover:border-amber-500/60 hover:text-white'
-                    : 'bg-white border-[#ddd0be] text-[#5c4e3e] hover:border-amber-600/70 hover:text-[#2c241a]',
+                    : 'bg-[#decaa9] border-[#ddd0be] text-[#3d2817] hover:border-amber-600/70 hover:text-[#2d1f13]',
                 )}
               >
                 <RefreshCw className={cn('w-2.5 h-2.5', isRegenerating && 'animate-spin')} />
@@ -648,14 +648,14 @@ export function ImportPopularHighlightsPanel({
                     alreadySaved
                       ? isDarkMode
                         ? 'bg-[#1b1713]/60 border-[#2d251e] opacity-65 cursor-default'
-                        : 'bg-[#f3ede3]/70 border-[#e5dac9] opacity-70 cursor-default'
+                        : 'bg-[#c5ac85]/70 border-[#e5dac9] opacity-70 cursor-default'
                       : isChecked
                         ? isDarkMode
                           ? 'bg-[#231d17] border-amber-600/60 cursor-pointer'
-                          : 'bg-white border-amber-600/60 shadow-xs cursor-pointer'
+                          : 'bg-[#decaa9] border-amber-600/60 shadow-xs cursor-pointer'
                         : isDarkMode
                           ? 'bg-[#1c1713] border-[#312922] hover:border-[#4b3f34] cursor-pointer'
-                          : 'bg-white/75 border-[#e5dac9] hover:border-[#c8b69d] cursor-pointer',
+                          : 'bg-[#decaa9]/75 border-[#e5dac9] hover:border-[#c8b69d] cursor-pointer',
                   )}
                 >
                   <div className="pt-0.5 shrink-0 text-amber-700 dark:text-amber-400">
@@ -735,7 +735,7 @@ export function ImportPopularHighlightsPanel({
                               'text-[9.5px] px-1.5 py-0.2 rounded border',
                               isDarkMode
                                 ? 'bg-[#171310] border-[#352c23] text-[#bfb3a2]'
-                                : 'bg-[#faf6ef] border-[#dfd3c3] text-[#5c4e3e]',
+                                : 'bg-[#d9c3a0] border-[#dfd3c3] text-[#3d2817]',
                             )}
                           >
                             #{tag}

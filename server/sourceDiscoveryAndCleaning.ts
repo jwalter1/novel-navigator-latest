@@ -4,7 +4,16 @@ import {
   lookupSuggestedCatalogScores,
   type PublicDomainSourceArchive,
 } from "./importHarness.ts";
-import { ADAPTATION_BOUNDS } from "../src/lib/importCostEstimator.ts";
+import {
+  ADAPTATION_BOUNDS,
+  computeAdaptationLengthPlan,
+  type AdaptationLengthPlan,
+} from "../src/lib/importCostEstimator.ts";
+import {
+  lookupOriginalPageLengthWithGrounding,
+  normalizeOriginalPageLength,
+} from "./originalPageLengthLookup.ts";
+import { withApiCostContext } from "./apiCostTracker.ts";
 
 export type DiscoverySourceArchive = PublicDomainSourceArchive;
 
@@ -55,6 +64,10 @@ export interface AdaptationResearchResult {
   synopsisBrief: string;
   goodreadsRating: number | null;
   goodreadsUrl: string;
+  originalPageLength: number | null;
+  targetAdaptationPages: number;
+  targetAdaptationWords: number;
+  adaptationLengthPlan: AdaptationLengthPlan;
   suggestedGreatestBooksScore: number | null;
   suggestedGreatestAuthorScore: number | null;
   groundingSources: Array<{ title: string; url: string }>;
@@ -370,14 +383,22 @@ async function searchPublicDomainViaGeminiWebSearch(
   query: string,
 ): Promise<DiscoveredBookSource[]> {
   try {
-    const resp = await gAI.models.generateContent({
-      model: "gemini-4-hydrogen",
-      contents: `Find legitimate free public-domain full-text English editions (plain text, HTML, or EPUB) for "${query}" on reputable archives such as Standard Ebooks, Project Gutenberg, MIT Internet Classics Archive (classics.mit.edu), Perseus Digital Library, Sacred-Texts, Wikisource, or Archive.org. Briefly list the best full-text URLs and note the translator or edition quality.`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        tools: [{ googleSearch: {} }],
+    const resp = await withApiCostContext(
+      {
+        module: "Source Discovery",
+        purpose: "Find Public Domain Book URLs",
+        callType: "search-grounded",
       },
-    });
+      () =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `Find legitimate free public-domain full-text English editions (plain text, HTML, or EPUB) for "${query}" on reputable archives such as Standard Ebooks, Project Gutenberg, MIT Internet Classics Archive (classics.mit.edu), Perseus Digital Library, Sacred-Texts, Wikisource, or Archive.org. Briefly list the best full-text URLs and note the translator or edition quality.`,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            tools: [{ googleSearch: {} }],
+          },
+        }),
+    );
 
     const chunks = resp.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
     const results: DiscoveredBookSource[] = [];
@@ -871,19 +892,52 @@ export async function researchAdaptationMaterial(params: {
   author: string;
   year?: string;
   desiredChapters?: number;
+  originalPageLength?: number | null;
+  wikidataId?: string;
+  wikipediaUrl?: string;
+  openLibraryWorkId?: string;
 }): Promise<AdaptationResearchResult> {
   const { gAI, title, author, year } = params;
-  const targetChapters = Math.max(
-    ADAPTATION_BOUNDS.minChapters,
-    Math.min(
-      ADAPTATION_BOUNDS.maxChapters,
-      params.desiredChapters || ADAPTATION_BOUNDS.defaultChapters,
-    ),
+
+  const [wiki, preLookup] = await Promise.all([
+    fetchWikipediaBookSummary(title, author),
+    params.originalPageLength != null
+      ? Promise.resolve({ originalPageLength: normalizeOriginalPageLength(params.originalPageLength) })
+      : lookupOriginalPageLengthWithGrounding({
+          gAI: null,
+          title,
+          author,
+          year,
+          wikidataId: params.wikidataId,
+          wikipediaUrl: params.wikipediaUrl,
+          openLibraryWorkId: params.openLibraryWorkId,
+          preferFreeFirst: true,
+        }).catch(() => ({ originalPageLength: null })),
+  ]);
+
+  const preResolvedOriginalPages = normalizeOriginalPageLength(
+    params.originalPageLength ?? preLookup.originalPageLength,
   );
+  const explicitDesiredChapters =
+    typeof params.desiredChapters === "number" &&
+    Number.isFinite(params.desiredChapters) &&
+    params.desiredChapters > 0
+      ? Math.round(params.desiredChapters)
+      : null;
 
-  const wiki = await fetchWikipediaBookSummary(title, author);
+  const initialLengthPlan = computeAdaptationLengthPlan(
+    preResolvedOriginalPages,
+    explicitDesiredChapters,
+  );
+  const targetChapters = initialLengthPlan.chapters;
 
-  const prompt = `Research the literary work "${title}" by ${author}${year ? ` (${year})` : ""} using Google Search and the Wikipedia reference below to build a comprehensive, richly detailed original planning brief for a Maximally Expanded, disclosed visual-novel Editorial Adaptation (${targetChapters} chapters, 5–7 dramatic scenes per chapter).
+  const lengthGuidanceLine = preResolvedOriginalPages
+    ? `TARGET ADAPTATION SCALE: The original published book is ${preResolvedOriginalPages} print pages. This adaptation targets ~${initialLengthPlan.targetPages} adapted book pages (~${initialLengthPlan.targetWords.toLocaleString()} words — 50% of the original print length), structured across ${targetChapters} chapters (${initialLengthPlan.minScenesPerChapter}–${initialLengthPlan.maxScenesPerChapter} dramatic scenes per chapter).`
+    : `TARGET ADAPTATION SCALE: Determine the original published print page count via Google Search and plan a rich ${targetChapters}-chapter adaptation (${initialLengthPlan.minScenesPerChapter}–${initialLengthPlan.maxScenesPerChapter} dramatic scenes per chapter) calibrated to ~50% of the original book's print length.`;
+
+  const prompt = `Research the literary work "${title}" by ${author}${year ? ` (${year})` : ""} using Google Search and the Wikipedia reference below to build a comprehensive, richly detailed original planning brief for a Maximally Expanded, disclosed visual-novel Editorial Adaptation (${targetChapters} chapters, ${initialLengthPlan.minScenesPerChapter}–${initialLengthPlan.maxScenesPerChapter} dramatic scenes per chapter).
+
+${lengthGuidanceLine}
 
 CRITICAL COPYRIGHT RULE:
 - NEVER quote copyrighted passages, catchphrases, or verbatim dialogue from any copyrighted edition. Summarize only high-level historical facts, settings, themes, character arcs, and original movement-by-movement dramatic beats so the visual-novel adaptation is transformative and newly written throughout.
@@ -900,21 +954,30 @@ Return ONLY a valid JSON object (no markdown commentary outside JSON) with these
   "keyCharacters": [{ "name": "Character Name", "role": "1-2 sentences covering age descriptor, temperament, relationships, and full dramatic arc" }],
   "chapterOutline": [{ "title": "numeral-free evocative movement title (no digits, no Chapter prefix, no Roman numerals, no standalone I)", "focus": "3-sentence original dramatic arc beat naming the primary setting, featured characters, escalating conflict, and emotional turn for this chapter" }],
   "goodreadsRating": 4.15,
-  "goodreadsUrl": "https://www.goodreads.com/book/show/..."
+  "goodreadsUrl": "https://www.goodreads.com/book/show/...",
+  "originalPageLength": ${preResolvedOriginalPages ?? 328}
 }
 
-Provide ALL ${targetChapters} distinct, non-overlapping entries in "chapterOutline" spanning the complete narrative arc from opening premise through rising crises, midpoint reversal, climax, and denouement, plus 10 to 18 well-differentiated entries in "keyCharacters". If Goodreads rating or URL cannot be verified, set them to null or "".
+Provide ALL ${targetChapters} distinct, non-overlapping entries in "chapterOutline" spanning the complete narrative arc from opening premise through rising crises, midpoint reversal, climax, and denouement, plus 10 to 18 well-differentiated entries in "keyCharacters". Set "originalPageLength" to the verified integer print page count of the original published book (standard/first edition from Wikipedia/WorldCat/Goodreads), or null if unverifiable. If Goodreads rating or URL cannot be verified, set them to null or "".
 
 ${wiki.extract ? `Wikipedia Reference:\n${wiki.extract.slice(0, 7000)}` : ""}`;
 
-  const resp = await gAI.models.generateContent({
-    model: "gemini-4-hydrogen",
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      tools: [{ googleSearch: {} }],
+  const resp = await withApiCostContext(
+    {
+      module: "Source Discovery",
+      purpose: "Research Adaptation Plan",
+      callType: "search-grounded",
     },
-  });
+    () =>
+      gAI.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          tools: [{ googleSearch: {} }],
+        },
+      }),
+  );
 
   let parsed: any = {};
   try {
@@ -1003,6 +1066,16 @@ ${wiki.extract ? `Wikipedia Reference:\n${wiki.extract.slice(0, 7000)}` : ""}`;
     Number.isFinite(rawGr) && rawGr > 0 && rawGr <= 5 ? Number(rawGr.toFixed(2)) : null;
   const rawGrUrl = typeof parsed.goodreadsUrl === "string" ? parsed.goodreadsUrl.trim() : "";
   const goodreadsUrl = /^https?:\/\/(?:www\.)?goodreads\.com\//i.test(rawGrUrl) ? rawGrUrl : "";
+  const originalPageLength =
+    preResolvedOriginalPages ?? normalizeOriginalPageLength(parsed.originalPageLength);
+
+  const recommendedChapters =
+    chapterOutline.length >= ADAPTATION_BOUNDS.minChapters
+      ? chapterOutline.length
+      : originalPageLength && !explicitDesiredChapters
+        ? computeAdaptationLengthPlan(originalPageLength).chapters
+        : targetChapters;
+  const finalLengthPlan = computeAdaptationLengthPlan(originalPageLength, recommendedChapters);
 
   const slug = finalTitle
     .toLowerCase()
@@ -1021,10 +1094,7 @@ ${wiki.extract ? `Wikipedia Reference:\n${wiki.extract.slice(0, 7000)}` : ""}`;
     author: finalAuthor,
     year: finalYear,
     culture,
-    recommendedChapters:
-      chapterOutline.length >= ADAPTATION_BOUNDS.minChapters
-        ? chapterOutline.length
-        : targetChapters,
+    recommendedChapters,
     historicalSetting,
     themes,
     keyCharacters,
@@ -1032,6 +1102,10 @@ ${wiki.extract ? `Wikipedia Reference:\n${wiki.extract.slice(0, 7000)}` : ""}`;
     synopsisBrief: briefSections.join("\n\n").slice(0, ADAPTATION_BOUNDS.maxSynopsisChars),
     goodreadsRating,
     goodreadsUrl,
+    originalPageLength,
+    targetAdaptationPages: finalLengthPlan.targetPages,
+    targetAdaptationWords: finalLengthPlan.targetWords,
+    adaptationLengthPlan: finalLengthPlan,
     suggestedGreatestBooksScore: scores.suggestedGreatestBooksScore,
     suggestedGreatestAuthorScore: scores.suggestedGreatestAuthorScore,
     groundingSources,

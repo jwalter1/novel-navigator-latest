@@ -812,7 +812,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
           hoverCard.source === 'hover' ? 'pointer-events-none' : 'pointer-events-auto',
           isDarkMode
             ? 'bg-[#1b1713]/95 border-[#3a3128] text-[#ece6dd] backdrop-blur-md'
-            : 'bg-white/95 border-[#dcd0bf] text-[#1a1a1a] backdrop-blur-md',
+            : 'bg-[#decaa9]/95 border-[#dcd0bf] text-[#1b1109] backdrop-blur-md',
         )}
       >
         <div
@@ -989,7 +989,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
           !compact &&
             (isDarkMode
               ? 'bg-[#1f1b16] border-[#2e2822]'
-              : 'bg-white border-[#e5dfd5]'),
+              : 'bg-[#decaa9] border-[#e5dfd5]'),
         )}
         onClick={(e) => {
           if (hoverCard?.source === 'touch' && !(e.target as HTMLElement).closest('[data-cal-day]')) {
@@ -1016,10 +1016,10 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   viewMode === 'month'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <CalendarDays className="w-3.5 h-3.5 shrink-0" />
@@ -1033,10 +1033,10 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   viewMode === 'overview'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
@@ -1063,10 +1063,10 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   activeMetric === 'pages'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
@@ -1081,10 +1081,10 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   activeMetric === 'dialogs'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
@@ -1099,10 +1099,10 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   activeMetric === 'time'
                     ? isDarkMode
                       ? 'bg-[#2a231c] text-white shadow-sm'
-                      : 'bg-white text-[#1a1a1a] shadow-sm'
+                      : 'bg-[#decaa9] text-[#1b1109] shadow-sm'
                     : isDarkMode
                       ? 'text-[#9c9284] hover:text-white'
-                      : 'text-[#5c5348] hover:text-[#1a1a1a]',
+                      : 'text-[#5c5348] hover:text-[#241910]',
                 )}
               >
                 <Clock3 className="w-3.5 h-3.5 shrink-0" />
@@ -1120,7 +1120,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                     'h-7 w-7 rounded-md border flex items-center justify-center transition-colors cursor-pointer',
                     isDarkMode
                       ? 'bg-[#171310] border-[#2e2822] text-[#cfc3b3] hover:bg-[#2a231c]'
-                      : 'bg-[#faf8f4] border-[#e2dad0] text-[#4a4238] hover:bg-[#f0ebe2]',
+                      : 'bg-[#dcc7a5] border-[#e2dad0] text-[#332112] hover:bg-[#f0ebe2]',
                   )}
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -1140,7 +1140,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                       : 'cursor-pointer',
                     isDarkMode
                       ? 'bg-[#171310] border-[#2e2822] text-[#cfc3b3] hover:bg-[#2a231c]'
-                      : 'bg-[#faf8f4] border-[#e2dad0] text-[#4a4238] hover:bg-[#f0ebe2]',
+                      : 'bg-[#dcc7a5] border-[#e2dad0] text-[#332112] hover:bg-[#f0ebe2]',
                   )}
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -1153,7 +1153,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                       'ml-1 px-2 h-7 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
                       isDarkMode
                         ? 'bg-[#171310] border-[#2e2822] text-amber-300 hover:bg-[#2a231c]'
-                        : 'bg-[#faf8f4] border-[#e2dad0] text-amber-800 hover:bg-[#f0ebe2]',
+                        : 'bg-[#dcc7a5] border-[#e2dad0] text-amber-800 hover:bg-[#f0ebe2]',
                     )}
                   >
                     Today
@@ -1172,7 +1172,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                 'h-8 rounded-md border px-2.5 text-xs font-sans max-w-[190px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600',
                 isDarkMode
                   ? 'bg-[#171310] border-[#2e2822] text-[#ece6dd]'
-                  : 'bg-[#faf8f4] border-[#e2dad0] text-[#2c241a]',
+                  : 'bg-[#dcc7a5] border-[#e2dad0] text-[#21150c]',
               )}
             >
               <option value="all">All Books ({distinctBooks.length})</option>
@@ -1449,7 +1449,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                   ? inspectedSummary.words > 0
                   : inspectedSummary.pages > 0) ? (
                 <span>
-                  <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                  <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}>
                     {formatFullDateHeading(inspectedDateKey, todayKey)}
                   </strong>
                   {' · '}
@@ -1483,7 +1483,7 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
                 </span>
               ) : (
                 <span>
-                  <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]'}>
+                  <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}>
                     {formatFullDateHeading(inspectedDateKey, todayKey)}
                   </strong>
                   {' · '}

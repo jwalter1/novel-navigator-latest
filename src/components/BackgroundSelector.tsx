@@ -701,7 +701,7 @@ export function BackgroundSelector({
           "w-full max-w-5xl shadow-2xl overflow-hidden flex flex-col max-h-[min(95vh,var(--modal-safe-max-h))] cursor-default transition-colors",
           isDarkMode
             ? "bg-[#191613] border-[#3d342b] text-[#ece6dd]"
-            : "bg-[#fdfbf7] border-[#d4c5b0] text-[#2c241a]",
+            : "bg-[#decaa9] border-[#96784e] text-[#21150c]",
           isMaximized && "modal-maximized-panel",
         )}
         onClick={(e) => e.stopPropagation()}
@@ -712,13 +712,13 @@ export function BackgroundSelector({
             "p-6 border-b",
             isDarkMode
               ? "bg-[#1f1a16] border-[#352c23]"
-              : "bg-[#f5f0e5] border-[#d4c5b0]"
+              : "bg-[#c8af89] border-[#96784e]"
           )}
         >
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
             <div className="flex flex-col gap-1 min-w-0">
               <div className="flex items-center gap-3">
-                <h2 className={cn("text-2xl font-bold font-serif", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")}>
+                <h2 className={cn("text-2xl font-bold font-serif", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
                   Background Selector
                 </h2>
                 <Button 
@@ -728,7 +728,7 @@ export function BackgroundSelector({
                     "h-8 w-8 rounded-none border",
                     isDarkMode
                       ? "text-[#c4a77d] border-[#3d342b] hover:bg-[#8b7355] hover:text-white"
-                      : "text-[#8b7355] border-[#d4c5b0] hover:bg-[#8b7355] hover:text-white"
+                      : "text-[#8b7355] border-[#96784e] hover:bg-[#8b7355] hover:text-white"
                   )}
                   onClick={handleRefresh}
                   disabled={isRefreshing || !onRefresh}
@@ -748,7 +748,7 @@ export function BackgroundSelector({
                       scope === 'scene'
                         ? isDarkMode
                           ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                          : "bg-white text-[#2c241a] shadow-sm"
+                          : "bg-[#decaa9] text-[#21150c] shadow-sm"
                         : isDarkMode
                           ? "text-[#a89b8b] hover:text-white hover:bg-white/5"
                           : "text-[#5c4d3c] hover:bg-white/50"
@@ -763,7 +763,7 @@ export function BackgroundSelector({
                       scope === 'page'
                         ? isDarkMode
                           ? "bg-[#2a231c] text-[#ece6dd] shadow-sm"
-                          : "bg-white text-[#2c241a] shadow-sm"
+                          : "bg-[#decaa9] text-[#21150c] shadow-sm"
                         : isDarkMode
                           ? "text-[#a89b8b] hover:text-white hover:bg-white/5"
                           : "text-[#5c4d3c] hover:bg-white/50"
@@ -785,7 +785,7 @@ export function BackgroundSelector({
                       "rounded-none flex items-center gap-2 h-8 px-3 text-xs",
                       isDarkMode
                         ? "bg-[#141210] border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c] hover:text-white"
-                        : "bg-white border-[#d4c5b0] text-[#2c241a]"
+                        : "bg-[#decaa9] border-[#96784e] text-[#21150c]"
                     )}
                   >
                     <span className="opacity-60">{selectedScene?.chapterTitle || 'Chapter'}:</span>
@@ -799,15 +799,15 @@ export function BackgroundSelector({
                         "absolute top-full left-0 mt-1 w-64 border shadow-xl z-[120] max-h-60 overflow-y-auto",
                         isDarkMode
                           ? "bg-[#191613] border-[#3d342b] sidebar-scrollbar-dark"
-                          : "bg-white border-[#d4c5b0] custom-scrollbar"
+                          : "bg-[#decaa9] border-[#96784e] custom-scrollbar"
                       )}
                     >
                       {chapters.map(chapter => (
-                        <div key={chapter.id} className={cn("border-b last:border-0", isDarkMode ? "border-[#2e2822]" : "border-gray-100")}>
+                        <div key={chapter.id} className={cn("border-b last:border-0", isDarkMode ? "border-[#2e2822]" : "border-[#b39770]")}>
                           <div
                             className={cn(
                               "px-3 py-1 text-[10px] uppercase tracking-widest font-bold",
-                              isDarkMode ? "bg-[#141210] text-[#c4a77d]" : "bg-gray-50 text-[#8b7355]"
+                              isDarkMode ? "bg-[#141210] text-[#c4a77d]" : "bg-[#d7c09c] text-[#8b7355]"
                             )}
                           >
                             Chapter {chapter.id}: {chapter.title}
@@ -822,8 +822,8 @@ export function BackgroundSelector({
                                     ? "bg-[#2a231c] font-bold text-[#ece6dd] am-scene-selected"
                                     : "text-[#b8afa2] hover:bg-[#241e18] hover:text-white"
                                   : scene.id === selectedSceneId
-                                    ? "bg-[#f5f0e5] font-bold text-[#2c241a] am-scene-selected"
-                                    : "text-[#5c4d3c] hover:bg-[#f5f0e5]"
+                                    ? "bg-[#c8af89] font-bold text-[#21150c] am-scene-selected"
+                                    : "text-[#5c4d3c] hover:bg-[#e3d4bb]"
                               )}
                               onClick={() => {
                                 setSelectedSceneId(scene.id);
@@ -853,7 +853,7 @@ export function BackgroundSelector({
                         "rounded-none flex items-center gap-2 h-8 px-3 text-xs min-w-[120px]",
                         isDarkMode
                           ? "bg-[#141210] border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c] hover:text-white"
-                          : "bg-white border-[#d4c5b0] text-[#2c241a]"
+                          : "bg-[#decaa9] border-[#96784e] text-[#21150c]"
                       )}
                     >
                       <span className="opacity-60">Page:</span>
@@ -867,7 +867,7 @@ export function BackgroundSelector({
                           "absolute top-full left-0 mt-1 w-32 border shadow-xl z-[120] max-h-60 overflow-y-auto",
                           isDarkMode
                             ? "bg-[#191613] border-[#3d342b] sidebar-scrollbar-dark"
-                            : "bg-white border-[#d4c5b0] custom-scrollbar"
+                            : "bg-[#decaa9] border-[#96784e] custom-scrollbar"
                         )}
                       >
                         {selectedScene.dialogue.map((_, idx) => (
@@ -880,8 +880,8 @@ export function BackgroundSelector({
                                   ? "bg-[#2a231c] font-bold text-[#ece6dd] am-page-selected"
                                   : "text-[#b8afa2] hover:bg-[#241e18] hover:text-white"
                                 : idx === selectedPageIndex
-                                  ? "bg-[#f5f0e5] font-bold text-[#2c241a] am-page-selected"
-                                  : "text-[#5c4d3c] hover:bg-[#f5f0e5]"
+                                  ? "bg-[#c8af89] font-bold text-[#21150c] am-page-selected"
+                                  : "text-[#5c4d3c] hover:bg-[#e3d4bb]"
                             )}
                             onClick={() => {
                               setSelectedPageIndex(idx);
@@ -932,14 +932,14 @@ export function BackgroundSelector({
                 "space-y-3 p-4 border text-sm",
                 isDarkMode
                   ? "bg-[#141210]/70 border-[#352c23]"
-                  : "bg-white/40 border-[#d4c5b0]"
+                  : "bg-white/40 border-[#96784e]"
               )}
             >
               <div>
                 <h4 className={cn("text-[10px] uppercase tracking-widest font-bold mb-1", isDarkMode ? "text-[#c4a77d]" : "text-[#8b7355]")}>
                   Scene Description
                 </h4>
-                <p className={cn("leading-relaxed italic", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")}>
+                <p className={cn("leading-relaxed italic", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
                   {selectedScene?.backgroundDescription || selectedScene?.dialogue?.[0]?.text?.slice(0, 220) || "Atmospheric setting derived from the active reading passage."}
                 </p>
               </div>
@@ -959,7 +959,7 @@ export function BackgroundSelector({
                 "border p-4 flex flex-col gap-3",
                 isDarkMode
                   ? "bg-[#141210]/70 border-[#352c23]"
-                  : "bg-white/50 border-[#d4c5b0]"
+                  : "bg-white/50 border-[#96784e]"
               )}
             >
               <div className="flex items-center justify-between gap-2">
@@ -978,7 +978,7 @@ export function BackgroundSelector({
                       "rounded-none flex items-center gap-1.5 h-8 text-xs",
                       isDarkMode
                         ? "border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white"
-                        : "border-[#d4c5b0] text-[#5c4d3c] hover:bg-[#e8dec9]"
+                        : "border-[#96784e] text-[#5c4d3c] hover:bg-[#e8dec9]"
                     )}
                   >
                     {isDistilling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
@@ -1015,7 +1015,7 @@ export function BackgroundSelector({
                   "field-sizing-fixed h-24 min-h-24 max-h-24 overflow-y-auto overscroll-contain rounded-none resize-none focus-visible:ring-[#8b7355] text-xs leading-relaxed",
                   isDarkMode
                     ? "bg-[#191613] border-[#3d342b] text-[#ece6dd] placeholder:text-[#8c8173] sidebar-scrollbar-dark"
-                    : "bg-white border-[#d4c5b0] text-[#2c241a] custom-scrollbar"
+                    : "bg-[#decaa9] border-[#96784e] text-[#21150c] custom-scrollbar"
                 )}
                 placeholder="Describe the scene you want to generate..."
               />
@@ -1027,7 +1027,7 @@ export function BackgroundSelector({
         <div
           className={cn(
             "flex-1 overflow-y-auto p-6",
-            isDarkMode ? "bg-[#141210] sidebar-scrollbar-dark" : "bg-[#fdfbf7] custom-scrollbar"
+            isDarkMode ? "bg-[#141210] sidebar-scrollbar-dark" : "bg-[#decaa9] custom-scrollbar"
           )}
         >
           {/* Section: Stage Surface Texture Overlay */}
@@ -1086,7 +1086,7 @@ export function BackgroundSelector({
                   <span
                     className={cn(
                       "text-xs font-mono tabular-nums w-9 text-right",
-                      isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]"
+                      isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]"
                     )}
                   >
                     {Math.round(activeStageTextureIntensity * 100)}%
@@ -1105,7 +1105,7 @@ export function BackgroundSelector({
                       "text-xs underline underline-offset-2 transition-colors cursor-pointer whitespace-nowrap",
                       isDarkMode
                         ? "text-[#c4a77d] hover:text-white"
-                        : "text-[#8b7355] hover:text-[#2c241a]"
+                        : "text-[#8b7355] hover:text-[#2d1f13]"
                     )}
                   >
                     Reset
@@ -1133,10 +1133,10 @@ export function BackgroundSelector({
                       isActive
                         ? isDarkMode
                           ? "border-[#c4a77d] bg-[#211c18]"
-                          : "border-[#8b7355] bg-white"
+                          : "border-[#8b7355] bg-[#decaa9]"
                         : isDarkMode
                           ? "border-[#352c23] bg-[#191613] hover:border-[#6e5a44]"
-                          : "border-[#d4c5b0] bg-white/80 hover:border-[#8b7355]/70"
+                          : "border-[#96784e] bg-[#decaa9]/80 hover:border-[#8b7355]/70"
                     )}
                   >
                     <div
@@ -1166,7 +1166,7 @@ export function BackgroundSelector({
                       <div
                         className={cn(
                           "text-xs font-semibold truncate",
-                          isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]"
+                          isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]"
                         )}
                       >
                         {option.label}
@@ -1200,14 +1200,14 @@ export function BackgroundSelector({
                 <div 
                   className={cn(
                     "group relative cursor-pointer transition-all duration-300 border-2 overflow-hidden border-[#8b7355] shadow-lg flex flex-col",
-                    isDarkMode ? "bg-[#211c18]" : "bg-white"
+                    isDarkMode ? "bg-[#211c18]" : "bg-[#decaa9]"
                   )}
                   onClick={() => {
                     const finalUrl = resolvedBackground?.url || getBustedUrl(getOriginalBackgroundUrl(selectedScene.background));
                     setFullImage(finalUrl || '');
                   }}
                 >
-                  <div className={cn("aspect-video relative overflow-hidden", isDarkMode ? "bg-[#141210]" : "bg-gray-200")}>
+                  <div className={cn("aspect-video relative overflow-hidden", isDarkMode ? "bg-[#141210]" : "bg-[#b79a70]")}>
                     <StageTextureOverlay
                       texture={activeStageTexture}
                       intensity={activeStageTextureIntensity}
@@ -1293,7 +1293,7 @@ export function BackgroundSelector({
                         "absolute bottom-2 left-2 p-1.5 rounded opacity-0 group-hover:opacity-100 transition-opacity z-10 shadow-sm border",
                         isDarkMode
                           ? "bg-[#191613]/90 text-[#ece6dd] border-[#3d342b] hover:bg-[#2a231c]"
-                          : "bg-white/90 text-[#2c241a] border-[#d4c5b0] hover:bg-white"
+                          : "bg-[#decaa9]/90 text-[#21150c] border-[#96784e] hover:bg-white"
                       )}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1306,13 +1306,13 @@ export function BackgroundSelector({
                   </div>
                   <div className="p-3">
                     <div className="flex items-center justify-between mb-2">
-                       <p className={cn("font-bold text-sm", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")}>
+                       <p className={cn("font-bold text-sm", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
                          {selectedScene.title}
                        </p>
                        <span
                          className={cn(
                            "text-[9px] font-bold border px-1.5 py-0.5 rounded uppercase",
-                           isDarkMode ? "text-[#c4a77d] border-[#3d342b]" : "text-[#8b7355] border-[#d4c5b0]"
+                           isDarkMode ? "text-[#c4a77d] border-[#3d342b]" : "text-[#8b7355] border-[#96784e]"
                          )}
                        >
                          {scope === 'scene' ? "Scene Master" : `Page ${selectedPageIndex}`}
@@ -1327,7 +1327,7 @@ export function BackgroundSelector({
                             "font-mono px-1.5 py-0.5 rounded border normal-case",
                             isDarkMode
                               ? "text-[#c4a77d] bg-[#141210] border-[#352c23]"
-                              : "text-[#8b7355] bg-[#f8f3eb] border-[#e8dfd0]"
+                              : "text-[#8b7355] bg-[#d4bc97] border-[#e8dfd0]"
                           )}
                         >
                           {resolvedBackground.key}
@@ -1372,7 +1372,7 @@ export function BackgroundSelector({
                     "group relative cursor-pointer transition-all duration-300 border overflow-hidden flex flex-col",
                     isDarkMode
                       ? "bg-[#211c18] border-[#352c23] hover:border-[#8b7355]"
-                      : "bg-white border-[#d4c5b0] hover:border-[#8b7355]/50"
+                      : "bg-[#decaa9] border-[#96784e] hover:border-[#8b7355]/50"
                   )}
                   onClick={async (e) => {
                     e.stopPropagation();
@@ -1401,7 +1401,7 @@ export function BackgroundSelector({
                     }
                   }}
                 >
-                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-gray-200")}>
+                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-[#b79a70]")}>
                     {resolvedSceneBackground?.url ? (
                       <CachedAsset 
                         key={`fallback-gen-${imageRefreshKey}`}
@@ -1425,7 +1425,7 @@ export function BackgroundSelector({
                   </div>
                   <div className="p-3">
                     <div className="flex items-center justify-between mb-1">
-                      <p className={cn("font-bold text-sm", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")}>Scene Master</p>
+                      <p className={cn("font-bold text-sm", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>Scene Master</p>
                       <span
                         className={cn(
                           "text-[10px] px-1 font-bold uppercase",
@@ -1442,7 +1442,7 @@ export function BackgroundSelector({
                         "w-full mt-2 h-7 rounded-none border text-[10px] font-bold",
                         isDarkMode
                           ? "border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c]"
-                          : "border-[#d4c5b0] hover:bg-[#f5f0e5]"
+                          : "border-[#96784e] hover:bg-[#e3d4bb]"
                       )}
                       onClick={async (e) => {
                         e.stopPropagation();
@@ -1487,7 +1487,7 @@ export function BackgroundSelector({
                     "group relative cursor-pointer transition-all duration-300 border overflow-hidden flex flex-col",
                     isDarkMode
                       ? "bg-[#211c18] border-[#352c23] hover:border-[#8b7355]"
-                      : "bg-white border-[#d4c5b0] hover:border-[#8b7355]/50"
+                      : "bg-[#decaa9] border-[#96784e] hover:border-[#8b7355]/50"
                   )}
                   onClick={async (e) => {
                     e.stopPropagation();
@@ -1507,7 +1507,7 @@ export function BackgroundSelector({
                     }
                   }}
                 >
-                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-gray-200")}>
+                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-[#b79a70]")}>
                     <CachedAsset 
                       src={getBustedUrl(getOriginalBackgroundUrl(selectedScene.background)) || ""} 
                       alt="Original" 
@@ -1519,11 +1519,11 @@ export function BackgroundSelector({
                   </div>
                   <div className="p-3">
                     <div className="flex items-center justify-between mb-1">
-                      <p className={cn("font-bold text-sm", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")}>Original Master</p>
+                      <p className={cn("font-bold text-sm", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>Original Master</p>
                       <span
                         className={cn(
                           "text-[10px] px-1 font-bold uppercase",
-                          isDarkMode ? "bg-[#2e2822] text-[#b8afa2]" : "bg-gray-100 text-gray-500"
+                          isDarkMode ? "bg-[#2e2822] text-[#b8afa2]" : "bg-[#c8af89] text-gray-500"
                         )}
                       >
                         Source
@@ -1536,7 +1536,7 @@ export function BackgroundSelector({
                         "w-full mt-2 h-7 rounded-none border text-[10px] font-bold",
                         isDarkMode
                           ? "border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c]"
-                          : "border-[#d4c5b0] hover:bg-[#f5f0e5]"
+                          : "border-[#96784e] hover:bg-[#e3d4bb]"
                       )}
                       onClick={async (e) => {
                         e.stopPropagation();
@@ -1592,11 +1592,11 @@ export function BackgroundSelector({
                     "group relative cursor-pointer transition-all duration-300 border overflow-hidden flex flex-col shadow-sm",
                     isDarkMode
                       ? "bg-[#211c18] border-[#352c23] hover:border-[#8b7355]"
-                      : "bg-white border-[#d4c5b0] hover:border-[#8b7355]/50"
+                      : "bg-[#decaa9] border-[#96784e] hover:border-[#8b7355]/50"
                   )}
                   onClick={() => setFullImage(imgSrc)}
                 >
-                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-gray-200")}>
+                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-[#b79a70]")}>
                     {entry.base64 ? (
                       <img 
                         src={imgSrc} 
@@ -1630,7 +1630,7 @@ export function BackgroundSelector({
                   </div>
                   <div className="p-3">
                     <div className="flex items-center justify-between mb-1">
-                      <p className={cn("font-bold text-[10px] truncate", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")} title={entry.prompt}>
+                      <p className={cn("font-bold text-[10px] truncate", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")} title={entry.prompt}>
                         {entry.timestamp ? new Date(entry.timestamp).toLocaleDateString() : 'Previous'}
                       </p>
                       <span className={cn("text-[8px] font-mono", isDarkMode ? "text-[#c4a77d]" : "text-[#8b7355]")}>
@@ -1644,7 +1644,7 @@ export function BackgroundSelector({
                         "w-full mt-2 h-7 rounded-none border text-[10px] font-bold",
                         isDarkMode
                           ? "border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c]"
-                          : "border-[#d4c5b0] hover:bg-[#f5f0e5]"
+                          : "border-[#96784e] hover:bg-[#e3d4bb]"
                       )}
                       disabled={isGenerating || isProcessing}
                       onClick={(e) => {
@@ -1668,16 +1668,16 @@ export function BackgroundSelector({
                   key={idx}
                   className={cn(
                     "group relative cursor-pointer transition-all duration-300 border overflow-hidden flex flex-col",
-                    isDarkMode ? "bg-[#211c18]" : "bg-white",
+                    isDarkMode ? "bg-[#211c18]" : "bg-[#decaa9]",
                     isSelected
                       ? "border-2 border-[#8b7355] shadow-lg"
                       : isDarkMode
                         ? "border-[#352c23] hover:border-[#8b7355]"
-                        : "border-[#d4c5b0] hover:border-[#8b7355]/50"
+                        : "border-[#96784e] hover:border-[#8b7355]/50"
                   )}
                   onClick={() => setFullImage(getBustedUrl(url) || '')}
                 >
-                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-gray-200")}>
+                  <div className={cn("aspect-video relative", isDarkMode ? "bg-[#141210]" : "bg-[#b79a70]")}>
                     <CachedAsset 
                       src={getBustedUrl(url) || ""} 
                       alt="Generated Page" 
@@ -1712,7 +1712,7 @@ export function BackgroundSelector({
                         "absolute bottom-2 left-2 p-1.5 rounded opacity-0 group-hover:opacity-100 transition-opacity z-10 shadow-sm border",
                         isDarkMode
                           ? "bg-[#191613]/90 text-[#ece6dd] border-[#3d342b] hover:bg-[#2a231c]"
-                          : "bg-white text-gray-700 border-gray-200 hover:bg-gray-100"
+                          : "bg-[#decaa9] text-gray-700 border-[#a4875e] hover:bg-[#bca076]"
                       )}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -1726,7 +1726,7 @@ export function BackgroundSelector({
                   <div className="p-3">
                     <div className="flex items-center justify-between mb-1">
                       <p
-                        className={cn("font-bold text-sm truncate flex-1 mr-2", isDarkMode ? "text-[#ece6dd]" : "text-[#2c241a]")}
+                        className={cn("font-bold text-sm truncate flex-1 mr-2", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}
                         title={decodeURIComponent(url.split('/').pop()?.split('?')[0] || '')}
                       >
                         {decodeURIComponent(url.split('/').pop()?.split('?')[0] || '').replace(/\.(png|jpg|jpeg|webp)$/i, '')}
@@ -1743,7 +1743,7 @@ export function BackgroundSelector({
                         "w-full mt-2 h-7 rounded-none border text-[10px] font-bold disabled:opacity-50",
                         isDarkMode
                           ? "border-[#3d342b] text-[#ece6dd] hover:bg-[#2a231c]"
-                          : "border-[#d4c5b0] hover:bg-[#f5f0e5]"
+                          : "border-[#96784e] hover:bg-[#e3d4bb]"
                       )}
                       onClick={async (e) => {
                         e.stopPropagation();
@@ -1772,7 +1772,7 @@ export function BackgroundSelector({
         <div
           className={cn(
             "p-4 border-t flex justify-between items-center",
-            isDarkMode ? "bg-[#1f1a16] border-[#352c23]" : "bg-[#f5f0e5] border-[#d4c5b0]"
+            isDarkMode ? "bg-[#1f1a16] border-[#352c23]" : "bg-[#c8af89] border-[#96784e]"
           )}
         >
           {isConfirmingClear ? (
@@ -1802,7 +1802,7 @@ export function BackgroundSelector({
                   "border text-xs font-bold px-3 py-1.5 rounded-none",
                   isDarkMode
                     ? "bg-[#211c18] border-[#3d342b] text-[#ece6dd] hover:bg-[#2c251f]"
-                    : "bg-white border-[#d4c5b0] text-[#2c241a]"
+                    : "bg-[#decaa9] border-[#96784e] text-[#21150c]"
                 )}
               >
                 Cancel

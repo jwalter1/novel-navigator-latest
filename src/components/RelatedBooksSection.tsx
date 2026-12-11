@@ -856,6 +856,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          novelId: targetNovelId,
           title: currentMetadata.title,
           author: currentMetadata.author || "",
           year: currentMetadata.year || "",
@@ -966,6 +967,23 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         ...prev,
         [targetNovelId]: [...(prev[targetNovelId] ?? []), ...newMatches],
       }));
+      const cachedPayload = geminiRelatedCache.get(targetNovelId);
+      if (cachedPayload) {
+        const existingUnimported = cachedPayload.unimported || [];
+        const appendedUnimported = newMatches.map(({ book, reason }) => ({
+          id: book.id,
+          title: book.title,
+          author: book.author,
+          year: book.year,
+          genre: book.genre,
+          blurb: book.blurb,
+          reason,
+        }));
+        geminiRelatedCache.set(targetNovelId, {
+          ...cachedPayload,
+          unimported: [...existingUnimported, ...appendedUnimported],
+        });
+      }
       setVisibleUnimportedCount(
         unimportedMatches.length + newMatches.length,
       );
@@ -1068,7 +1086,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                 id="related-books-heading"
                 className={cn(
                   "text-xs uppercase tracking-[0.2em] font-sans font-bold truncate",
-                  isDarkMode ? "text-[#f5efe6]" : "text-[#1a1a1a]",
+                  isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
                 )}
               >
                 Related Books
@@ -1103,7 +1121,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border text-[11px] font-sans font-semibold transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-55 disabled:cursor-wait",
                   isDarkMode
                     ? "border-[#463b30] bg-[#1a1612] text-[#e5dccf] hover:bg-white/10 hover:border-amber-500/50 hover:text-amber-200 cursor-pointer"
-                    : "border-[#d8cbb9] bg-white/80 text-[#3a3026] hover:bg-amber-50 hover:border-amber-600/50 hover:text-amber-900 cursor-pointer",
+                    : "border-[#d8cbb9] bg-[#decaa9]/80 text-[#3a3026] hover:bg-[#c5a87a] hover:border-amber-600/50 hover:text-amber-900 cursor-pointer",
                 )}
               >
                 <RefreshCw
@@ -1129,10 +1147,10 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                       canScrollPrev
                         ? isDarkMode
                           ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
-                          : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
+                          : "border-[#d8cbb9] bg-[#decaa9]/80 text-amber-900 hover:bg-[#c5a87a] hover:border-amber-600/50 cursor-pointer"
                         : isDarkMode
                           ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
-                          : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                          : "border-[#ae926a] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
                     )}
                   >
                     <ChevronLeft className="w-4 h-4" />
@@ -1148,10 +1166,10 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                       canScrollNext
                         ? isDarkMode
                           ? "border-[#463b30] bg-[#1a1612] text-amber-200 hover:bg-white/10 hover:border-amber-500/50 cursor-pointer"
-                          : "border-[#d8cbb9] bg-white/80 text-amber-900 hover:bg-amber-50 hover:border-amber-600/50 cursor-pointer"
+                          : "border-[#d8cbb9] bg-[#decaa9]/80 text-amber-900 hover:bg-[#c5a87a] hover:border-amber-600/50 cursor-pointer"
                         : isDarkMode
                           ? "border-[#2f2821] bg-transparent text-[#5f564c] opacity-45 cursor-not-allowed"
-                          : "border-[#e6ddd0] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
+                          : "border-[#ae926a] bg-transparent text-gray-400 opacity-45 cursor-not-allowed",
                     )}
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -1204,7 +1222,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                     "rounded-lg border p-2 animate-pulse",
                     isDarkMode
                       ? "bg-[#141210]/70 border-[#352c23]"
-                      : "bg-white/70 border-[#e2d8cb]",
+                      : "bg-[#decaa9]/70 border-[#a78a61]",
                   )}
                 >
                   <div
@@ -1254,7 +1272,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                     "group shrink-0 snap-start w-[calc((100%-0.75rem)/2)] sm:w-[calc((100%-2.25rem)/4)] text-left rounded-lg border p-2 transition-all duration-200 cursor-pointer flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
                     isDarkMode
                       ? "bg-[#141210]/70 border-[#352c23] hover:bg-[#231e19] hover:border-amber-500/40"
-                      : "bg-white/70 border-[#e2d8cb] hover:bg-white hover:border-amber-600/40 hover:shadow-sm",
+                      : "bg-[#decaa9]/70 border-[#a78a61] hover:bg-white hover:border-amber-600/40 hover:shadow-sm",
                   )}
                 >
                   <div className="relative w-full aspect-[2/3] rounded overflow-hidden bg-black/15 dark:bg-black/40 mb-2 ring-1 ring-black/10 dark:ring-white/10">
@@ -1307,7 +1325,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                       "text-xs font-serif font-bold leading-snug line-clamp-2 transition-colors",
                       isDarkMode
                         ? "text-[#f5efe6] group-hover:text-amber-300"
-                        : "text-[#1a1a1a] group-hover:text-amber-800",
+                        : "text-[#1b1109] group-hover:text-amber-800",
                     )}
                   >
                     {rel.title}
@@ -1354,7 +1372,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
               id="unimported-related-books-heading"
               className={cn(
                 "text-xs uppercase tracking-[0.2em] font-sans font-bold truncate",
-                isDarkMode ? "text-[#f5efe6]" : "text-[#1a1a1a]",
+                isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
               )}
             >
               Not Yet Imported
@@ -1378,7 +1396,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   "inline-flex items-center gap-1.5 text-[11px] font-sans font-semibold px-2.5 py-1 rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
                   isDarkMode
                     ? "border-[#463b30] text-[#e5dccf] hover:bg-white/10 hover:text-white"
-                    : "border-[#d8cbb9] text-[#3a3026] hover:bg-[#f2ebe0] hover:text-[#1a1a1a]",
+                    : "border-[#d8cbb9] text-[#3a3026] hover:bg-[#f2ebe0] hover:text-[#241910]",
                 )}
               >
                 <span>Import Queue</span>
@@ -1403,7 +1421,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   "inline-flex items-center gap-1 text-[11px] font-sans font-semibold uppercase tracking-wider px-2 py-1 rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
                   isDarkMode
                     ? "text-amber-300/90 hover:bg-white/10 hover:text-amber-200"
-                    : "text-amber-700 hover:bg-amber-50 hover:text-amber-900",
+                    : "text-amber-700 hover:bg-[#c5a87a] hover:text-amber-900",
                 )}
               >
                 <span>Show Less</span>
@@ -1424,7 +1442,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   : "bg-red-50 border-red-200 text-red-800"
                 : isDarkMode
                   ? "bg-amber-950/30 border-amber-700/40 text-amber-100"
-                  : "bg-amber-50/90 border-amber-200 text-amber-950",
+                  : "bg-[#d5bb90]/90 border-amber-200 text-amber-950",
             )}
           >
             <span className="min-w-0 truncate">{queueFeedback.message}</span>
@@ -1466,7 +1484,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   "rounded-lg border p-3.5 animate-pulse space-y-2",
                   isDarkMode
                     ? "bg-[#141210]/70 border-[#352c23]"
-                    : "bg-white/75 border-[#e2d8cb]",
+                    : "bg-[#decaa9]/75 border-[#a78a61]",
                 )}
               >
                 <div
@@ -1509,7 +1527,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                     "rounded-lg border p-3.5 transition-colors duration-200 flex flex-col justify-between gap-2.5",
                     isDarkMode
                       ? "bg-[#141210]/70 border-[#352c23] hover:border-amber-500/35"
-                      : "bg-white/75 border-[#e2d8cb] hover:border-amber-600/35",
+                      : "bg-[#decaa9]/75 border-[#a78a61] hover:border-amber-600/35",
                   )}
                 >
                   <div className="min-w-0">
@@ -1518,7 +1536,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                         <h3
                           className={cn(
                             "text-sm font-serif font-bold leading-snug",
-                            isDarkMode ? "text-[#f5efe6]" : "text-[#1a1a1a]",
+                            isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
                           )}
                         >
                           {book.title}
@@ -1564,7 +1582,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                             "inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-sans font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-60 disabled:cursor-wait",
                             isDarkMode
                               ? "bg-amber-500/15 border-amber-500/45 text-amber-200 hover:bg-amber-500/25 hover:text-amber-100"
-                              : "bg-amber-50 border-amber-600/40 text-amber-900 hover:bg-amber-100 hover:border-amber-700/60",
+                              : "bg-[#d5bb90] border-amber-600/40 text-amber-900 hover:bg-amber-100 hover:border-amber-700/60",
                           )}
                         >
                           {isAdding ? (
@@ -1608,7 +1626,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
               "rounded-lg border px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
               isDarkMode
                 ? "bg-[#141210]/60 border-[#352c23] text-[#bfb5a8]"
-                : "bg-white/70 border-[#e2d8cb] text-[#4b453e]",
+                : "bg-[#decaa9]/70 border-[#a78a61] text-[#4b453e]",
             )}
           >
             <p className="text-xs font-sans leading-relaxed">
@@ -1616,7 +1634,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
               <span
                 className={cn(
                   "font-semibold",
-                  isDarkMode ? "text-[#f5efe6]" : "text-[#1a1a1a]",
+                  isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
                 )}
               >
                 {currentMetadata.title}
@@ -1631,7 +1649,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                 "inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-md text-xs font-sans font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-60 disabled:cursor-wait",
                 isDarkMode
                   ? "bg-amber-500/15 border-amber-500/45 text-amber-200 hover:bg-amber-500/25 hover:text-amber-100"
-                  : "bg-amber-50 border-amber-600/40 text-amber-900 hover:bg-amber-100 hover:border-amber-700/60",
+                  : "bg-[#d5bb90] border-amber-600/40 text-amber-900 hover:bg-amber-100 hover:border-amber-700/60",
               )}
             >
               {isLoadingMoreUnimported ? (
@@ -1684,7 +1702,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
               "mt-3 flex items-center justify-between gap-3 px-3 py-2 rounded-md border text-xs font-sans",
               isDarkMode
                 ? "bg-[#1a1612] border-[#3a3128] text-[#bfb5a8]"
-                : "bg-[#f8f3eb] border-[#dfd3c2] text-[#4b453e]",
+                : "bg-[#d4bc97] border-[#dfd3c2] text-[#4b453e]",
             )}
           >
             <span className="min-w-0">{discoverNotice}</span>
@@ -1722,7 +1740,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                     "inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 rounded-md text-xs font-sans font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500",
                     isDarkMode
                       ? "border-[#463b30] text-[#d6cbbd] hover:bg-white/10 hover:text-white"
-                      : "border-[#d8cbb9] text-[#4b4137] hover:bg-[#f2ebe0] hover:text-[#1a1a1a]",
+                      : "border-[#d8cbb9] text-[#4b4137] hover:bg-[#f2ebe0] hover:text-[#241910]",
                   )}
                 >
                   <ChevronUp className="w-3.5 h-3.5 shrink-0" />
@@ -1738,7 +1756,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                   "inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-md text-xs font-sans font-semibold border transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-60 disabled:cursor-wait",
                   isDarkMode
                     ? "bg-[#1d1814] border-amber-500/45 text-amber-200 hover:bg-amber-500/20 hover:text-amber-100"
-                    : "bg-amber-50/80 border-amber-600/40 text-amber-900 hover:bg-amber-100 hover:border-amber-700/60",
+                    : "bg-[#d5bb90]/80 border-amber-600/40 text-amber-900 hover:bg-amber-100 hover:border-amber-700/60",
                 )}
               >
                 {isLoadingMoreUnimported ? (

@@ -893,13 +893,13 @@ export function BookmarksHighlightsModal({
             'w-full flex items-center gap-2.5 px-3 py-2 text-xs font-sans font-medium rounded-md transition-colors cursor-pointer text-left',
             isDarkMode
               ? 'text-[#ece6dd] hover:bg-[#2a231c]'
-              : 'text-[#2c241a] hover:bg-[#f4eee5]',
+              : 'text-[#21150c] hover:bg-[#c1a67d]',
           )
         : cn(
             'inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-sans font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap',
             isDarkMode
               ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] hover:bg-[#2c251f]'
-              : 'bg-white border-[#d4c5b0] text-[#2c241a] hover:bg-[#f4eee5]',
+              : 'bg-[#decaa9] border-[#96784e] text-[#21150c] hover:bg-[#c1a67d]',
           );
 
     return (
@@ -971,7 +971,7 @@ export function BookmarksHighlightsModal({
           'mt-2 p-2.5 rounded-lg border space-y-2',
           isDarkMode
             ? 'bg-[#171310] border-[#3d342b]'
-            : 'bg-[#f8f4ed] border-[#dcd0bf]',
+            : 'bg-[#d4bc97] border-[#dcd0bf]',
         )}
         onClick={(e) => e.stopPropagation()}
       >
@@ -980,7 +980,7 @@ export function BookmarksHighlightsModal({
             <label
               className={cn(
                 'text-[10.5px] font-semibold uppercase tracking-wider flex items-center gap-1.5',
-                isDarkMode ? 'text-[#cfc3b3]' : 'text-[#5c4e3e]',
+                isDarkMode ? 'text-[#cfc3b3]' : 'text-[#3d2817]',
               )}
             >
               <StickyNote className="w-3 h-3 text-amber-600" />
@@ -999,7 +999,7 @@ export function BookmarksHighlightsModal({
               'w-full rounded-md border px-2.5 py-1.5 text-xs leading-snug focus:outline-none focus:ring-1 focus:ring-amber-600 resize-y',
               isDarkMode
                 ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#786c5e]'
-                : 'bg-white border-[#d4c5b0] text-[#2c241a] placeholder:text-gray-400',
+                : 'bg-[#decaa9] border-[#96784e] text-[#21150c] placeholder:text-gray-400',
             )}
           />
         </div>
@@ -1009,7 +1009,7 @@ export function BookmarksHighlightsModal({
             <label
               className={cn(
                 'text-[10.5px] font-semibold uppercase tracking-wider flex items-center gap-1.5',
-                isDarkMode ? 'text-[#cfc3b3]' : 'text-[#5c4e3e]',
+                isDarkMode ? 'text-[#cfc3b3]' : 'text-[#3d2817]',
               )}
             >
               <Tag className="w-3 h-3 text-amber-600" />
@@ -1029,7 +1029,7 @@ export function BookmarksHighlightsModal({
                     'inline-flex items-center gap-1 px-1.5 py-0 rounded text-[11px] border font-sans',
                     isDarkMode
                       ? 'bg-[#2a231c] border-[#4a3e34] text-[#e5dccf]'
-                      : 'bg-white border-[#d4c5b0] text-[#3d3225]',
+                      : 'bg-[#decaa9] border-[#96784e] text-[#3d3225]',
                   )}
                 >
                   <span>#{tag}</span>
@@ -1065,7 +1065,7 @@ export function BookmarksHighlightsModal({
                 'h-7 text-xs',
                 isDarkMode
                   ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                  : 'bg-white border-[#d4c5b0] text-[#2c241a]',
+                  : 'bg-[#decaa9] border-[#96784e] text-[#21150c]',
               )}
             />
             <Button
@@ -1081,7 +1081,7 @@ export function BookmarksHighlightsModal({
                 'h-7 px-2 text-xs whitespace-nowrap shrink-0 cursor-pointer',
                 isDarkMode
                   ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                  : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f1e9dd]',
+                  : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#f1e9dd]',
               )}
             >
               <Plus className="w-3 h-3 mr-1" />
@@ -1145,14 +1145,14 @@ export function BookmarksHighlightsModal({
     <Card
       className={cn(
         anchorEl
-          ? 'w-full p-2.5 sm:p-3 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-full min-h-0'
-          : 'max-w-3xl w-full p-2.5 sm:p-3.5 bg-[#fdfbf7] dark:bg-[#191613] text-[#2c241a] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#d4c5b0] dark:border-[#3d342b] flex flex-col max-h-[min(92vh,var(--modal-safe-max-h))]',
+          ? 'w-full p-2.5 sm:p-3 bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#96784e] dark:border-[#3d342b] flex flex-col max-h-full min-h-0'
+          : 'max-w-3xl w-full p-2.5 sm:p-3.5 bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#ece6dd] rounded-xl shadow-2xl border border-[#96784e] dark:border-[#3d342b] flex flex-col max-h-[min(92vh,var(--modal-safe-max-h))]',
         isMaximized && 'modal-maximized-panel',
       )}
       onClick={(e) => e.stopPropagation()}
     >
         {/* Header with Tabs */}
-        <div className="flex justify-between items-center mb-1.5 border-b border-[#e2d8cb] dark:border-[#352c23] pb-1.5 shrink-0 gap-2">
+        <div className="flex justify-between items-center mb-1.5 border-b border-[#a78a61] dark:border-[#352c23] pb-1.5 shrink-0 gap-2">
           <div className="flex items-center gap-2 sm:gap-3 flex-wrap min-w-0">
             <button
               type="button"
@@ -1164,7 +1164,7 @@ export function BookmarksHighlightsModal({
               className={cn(
                 'text-sm font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap',
                 activeTab === 'highlights'
-                  ? 'text-[#1a1a1a] dark:text-[#fdfbf7] border-b-2 border-[#2c241a] dark:border-[#d4c5b0]'
+                  ? 'text-[#1b1109] dark:text-[#fdfbf7] border-b-2 border-[#2c241a] dark:border-[#bfa580]'
                   : 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300',
               )}
             >
@@ -1185,7 +1185,7 @@ export function BookmarksHighlightsModal({
               className={cn(
                 'text-sm font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap',
                 activeTab === 'bookmarks'
-                  ? 'text-[#1a1a1a] dark:text-[#fdfbf7] border-b-2 border-[#2c241a] dark:border-[#d4c5b0]'
+                  ? 'text-[#1b1109] dark:text-[#fdfbf7] border-b-2 border-[#2c241a] dark:border-[#bfa580]'
                   : 'text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300',
               )}
             >
@@ -1218,7 +1218,7 @@ export function BookmarksHighlightsModal({
                     ? 'border-amber-600 bg-amber-600/15 text-amber-800 dark:text-amber-300'
                     : isDarkMode
                       ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                      : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
+                      : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
                 )}
               >
                 <Sparkles className="w-3 h-3 text-amber-600 dark:text-amber-400" />
@@ -1247,7 +1247,7 @@ export function BookmarksHighlightsModal({
                 'h-6 px-2 text-[11px] font-sans font-semibold whitespace-nowrap cursor-pointer gap-1',
                 isDarkMode
                   ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                  : 'border-[#d4c5b0] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
+                  : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
               )}
             >
               {shareFeedback?.targetId === 'header' ? (
@@ -1266,7 +1266,7 @@ export function BookmarksHighlightsModal({
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-6 w-6 text-gray-400 hover:text-[#1a1a1a] dark:hover:text-[#fdfbf7] cursor-pointer"
+                className="h-6 w-6 text-gray-400 hover:text-[#241910] dark:hover:text-[#fdfbf7] cursor-pointer"
                 onClick={handleSync}
                 disabled={isSyncing}
                 title="Sync from cloud"
@@ -1277,13 +1277,13 @@ export function BookmarksHighlightsModal({
             <ModalMaximizeButton
               isMaximized={isMaximized}
               onToggle={toggleMaximize}
-              className="h-6 w-6 rounded-md text-gray-400 hover:text-[#1a1a1a] hover:bg-black/5 dark:hover:text-[#fdfbf7] dark:hover:bg-white/10"
+              className="h-6 w-6 rounded-md text-gray-400 hover:text-[#241910] hover:bg-black/5 dark:hover:text-[#fdfbf7] dark:hover:bg-white/10"
               iconClassName="w-3.5 h-3.5"
             />
             <Button
               variant="ghost"
               size="icon"
-              className="h-6 w-6 text-gray-400 hover:text-[#1a1a1a] dark:hover:text-[#fdfbf7] cursor-pointer"
+              className="h-6 w-6 text-gray-400 hover:text-[#241910] dark:hover:text-[#fdfbf7] cursor-pointer"
               onClick={onClose}
               aria-label="Close Highlights and Bookmarks"
             >
@@ -1312,7 +1312,7 @@ export function BookmarksHighlightsModal({
                   'pl-7 pr-6 h-7 text-[11px] font-sans',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#7c7063]'
-                    : 'bg-white border-[#dfd4c5] text-[#2c241a] placeholder:text-gray-400',
+                    : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c] placeholder:text-gray-400',
                 )}
               />
               {searchQuery && (
@@ -1336,7 +1336,7 @@ export function BookmarksHighlightsModal({
                     'px-2 h-7 text-[11px] font-sans font-medium whitespace-nowrap cursor-pointer transition-colors',
                     bookFilter === currentNovelId
                       ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613]'
-                      : 'bg-white dark:bg-[#211c18] text-[#5c4e3e] dark:text-[#bfb3a2] hover:bg-[#f4eee5] dark:hover:bg-[#2b241e]',
+                      : 'bg-[#decaa9] dark:bg-[#211c18] text-[#3d2817] dark:text-[#bfb3a2] hover:bg-[#c1a67d] dark:hover:bg-[#2b241e]',
                   )}
                 >
                   This Book
@@ -1348,7 +1348,7 @@ export function BookmarksHighlightsModal({
                     'px-2 h-7 text-[11px] font-sans font-medium whitespace-nowrap cursor-pointer transition-colors',
                     bookFilter === 'all'
                       ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613]'
-                      : 'bg-white dark:bg-[#211c18] text-[#5c4e3e] dark:text-[#bfb3a2] hover:bg-[#f4eee5] dark:hover:bg-[#2b241e]',
+                      : 'bg-[#decaa9] dark:bg-[#211c18] text-[#3d2817] dark:text-[#bfb3a2] hover:bg-[#c1a67d] dark:hover:bg-[#2b241e]',
                   )}
                 >
                   All Books
@@ -1365,7 +1365,7 @@ export function BookmarksHighlightsModal({
                   'h-7 rounded-md border px-1.5 text-[11px] font-sans max-w-[165px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600 shrink-0',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                    : 'bg-white border-[#dfd4c5] text-[#2c241a]',
+                    : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
                 )}
               >
                 <option value="all">All Novels ({booksWithSavedItems.length})</option>
@@ -1390,7 +1390,7 @@ export function BookmarksHighlightsModal({
                     : '',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                    : 'bg-white border-[#dfd4c5] text-[#2c241a]',
+                    : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
                 )}
               >
                 <option value="all">All Chapters ({availableChapters.length})</option>
@@ -1413,7 +1413,7 @@ export function BookmarksHighlightsModal({
                   'inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors shrink-0',
                   isDarkMode
                     ? 'border-[#3d342b] bg-[#211c18] text-[#dfd5c6] hover:bg-[#2c251f] hover:border-amber-500/50'
-                    : 'border-[#dfd4c5] bg-white text-[#5c4e3e] hover:bg-[#f4eee5] hover:border-amber-600/50',
+                    : 'border-[#dfd4c5] bg-[#decaa9] text-[#3d2817] hover:bg-[#c1a67d] hover:border-amber-600/50',
                 )}
               >
                 <RotateCcw className="w-3 h-3" />
@@ -1456,7 +1456,7 @@ export function BookmarksHighlightsModal({
                       'px-1.5 py-0.5 rounded text-[10.5px] leading-tight font-sans transition-colors cursor-pointer whitespace-nowrap shrink-0 border',
                       isSelected
                         ? 'bg-amber-600 text-white border-amber-600 font-medium'
-                        : 'bg-transparent border-[#dfd4c5] dark:border-[#3d342b] text-[#5c4e3e] dark:text-[#cfc3b3] hover:border-amber-500/60',
+                        : 'bg-transparent border-[#dfd4c5] dark:border-[#3d342b] text-[#3d2817] dark:text-[#cfc3b3] hover:border-amber-500/60',
                     )}
                   >
                     #{tagItem.label}{' '}
@@ -1476,7 +1476,7 @@ export function BookmarksHighlightsModal({
                   'inline-flex items-center p-0.5 rounded border text-[10px] font-sans shrink-0',
                   isDarkMode
                     ? 'bg-[#171310] border-[#352c23]'
-                    : 'bg-[#f4efe5] border-[#dfd4c5]',
+                    : 'bg-[#c7ae87] border-[#dfd4c5]',
                 )}
               >
                 <span className="px-1 text-[#8a7c6c] dark:text-[#968877]">Match:</span>
@@ -1513,7 +1513,7 @@ export function BookmarksHighlightsModal({
                     'inline-flex items-center p-0.5 rounded-md border overflow-x-auto no-scrollbar',
                     isDarkMode
                       ? 'bg-[#171310] border-[#352c23]'
-                      : 'bg-[#f4efe5] border-[#dfd4c5]',
+                      : 'bg-[#c7ae87] border-[#dfd4c5]',
                   )}
                 >
                   {(
@@ -1618,7 +1618,7 @@ export function BookmarksHighlightsModal({
                     <div
                       key={bookmark.id}
                       className={cn(
-                        'group relative border border-[#e8ded1] dark:border-[#2e2620] bg-white/75 dark:bg-[#211c18] px-3 py-2 rounded-lg transition-all shadow-sm',
+                        'group relative border border-[#e8ded1] dark:border-[#2e2620] bg-[#decaa9]/75 dark:bg-[#211c18] px-3 py-2 rounded-lg transition-all shadow-sm',
                         !isEditing && 'hover:border-[#c5b59e] dark:hover:border-[#4a3e34] hover:shadow',
                       )}
                     >
@@ -1651,7 +1651,7 @@ export function BookmarksHighlightsModal({
                                 )
                               }
                               title={`Filter by ${bookmark.chapterTitle}`}
-                              className="hover:underline hover:text-[#2c241a] dark:hover:text-[#ece6dd] cursor-pointer truncate"
+                              className="hover:underline hover:text-[#2d1f13] dark:hover:text-[#ece6dd] cursor-pointer truncate"
                             >
                               {renderHighlightedText(bookmark.chapterTitle)}
                             </button>
@@ -1667,7 +1667,7 @@ export function BookmarksHighlightsModal({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-6 px-1.5 text-[11px] text-stone-500 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer whitespace-nowrap"
+                            className="h-6 px-1.5 text-[11px] text-stone-500 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white cursor-pointer whitespace-nowrap"
                             onClick={() =>
                               isEditing ? cancelEditing() : startEditing('bookmark', bookmark)
                             }
@@ -1679,7 +1679,7 @@ export function BookmarksHighlightsModal({
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="text-gray-400 hover:text-[#1a1a1a] dark:hover:text-white h-6 w-6 cursor-pointer"
+                            className="text-gray-400 hover:text-[#241910] dark:hover:text-white h-6 w-6 cursor-pointer"
                             onClick={() =>
                               setShareMenuTarget((prev) =>
                                 prev === `bookmark:${bookmark.id}` ? null : `bookmark:${bookmark.id}`,
@@ -1724,7 +1724,7 @@ export function BookmarksHighlightsModal({
                             'mt-1.5 px-2 py-1.5 rounded border text-[11px] leading-snug whitespace-pre-wrap',
                             isDarkMode
                               ? 'bg-[#191511] border-[#352c23] text-[#dfd5c6]'
-                              : 'bg-[#f8f3eb] border-[#e6dac8] text-[#3d3123]',
+                              : 'bg-[#d4bc97] border-[#e6dac8] text-[#3d3123]',
                           )}
                         >
                           <span className="inline-flex items-center gap-1 text-[9.5px] uppercase tracking-wider font-semibold text-amber-700 dark:text-amber-400 mr-1.5">
@@ -1752,7 +1752,7 @@ export function BookmarksHighlightsModal({
                                     ? 'bg-amber-600 text-white border-amber-600 font-medium'
                                     : isDarkMode
                                       ? 'bg-[#1b1713] border-[#383027] text-[#cfc3b3] hover:border-amber-500/60'
-                                      : 'bg-[#faf6ef] border-[#dfd3c3] text-[#5c4e3e] hover:border-amber-600',
+                                      : 'bg-[#d9c3a0] border-[#dfd3c3] text-[#3d2817] hover:border-amber-600',
                                 )}
                                 title={
                                   isTagActive
@@ -1773,7 +1773,7 @@ export function BookmarksHighlightsModal({
                             'mt-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5',
                             isDarkMode
                               ? 'bg-[#171310] border-[#3d342b]'
-                              : 'bg-[#f8f4ed] border-[#dcd0bf]',
+                              : 'bg-[#d4bc97] border-[#dcd0bf]',
                           )}
                         >
                           <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mr-1">
@@ -1808,7 +1808,7 @@ export function BookmarksHighlightsModal({
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="h-5 px-1.5 text-[11px] text-stone-700 dark:text-stone-300 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer gap-0.5 whitespace-nowrap"
+                          className="h-5 px-1.5 text-[11px] text-stone-700 dark:text-stone-300 hover:text-[#241910] dark:hover:text-white cursor-pointer gap-0.5 whitespace-nowrap"
                           onClick={(e) => {
                             e.stopPropagation();
                             onLoadBookmark(bookmark);
@@ -1827,7 +1827,7 @@ export function BookmarksHighlightsModal({
                     <div className="space-y-3">
                       {bookmarksByBook.map((group) => (
                         <section key={group.novelId} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e2d8cb] dark:border-[#352c23]">
+                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#a78a61] dark:border-[#352c23]">
                             <div className="flex items-baseline gap-1.5 min-w-0">
                               <BookOpen className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0 self-center" />
                               <h3 className="font-serif text-sm font-bold truncate">
@@ -1858,7 +1858,7 @@ export function BookmarksHighlightsModal({
                     <div className="space-y-3">
                       {bookmarksByChapter.map((group) => (
                         <section key={group.key} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e2d8cb] dark:border-[#352c23]">
+                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#a78a61] dark:border-[#352c23]">
                             <div className="flex items-baseline gap-1.5 min-w-0">
                               <Layers className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0 self-center" />
                               <h3 className="font-serif text-sm font-bold truncate">
@@ -1889,10 +1889,10 @@ export function BookmarksHighlightsModal({
                     <div className="space-y-3">
                       {bookmarksByDate.map((group) => (
                         <section key={group.dateKey} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e2d8cb] dark:border-[#352c23]">
+                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#a78a61] dark:border-[#352c23]">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <CalendarDays className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0" />
-                              <h3 className="text-[11px] font-sans uppercase tracking-[0.12em] font-semibold text-[#5c4e3e] dark:text-[#cfc3b3]">
+                              <h3 className="text-[11px] font-sans uppercase tracking-[0.12em] font-semibold text-[#3d2817] dark:text-[#cfc3b3]">
                                 {group.heading}
                               </h3>
                             </div>
@@ -1952,7 +1952,7 @@ export function BookmarksHighlightsModal({
                     'inline-flex items-center p-0.5 rounded-md border overflow-x-auto no-scrollbar',
                     isDarkMode
                       ? 'bg-[#171310] border-[#352c23]'
-                      : 'bg-[#f4efe5] border-[#dfd4c5]',
+                      : 'bg-[#c7ae87] border-[#dfd4c5]',
                   )}
                 >
                   {(
@@ -2034,7 +2034,7 @@ export function BookmarksHighlightsModal({
                           'h-7 px-2.5 text-xs font-medium cursor-pointer gap-1.5 mt-1',
                           isDarkMode
                             ? 'border-amber-600/50 bg-amber-950/30 text-amber-300 hover:bg-amber-950/55'
-                            : 'border-amber-600/50 bg-amber-50 text-amber-800 hover:bg-amber-100',
+                            : 'border-amber-600/50 bg-[#d5bb90] text-amber-800 hover:bg-amber-100',
                         )}
                       >
                         <Sparkles className="w-3.5 h-3.5" />
@@ -2096,7 +2096,7 @@ export function BookmarksHighlightsModal({
                       key={highlight.id}
                       tabIndex={0}
                       className={cn(
-                        'group relative border border-[#e8ded1] dark:border-[#2e2620] bg-white/75 dark:bg-[#211c18] px-3 py-2 rounded-lg transition-all shadow-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-600/60',
+                        'group relative border border-[#e8ded1] dark:border-[#2e2620] bg-[#decaa9]/75 dark:bg-[#211c18] px-3 py-2 rounded-lg transition-all shadow-sm focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-600/60',
                         !isEditing && 'hover:border-[#c5b59e] dark:hover:border-[#4a3e34] hover:shadow',
                       )}
                     >
@@ -2129,7 +2129,7 @@ export function BookmarksHighlightsModal({
                                 )
                               }
                               title={`Filter by ${highlight.chapterTitle}`}
-                              className="hover:underline hover:text-[#2c241a] dark:hover:text-[#ece6dd] cursor-pointer truncate"
+                              className="hover:underline hover:text-[#2d1f13] dark:hover:text-[#ece6dd] cursor-pointer truncate"
                             >
                               {renderHighlightedText(highlight.chapterTitle)}
                             </button>
@@ -2145,7 +2145,7 @@ export function BookmarksHighlightsModal({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-6 px-1.5 text-[11px] text-stone-500 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer whitespace-nowrap"
+                            className="h-6 px-1.5 text-[11px] text-stone-500 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white cursor-pointer whitespace-nowrap"
                             onClick={() =>
                               isEditing ? cancelEditing() : startEditing('highlight', highlight)
                             }
@@ -2157,7 +2157,7 @@ export function BookmarksHighlightsModal({
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="text-gray-400 hover:text-[#1a1a1a] dark:hover:text-white h-6 w-6 cursor-pointer"
+                            className="text-gray-400 hover:text-[#241910] dark:hover:text-white h-6 w-6 cursor-pointer"
                             onClick={() => onCopyHighlight(highlight)}
                             title="Copy passage"
                           >
@@ -2175,7 +2175,7 @@ export function BookmarksHighlightsModal({
                             }}
                             title="Share quote via iMessage"
                             aria-label="Share quote via iMessage"
-                            className="inline-flex items-center justify-center gap-1 rounded-md h-6 w-6 sm:w-auto sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                            className="inline-flex items-center justify-center gap-1 rounded-md h-6 w-6 sm:w-auto sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                           >
                             {shareFeedback?.targetId === `highlight:${highlight.id}:imessage` ? (
                               <Check className="w-3 h-3 text-emerald-600 shrink-0" />
@@ -2188,7 +2188,7 @@ export function BookmarksHighlightsModal({
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="h-6 w-6 sm:w-auto p-0 sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer gap-1 whitespace-nowrap shrink-0"
+                              className="h-6 w-6 sm:w-auto p-0 sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white cursor-pointer gap-1 whitespace-nowrap shrink-0"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 onShareQuoteImage({
@@ -2242,7 +2242,7 @@ export function BookmarksHighlightsModal({
                             'mt-1.5 px-2 py-1.5 rounded border text-[11px] leading-snug whitespace-pre-wrap',
                             isDarkMode
                               ? 'bg-[#191511] border-[#352c23] text-[#dfd5c6]'
-                              : 'bg-[#f8f3eb] border-[#e6dac8] text-[#3d3123]',
+                              : 'bg-[#d4bc97] border-[#e6dac8] text-[#3d3123]',
                           )}
                         >
                           <span className="inline-flex items-center gap-1 text-[9.5px] uppercase tracking-wider font-semibold text-amber-700 dark:text-amber-400 mr-1.5">
@@ -2260,7 +2260,7 @@ export function BookmarksHighlightsModal({
                             'mt-1.5 rounded border overflow-hidden text-xs',
                             isDarkMode
                               ? 'bg-[#191511] border-[#352c23] text-[#dfd5c6]'
-                              : 'bg-[#f8f3eb] border-[#e6dac8] text-[#3d3123]',
+                              : 'bg-[#d4bc97] border-[#e6dac8] text-[#3d3123]',
                           )}
                         >
                           <button
@@ -2335,7 +2335,7 @@ export function BookmarksHighlightsModal({
                                     ? 'bg-amber-600 text-white border-amber-600 font-medium'
                                     : isDarkMode
                                       ? 'bg-[#1b1713] border-[#383027] text-[#cfc3b3] hover:border-amber-500/60'
-                                      : 'bg-[#faf6ef] border-[#dfd3c3] text-[#5c4e3e] hover:border-amber-600',
+                                      : 'bg-[#d9c3a0] border-[#dfd3c3] text-[#3d2817] hover:border-amber-600',
                                 )}
                                 title={
                                   isTagActive
@@ -2398,7 +2398,7 @@ export function BookmarksHighlightsModal({
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-5 px-1.5 text-[11px] text-stone-700 dark:text-stone-300 hover:text-[#1a1a1a] dark:hover:text-white cursor-pointer gap-0.5 whitespace-nowrap"
+                            className="h-5 px-1.5 text-[11px] text-stone-700 dark:text-stone-300 hover:text-[#241910] dark:hover:text-white cursor-pointer gap-0.5 whitespace-nowrap"
                             onClick={(e) => {
                               e.stopPropagation();
                               onLoadHighlight(highlight);
@@ -2418,7 +2418,7 @@ export function BookmarksHighlightsModal({
                     <div className="space-y-3">
                       {highlightsByBook.map((group) => (
                         <section key={group.novelId} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e2d8cb] dark:border-[#352c23]">
+                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#a78a61] dark:border-[#352c23]">
                             <div className="flex items-baseline gap-1.5 min-w-0">
                               <BookOpen className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0 self-center" />
                               <h3 className="font-serif text-sm font-bold truncate">
@@ -2449,7 +2449,7 @@ export function BookmarksHighlightsModal({
                     <div className="space-y-3">
                       {highlightsByChapter.map((group) => (
                         <section key={group.key} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e2d8cb] dark:border-[#352c23]">
+                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#a78a61] dark:border-[#352c23]">
                             <div className="flex items-baseline gap-1.5 min-w-0">
                               <Layers className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0 self-center" />
                               <h3 className="font-serif text-sm font-bold truncate">
@@ -2480,10 +2480,10 @@ export function BookmarksHighlightsModal({
                     <div className="space-y-3">
                       {highlightsByDate.map((group) => (
                         <section key={group.dateKey} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#e2d8cb] dark:border-[#352c23]">
+                          <div className="flex items-baseline justify-between gap-2 pb-1 border-b border-[#a78a61] dark:border-[#352c23]">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <CalendarDays className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0" />
-                              <h3 className="text-[11px] font-sans uppercase tracking-[0.12em] font-semibold text-[#5c4e3e] dark:text-[#cfc3b3]">
+                              <h3 className="text-[11px] font-sans uppercase tracking-[0.12em] font-semibold text-[#3d2817] dark:text-[#cfc3b3]">
                                 {group.heading}
                               </h3>
                             </div>

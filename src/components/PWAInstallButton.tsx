@@ -57,7 +57,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             'h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500',
             isDarkMode
               ? 'text-slate-400 hover:text-slate-100 hover:bg-white/10'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100',
+              : 'text-slate-600 hover:text-slate-900 hover:bg-[#bca076]',
             className
           )}
           title={
@@ -93,7 +93,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             'w-full rounded-lg border flex items-center justify-center gap-2 h-10 px-4 text-xs font-semibold cursor-pointer transition-colors',
             isDarkMode
               ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f] hover:text-white'
-              : 'border-[#dcd0bf] bg-white text-[#2c241a] hover:bg-[#f4eee5]',
+              : 'border-[#dcd0bf] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
             className
           )}
         >
@@ -124,7 +124,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               'w-full max-w-md max-h-[var(--modal-safe-max-h)] overflow-y-auto rounded-xl border shadow-2xl font-sans',
               isDarkMode
                 ? 'bg-[#191613] text-[#ece6dd] border-[#3d342b]'
-                : 'bg-[#fdfbf7] text-[#2c241a] border-[#d4c5b0]',
+                : 'bg-[#decaa9] text-[#21150c] border-[#96784e]',
               isMaximized && 'modal-maximized-panel',
             )}
           >
@@ -133,7 +133,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 'px-5 py-4 border-b flex items-center justify-between gap-3',
                 isDarkMode
                   ? 'bg-[#1f1a16] border-[#352c23]'
-                  : 'bg-[#f8f4ed] border-[#e2d8cb]'
+                  : 'bg-[#d4bc97] border-[#a78a61]'
               )}
             >
               <div className="flex items-center gap-2.5">
@@ -153,7 +153,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     'h-8 w-8 rounded-lg',
                     isDarkMode
                       ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                      : 'text-[#5c4e3e] hover:text-[#1a1a1a] hover:bg-black/5',
+                      : 'text-[#3d2817] hover:text-[#241910] hover:bg-black/5',
                   )}
                 />
                 <button
@@ -164,7 +164,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     'h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors',
                     isDarkMode
                       ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                      : 'text-[#5c4e3e] hover:text-[#1a1a1a] hover:bg-black/5'
+                      : 'text-[#3d2817] hover:text-[#241910] hover:bg-black/5'
                   )}
                 >
                   <X className="w-4 h-4" />
@@ -179,7 +179,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     'rounded-lg border p-3 text-xs space-y-2',
                     isDarkMode
                       ? 'bg-amber-950/35 border-amber-500/30 text-amber-100'
-                      : 'bg-amber-50 border-amber-200 text-amber-950'
+                      : 'bg-[#d5bb90] border-amber-200 text-amber-950'
                   )}
                 >
                   <p className="font-semibold">
@@ -280,7 +280,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 'px-5 py-3 border-t flex justify-end',
                 isDarkMode
                   ? 'bg-[#1f1a16] border-[#352c23]'
-                  : 'bg-[#f8f4ed] border-[#e2d8cb]'
+                  : 'bg-[#d4bc97] border-[#a78a61]'
               )}
             >
               <button

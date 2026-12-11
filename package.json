@@ -19,7 +19,8 @@
     "android:build:aab": "npm run android:sync && cd android && ./gradlew bundleRelease",
     "preview": "vite preview",
     "clean": "rm -rf dist",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "reimport:cli": "tsx skills/reimport_book/scripts/reimport_cli.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1045.0",

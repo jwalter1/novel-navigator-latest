@@ -222,7 +222,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
         isSelectionEmbedded ? "z-[101]" : "z-[220]",
         isDarkMode
           ? "bg-[#1a1714]/96 border-[#3d342b] text-[#ece6dd]"
-          : "bg-[#fbf9f5]/96 border-[#d4c5b0] text-[#2c241a]",
+          : "bg-[#dcc7a5]/96 border-[#96784e] text-[#21150c]",
       )}
     >
       <div
@@ -236,7 +236,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
         <div
           className={cn(
             "pb-2 border-b shrink-0 flex items-start justify-between gap-2",
-            isDarkMode ? "border-[#3d342b]/80" : "border-[#d4c5b0]/60",
+            isDarkMode ? "border-[#3d342b]/80" : "border-[#96784e]/60",
           )}
         >
           <div className="min-w-0 flex-1">
@@ -381,7 +381,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       : "text-amber-700"
                     : isDarkMode
                       ? "text-[#b6a48e] hover:bg-white/10 hover:text-white"
-                      : "text-[#7a654b] hover:bg-black/5 hover:text-[#2c241a]",
+                      : "text-[#7a654b] hover:bg-black/5 hover:text-[#2d1f13]",
                 )}
               >
                 <Volume2 className="w-3.5 h-3.5" />
@@ -395,7 +395,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                 "h-6 w-6 flex items-center justify-center transition-colors cursor-pointer",
                 isDarkMode
                   ? "text-[#b6a48e] hover:bg-white/10 hover:text-white"
-                  : "text-[#7a654b] hover:bg-black/5 hover:text-[#2c241a]",
+                  : "text-[#7a654b] hover:bg-black/5 hover:text-[#2d1f13]",
               )}
             >
               <X className="w-3.5 h-3.5" />
@@ -441,7 +441,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                   <p
                     className={cn(
                       "text-xs sm:text-[13px] leading-relaxed font-serif",
-                      isDarkMode ? "text-[#ede6db]" : "text-[#1c1917]",
+                      isDarkMode ? "text-[#ede6db]" : "text-[#1b1109]",
                     )}
                   >
                     {entry.definition}
@@ -461,7 +461,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                     <p
                       className={cn(
                         "text-xs leading-relaxed font-serif italic line-clamp-3",
-                        isDarkMode ? "text-[#e5ddd1]" : "text-[#2c241a]/90",
+                        isDarkMode ? "text-[#e5ddd1]" : "text-[#21150c]/90",
                       )}
                     >
                       “{firstOcc.lineText}”
@@ -584,7 +584,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                     "inline-flex items-center gap-1.5 px-2.5 py-1 border text-[10px] uppercase tracking-[0.1em] font-sans font-semibold transition-colors cursor-pointer",
                     isDarkMode
                       ? "border-amber-400/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                      : "border-amber-700/35 bg-amber-50 text-amber-900 hover:bg-amber-100",
+                      : "border-amber-700/35 bg-[#d5bb90] text-amber-900 hover:bg-amber-100",
                   )}
                 >
                   <RotateCw className="w-3 h-3" />
@@ -610,7 +610,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                     "inline-flex items-center gap-1.5 px-2.5 py-1 border text-[10px] uppercase tracking-[0.1em] font-sans font-semibold transition-colors cursor-pointer",
                     isDarkMode
                       ? "border-[#54473a] bg-white/5 text-[#ece6dd] hover:bg-white/10"
-                      : "border-[#c7b398] bg-[#f4efe7] text-[#2c241a] hover:bg-[#ebe3d5]",
+                      : "border-[#c7b398] bg-[#f4efe7] text-[#21150c] hover:bg-[#ebe3d5]",
                   )}
                 >
                   <RotateCw className="w-3 h-3" />
@@ -630,7 +630,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
             <div
               className={cn(
                 "mt-2.5 pt-2 border-t flex items-center justify-between gap-2 shrink-0",
-                isDarkMode ? "border-[#3d342b]/70" : "border-[#d4c5b0]/55",
+                isDarkMode ? "border-[#3d342b]/70" : "border-[#96784e]/55",
               )}
             >
               <div className="min-w-0 flex items-center gap-2.5">

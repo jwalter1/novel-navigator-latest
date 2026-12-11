@@ -106,7 +106,7 @@ const ThematicImageCard: React.FC<{
     <button
       type="button"
       onClick={() => onOpen(item)}
-      className="group text-left bg-white dark:bg-[#1e1a16] border border-[#e3d9c8] dark:border-[#2e261f] hover:border-[#8b7355] dark:hover:border-[#a88b67] rounded-lg overflow-hidden transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8b7355] cursor-pointer flex flex-col"
+      className="group text-left bg-[#decaa9] dark:bg-[#1e1a16] border border-[#e3d9c8] dark:border-[#2e261f] hover:border-[#8b7355] dark:hover:border-[#a88b67] rounded-lg overflow-hidden transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8b7355] cursor-pointer flex flex-col"
     >
       <div className="relative aspect-video w-full bg-[#ede6d8] dark:bg-[#141210] overflow-hidden">
         {failed ? (
@@ -142,7 +142,7 @@ const ThematicImageCard: React.FC<{
       </div>
 
       <div className="p-3 space-y-1 min-w-0">
-        <div className="font-serif font-semibold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+        <div className="font-serif font-semibold text-sm text-[#21150c] dark:text-[#f5efe6] truncate">
           {item.themeLabel}
         </div>
         <div className="text-xs text-[#6e5f4d] dark:text-[#b8aa99] truncate">
@@ -348,14 +348,14 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter by book title or theme name..."
             aria-label="Filter thematic backgrounds"
-            className="w-full h-10 bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] rounded pl-9 pr-8 text-sm text-[#2c241a] dark:text-[#f5efe6] placeholder:text-[#9b8b76] dark:placeholder:text-[#7a6d5e] focus:outline-none focus:border-[#8b7355] dark:focus:border-[#a88b67]"
+            className="w-full h-10 bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded pl-9 pr-8 text-sm text-[#21150c] dark:text-[#f5efe6] placeholder:text-[#9b8b76] dark:placeholder:text-[#7a6d5e] focus:outline-none focus:border-[#8b7355] dark:focus:border-[#a88b67]"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery("")}
               aria-label="Clear filter"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8c7b67] hover:text-[#2c241a] dark:hover:text-[#f5efe6] cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8c7b67] hover:text-[#2d1f13] dark:hover:text-[#f5efe6] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -370,7 +370,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
               className={cn(
                 "px-3 py-2 sm:py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer",
                 scopeFilter === "all"
-                  ? "bg-white dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] shadow-sm"
+                  ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
                   : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
               )}
             >
@@ -382,7 +382,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
               className={cn(
                 "px-3 py-2 sm:py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer",
                 scopeFilter === "current"
-                  ? "bg-white dark:bg-[#2a231d] text-[#2c241a] dark:text-[#f5efe6] shadow-sm"
+                  ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
                   : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
               )}
               title={`Filter to ${currentNovelTitle}`}
@@ -397,7 +397,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
             disabled={isLoading}
             title="Refresh thematic backgrounds"
             aria-label="Refresh thematic backgrounds"
-            className="h-10 w-10 sm:h-9 sm:w-9 flex items-center justify-center rounded border border-[#d4c5b0] dark:border-[#352c23] bg-white dark:bg-[#191613] text-[#5c4d3c] dark:text-[#d4b88c] hover:border-[#8b7355] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+            className="h-10 w-10 sm:h-9 sm:w-9 flex items-center justify-center rounded border border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] text-[#5c4d3c] dark:text-[#d4b88c] hover:border-[#8b7355] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={cn("w-4 h-4", isLoading && "animate-spin")} />
           </button>
@@ -433,7 +433,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
             <button
               type="button"
               onClick={() => void fetchThematicBackgrounds()}
-              className="px-4 py-2 text-xs font-medium rounded border border-[#d4c5b0] dark:border-[#352c23] bg-white dark:bg-[#191613] text-[#2c241a] dark:text-[#f5efe6] hover:border-[#8b7355] cursor-pointer"
+              className="px-4 py-2 text-xs font-medium rounded border border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] hover:border-[#8b7355] cursor-pointer"
             >
               Try again
             </button>
@@ -444,7 +444,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
           {Array.from({ length: 9 }).map((_, idx) => (
             <div
               key={idx}
-              className="bg-white dark:bg-[#1e1a16] border border-[#e3d9c8] dark:border-[#2e261f] rounded-lg overflow-hidden"
+              className="bg-[#decaa9] dark:bg-[#1e1a16] border border-[#e3d9c8] dark:border-[#2e261f] rounded-lg overflow-hidden"
             >
               <div className="aspect-video w-full bg-[#ebe4d6] dark:bg-[#241f1b] animate-pulse" />
               <div className="p-3 space-y-2">
@@ -455,9 +455,9 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
           ))}
         </div>
       ) : filteredItems.length === 0 ? (
-        <div className="border border-[#e3d9c8] dark:border-[#2e261f] bg-[#fdfbf7] dark:bg-[#1e1a16] rounded-lg py-12 px-6 text-center space-y-2">
+        <div className="border border-[#e3d9c8] dark:border-[#2e261f] bg-[#decaa9] dark:bg-[#1e1a16] rounded-lg py-12 px-6 text-center space-y-2">
           <ImageIcon className="w-8 h-8 text-[#a89b8b] mx-auto opacity-60" />
-          <p className="text-sm font-serif text-[#2c241a] dark:text-[#f5efe6]">
+          <p className="text-sm font-serif text-[#21150c] dark:text-[#f5efe6]">
             No thematic backgrounds match this filter.
           </p>
           {(searchQuery || scopeFilter === "current") && (
@@ -499,7 +499,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
                     Math.min(prev + PAGE_SIZE, filteredItems.length),
                   )
                 }
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-[#5c4d3c] dark:text-[#d4b88c] border border-[#d4c5b0] dark:border-[#352c23] rounded hover:border-[#8b7355] bg-white dark:bg-[#191613] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-[#5c4d3c] dark:text-[#d4b88c] border border-[#96784e] dark:border-[#352c23] rounded hover:border-[#8b7355] bg-[#decaa9] dark:bg-[#191613] transition-colors cursor-pointer"
               >
                 <Loader2 className="w-3.5 h-3.5 animate-spin opacity-70" />
                 <span>

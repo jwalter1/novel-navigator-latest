@@ -383,7 +383,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
               "w-full max-w-5xl max-h-[min(94dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] flex flex-col border shadow-2xl rounded-none overflow-hidden",
               isDarkMode
                 ? "bg-[#191613] border-[#2e2822] text-[#f5efe6]"
-                : "bg-[#fdfbf7] border-[#d4c5b0] text-[#1a1a1a]",
+                : "bg-[#decaa9] border-[#96784e] text-[#1b1109]",
               isMaximized && "modal-maximized-panel",
             )}
             onClick={(e) => e.stopPropagation()}
@@ -425,7 +425,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                       "rounded-none h-9 px-3 whitespace-nowrap gap-1.5 text-xs uppercase tracking-wider",
                       isDarkMode
                         ? "border-[#3d342b] text-[#f5efe6] hover:bg-white/10"
-                        : "border-[#d4c5b0] text-[#1a1a1a] hover:bg-[#f2ece1]",
+                        : "border-[#96784e] text-[#1b1109] hover:bg-[#bca076]",
                     )}
                   >
                     <Square className="w-3 h-3 fill-current" />
@@ -437,7 +437,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                   onToggle={toggleMaximize}
                   className={cn(
                     "rounded-none h-9 w-9",
-                    isDarkMode ? "hover:bg-white/10" : "hover:bg-[#f2ece1]",
+                    isDarkMode ? "hover:bg-white/10" : "hover:bg-[#bca076]",
                   )}
                 />
                 <Button
@@ -451,7 +451,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                   }}
                   className={cn(
                     "rounded-none h-9 w-9",
-                    isDarkMode ? "hover:bg-white/10" : "hover:bg-[#f2ece1]",
+                    isDarkMode ? "hover:bg-white/10" : "hover:bg-[#bca076]",
                   )}
                 >
                   <X className="w-5 h-5" />
@@ -465,7 +465,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                 "px-4 sm:px-6 py-3 sm:py-4 border-b space-y-3 shrink-0",
                 isDarkMode
                   ? "bg-[#15120f] border-[#2e2822]"
-                  : "bg-[#f8f4ec] border-[#e6dccb]",
+                  : "bg-[#d7c09c] border-[#e6dccb]",
               )}
             >
               <div className="flex flex-col md:flex-row gap-3">
@@ -489,7 +489,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                       "w-full h-10 px-3 text-sm border outline-none transition-colors rounded-none",
                       isDarkMode
                         ? "bg-[#1f1b17] border-[#352e27] text-[#f5efe6] placeholder:text-[#786f64] focus:border-[#8b7355]"
-                        : "bg-white border-[#d4c5b0] text-[#1a1a1a] placeholder:text-[#9c9284] focus:border-[#8b7355]",
+                        : "bg-[#decaa9] border-[#96784e] text-[#1b1109] placeholder:text-[#9c9284] focus:border-[#8b7355]",
                     )}
                   />
                 </div>
@@ -521,7 +521,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                         "w-full h-10 pl-9 pr-3 text-sm border outline-none transition-colors rounded-none",
                         isDarkMode
                           ? "bg-[#1f1b17] border-[#352e27] text-[#f5efe6] placeholder:text-[#786f64] focus:border-[#8b7355]"
-                          : "bg-white border-[#d4c5b0] text-[#1a1a1a] placeholder:text-[#9c9284] focus:border-[#8b7355]",
+                          : "bg-[#decaa9] border-[#96784e] text-[#1b1109] placeholder:text-[#9c9284] focus:border-[#8b7355]",
                       )}
                     />
                   </div>
@@ -535,7 +535,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                       "inline-flex max-w-full overflow-x-auto border p-0.5",
                       isDarkMode
                         ? "bg-[#1f1b17] border-[#352e27]"
-                        : "bg-white border-[#d4c5b0]",
+                        : "bg-[#decaa9] border-[#96784e]",
                     )}
                   >
                     {(
@@ -567,7 +567,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                               : "bg-[#1a1a1a] text-white"
                             : isDarkMode
                               ? "text-[#b8afa2] hover:text-[#f5efe6]"
-                              : "text-[#5c5347] hover:text-[#1a1a1a]",
+                              : "text-[#5c5347] hover:text-[#241910]",
                         )}
                       >
                         {tab.label}
@@ -607,7 +607,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                         "text-[11px] px-2 py-0.5 border cursor-pointer transition-colors",
                         isDarkMode
                           ? "border-[#352e27] text-[#cfc7bc] hover:bg-white/10"
-                          : "border-[#d4c5b0] text-[#5c5347] hover:bg-[#f2ece1]",
+                          : "border-[#96784e] text-[#5c5347] hover:bg-[#bca076]",
                       )}
                     >
                       All
@@ -631,7 +631,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                             ? "border-[#8b7355] bg-[#8b7355] text-white"
                             : isDarkMode
                               ? "border-[#352e27] bg-[#1f1b17] text-[#d4c5b0] hover:border-[#8b7355]"
-                              : "border-[#d4c5b0] bg-white text-[#5c5347] hover:border-[#8b7355]",
+                              : "border-[#96784e] bg-[#decaa9] text-[#5c5347] hover:border-[#8b7355]",
                         )}
                       >
                         {tag}
@@ -671,7 +671,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                     "py-16 text-center border border-dashed",
                     isDarkMode
                       ? "border-[#2e2822] text-[#a89f91]"
-                      : "border-[#d4c5b0] text-[#6e6457]",
+                      : "border-[#96784e] text-[#6e6457]",
                   )}
                 >
                   <p className="font-serif text-base">
@@ -708,7 +708,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                               : "bg-[#f5efe4] border-[#8b7355]"
                             : isDarkMode
                               ? "bg-[#1f1b17] border-[#2e2822] hover:border-[#4b4034]"
-                              : "bg-white border-[#e4dacb] hover:border-[#b9a890]",
+                              : "bg-[#decaa9] border-[#e4dacb] hover:border-[#b9a890]",
                         )}
                       >
                         <div className="space-y-1.5 min-w-0">
@@ -828,7 +828,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                                 ? "bg-[#8b7355] hover:bg-[#776145] text-white border-[#8b7355]"
                                 : isDarkMode
                                   ? "border-[#3d342b] bg-transparent text-[#f5efe6] hover:bg-white/10 hover:text-white dark:bg-transparent dark:hover:bg-white/10 dark:hover:text-white"
-                                  : "border-[#d4c5b0] bg-transparent text-[#1a1a1a] hover:bg-[#f6f1e7] hover:text-[#1a1a1a] dark:bg-transparent dark:hover:bg-[#f6f1e7] dark:hover:text-[#1a1a1a]",
+                                  : "border-[#96784e] bg-transparent text-[#1b1109] hover:bg-[#f6f1e7] hover:text-[#241910] dark:bg-transparent dark:hover:bg-[#f6f1e7] dark:hover:text-[#241910]",
                             )}
                           >
                             {isLoading ? (
@@ -868,7 +868,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                                     ? "bg-emerald-700 hover:bg-emerald-800 text-white border-emerald-700"
                                     : isDarkMode
                                       ? "border-[#3d342b] bg-transparent text-[#f5efe6] hover:bg-[#2c241d] hover:text-white dark:bg-transparent dark:hover:bg-[#2c241d] dark:hover:text-white"
-                                      : "border-[#d4c5b0] bg-transparent text-[#1a1a1a] hover:bg-[#efe6d8] hover:text-[#1a1a1a] dark:bg-transparent dark:hover:bg-[#efe6d8] dark:hover:text-[#1a1a1a]",
+                                      : "border-[#96784e] bg-transparent text-[#1b1109] hover:bg-[#efe6d8] hover:text-[#241910] dark:bg-transparent dark:hover:bg-[#efe6d8] dark:hover:text-[#241910]",
                                 )}
                               >
                                 {isAssigningThis ? (
@@ -900,7 +900,7 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                 "px-4 sm:px-6 py-3 sm:py-4 border-t flex flex-wrap items-center justify-between gap-3 sm:gap-4 shrink-0",
                 isDarkMode
                   ? "bg-[#15120f] border-[#2e2822]"
-                  : "bg-[#f8f4ec] border-[#e6dccb]",
+                  : "bg-[#d7c09c] border-[#e6dccb]",
               )}
             >
               <span

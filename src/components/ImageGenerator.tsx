@@ -150,7 +150,7 @@ export function ImageGenerator({
       className={
         isDarkMode
           ? 'p-6 bg-[#191613]/95 backdrop-blur-md border border-[#3d342b] text-[#ece6dd] shadow-2xl max-w-4xl w-full mx-auto my-8'
-          : 'p-6 bg-white/90 backdrop-blur-md border-none text-[#2c241a] shadow-xl max-w-4xl w-full mx-auto my-8'
+          : 'p-6 bg-[#decaa9]/90 backdrop-blur-md border-none text-[#21150c] shadow-xl max-w-4xl w-full mx-auto my-8'
       }
     >
       <div className="flex items-center justify-between mb-6 pr-10">
@@ -181,7 +181,7 @@ export function ImageGenerator({
             className={
               isDarkMode
                 ? 'flex items-center justify-between p-3 bg-[#211c18] rounded-lg border border-[#352c23]'
-                : 'flex items-center justify-between p-3 bg-gray-50 rounded-lg border border-gray-100'
+                : 'flex items-center justify-between p-3 bg-[#d7c09c] rounded-lg border border-[#b39770]'
             }
           >
             <span className="text-sm font-medium truncate mr-2">{cat}</span>
@@ -195,7 +195,7 @@ export function ImageGenerator({
                   className={
                     isDarkMode
                       ? 'w-4 h-4 rounded-full border border-[#5c5042]'
-                      : 'w-4 h-4 rounded-full border border-gray-300'
+                      : 'w-4 h-4 rounded-full border border-[#96784e]'
                   }
                 />
               )}

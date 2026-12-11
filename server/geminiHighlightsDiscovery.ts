@@ -12,6 +12,7 @@ import {
   normalizeOpenLibraryWorkId,
   normalizeWikidataId,
 } from "../src/lib/workAuthorityId.ts";
+import { withApiCostContext } from "./apiCostTracker.ts";
 
 const DISCOVERY_MODEL = "gemini-4-hydrogen";
 const VALIDATION_MODEL = "gemini-4-hydrogen";
@@ -832,8 +833,16 @@ CANDIDATES:
 ${JSON.stringify(candidatePayload, null, 2)}`;
 
   const response = await runWithRetry(() =>
-    ai.models.generateContent({
-      model: VALIDATION_MODEL,
+    withApiCostContext(
+      {
+        module: "Popular Highlights",
+        purpose: "Validate Highlight Quote Matches",
+        callType: "text",
+        novelId: book.novelId,
+      },
+      () =>
+        ai.models.generateContent({
+          model: VALIDATION_MODEL,
       contents: validatorPrompt,
       config: {
         systemInstruction: validatorSystemInstruction,
@@ -884,6 +893,7 @@ ${JSON.stringify(candidatePayload, null, 2)}`;
         },
       },
     }),
+    ),
   );
 
   const rawText = (response.text || "{}").trim();
@@ -1145,15 +1155,24 @@ Search for the most widely highlighted authentic quotes from this canonical book
     );
 
     const genResponse = await deps.withRetry(() =>
-      ai.models.generateContent({
-        model: DISCOVERY_MODEL,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      withApiCostContext(
+        {
+          module: "Popular Highlights",
+          purpose: "Discover Popular Highlights (Search)",
+          callType: "search-grounded",
+          novelId: book.novelId,
         },
-      }),
+        () =>
+          ai.models.generateContent({
+            model: DISCOVERY_MODEL,
+            contents: userPrompt,
+            config: {
+              systemInstruction,
+              tools: [{ googleSearch: {} }],
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          }),
+      ),
     );
 
     const groundingSources = extractGroundingSources(genResponse);
@@ -1163,37 +1182,46 @@ Search for the most widely highlighted authentic quotes from this canonical book
     // Repair fallback if the grounded response drifted out of strict JSON formatting
     if (rawHighlights.length === 0 && rawText.length > 20) {
       const repairResponse = await deps.withRetry(() =>
-        ai.models.generateContent({
-          model: DISCOVERY_MODEL,
-          contents: `Extract the book highlight quotes from the text below into the required JSON object.\n\n${rawText.slice(0, 24000)}`,
-          config: {
-            responseMimeType: "application/json",
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                highlights: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      quote: { type: Type.STRING },
-                      speaker: { type: Type.STRING },
-                      chapterHint: { type: Type.STRING },
-                      insight: { type: Type.STRING },
-                      tags: {
-                        type: Type.ARRAY,
-                        items: { type: Type.STRING },
+        withApiCostContext(
+          {
+            module: "Popular Highlights",
+            purpose: "Repair Highlights JSON",
+            callType: "text",
+            novelId: book.novelId,
+          },
+          () =>
+            ai.models.generateContent({
+              model: DISCOVERY_MODEL,
+              contents: `Extract the book highlight quotes from the text below into the required JSON object.\n\n${rawText.slice(0, 24000)}`,
+              config: {
+                responseMimeType: "application/json",
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    highlights: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          quote: { type: Type.STRING },
+                          speaker: { type: Type.STRING },
+                          chapterHint: { type: Type.STRING },
+                          insight: { type: Type.STRING },
+                          tags: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
+                        },
+                        required: ["quote", "speaker", "chapterHint", "insight", "tags"],
                       },
                     },
-                    required: ["quote", "speaker", "chapterHint", "insight", "tags"],
                   },
+                  required: ["highlights"],
                 },
               },
-              required: ["highlights"],
-            },
-          },
-        }),
+            }),
+        ),
       );
       rawHighlights = extractHighlightsArrayFromText(repairResponse.text || "");
     }

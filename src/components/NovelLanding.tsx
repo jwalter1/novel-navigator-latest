@@ -48,7 +48,11 @@ import {
 } from '../services/readingHistoryService';
 import { PWAInstallButton } from './PWAInstallButton';
 
-import type { LibraryPassageJumpTarget, UnifiedSearchTab } from './LibrarySearchModal';
+import type {
+  LibraryPassageJumpTarget,
+  LibrarySectionBookmarkTarget,
+  UnifiedSearchTab,
+} from './LibrarySearchModal';
 import type { BookChatSession, Bookmark, Highlight } from '../services/cacheService';
 
 const HEADER_SEARCH_TAB_LABELS: Record<UnifiedSearchTab, string> = {
@@ -360,28 +364,28 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
           }}
           onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
           className={cn(
-            "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 border transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/80 focus-visible:ring-offset-2",
+            "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 border transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2",
             isDarkMode
               ? "focus-visible:ring-offset-[#0f0d0b]"
-              : "focus-visible:ring-offset-[#f2ede4]",
+              : "focus-visible:ring-offset-[#d0ba97]",
             !isAvailable
               ? cn(
-                  "opacity-60 grayscale cursor-not-allowed shadow-xs",
+                  "opacity-65 grayscale cursor-not-allowed shadow-xs",
                   isDarkMode
                     ? "bg-[#17191e] border-[#2a2e38] text-slate-300"
-                    : "bg-[#f8f5ef] border-[#ddd4c5] text-[#5c5246]"
+                    : "light-vellum-card text-[#3d2817]"
                 )
               : cn(
-                  "shadow-xs hover:shadow-md cursor-pointer",
+                  "cursor-pointer",
                   isDarkMode
-                    ? "bg-[#17191e] border-[#2a2e38] text-slate-100 hover:border-[#3c4250]"
-                    : "bg-[#fbf9f5] border-[#ddd4c5] text-[#1f1b16] hover:border-[#c6b9a5]",
-                  isPinned && (isDarkMode ? "border-amber-500/45" : "border-amber-600/55")
+                    ? "bg-[#17191e] border-[#2a2e38] text-slate-100 shadow-xs hover:shadow-md hover:border-[#3c4250]"
+                    : "light-vellum-card-interactive text-[#1b1109]",
+                  isPinned && (isDarkMode ? "border-amber-500/45" : "border-[#9c641d]/75")
                 ),
             isContextMenuOpen &&
               cn(
-                "ring-2 ring-amber-600/80 ring-offset-2",
-                isDarkMode ? "ring-offset-[#0f0d0b]" : "ring-offset-[#f2ede4]"
+                "ring-2 ring-amber-700/80 ring-offset-2",
+                isDarkMode ? "ring-offset-[#0f0d0b]" : "ring-offset-[#d0ba97]"
               )
           )}
         >
@@ -406,7 +410,7 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         : "text-amber-800 bg-amber-100/90 hover:bg-amber-200/80"
                       : isDarkMode
                         ? "text-slate-400 hover:text-white hover:bg-white/10"
-                        : "text-[#6e6459] hover:text-[#1f1b16] hover:bg-[#ebe4d7]"
+                        : "text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]"
                   )}
                 >
                   <Pin className={cn("w-3.5 h-3.5", isPinned && "fill-current")} />
@@ -438,7 +442,7 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         : "text-amber-800 bg-amber-100/90 hover:bg-amber-200/80"
                       : isDarkMode
                         ? "text-slate-400 hover:text-white hover:bg-white/10"
-                        : "text-[#6e6459] hover:text-[#1f1b16] hover:bg-[#ebe4d7]"
+                        : "text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]"
                   )}
                 >
                   {isCurrentlyReading ? (
@@ -527,7 +531,7 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                   <div
                     className={cn(
                       "h-1 flex-1 rounded-full overflow-hidden",
-                      isDarkMode ? "bg-[#262a33]" : "bg-[#e5ddd0]"
+                      isDarkMode ? "bg-[#262a33]" : "bg-[#b4976c]"
                     )}
                   >
                     <div
@@ -571,7 +575,12 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         handlersRef.current.onSelect(novel.id);
                       }
                     }}
-                    className="h-6.5 px-2.5 text-[11px] font-semibold bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-700 text-[#fffdf9] rounded-md gap-1 cursor-pointer whitespace-nowrap"
+                    className={cn(
+                      "h-6.5 px-2.5 text-[11px] font-semibold rounded-md gap-1 cursor-pointer whitespace-nowrap border transition-all",
+                      isDarkMode
+                        ? "bg-amber-600 hover:bg-amber-700 border-transparent text-[#fffdf9]"
+                        : "light-bronze-btn"
+                    )}
                   >
                     <Play className="w-2.5 h-2.5 fill-current shrink-0" />
                     <span>
@@ -589,13 +598,13 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       }}
                       title={`View reading progress for ${novel.title}`}
                       className={cn(
-                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer whitespace-nowrap",
+                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer whitespace-nowrap transition-all",
                         isDarkMode
                           ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                          : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                          : "light-vellum-btn"
                       )}
                     >
-                      <BarChart3 className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                      <BarChart3 className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
                       <span>Progress</span>
                     </Button>
                   )}
@@ -608,10 +617,10 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       handlersRef.current.onSelect(novel.id);
                     }}
                     className={cn(
-                      "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap",
+                      "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap transition-all",
                       isDarkMode
                         ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                        : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                        : "light-vellum-btn"
                     )}
                   >
                     Details
@@ -628,13 +637,13 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       aria-label={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
                       title={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
                       className={cn(
-                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer transition-all",
                         isDarkMode
                           ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                          : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                          : "light-vellum-btn"
                       )}
                     >
-                      <BookmarkIcon className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                      <BookmarkIcon className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
                       <span>{bookmarkCount}</span>
                     </Button>
                   )}
@@ -650,13 +659,13 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       aria-label={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
                       title={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
                       className={cn(
-                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                        "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer transition-all",
                         isDarkMode
                           ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                          : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                          : "light-vellum-btn"
                       )}
                     >
-                      <Highlighter className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                      <Highlighter className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
                       <span>{highlightCount}</span>
                     </Button>
                   )}
@@ -666,7 +675,7 @@ const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
               <p
                 className={cn(
                   "text-[11px] font-sans",
-                  isDarkMode ? "text-slate-500" : "text-[#685e52]"
+                  isDarkMode ? "text-slate-500" : "text-[#4a331f]"
                 )}
               >
                 Coming soon to the library
@@ -758,20 +767,20 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
         }}
         onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
         className={cn(
-          'relative h-full p-4 border-r border-b flex flex-col justify-between gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-500/80 [content-visibility:auto] [contain-intrinsic-size:auto_148px]',
-          isDarkMode ? 'border-[#26211c]' : 'border-[#ebe5da]',
+          'relative h-full p-4 border-r border-b flex flex-col justify-between gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-600/80 [content-visibility:auto] [contain-intrinsic-size:auto_148px]',
+          isDarkMode ? 'border-[#26211c]' : 'border-[#8f6d43]/30',
           !isAvailable
             ? 'opacity-60 grayscale cursor-not-allowed'
             : cn(
                 'cursor-pointer',
-                isDarkMode ? 'hover:bg-[#1e1a16]' : 'hover:bg-[#f4f0e8]',
+                isDarkMode ? 'hover:bg-[#1e1a16]' : 'hover:bg-[#f9efd9]/55',
               ),
           isPinned &&
             (isDarkMode
               ? 'shadow-[inset_3px_0_0_rgba(245,158,11,0.75)]'
-              : 'shadow-[inset_3px_0_0_rgba(217,119,6,0.85)]'),
+              : 'shadow-[inset_3px_0_0_rgba(154,96,33,0.85)]'),
           isContextMenuOpen &&
-            (isDarkMode ? 'bg-amber-500/10' : 'bg-amber-50/90'),
+            (isDarkMode ? 'bg-amber-500/10' : 'bg-[#d5bb90]/70'),
         )}
       >
         <div className="min-w-0">
@@ -780,7 +789,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
               title={novel.title}
               className={cn(
                 'font-serif font-bold text-[15px] leading-snug truncate whitespace-nowrap min-w-0 flex-1',
-                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1a1a1a]',
+                isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
               )}
             >
               {novel.title}
@@ -806,7 +815,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                           : 'text-amber-700 bg-amber-100/80 hover:bg-amber-200/80'
                         : isDarkMode
                           ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                          : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                          : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
                     )}
                   >
                     <Pin className={cn('w-3.5 h-3.5', isPinned && 'fill-current')} />
@@ -839,7 +848,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                           : 'text-amber-700 bg-amber-100/80 hover:bg-amber-200/80'
                         : isDarkMode
                           ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                          : 'text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5',
+                          : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
                     )}
                   >
                     {isCurrentlyReading ? (
@@ -913,7 +922,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                   'h-7 px-2.5 text-[11px] font-medium rounded-lg cursor-pointer whitespace-nowrap',
                   isDarkMode
                     ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                    : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
+                    : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
                 )}
               >
                 Details
@@ -933,7 +942,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     'h-7 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer whitespace-nowrap',
                     isDarkMode
                       ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                      : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
+                      : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
                   )}
                 >
                   <BarChart3 className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
@@ -956,7 +965,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     'h-7 px-2 text-[11px] font-medium rounded-lg gap-1 tabular-nums cursor-pointer',
                     isDarkMode
                       ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                      : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
+                      : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
                   )}
                 >
                   <BookmarkIcon className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
@@ -979,7 +988,7 @@ const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     'h-7 px-2 text-[11px] font-medium rounded-lg gap-1 tabular-nums cursor-pointer',
                     isDarkMode
                       ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                      : 'bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]',
+                      : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
                   )}
                 >
                   <Highlighter className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
@@ -1143,6 +1152,7 @@ interface NovelLandingProps {
   onManageAccount?: (anchorEl?: HTMLElement | null) => void;
   onOpenAdmin: () => void;
   onOpenAdminForNovel?: (novelId: string) => void;
+  onOpenCostDashboard?: () => void;
   onBookImported?: () => Promise<void> | void;
   onBookDeleted?: (novelId: string) => Promise<void> | void;
   allCatalogNovels?: NovelMetadata[];
@@ -1164,6 +1174,7 @@ interface NovelLandingProps {
   onSelectHighlightFromSearch?: (highlight: Highlight) => void;
   onSelectBookmarkFromSearch?: (bookmark: Bookmark) => void;
   onSelectChatFromSearch?: (session: BookChatSession) => void;
+  onToggleSectionBookmark?: (target: LibrarySectionBookmarkTarget) => Promise<void> | void;
   highlights?: Highlight[];
   bookmarks?: Bookmark[];
   isBookmarksOpen?: boolean;
@@ -1282,7 +1293,7 @@ function renderHighlightedContextText(
     'rounded-xs px-0.5',
     isDarkMode
       ? 'bg-amber-500/25 text-amber-100'
-      : 'bg-amber-200/80 text-[#1f1b16]',
+      : 'bg-amber-200/80 text-[#1b1109]',
   );
   if (!needle || needle.length >= fullText.length) {
     return <mark className={markClass}>{fullText}</mark>;
@@ -1322,6 +1333,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onManageAccount,
   onOpenAdmin,
   onOpenAdminForNovel,
+  onOpenCostDashboard,
   onBookImported,
   onBookDeleted,
   allCatalogNovels,
@@ -1343,6 +1355,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onSelectHighlightFromSearch,
   onSelectBookmarkFromSearch,
   onSelectChatFromSearch,
+  onToggleSectionBookmark,
   highlights,
   bookmarks,
   isBookmarksOpen = false,
@@ -3500,16 +3513,22 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
   return (
     <div className={cn(
-      "min-h-screen font-serif transition-colors duration-300 pb-[env(safe-area-inset-bottom)]",
-      isDarkMode ? "bg-[#0f0d0b] text-[#ece6dd]" : "bg-[#f2ede4] text-[#1f1b16]"
+      "relative min-h-screen font-serif transition-colors duration-300 pb-[env(safe-area-inset-bottom)]",
+      isDarkMode ? "bg-[#0f0d0b] text-[#ece6dd]" : "bg-[#d0ba97] text-[#1b1109]"
     )}>
+      {!isDarkMode && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none select-none z-0 light-paper-bg"
+        />
+      )}
       {/* Streamlined Top Header */}
       <header
         className={cn(
           "relative z-40 border-b shrink-0 transition-colors duration-200 pt-[env(safe-area-inset-top)]",
           isDarkMode
             ? "bg-[#13151a] border-[#232732] text-slate-100"
-            : "bg-[#faf7f2] border-[#ddd4c5] text-[#1f1b16]"
+            : "light-vellum-header backdrop-blur-md text-[#1b1109]"
         )}
       >
         {/* Primary 3-Zone Top Bar */}
@@ -3528,14 +3547,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               >
                 <div
                   className={cn(
-                    "flex items-center gap-2 h-8 px-2.5 rounded-lg border text-xs font-sans transition-colors",
+                    "flex items-center gap-2 h-8 px-2.5 rounded-lg border text-xs font-sans transition-all",
                     isHeaderSearchOpen
                       ? isDarkMode
                         ? "bg-[#191511] border-amber-500/60 text-slate-100 ring-1 ring-amber-500/25"
-                        : "bg-[#fbf9f5] border-amber-700/60 text-[#1f1b16] ring-1 ring-amber-700/15"
+                        : "bg-[#f6ebd5]/95 border-[#8c5718]/70 text-[#1b1109] ring-1 ring-[#8c5718]/20 shadow-sm"
                       : isDarkMode
                         ? "bg-[#1a1d24] border-[#2b303d] text-slate-300 hover:border-amber-500/50"
-                        : "bg-[#f2ede4]/85 border-[#d8cebe] text-[#4a4238] hover:border-amber-700/45 hover:bg-[#fbf9f5]"
+                        : "light-vellum-inset text-[#2e1c0e] hover:border-[#7c5324]/70 hover:bg-[#e8d5b6]/75"
                   )}
                 >
                   <SearchIcon className="w-3.5 h-3.5 shrink-0 opacity-75" />
@@ -3553,7 +3572,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 transition-colors cursor-pointer border",
                         isDarkMode
                           ? "bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25"
-                          : "bg-amber-50 border-amber-300/80 text-amber-900 hover:bg-amber-100/80"
+                          : "bg-[#d5bb90] border-amber-300/80 text-amber-900 hover:bg-amber-100/80"
                       )}
                     >
                       <span>{HEADER_SEARCH_TAB_LABELS[headerSearchTab]}</span>
@@ -3584,7 +3603,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full bg-transparent outline-none text-xs font-sans min-w-0",
                       isDarkMode
                         ? "text-slate-100 placeholder:text-slate-400"
-                        : "text-[#1f1b16] placeholder:text-[#706558]"
+                        : "text-[#1b1109] placeholder:text-[#706558]"
                     )}
                   />
                   {headerSearchQuery ? (
@@ -3599,7 +3618,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         "p-0.5 rounded transition-colors cursor-pointer shrink-0",
                         isDarkMode
                           ? "text-slate-400 hover:text-slate-100"
-                          : "text-[#685e52] hover:text-[#1f1b16]"
+                          : "text-[#4a331f] hover:text-[#241910]"
                       )}
                     >
                       <X className="w-3.5 h-3.5" />
@@ -3611,7 +3630,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         "px-1.5 py-0.5 text-[10px] font-mono leading-none rounded border shrink-0",
                         isDarkMode
                           ? "border-[#313746] bg-[#13151a] text-slate-400"
-                          : "border-[#d8cebe] bg-[#fbf9f5] text-[#685e52]"
+                          : "border-[#9b7d53] bg-[#dcc7a5] text-[#4a331f]"
                       )}
                     >
                       /
@@ -3629,7 +3648,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             "rounded-xl border shadow-2xl p-6 flex items-center justify-center gap-2 text-xs font-sans",
                             isDarkMode
                               ? "bg-[#15120f] border-[#2e2822] text-[#9c9284]"
-                              : "bg-[#faf8f5] border-[#e4ddd3] text-[#6f655a]"
+                              : "bg-[#dcc7a5] border-[#ad9168] text-[#4e3621]"
                           )}
                         >
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -3656,6 +3675,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         recentBooks={mostRecentReadings}
                         currentlyReadingNovelIds={currentlyReadingNovelIds}
                         onToggleCurrentlyReading={onToggleCurrentlyReading}
+                        onToggleSectionBookmark={onToggleSectionBookmark}
                         activeUserId={user?.uid ?? null}
                         onSelectBook={(id) => {
                           setIsHeaderSearchOpen(false);
@@ -3749,7 +3769,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   "sm:hidden h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                   isDarkMode
                     ? "text-amber-300 hover:text-amber-200 hover:bg-white/10"
-                    : "text-amber-800 hover:text-amber-950 hover:bg-[#ebe4d7]"
+                    : "text-amber-800 hover:text-amber-950 hover:bg-[#d9c6a8]"
                 )}
               >
                 <SearchIcon className="w-4 h-4" />
@@ -3765,7 +3785,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                   isDarkMode
                     ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
-                    : "text-[#5c5246] hover:text-[#1f1b16] hover:bg-[#ebe4d7]"
+                    : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
                 )}
               >
                 {isDarkMode ? (
@@ -3779,26 +3799,44 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             <PWAInstallButton variant="compact" isDarkMode={isDarkMode} />
 
             {user?.email === 'jwalter1@gmail.com' && (
-              <button
-                type="button"
-                onClick={onOpenAdmin}
-                aria-label="Asset Generation Admin"
-                title="Asset Generation Admin"
-                className={cn(
-                  "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
-                  isDarkMode
-                    ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
-                    : "text-[#5c5246] hover:text-[#1f1b16] hover:bg-[#ebe4d7]"
+              <>
+                {onOpenCostDashboard && (
+                  <button
+                    type="button"
+                    onClick={onOpenCostDashboard}
+                    aria-label="API Cost Dashboard"
+                    title="API Cost Dashboard"
+                    className={cn(
+                      "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                      isDarkMode
+                        ? "text-slate-400 hover:text-amber-300 hover:bg-white/10"
+                        : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
+                    )}
+                  >
+                    <BarChart3 className="w-4 h-4" />
+                  </button>
                 )}
-              >
-                <Sparkles className="w-4 h-4" />
-              </button>
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  aria-label="Asset Generation Admin"
+                  title="Asset Generation Admin"
+                  className={cn(
+                    "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                    isDarkMode
+                      ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                      : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
+                  )}
+                >
+                  <Sparkles className="w-4 h-4" />
+                </button>
+              </>
             )}
 
             <div
               className={cn(
                 "h-4 w-px mx-1 hidden sm:block",
-                isDarkMode ? "bg-[#2a2f3c]" : "bg-[#dcd3c4]"
+                isDarkMode ? "bg-[#2a2f3c]" : "bg-[#aa8c60]"
               )}
               aria-hidden="true"
             />
@@ -3829,7 +3867,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       alt={user.displayName || 'Account'}
                       className={cn(
                         "w-7 h-7 rounded-full shrink-0 object-cover border",
-                        isDarkMode ? "border-[#2e3442]" : "border-[#d8cebe]"
+                        isDarkMode ? "border-[#2e3442]" : "border-[#9b7d53]"
                       )}
                       referrerPolicy="no-referrer"
                     />
@@ -3839,7 +3877,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         "w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 border",
                         isDarkMode
                           ? "bg-[#1e222c] border-[#2e3442] text-slate-200"
-                          : "bg-[#ebe4d7] border-[#d8cebe] text-[#2c241a]"
+                          : "bg-[#bc9f75] border-[#9b7d53] text-[#21150c]"
                       )}
                     >
                       {user.displayName?.charAt(0) || 'U'}
@@ -3853,7 +3891,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     "text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-sm px-1.5 py-1",
                     isDarkMode
                       ? "text-slate-400 hover:text-white"
-                      : "text-[#5c5246] hover:text-[#1f1b16]"
+                      : "text-[#3d2817] hover:text-[#241910]"
                   )}
                 >
                   Sign out
@@ -3867,10 +3905,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 aria-haspopup="dialog"
                 aria-expanded={isAuthModalOpen}
                 className={cn(
-                  "h-8 px-3.5 text-xs font-medium rounded-md shrink-0 whitespace-nowrap cursor-pointer",
+                  "h-8 px-3.5 text-xs font-medium rounded-md shrink-0 whitespace-nowrap cursor-pointer border transition-all",
                   isDarkMode
-                    ? "bg-slate-100 text-slate-900 hover:bg-white"
-                    : "bg-[#2b241d] text-[#fbf9f5] hover:bg-[#3d3328]"
+                    ? "bg-slate-100 text-slate-900 border-transparent hover:bg-white"
+                    : "light-walnut-btn"
                 )}
               >
                 <LogIn className="w-3.5 h-3.5 mr-1.5" />
@@ -3886,7 +3924,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             "border-t",
             isDarkMode
               ? "border-[#1f232d] bg-[#101217]"
-              : "border-[#e4dccf] bg-[#f4efe6]"
+              : "light-vellum-strip"
           )}
         >
           <div className="max-w-7xl mx-auto px-4 py-2 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar font-sans text-xs">
@@ -3916,7 +3954,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     : "text-amber-800"
                   : isDarkMode
                     ? "text-slate-400 hover:text-slate-100"
-                    : "text-[#5c5246] hover:text-[#1f1b16]"
+                    : "text-[#3d2817] hover:text-[#241910]"
               )}
               title="Open reading goal and streak details"
             >
@@ -3957,7 +3995,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     <strong
                       className={cn(
                         "font-semibold",
-                        isDarkMode ? "text-slate-100" : "text-[#1f1b16]"
+                        isDarkMode ? "text-slate-100" : "text-[#1b1109]"
                       )}
                     >
                       {formatPageCount(totalWordPages)}
@@ -4006,7 +4044,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       <strong
                         className={cn(
                           "font-semibold",
-                          isDarkMode ? "text-slate-100" : "text-[#1f1b16]"
+                          isDarkMode ? "text-slate-100" : "text-[#1b1109]"
                         )}
                       >
                         {hrs.toLocaleString()}h {mins}m
@@ -4018,7 +4056,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       <strong
                         className={cn(
                           "font-semibold",
-                          isDarkMode ? "text-slate-100" : "text-[#1f1b16]"
+                          isDarkMode ? "text-slate-100" : "text-[#1b1109]"
                         )}
                       >
                         {mins}m
@@ -4104,7 +4142,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         : "text-amber-700"
                       : isDarkMode
                         ? "text-slate-100"
-                        : "text-[#1f1b16]"
+                        : "text-[#1b1109]"
                   )}
                 >
                   {goalSummary.currentStreak}d
@@ -4165,7 +4203,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         : "text-amber-800"
                       : isDarkMode
                         ? "text-slate-300 hover:text-white"
-                        : "text-[#4a4238] hover:text-[#1f1b16]"
+                        : "text-[#332112] hover:text-[#241910]"
                   )}
                 >
                   Highlights
@@ -4201,7 +4239,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         : "text-amber-800"
                       : isDarkMode
                         ? "text-slate-300 hover:text-white"
-                        : "text-[#4a4238] hover:text-[#1f1b16]"
+                        : "text-[#332112] hover:text-[#241910]"
                   )}
                 >
                   History
@@ -4231,7 +4269,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       : "text-amber-800"
                     : isDarkMode
                       ? "text-slate-300 hover:text-white"
-                      : "text-[#4a4238] hover:text-[#1f1b16]"
+                      : "text-[#332112] hover:text-[#241910]"
                 )}
               >
                 Queue{queuedBooksCount > 0 ? ` (${queuedBooksCount})` : ''}
@@ -4259,7 +4297,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       </header>
 
       {/* Novel Grid */}
-      <main className="max-w-7xl mx-auto px-4 pt-6 pb-10 md:pt-8 md:pb-12">
+      <main className="relative z-[1] max-w-7xl mx-auto px-4 pt-6 pb-10 md:pt-8 md:pb-12">
         {/* Today's Reading Timeline */}
         {isActive && (
           <section aria-label="Today's Reading Timeline" className="mb-7 md:mb-8">
@@ -4307,13 +4345,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   !isCurrentlyReadingCollapsed && "rotate-90",
                   isDarkMode
                     ? "text-slate-400 group-hover:text-amber-400"
-                    : "text-[#685e52] group-hover:text-amber-700"
+                    : "text-[#4a331f] group-hover:text-amber-700"
                 )}
               />
               <BookOpenCheck className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
               <h2 className={cn(
                 "text-base md:text-lg font-serif font-bold",
-                isDarkMode ? "text-[#ece6dd]" : "text-[#1f1b16]"
+                isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]"
               )}>
                 Currently Reading
               </h2>
@@ -4335,7 +4373,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       ? isDarkMode
                         ? "text-amber-300 font-medium"
                         : "text-amber-800 font-medium"
-                      : cn("hidden sm:inline-flex", isDarkMode ? "text-[#8d8275]" : "text-[#685e52]")
+                      : cn("hidden sm:inline-flex", isDarkMode ? "text-[#8d8275]" : "text-[#4a331f]")
                   )}>
                     <GripVertical className="w-3 h-3 opacity-80" />
                     <span>
@@ -4370,7 +4408,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             "px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
                             isDarkMode
                               ? "text-slate-300 hover:bg-white/10"
-                              : "text-[#52483d] hover:bg-[#e5ddd0]"
+                              : "text-[#52483d] hover:bg-[#d4bf9f]"
                           )}
                         >
                           Cancel
@@ -4390,7 +4428,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           "inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-sans font-medium border transition-colors cursor-pointer whitespace-nowrap",
                           isDarkMode
                             ? "border-[#2a2e38] bg-[#16181d] text-slate-400 hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10"
-                            : "border-[#d8cebe] bg-[#fbf9f5] text-[#5c5246] hover:text-red-700 hover:border-red-300 hover:bg-red-50"
+                            : "border-[#9b7d53] bg-[#dcc7a5] text-[#3d2817] hover:text-red-700 hover:border-red-300 hover:bg-red-50"
                         )}
                         aria-label="Clear Currently Reading shelf"
                         title="Remove all books from Currently Reading"
@@ -4411,7 +4449,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
               isDarkMode
                 ? "bg-[#16181d] border-[#292d36] text-slate-400"
-                : "bg-[#fbf9f5] border-[#ddd4c5] text-[#5c5246]"
+                : "bg-[#dcc7a5] border-[#a08258] text-[#3d2817]"
             )}>
               <div className="flex items-center gap-2.5 min-w-0">
                 <BookOpen className="w-4 h-4 text-amber-700 dark:text-amber-500/80 shrink-0" />
@@ -4493,28 +4531,28 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       }}
                       onContextMenu={(e) => handleCardContextMenu(e, crNovel)}
                       className={cn(
-                        "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600/80 focus-visible:ring-offset-2",
-                        isDarkMode ? "focus-visible:ring-offset-[#0f0d0b]" : "focus-visible:ring-offset-[#f2ede4]",
+                        "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2",
+                        isDarkMode ? "focus-visible:ring-offset-[#0f0d0b]" : "focus-visible:ring-offset-[#d0ba97]",
                         isDraggingThis
                           ? cn(
                               "border-2 border-dashed select-none",
                               isDarkMode
                                 ? "bg-amber-500/[0.08] border-amber-400/75 shadow-[inset_0_0_24px_rgba(245,158,11,0.12)]"
-                                : "bg-amber-50/90 border-amber-600/75 shadow-[inset_0_0_20px_rgba(180,83,9,0.10)]"
+                                : "bg-[#e3cfa9]/80 border-[#8c5319]/75 shadow-[inset_0_0_20px_rgba(124,70,18,0.12)]"
                             )
                           : isSelected
                             ? cn(
                                 "border shadow-md ring-2 ring-offset-2 cursor-pointer",
                                 isDarkMode
                                   ? "bg-[#1e2128] border-amber-400 text-slate-100 ring-amber-400 ring-offset-[#0f0d0b] shadow-amber-500/15"
-                                  : "bg-[#f6f1e8] border-amber-600 text-[#1f1b16] ring-amber-600/75 ring-offset-[#f2ede4] shadow-amber-700/10",
+                                  : "light-reading-sheet-active text-[#1b1109] ring-[#9a6021]/75 ring-offset-[#d0ba97]",
                                 canReorderCurrentlyReading && "active:cursor-grabbing"
                               )
                             : cn(
-                                "border shadow-xs hover:shadow-md cursor-pointer",
+                                "border cursor-pointer",
                                 isDarkMode
-                                  ? "bg-[#17191e] border-[#2a2e38] text-slate-100 hover:border-[#3c4250]"
-                                  : "bg-[#fbf9f5] border-[#ddd4c5] text-[#1f1b16] hover:border-[#c6b9a5]",
+                                  ? "bg-[#17191e] border-[#2a2e38] text-slate-100 shadow-xs hover:shadow-md hover:border-[#3c4250]"
+                                  : "light-vellum-card-interactive text-[#1b1109]",
                                 canReorderCurrentlyReading && "active:cursor-grabbing"
                               )
                       )}
@@ -4527,7 +4565,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                               "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-sans font-semibold tracking-wide shadow-sm border backdrop-blur-sm",
                               isDarkMode
                                 ? "bg-[#1a1714]/90 border-amber-400/60 text-amber-300"
-                                : "bg-white/95 border-amber-400 text-amber-800"
+                                : "bg-[#decaa9]/95 border-amber-400 text-amber-800"
                             )}
                           >
                             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -4564,7 +4602,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                               "touch-none -ml-1 px-0.5 py-2 self-stretch flex items-center justify-center rounded-md transition-colors cursor-grab active:cursor-grabbing shrink-0",
                               isDarkMode
                                 ? "text-[#6f6559] hover:text-[#cfc4b4] hover:bg-white/5"
-                                : "text-[#a69b8d] hover:text-[#4a4238] hover:bg-black/5",
+                                : "text-[#a69b8d] hover:text-[#4a3623] hover:bg-black/5",
                               isDraggingThis && "opacity-20 pointer-events-none"
                             )}
                           >
@@ -4592,7 +4630,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 "p-1 rounded-md transition-colors cursor-pointer",
                                 isDarkMode
                                   ? "text-slate-400 hover:text-white hover:bg-white/10"
-                                  : "text-slate-500 hover:text-slate-900 hover:bg-black/5"
+                                  : "text-[#5c4126] hover:text-[#1b1109] hover:bg-[#5c3d1e]/10"
                               )}
                             >
                               <X className="w-3.5 h-3.5" />
@@ -4659,14 +4697,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 "shrink-0 text-[9px] uppercase tracking-wider font-semibold font-sans px-1.5 py-px rounded border leading-tight",
                                 isDarkMode
                                   ? "bg-[#111318] border-[#2c313b] text-slate-300"
-                                  : "bg-[#f2ece1] border-[#d8cebe] text-[#52483d]"
+                                  : "light-vellum-inset text-[#3d2817]"
                               )}>
                                 {editionVersion}
                               </span>
                             </div>
                             <p className={cn(
                               "text-[11px] font-sans truncate mt-0.5",
-                              isDarkMode ? "text-slate-400" : "text-[#63594d]"
+                              isDarkMode ? "text-slate-400" : "text-[#4e3621]"
                             )}>
                               {crNovel.author}
                               {locationText ? ` · ${locationText}` : ''}
@@ -4677,21 +4715,21 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           <div className="space-y-1.5">
                             <div className="flex items-center gap-2 font-sans">
                               <div className={cn(
-                                "h-1 flex-1 rounded-full overflow-hidden",
-                                isDarkMode ? "bg-[#262a33]" : "bg-[#e5ddd0]"
+                                "h-1.5 flex-1 rounded-full overflow-hidden",
+                                isDarkMode ? "bg-[#262a33]" : "bg-[#9e7e52]/40 shadow-[inset_0_1px_1px_rgba(42,24,8,0.16)]"
                               )}>
                                 <div
-                                  className="h-full rounded-full bg-amber-600 dark:bg-amber-500 transition-all duration-500"
+                                  className="h-full rounded-full bg-gradient-to-r from-[#8f5516] to-[#b57424] dark:from-amber-500 dark:to-amber-500 transition-all duration-500"
                                   style={{ width: `${percent}%` }}
                                 />
                               </div>
                               <span className={cn(
                                 "text-[10.5px] tabular-nums shrink-0",
-                                isDarkMode ? "text-slate-400" : "text-[#63594d]"
+                                isDarkMode ? "text-slate-400" : "text-[#4e3621]"
                               )}>
                                 {readPages.toLocaleString()}/{totalPages.toLocaleString()}{' '}
                                 {totalPages === 1 ? 'page' : 'pages'} ·{' '}
-                                <strong className="font-semibold text-amber-700 dark:text-amber-400">
+                                <strong className="font-semibold text-[#7d4912] dark:text-amber-400">
                                   {percent}%
                                 </strong>
                               </span>
@@ -4709,7 +4747,12 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                     onSelect(crNovel.id);
                                   }
                                 }}
-                                className="h-6.5 px-2.5 text-[11px] font-semibold bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-700 text-[#fffdf9] rounded-md gap-1 cursor-pointer"
+                                className={cn(
+                                  "h-6.5 px-2.5 text-[11px] font-semibold rounded-md gap-1 cursor-pointer border transition-all",
+                                  isDarkMode
+                                    ? "bg-amber-600 hover:bg-amber-700 border-transparent text-[#fffdf9]"
+                                    : "light-bronze-btn"
+                                )}
                               >
                                 <Play className="w-2.5 h-2.5 fill-current shrink-0" />
                                 <span>{readPages > 0 ? 'Continue' : 'Start Reading'}</span>
@@ -4725,13 +4768,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                   }}
                                   title={`View reading progress for ${crNovel.title}`}
                                   className={cn(
-                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer",
+                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer transition-all",
                                     isDarkMode
                                       ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                                      : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                                      : "light-vellum-btn"
                                   )}
                                 >
-                                  <BarChart3 className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                                  <BarChart3 className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
                                   <span>Progress</span>
                                 </Button>
                               )}
@@ -4744,10 +4787,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                   onSelect(crNovel.id);
                                 }}
                                 className={cn(
-                                  "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer",
+                                  "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer transition-all",
                                   isDarkMode
                                     ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                                    : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                                    : "light-vellum-btn"
                                 )}
                               >
                                 Details
@@ -4764,13 +4807,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                   aria-label={`View ${novelBookmarkCounts?.[crNovel.id]} ${novelBookmarkCounts?.[crNovel.id] === 1 ? 'bookmark' : 'bookmarks'} in ${crNovel.title}`}
                                   title={`View ${novelBookmarkCounts?.[crNovel.id]} ${novelBookmarkCounts?.[crNovel.id] === 1 ? 'bookmark' : 'bookmarks'} in ${crNovel.title}`}
                                   className={cn(
-                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer transition-all",
                                     isDarkMode
                                       ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                                      : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                                      : "light-vellum-btn"
                                   )}
                                 >
-                                  <BookmarkIcon className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                                  <BookmarkIcon className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
                                   <span>{novelBookmarkCounts?.[crNovel.id]}</span>
                                 </Button>
                               )}
@@ -4786,13 +4829,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                   aria-label={`View ${novelHighlightCounts?.[crNovel.id]} ${novelHighlightCounts?.[crNovel.id] === 1 ? 'highlight' : 'highlights'} in ${crNovel.title}`}
                                   title={`View ${novelHighlightCounts?.[crNovel.id]} ${novelHighlightCounts?.[crNovel.id] === 1 ? 'highlight' : 'highlights'} in ${crNovel.title}`}
                                   className={cn(
-                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer",
+                                    "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer transition-all",
                                     isDarkMode
                                       ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#282c36]"
-                                      : "bg-[#f3ede3] border-[#d8cebe] text-[#2c241a] hover:bg-[#eae2d4]"
+                                      : "light-vellum-btn"
                                   )}
                                 >
-                                  <Highlighter className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                                  <Highlighter className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
                                   <span>{novelHighlightCounts?.[crNovel.id]}</span>
                                 </Button>
                               )}
@@ -4846,7 +4889,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     "relative h-full w-full rounded-xl border p-2.5 flex items-center gap-2.5 sm:gap-3 scale-[1.03] -rotate-[0.6deg] shadow-2xl ring-2 ring-amber-500/75 transition-transform duration-150",
                     isDarkMode
                       ? "bg-[#1c1f26] border-amber-500/60 text-slate-100"
-                      : "bg-[#fbf9f5] border-amber-500/70 text-[#1f1b16]"
+                      : "bg-[#dcc7a5] border-amber-500/70 text-[#1b1109]"
                   )}
                 >
                   <div className={cn(
@@ -4891,7 +4934,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           "shrink-0 text-[9px] uppercase tracking-wider font-semibold font-sans px-1.5 py-px rounded border leading-tight",
                           isDarkMode
                             ? "bg-[#111318] border-[#2c313b] text-slate-300"
-                            : "bg-[#f3ede3] border-[#d8cebe] text-[#4a4238]"
+                            : "bg-[#c5ac85] border-[#9b7d53] text-[#332112]"
                         )}>
                           {editionVersion}
                         </span>
@@ -4910,7 +4953,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       <div className="flex items-center gap-2 font-sans">
                         <div className={cn(
                           "h-1 flex-1 rounded-full overflow-hidden",
-                          isDarkMode ? "bg-[#262a33]" : "bg-[#e5ddd0]"
+                          isDarkMode ? "bg-[#262a33]" : "bg-[#b4976c]"
                         )}>
                           <div
                             className="h-full rounded-full bg-amber-600 dark:bg-amber-500"
@@ -4939,7 +4982,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             "inline-flex items-center h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 border",
                             isDarkMode
                               ? "bg-[#1f2229] border-[#323744] text-slate-200"
-                              : "bg-[#f3ede3] border-[#d8cebe] text-[#302921]"
+                              : "bg-[#c5ac85] border-[#9b7d53] text-[#302921]"
                           )}>
                             <BarChart3 className="w-3 h-3 text-amber-600 dark:text-amber-500 shrink-0" />
                             <span>Progress</span>
@@ -4949,7 +4992,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           "inline-flex items-center h-6.5 px-2 text-[11px] font-medium rounded-md border",
                           isDarkMode
                             ? "bg-[#1f2229] border-[#323744] text-slate-200"
-                            : "bg-[#f3ede3] border-[#d8cebe] text-[#302921]"
+                            : "bg-[#c5ac85] border-[#9b7d53] text-[#302921]"
                         )}>
                           Details
                         </span>
@@ -4967,13 +5010,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           ref={availableNovelsHeaderRef}
           className={cn(
             "flex flex-col lg:flex-row lg:items-center justify-between mb-6 md:mb-7 gap-4 border-b pb-4 scroll-mt-6",
-            isDarkMode ? "border-[#2e2822]" : "border-[#ddd4c5]"
+            isDarkMode ? "border-[#2e2822]" : "border-[#a08258]"
           )}
         >
           <div className="shrink-0">
             <h2 className={cn(
               "text-base md:text-lg font-serif font-bold",
-              isDarkMode ? "text-[#ece6dd]" : "text-[#1f1b16]"
+              isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]"
             )}>Available Novels</h2>
             <p className={cn(
               "text-[11px] font-sans mt-0.5",
@@ -4985,7 +5028,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             <div className="relative w-full sm:w-52">
               <SearchIcon className={cn(
                 "absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 pointer-events-none",
-                isDarkMode ? "text-[#9c9284]" : "text-[#6e6459]"
+                isDarkMode ? "text-[#9c9284]" : "text-[#4e3621]"
               )} />
               <Input 
                 ref={searchInputRef}
@@ -4995,10 +5038,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 title="Filter visible catalog grid"
                 aria-label="Filter catalog grid"
                 className={cn(
-                  "pl-8 pr-8 shadow-xs h-8 rounded-lg font-sans text-xs focus-visible:ring-primary focus-visible:ring-1 [&::-webkit-search-cancel-button]:hidden",
+                  "pl-8 pr-8 h-8 rounded-lg font-sans text-xs focus-visible:ring-primary focus-visible:ring-1 [&::-webkit-search-cancel-button]:hidden border transition-all",
                   isDarkMode
-                    ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd] placeholder:text-[#7a7064]"
-                    : "bg-[#fbf9f5] border border-[#d8cebe] text-[#1f1b16] placeholder:text-[#756a5d]"
+                    ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] placeholder:text-[#7a7064] shadow-xs"
+                    : "light-vellum-btn placeholder:text-[#5c4328]"
                 )}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -5027,7 +5070,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     "absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded transition-colors cursor-pointer",
                     isDarkMode
                       ? "text-[#9c9284] hover:text-[#ece6dd]"
-                      : "text-[#6e6459] hover:text-[#1f1b16]"
+                      : "text-[#4e3621] hover:text-[#1b1109]"
                   )}
                 >
                   <X className="w-3.5 h-3.5" />
@@ -5040,10 +5083,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               onValueChange={(value) => setStatusFilter(value as any)}
             >
               <SelectTrigger className={cn(
-                "w-full sm:w-[160px] h-8 rounded-lg shadow-xs font-sans text-xs focus:ring-primary tabular-nums",
+                "w-full sm:w-[160px] h-8 rounded-lg font-sans text-xs focus:ring-primary tabular-nums border transition-all",
                 isDarkMode
-                  ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
-                  : "bg-[#fbf9f5] border border-[#d8cebe] text-[#231e18] hover:border-[#c4b6a1]"
+                  ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] shadow-xs"
+                  : "light-vellum-btn"
               )}>
                   <SelectValue>
                     {statusFilter === 'all' ? `All Statuses (${statusCounts.all})` : 
@@ -5054,7 +5097,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                      statusFilter === 'completed' ? `Completed (${statusCounts.completed})` : `All (${statusCounts.all})`}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectContent className="bg-[#fbf9f5]/98 backdrop-blur-md border border-[#d4c8b6] shadow-lg font-sans text-xs min-w-[184px] tabular-nums text-[#1f1b16] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[184px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
                   <SelectItem value="all">All Statuses ({statusCounts.all})</SelectItem>
                   <SelectItem value="currently-reading">Currently Reading ({statusCounts['currently-reading']})</SelectItem>
                   <SelectItem value="not-started">Not Started ({statusCounts['not-started']})</SelectItem>
@@ -5069,10 +5112,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 onValueChange={(value) => setSelectedGenre(value === "All Genres" ? null : value)}
               >
                 <SelectTrigger className={cn(
-                  "w-full sm:w-[160px] h-8 rounded-lg shadow-xs font-sans text-xs focus:ring-primary tabular-nums",
+                  "w-full sm:w-[160px] h-8 rounded-lg font-sans text-xs focus:ring-primary tabular-nums border transition-all",
                   isDarkMode
-                    ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
-                    : "bg-[#fbf9f5] border border-[#d8cebe] text-[#231e18] hover:border-[#c4b6a1]"
+                    ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] shadow-xs"
+                    : "light-vellum-btn"
                 )}>
                   <SelectValue placeholder={`All Genres (${genreCounts.all})`}>
                     {selectedGenre
@@ -5080,7 +5123,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       : `All Genres (${genreCounts.all})`}
                   </SelectValue>
                 </SelectTrigger>
-                <SelectContent className="bg-[#fbf9f5]/98 backdrop-blur-md border border-[#d4c8b6] shadow-lg font-sans text-xs min-w-[185px] tabular-nums text-[#1f1b16] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[185px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
                   <SelectItem value="All Genres">All Genres ({genreCounts.all})</SelectItem>
                   {genres
                     .filter((genre) => (genreCounts.byGenre[genre] || 0) > 0)
@@ -5107,14 +5150,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 <SelectTrigger
                   aria-label="Organize novels by"
                   className={cn(
-                    "w-full sm:w-auto sm:min-w-[192px] h-8 rounded-lg shadow-xs font-sans text-xs focus:ring-primary whitespace-nowrap",
+                    "w-full sm:w-auto sm:min-w-[192px] h-8 rounded-lg font-sans text-xs focus:ring-primary whitespace-nowrap border transition-all",
                     groupBy !== 'none'
                       ? isDarkMode
-                        ? "bg-[#221c15] border border-amber-500/50 text-amber-200"
-                        : "bg-amber-50/90 border border-amber-600/45 text-amber-900"
+                        ? "bg-[#221c15] border-amber-500/50 text-amber-200 shadow-xs"
+                        : "light-reading-sheet-active text-[#5c360c]"
                       : isDarkMode
-                        ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
-                        : "bg-[#fbf9f5] border border-[#d8cebe] text-[#231e18] hover:border-[#c4b6a1]"
+                        ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] shadow-xs"
+                        : "light-vellum-btn"
                   )}
                 >
                   <span className="flex items-center gap-1.5 whitespace-nowrap">
@@ -5128,7 +5171,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     </SelectValue>
                   </span>
                 </SelectTrigger>
-                <SelectContent className="bg-[#fbf9f5]/98 backdrop-blur-md border border-[#d4c8b6] shadow-lg font-sans text-xs min-w-[215px] text-[#1f1b16] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[215px] text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
                   <SelectItem value="none">Group: None (All Together)</SelectItem>
                   <SelectItem value="status">Group: Status</SelectItem>
                   <SelectItem value="greatest-books">Group: Greatest Books Score</SelectItem>
@@ -5145,10 +5188,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 <SelectTrigger
                   aria-label="Order novels by"
                   className={cn(
-                    "w-full sm:w-[196px] h-8 rounded-lg shadow-xs font-sans text-xs focus:ring-primary",
+                    "w-full sm:w-[196px] h-8 rounded-lg font-sans text-xs focus:ring-primary border transition-all",
                     isDarkMode
-                      ? "bg-[#1a1714] border border-[#2e2822] text-[#ece6dd]"
-                      : "bg-[#fbf9f5] border border-[#d8cebe] text-[#231e18] hover:border-[#c4b6a1]"
+                      ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] shadow-xs"
+                      : "light-vellum-btn"
                   )}
                 >
                   <span className="flex items-center gap-1.5 truncate">
@@ -5164,7 +5207,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     </SelectValue>
                   </span>
                 </SelectTrigger>
-                <SelectContent className="bg-[#fbf9f5]/98 backdrop-blur-md border border-[#d4c8b6] shadow-lg font-sans text-xs min-w-[215px] text-[#1f1b16] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
+                <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[215px] text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
                   <SelectItem value="default">Order: Recent &amp; Pinned</SelectItem>
                   <SelectItem value="greatest-books">Greatest Books of All Time</SelectItem>
                   <SelectItem value="pub-newest">Publication Date (Newest)</SelectItem>
@@ -5184,7 +5227,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   "inline-flex items-center p-0.5 rounded-lg border h-8 font-sans text-xs shrink-0",
                   isDarkMode
                     ? "bg-[#110f0c] border-[#2c2620]"
-                    : "bg-[#eae3d6] border-[#d8cebe]"
+                    : "light-vellum-inset"
                 )}
               >
                 <button
@@ -5193,14 +5236,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   aria-pressed={catalogViewMode === 'cards'}
                   title="Card grid view"
                   className={cn(
-                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer",
+                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
                     catalogViewMode === 'cards'
                       ? isDarkMode
                         ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                        : "bg-[#fbf9f5] text-[#1f1b16] shadow-xs"
+                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
                       : isDarkMode
                         ? "text-[#9c9284] hover:text-[#ece6dd]"
-                        : "text-[#5c5246] hover:text-[#1f1b16]"
+                        : "text-[#3d2817] hover:text-[#1b1109]"
                   )}
                 >
                   <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
@@ -5212,14 +5255,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   aria-pressed={catalogViewMode === 'list'}
                   title="Editorial list view (Import Queue style)"
                   className={cn(
-                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer",
+                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
                     catalogViewMode === 'list'
                       ? isDarkMode
                         ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                        : "bg-[#fbf9f5] text-[#1f1b16] shadow-xs"
+                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
                       : isDarkMode
                         ? "text-[#9c9284] hover:text-[#ece6dd]"
-                        : "text-[#5c5246] hover:text-[#1f1b16]"
+                        : "text-[#3d2817] hover:text-[#1b1109]"
                   )}
                 >
                   <List className="w-3.5 h-3.5 shrink-0" />
@@ -5349,7 +5392,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   'rounded-xl border overflow-hidden',
                   isDarkMode
                     ? 'bg-[#171411] border-[#2c2620]'
-                    : 'bg-[#fbf9f5] border-[#e4ddd0]',
+                    : 'light-vellum-card',
                 )}
               >
                 <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 -mr-px -mb-px">
@@ -5393,7 +5436,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "text-xs font-sans h-8 px-4 rounded-lg",
                       isDarkMode
                         ? "bg-[#1b1714] border-[#322b24] text-[#ece6dd] hover:bg-[#241f1b]"
-                        : "bg-[#fbf9f5] border-[#d8cebe] text-[#231e18] hover:bg-[#ebe4d7]",
+                        : "bg-[#dcc7a5] border-[#9b7d53] text-[#231e18] hover:bg-[#d9c6a8]",
                     )}
                   >
                     Show {nextBatchCount} more
@@ -5412,7 +5455,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         "text-xs font-sans h-8 px-3 rounded-lg",
                         isDarkMode
                           ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
-                          : "text-[#5c5246] hover:text-[#1f1b16] hover:bg-[#ebe4d7]",
+                          : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]",
                       )}
                     >
                       Show all ({remainingCount} remaining)
@@ -5474,7 +5517,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           "inline-flex items-center gap-1.5 text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0",
                           isDarkMode
                             ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
-                            : "text-gray-600 hover:text-gray-900 hover:bg-gray-100",
+                            : "text-[#3d2817] hover:text-[#1b1109] hover:bg-[#e6d5b8]/70",
                         )}
                       >
                         <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
@@ -5484,7 +5527,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         aria-hidden="true"
                         className={cn(
                           "text-xs",
-                          isDarkMode ? "text-[#544a40]" : "text-gray-300",
+                          isDarkMode ? "text-[#544a40]" : "text-[#7a5a36]",
                         )}
                       >
                         /
@@ -5492,7 +5535,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       {renderGroupIcon(selectedGroupFilter.id, selectedGroupFilter.id === 'pinned')}
                       <h3 className={cn(
                         "text-sm md:text-base font-serif font-bold shrink-0",
-                        isDarkMode ? "text-[#ece6dd]" : "text-gray-800"
+                        isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]"
                       )}>
                         {selectedGroupFilter.label}
                       </h3>
@@ -5504,7 +5547,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       </span>
                       <div className={cn(
                         "h-px flex-1 min-w-[24px]",
-                        isDarkMode ? "bg-[#2e2822]" : "bg-gray-200/80"
+                        isDarkMode ? "bg-[#2e2822]" : "bg-[#b79a70]/80"
                       )} />
                     </div>
                     <div className="py-12 text-center">
@@ -5565,7 +5608,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         "inline-flex items-center gap-1.5 text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0",
                         isDarkMode
                           ? "bg-[#1d1814] border border-[#2e2822] text-[#d6cdc0] hover:text-[#ece6dd] hover:bg-[#26201a]"
-                          : "bg-[#fbf9f5] border border-[#d8cebe] text-[#4a4238] hover:text-[#1f1b16] hover:bg-[#f3ede3]",
+                          : "bg-[#dcc7a5] border border-[#9b7d53] text-[#332112] hover:text-[#241910] hover:bg-[#e1d2b8]",
                       )}
                     >
                       <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
@@ -5617,7 +5660,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     </h3>
                     <div className={cn(
                       "h-px flex-1 min-w-[24px]",
-                      isDarkMode ? "bg-[#2e2822]" : "bg-[#dcd3c4]"
+                      isDarkMode ? "bg-[#2e2822]" : "bg-[#aa8c60]"
                     )} />
                     <button
                       type="button"
@@ -5682,7 +5725,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 "text-sm md:text-base font-serif font-bold transition-colors",
                                 isDarkMode
                                   ? "text-[#ece6dd] group-hover/header:text-amber-300"
-                                  : "text-[#1f1b16] group-hover/header:text-amber-800"
+                                  : "text-[#1b1109] group-hover/header:text-amber-800"
                               )}>
                                 {group.label}
                               </span>
@@ -5711,7 +5754,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           </h3>
                           <div className={cn(
                             "h-px flex-1",
-                            isDarkMode ? "bg-[#2e2822]" : "bg-[#dcd3c4]"
+                            isDarkMode ? "bg-[#2e2822]" : "bg-[#aa8c60]"
                           )} />
                           {isExpandable && (
                             <button
@@ -5748,7 +5791,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 "inline-flex items-center gap-1 text-xs font-sans font-medium px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap",
                                 isDarkMode
                                   ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
-                                  : "text-[#5c5246] hover:text-[#1f1b16] hover:bg-[#eae2d4]",
+                                  : "text-[#3d2817] hover:text-[#241910] hover:bg-[#b2956a]",
                               )}
                             >
                               <span>Collapse {group.label}</span>
@@ -5787,7 +5830,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           "text-xs font-sans h-8 px-4 rounded-lg",
                           isDarkMode
                             ? "bg-[#1b1714] border-[#322b24] text-[#ece6dd] hover:bg-[#241f1b]"
-                            : "bg-[#fbf9f5] border-[#d8cebe] text-[#1f1b16] hover:bg-[#f3ede3]",
+                            : "bg-[#dcc7a5] border-[#9b7d53] text-[#1b1109] hover:bg-[#e1d2b8]",
                         )}
                       >
                         Show {nextGroupsBatch} more groups
@@ -5806,7 +5849,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             "text-xs font-sans h-8 px-3 rounded-lg",
                             isDarkMode
                               ? "text-[#b8afa2] hover:text-[#ece6dd] hover:bg-[#241f1b]"
-                              : "text-[#5c5246] hover:text-[#1f1b16] hover:bg-[#eae2d4]",
+                              : "text-[#3d2817] hover:text-[#241910] hover:bg-[#b2956a]",
                           )}
                         >
                           Show all ({remainingGroupsCount} remaining)
@@ -5835,10 +5878,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       {/* Footer */}
       <footer
         className={cn(
-          "py-8 border-t transition-colors",
+          "relative z-[1] py-8 border-t transition-colors",
           isDarkMode
             ? "bg-[#1a1a1a] text-white border-white/10"
-            : "bg-[#e9e2d5] text-[#2c241a] border-[#d8cebe]"
+            : "light-vellum-footer backdrop-blur-md text-[#21150c]"
         )}
       >
         <div className="max-w-7xl mx-auto px-4 text-center">
@@ -5894,7 +5937,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   'rounded-xl border shadow-2xl font-sans flex flex-col overflow-visible',
                   isDarkMode
                     ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
-                    : 'bg-[#fbf9f5]/98 border-[#d8cebe] text-[#1f1b16] backdrop-blur-md',
+                    : 'bg-[#dcc7a5]/98 border-[#9b7d53] text-[#1b1109] backdrop-blur-md',
                 )}
               >
                 {/* Hover bridge so moving pointer from trigger to popover never drops hover */}
@@ -5912,7 +5955,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     'px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
                     isDarkMode
                       ? 'border-[#2c251e] bg-[#16120f]/80'
-                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                      : 'border-[#ab8e65] bg-[#c5ac85]/90',
                   )}
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -6042,7 +6085,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   'rounded-xl border shadow-2xl font-sans flex flex-col overflow-visible',
                   isDarkMode
                     ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
-                    : 'bg-[#fbf9f5]/98 border-[#d8cebe] text-[#1f1b16] backdrop-blur-md',
+                    : 'bg-[#dcc7a5]/98 border-[#9b7d53] text-[#1b1109] backdrop-blur-md',
                 )}
               >
                 {/* Hover bridge so moving pointer from trigger to popover never drops hover */}
@@ -6060,7 +6103,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     'px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
                     isDarkMode
                       ? 'border-[#2c251e] bg-[#16120f]/80'
-                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                      : 'border-[#ab8e65] bg-[#c5ac85]/90',
                   )}
                 >
                   <div className="flex items-center gap-2 min-w-0">
@@ -6174,7 +6217,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   'rounded-xl border shadow-2xl flex flex-col overflow-visible',
                   isDarkMode
                     ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
-                    : 'bg-[#fbf9f5]/98 border-[#d8cebe] text-[#1f1b16] backdrop-blur-md',
+                    : 'bg-[#dcc7a5]/98 border-[#9b7d53] text-[#1b1109] backdrop-blur-md',
                 )}
               >
                 <div
@@ -6189,7 +6232,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     'px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
                     isDarkMode
                       ? 'border-[#2c251e] bg-[#16120f]/80'
-                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                      : 'border-[#ab8e65] bg-[#c5ac85]/90',
                   )}
                 >
                   <span className="text-[11px] font-sans font-semibold truncate">
@@ -6302,7 +6345,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                     : 'bg-[#efe8dc] text-amber-950'
                                   : isDarkMode
                                     ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
-                                    : 'text-[#1f1b16] hover:bg-[#efe8dc] hover:text-amber-950',
+                                    : 'text-[#1b1109] hover:bg-[#b99d73] hover:text-amber-950',
                               )}
                             >
                               <span className="line-clamp-2 flex-1 min-w-0">{item.text}</span>
@@ -6372,7 +6415,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   'rounded-xl border shadow-2xl flex flex-col overflow-visible',
                   isDarkMode
                     ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
-                    : 'bg-[#fbf9f5]/98 border-[#d8cebe] text-[#1f1b16] backdrop-blur-md',
+                    : 'bg-[#dcc7a5]/98 border-[#9b7d53] text-[#1b1109] backdrop-blur-md',
                 )}
               >
                 <div
@@ -6387,7 +6430,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     'px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0 rounded-t-xl',
                     isDarkMode
                       ? 'border-[#2c251e] bg-[#16120f]/80'
-                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                      : 'border-[#ab8e65] bg-[#c5ac85]/90',
                   )}
                 >
                   <span className="text-[11px] font-sans font-semibold truncate">
@@ -6502,7 +6545,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                     : 'bg-[#efe8dc] text-amber-950'
                                   : isDarkMode
                                     ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
-                                    : 'text-[#1f1b16] hover:bg-[#efe8dc] hover:text-amber-950',
+                                    : 'text-[#1b1109] hover:bg-[#b99d73] hover:text-amber-950',
                               )}
                             >
                               <span className="line-clamp-2 flex-1 min-w-0">
@@ -6662,7 +6705,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   'pointer-events-none rounded-xl border shadow-2xl overflow-hidden flex flex-col',
                   isDarkMode
                     ? 'bg-[#1a1612]/98 border-[#342c24] text-[#ece6dd] backdrop-blur-md'
-                    : 'bg-[#fbf9f5]/98 border-[#d8cebe] text-[#1f1b16] backdrop-blur-md',
+                    : 'bg-[#dcc7a5]/98 border-[#9b7d53] text-[#1b1109] backdrop-blur-md',
                 )}
               >
                 {/* Book & Location Header */}
@@ -6671,7 +6714,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     'px-3 py-2.5 border-b flex items-start gap-2.5 shrink-0',
                     isDarkMode
                       ? 'border-[#2c251e] bg-[#16120f]/85'
-                      : 'border-[#e4dccf] bg-[#f3ede3]/90',
+                      : 'border-[#ab8e65] bg-[#c5ac85]/90',
                   )}
                 >
                   <div
@@ -6739,7 +6782,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       'pl-2.5 border-l-2 font-serif text-[12.5px] leading-relaxed',
                       isDarkMode
                         ? 'border-amber-400/70 text-[#f3ede4]'
-                        : 'border-amber-700/75 text-[#1f1b16]',
+                        : 'border-amber-700/75 text-[#1b1109]',
                     )}
                   >
                     {currentSpeaker && (
@@ -6785,7 +6828,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         'pt-1.5 border-t text-[11px] font-sans leading-snug line-clamp-3',
                         isDarkMode
                           ? 'border-[#2c251e] text-[#c7bdb0]'
-                          : 'border-[#e8e0d3] text-[#4a4238]',
+                          : 'border-[#e8e0d3] text-[#332112]',
                       )}
                     >
                       {hoveredEntryContext.note || hoveredEntryContext.aiInsight}
@@ -6796,7 +6839,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     <div
                       className={cn(
                         'pt-1 flex items-center justify-between gap-2 text-[10px] font-sans',
-                        isDarkMode ? 'text-[#8d8275]' : 'text-[#6e6459]',
+                        isDarkMode ? 'text-[#8d8275]' : 'text-[#4e3621]',
                       )}
                     >
                       <span className="truncate">
@@ -6900,7 +6943,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               "fixed z-[250] w-64 max-h-[calc(100vh-24px)] overflow-y-auto rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none",
               isDarkMode
                 ? "bg-[#1a1714]/95 border-[#383027] text-[#ece6dd]"
-                : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1a1a1a]"
+                : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1b1109]"
             )}
           >
             {/* Card Context Header */}
@@ -6946,7 +6989,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
                       isDarkMode
                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                        : "hover:bg-[#f2ede4] text-[#1a1a1a]"
+                        : "hover:bg-[#e6d7be] text-[#1b1109]"
                     )}
                   >
                     <Tag className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -6974,7 +7017,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
                       isDarkMode
                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                        : "hover:bg-[#f2ede4] text-[#1a1a1a]"
+                        : "hover:bg-[#e6d7be] text-[#1b1109]"
                     )}
                   >
                     <UserRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -7003,7 +7046,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
                       isDarkMode
                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                        : "hover:bg-[#f2ede4] text-[#1a1a1a]"
+                        : "hover:bg-[#e6d7be] text-[#1b1109]"
                     )}
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -7090,10 +7133,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                     isSubmenuOpen
                                       ? isDarkMode
                                         ? "bg-[#2a231c] text-amber-200"
-                                        : "bg-[#eee8dc] text-[#1a1a1a]"
+                                        : "bg-[#eee8dc] text-[#1b1109]"
                                       : isDarkMode
                                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                        : "hover:bg-[#b99d73] text-[#1b1109]"
                                   )
                             )}
                           >
@@ -7131,7 +7174,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 }}
                                 className={cn(
                                   "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
-                                  isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                  isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#b99d73] text-[#1b1109]"
                                 )}
                               >
                                 <ImageIcon className="w-3 h-3 text-amber-500 shrink-0" />
@@ -7147,7 +7190,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                 }}
                                 className={cn(
                                   "w-full px-2 py-1 rounded-md flex items-center gap-2 text-left text-[11px] font-medium cursor-pointer",
-                                  isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                                  isDarkMode ? "hover:bg-[#2a231c] text-[#ece6dd]" : "hover:bg-[#b99d73] text-[#1b1109]"
                                 )}
                               >
                                 <List className="w-3 h-3 text-amber-500 shrink-0" />
@@ -7176,7 +7219,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
                       isDarkMode
                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                        : "hover:bg-[#b99d73] text-[#1b1109]"
                     )}
                   >
                     <BarChart3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -7199,7 +7242,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
                       isDarkMode
                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                        : "hover:bg-[#b99d73] text-[#1b1109]"
                     )}
                   >
                     <Users className="w-3.5 h-3.5 text-amber-500 shrink-0" />
@@ -7222,7 +7265,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
                       isDarkMode
                         ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                        : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                        : "hover:bg-[#b99d73] text-[#1b1109]"
                     )}
                   >
                     <Network className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -7334,7 +7377,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 "fixed z-[255] w-56 rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none p-1.5 space-y-0.5 text-xs",
                 isDarkMode
                   ? "bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]"
-                  : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1a1a1a]"
+                  : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1b1109]"
               )}
             >
               <div className={cn(
@@ -7360,7 +7403,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   "w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer",
                   isDarkMode
                     ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                    : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                    : "hover:bg-[#b99d73] text-[#1b1109]"
                 )}
               >
                 <span className="flex items-start gap-2.5 min-w-0">
@@ -7393,7 +7436,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   "w-full px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer",
                   isDarkMode
                     ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                    : "hover:bg-[#eee8dc] text-[#1a1a1a]"
+                    : "hover:bg-[#b99d73] text-[#1b1109]"
                 )}
               >
                 <span className="flex items-start gap-2.5 min-w-0">

@@ -41,10 +41,15 @@ import {
   type WorkAuthorityIds,
 } from "../src/lib/workAuthorityId.ts";
 import {
+  withApiCostContext,
+  type ApiCostCallContext,
+} from "./apiCostTracker.ts";
+import {
   type ActualUsageTracker,
   ADAPTATION_BOUNDS,
   type AnalyzedBookMetrics,
   computeActualUsageUsd,
+  computeAdaptationLengthPlan,
   estimateImportCost,
   type ImportBookMode,
   type ImportCostEstimate,
@@ -84,9 +89,11 @@ import {
   type ImportJobStatusRecord,
   type ImportStageRecord,
   type ImportValidationReport,
+  lookupOriginalPageLengthWithGrounding,
   lookupSuggestedCatalogScores,
   matchAndAuditElevenLabsVoices,
   MAX_SPRITES_PER_BOOK,
+  normalizeOriginalPageLength,
   optimizeCoverWithImageMagick,
   resolveNextHarnessStage,
   resolvePreservedBookPremise,
@@ -275,6 +282,7 @@ export interface ImportReviewDraft {
   greatestAuthorScore: number | null;
   goodreadsRating: number | null;
   goodreadsUrl: string;
+  originalPageLength?: number | null;
   wikidataId?: string;
   openLibraryWorkId?: string;
   wikipediaUrl?: string;
@@ -385,6 +393,7 @@ interface ScratchPlanState {
   greatestAuthorScore: number | null;
   goodreadsRating: number | null;
   goodreadsUrl: string;
+  originalPageLength?: number | null;
   wikidataId?: string;
   openLibraryWorkId?: string;
   wikipediaUrl?: string;
@@ -449,7 +458,7 @@ interface CatalogManifestCache {
 interface ReimportQueueCustomEntry {
   novelId: string;
   severity: ReimportSeverity;
-  category: ReimportCandidateSeed["category"] | "Manual Reimport";
+  category: ReimportCandidateSeed["category"] | "Manual Reimport" | "Short Adaptation";
   reason: string;
   recommendedBookMode?: ImportBookMode;
   addedAt: string;
@@ -1282,12 +1291,22 @@ function buildJobStatusRecord(
   };
 }
 
+let archivedStatusListCache: {
+  expiresAt: number;
+  records: ImportJobStatusRecord[];
+} | null = null;
+
+function invalidateArchivedStatusListCache(): void {
+  archivedStatusListCache = null;
+}
+
 async function saveArchivedStatusRecord(
   client: S3Client,
   bucket: string,
   record: ImportJobStatusRecord,
 ): Promise<void> {
   if (!SAFE_JOB_ID_RE.test(record.jobId)) return;
+  invalidateArchivedStatusListCache();
   await s3WriteJson(client, bucket, statusArchiveKey(record.jobId), record);
 }
 
@@ -1304,6 +1323,65 @@ async function loadJobStatusRecordFromS3(
   );
   if (fromScratch) return fromScratch;
   return s3ReadJson<ImportJobStatusRecord>(client, bucket, statusArchiveKey(jobId));
+}
+
+async function listArchivedStatusRecordsFromS3(
+  client: S3Client,
+  bucket: string,
+  limit = 250,
+  forceRefresh = false,
+): Promise<ImportJobStatusRecord[]> {
+  if (!forceRefresh && archivedStatusListCache && archivedStatusListCache.expiresAt > Date.now()) {
+    return archivedStatusListCache.records.slice(0, limit);
+  }
+  try {
+    const keys: Array<{ key: string; jobId: string; lastModified: number }> = [];
+    let continuationToken: string | undefined;
+    do {
+      const listRes = await client.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: `${IMPORT_STATUS_ARCHIVE_PREFIX}/`,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const obj of listRes.Contents || []) {
+        if (!obj.Key || !obj.Key.endsWith(".json")) continue;
+        const jobId = obj.Key.replace(`${IMPORT_STATUS_ARCHIVE_PREFIX}/`, "").replace(/\.json$/, "");
+        if (!SAFE_JOB_ID_RE.test(jobId)) continue;
+        keys.push({
+          key: obj.Key,
+          jobId,
+          lastModified: obj.LastModified ? obj.LastModified.getTime() : 0,
+        });
+      }
+      continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+    } while (continuationToken && keys.length < 1000);
+
+    // Sort newest-first by LastModified then chronological jobId
+    keys.sort((a, b) => b.lastModified - a.lastModified || b.jobId.localeCompare(a.jobId));
+    const selected = keys.slice(0, Math.max(limit, 250));
+
+    const records: ImportJobStatusRecord[] = [];
+    const chunkSize = 20;
+    for (let i = 0; i < selected.length; i += chunkSize) {
+      const slice = selected.slice(i, i + chunkSize);
+      const loaded = await Promise.all(
+        slice.map((item) => s3ReadJson<ImportJobStatusRecord>(client, bucket, item.key).catch(() => null)),
+      );
+      for (const rec of loaded) {
+        if (rec && rec.jobId) records.push(rec);
+      }
+    }
+    records.sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0));
+    archivedStatusListCache = {
+      expiresAt: Date.now() + 15_000,
+      records,
+    };
+    return records.slice(0, limit);
+  } catch {
+    return [];
+  }
 }
 
 function defaultImportErrorQueueState(): ImportErrorQueueState {
@@ -1796,6 +1874,9 @@ async function buildSnapshotFromPlan(
           greatestAuthorScore: plan.greatestAuthorScore,
           goodreadsRating: plan.goodreadsRating,
           goodreadsUrl: plan.goodreadsUrl,
+          ...(typeof plan.originalPageLength === "number" && plan.originalPageLength > 0
+            ? { originalPageLength: plan.originalPageLength }
+            : {}),
           ...(plan.wikidataId ? { wikidataId: plan.wikidataId } : {}),
           ...(plan.openLibraryWorkId ? { openLibraryWorkId: plan.openLibraryWorkId } : {}),
           ...(plan.wikipediaUrl ? { wikipediaUrl: plan.wikipediaUrl } : {}),
@@ -1905,75 +1986,87 @@ async function loadCatalogManifestFromS3(
   return catalogManifestCache;
 }
 
+let catalogManifestWriteChain: Promise<unknown> = Promise.resolve();
+
+function withCatalogManifestWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = catalogManifestWriteChain.catch(() => {}).then(fn);
+  catalogManifestWriteChain = next.catch(() => {});
+  return next;
+}
+
 async function upsertCatalogManifestRecord(
   deps: BookImportPipelineDeps,
   record: ImportedCatalogRecord,
 ): Promise<boolean> {
-  const client = deps.getS3Client();
-  const bucket = deps.getS3Bucket();
-  if (!client || !bucket) return false;
+  return withCatalogManifestWriteLock(async () => {
+    const client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!client || !bucket) return false;
 
-  const current = await loadCatalogManifestFromS3(deps, true);
-  const filtered = current.payload.records.filter((r) => r.id !== record.id);
-  const nextRecords = [record, ...filtered];
-  const nextPayload: CatalogManifestPayload = {
-    version: current.payload.version + 1,
-    updatedAt: new Date().toISOString(),
-    records: nextRecords,
-  };
-  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: CATALOG_MANIFEST_S3_KEY,
-      Body: jsonBuffer,
-      ContentType: "application/json; charset=utf-8",
-      CacheControl: "no-cache",
-    }),
-  );
-  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-  catalogManifestCache = {
-    payload: nextPayload,
-    jsonBuffer,
-    etag,
-    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-  };
-  return true;
+    const current = await loadCatalogManifestFromS3(deps, true);
+    const filtered = current.payload.records.filter((r) => r.id !== record.id);
+    const nextRecords = [record, ...filtered];
+    const nextPayload: CatalogManifestPayload = {
+      version: current.payload.version + 1,
+      updatedAt: new Date().toISOString(),
+      records: nextRecords,
+    };
+    const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+    await client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: CATALOG_MANIFEST_S3_KEY,
+        Body: jsonBuffer,
+        ContentType: "application/json; charset=utf-8",
+        CacheControl: "no-cache",
+      }),
+    );
+    const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+    catalogManifestCache = {
+      payload: nextPayload,
+      jsonBuffer,
+      etag,
+      expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+    };
+    return true;
+  });
 }
 
 async function removeCatalogManifestRecord(
   deps: BookImportPipelineDeps,
   novelId: string,
 ): Promise<boolean> {
-  const client = deps.getS3Client();
-  const bucket = deps.getS3Bucket();
-  if (!client || !bucket) return false;
+  return withCatalogManifestWriteLock(async () => {
+    const client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!client || !bucket) return false;
 
-  const current = await loadCatalogManifestFromS3(deps, true);
-  const nextRecords = current.payload.records.filter((r) => r.id !== novelId);
-  const nextPayload: CatalogManifestPayload = {
-    version: current.payload.version + 1,
-    updatedAt: new Date().toISOString(),
-    records: nextRecords,
-  };
-  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: CATALOG_MANIFEST_S3_KEY,
-      Body: jsonBuffer,
-      ContentType: "application/json; charset=utf-8",
-      CacheControl: "no-cache",
-    }),
-  );
-  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-  catalogManifestCache = {
-    payload: nextPayload,
-    jsonBuffer,
-    etag,
-    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-  };
-  return true;
+    const current = await loadCatalogManifestFromS3(deps, true);
+    const nextRecords = current.payload.records.filter((r) => r.id !== novelId);
+    const nextPayload: CatalogManifestPayload = {
+      version: current.payload.version + 1,
+      updatedAt: new Date().toISOString(),
+      records: nextRecords,
+    };
+    const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+    await client.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: CATALOG_MANIFEST_S3_KEY,
+        Body: jsonBuffer,
+        ContentType: "application/json; charset=utf-8",
+        CacheControl: "no-cache",
+      }),
+    );
+    const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+    catalogManifestCache = {
+      payload: nextPayload,
+      jsonBuffer,
+      etag,
+      expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+    };
+    return true;
+  });
 }
 
 export async function loadImportedCatalogNovelsFromS3(
@@ -1987,6 +2080,17 @@ export async function loadImportedCatalogNovelsFromS3(
   return manifest.payload.records
     .map((r) => r?.metadata)
     .filter((m): m is NovelMetadata => Boolean(m && m.id));
+}
+
+export async function loadImportedCatalogRecordsFromS3(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  forceRefresh = true,
+): Promise<CatalogManifestPayload["records"]> {
+  const manifest = await loadCatalogManifestFromS3(
+    deps as BookImportPipelineDeps,
+    forceRefresh,
+  );
+  return Array.isArray(manifest.payload.records) ? manifest.payload.records : [];
 }
 
 export async function patchImportedCatalogManifestTranslators(
@@ -2013,6 +2117,62 @@ export async function patchImportedCatalogManifestTranslators(
       metadata: {
         ...record.metadata,
         translatedBy: nextTranslator,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+  if (updatedCount === 0) return 0;
+
+  const nextPayload: CatalogManifestPayload = {
+    version: current.payload.version + 1,
+    updatedAt: new Date().toISOString(),
+    records: nextRecords,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: CATALOG_MANIFEST_S3_KEY,
+      Body: jsonBuffer,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  catalogManifestCache = {
+    payload: nextPayload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+  return updatedCount;
+}
+
+export async function patchImportedCatalogManifestOriginalPageLengths(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  pageLengthsByNovelId: Map<string, number>,
+): Promise<number> {
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!client || !bucket || pageLengthsByNovelId.size === 0) return 0;
+
+  const current = await loadCatalogManifestFromS3(
+    deps as BookImportPipelineDeps,
+    true,
+  );
+  let updatedCount = 0;
+  const nextRecords = current.payload.records.map((record) => {
+    const nextLength = pageLengthsByNovelId.get(record.id);
+    if (!nextLength || record.metadata?.originalPageLength === nextLength) {
+      return record;
+    }
+    updatedCount += 1;
+    return {
+      ...record,
+      metadata: {
+        ...record.metadata,
+        originalPageLength: nextLength,
       },
       updatedAt: new Date().toISOString(),
     };
@@ -2284,26 +2444,193 @@ export async function getArchivedBookIdsSet(
   }
 }
 
+let reimportQueueWriteChain: Promise<unknown> = Promise.resolve();
+
+function withReimportQueueWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = reimportQueueWriteChain.catch(() => {}).then(fn);
+  reimportQueueWriteChain = next.catch(() => {});
+  return next;
+}
+
 export async function markReimportCompletedInS3(
   deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   novelId: string,
 ): Promise<void> {
   if (!SAFE_NOVEL_ID_RE.test(novelId)) return;
-  try {
+  return withReimportQueueWriteLock(async () => {
+    try {
+      const state = await loadReimportQueueStateFromS3(deps, true);
+      const next: ReimportQueueState = {
+        ...state,
+        customItems: state.customItems.filter((item) => item.novelId !== novelId),
+        dismissedIds: state.dismissedIds.filter((id) => id !== novelId),
+        completedIds: {
+          ...state.completedIds,
+          [novelId]: new Date().toISOString(),
+        },
+      };
+      await saveReimportQueueStateToS3(deps, next);
+    } catch (err: any) {
+      console.warn(`[ReimportQueue] Failed to mark "${novelId}" as completed:`, err?.message || err);
+    }
+  });
+}
+
+export interface ReimportQueueBulkEntryInput {
+  novelId: string;
+  severity?: ReimportSeverity;
+  category?: ReimportQueueCustomEntry["category"];
+  reason: string;
+  recommendedBookMode?: ImportBookMode;
+}
+
+export interface ReimportQueueBulkUpsertResult {
+  totalRequested: number;
+  newlyAddedCount: number;
+  updatedExistingCount: number;
+  invalidCount: number;
+  totalCustomItems: number;
+  totalPendingItems: number;
+  updatedAt: string;
+}
+
+const REIMPORT_SEVERITY_RANK: Record<ReimportSeverity, number> = {
+  critical: 0,
+  high: 1,
+  standard: 2,
+};
+
+const GENERIC_MANUAL_REIMPORT_REASON =
+  "Queued manually for clean reimport under the latest architecture.";
+
+export async function bulkUpsertReimportQueueInS3(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  entries: ReimportQueueBulkEntryInput[],
+  options?: { preserveHigherSeverity?: boolean },
+): Promise<ReimportQueueBulkUpsertResult> {
+  const preserveHigherSeverity = options?.preserveHigherSeverity !== false;
+  return withReimportQueueWriteLock(async () => {
     const state = await loadReimportQueueStateFromS3(deps, true);
-    const next: ReimportQueueState = {
+    const seedById = new Map(REIMPORT_CANDIDATE_SEEDS.map((s) => [s.novelId, s]));
+    const dismissedSet = new Set(state.dismissedIds);
+    const nextCompleted: Record<string, string> = { ...state.completedIds };
+    const customById = new Map<string, ReimportQueueCustomEntry>(
+      state.customItems.map((item) => [item.novelId, item]),
+    );
+
+    const existingPendingIds = new Set<string>();
+    for (const seed of REIMPORT_CANDIDATE_SEEDS) {
+      if (!dismissedSet.has(seed.novelId) && !state.completedIds[seed.novelId]) {
+        existingPendingIds.add(seed.novelId);
+      }
+    }
+    for (const custom of state.customItems) {
+      if (!dismissedSet.has(custom.novelId) && !state.completedIds[custom.novelId]) {
+        existingPendingIds.add(custom.novelId);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    let newlyAddedCount = 0;
+    let updatedExistingCount = 0;
+    let invalidCount = 0;
+
+    for (const raw of entries) {
+      const novelId = String(raw?.novelId || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+        invalidCount += 1;
+        continue;
+      }
+
+      const requestedSeverity: ReimportSeverity =
+        raw.severity === "critical" || raw.severity === "high" ? raw.severity : "standard";
+      const requestedCategory: ReimportQueueCustomEntry["category"] =
+        raw.category || "Manual Reimport";
+      const requestedReason = String(raw.reason || "").trim().slice(0, 400);
+      const requestedMode = raw.recommendedBookMode
+        ? normalizeBookMode(raw.recommendedBookMode)
+        : undefined;
+
+      const existingCustom = customById.get(novelId);
+      const existingSeed = seedById.get(novelId);
+      const wasActivePending = existingPendingIds.has(novelId);
+
+      let finalSeverity = requestedSeverity;
+      if (preserveHigherSeverity && wasActivePending) {
+        const existingSev = existingCustom?.severity ?? existingSeed?.severity;
+        if (existingSev && REIMPORT_SEVERITY_RANK[existingSev] < REIMPORT_SEVERITY_RANK[finalSeverity]) {
+          finalSeverity = existingSev;
+        }
+      }
+
+      let finalReason = requestedReason || GENERIC_MANUAL_REIMPORT_REASON;
+      if (wasActivePending) {
+        const existingReason = (existingCustom?.reason || existingSeed?.reason || "").trim();
+        const isGeneric =
+          !existingReason ||
+          existingReason === GENERIC_MANUAL_REIMPORT_REASON ||
+          existingReason.includes("Unabridged adaptation is ");
+        if (!isGeneric && requestedReason && !existingReason.includes(requestedReason)) {
+          finalReason = `${existingReason} · ${requestedReason}`.slice(0, 400);
+        }
+      }
+
+      dismissedSet.delete(novelId);
+      delete nextCompleted[novelId];
+
+      customById.set(novelId, {
+        novelId,
+        severity: finalSeverity,
+        category: requestedCategory,
+        reason: finalReason,
+        ...(requestedMode
+          ? { recommendedBookMode: requestedMode }
+          : existingCustom?.recommendedBookMode
+            ? { recommendedBookMode: existingCustom.recommendedBookMode }
+            : existingSeed?.recommendedBookMode
+              ? { recommendedBookMode: existingSeed.recommendedBookMode }
+              : {}),
+        addedAt: nowIso,
+      });
+
+      if (wasActivePending) {
+        updatedExistingCount += 1;
+      } else {
+        newlyAddedCount += 1;
+        existingPendingIds.add(novelId);
+      }
+    }
+
+    const nextState = await saveReimportQueueStateToS3(deps, {
       ...state,
-      customItems: state.customItems.filter((item) => item.novelId !== novelId),
-      dismissedIds: state.dismissedIds.filter((id) => id !== novelId),
-      completedIds: {
-        ...state.completedIds,
-        [novelId]: new Date().toISOString(),
-      },
+      customItems: Array.from(customById.values()),
+      dismissedIds: Array.from(dismissedSet),
+      completedIds: nextCompleted,
+    });
+
+    const finalPendingIds = new Set<string>();
+    const finalDismissed = new Set(nextState.dismissedIds);
+    for (const seed of REIMPORT_CANDIDATE_SEEDS) {
+      if (!finalDismissed.has(seed.novelId) && !nextState.completedIds[seed.novelId]) {
+        finalPendingIds.add(seed.novelId);
+      }
+    }
+    for (const custom of nextState.customItems) {
+      if (!finalDismissed.has(custom.novelId) && !nextState.completedIds[custom.novelId]) {
+        finalPendingIds.add(custom.novelId);
+      }
+    }
+
+    return {
+      totalRequested: entries.length,
+      newlyAddedCount,
+      updatedExistingCount,
+      invalidCount,
+      totalCustomItems: nextState.customItems.length,
+      totalPendingItems: finalPendingIds.size,
+      updatedAt: nextState.updatedAt,
     };
-    await saveReimportQueueStateToS3(deps, next);
-  } catch (err: any) {
-    console.warn(`[ReimportQueue] Failed to mark "${novelId}" as completed:`, err?.message || err);
-  }
+  });
 }
 
 async function deleteAllS3KeysUnderPrefix(
@@ -2512,11 +2839,14 @@ function recordGeminiUsageOnPlan(plan: ScratchPlanState, usageMetadata: any): vo
 async function callGeminiWithRetry<T>(
   operation: () => Promise<T>,
   maxAttempts = 3,
+  costContext?: ApiCostCallContext,
 ): Promise<T> {
+  const invoke = () =>
+    costContext ? withApiCostContext(costContext, operation) : operation();
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      return await operation();
+      return await invoke();
     } catch (err: any) {
       lastErr = err;
       const status = Number(err?.status || err?.code || 0);
@@ -2727,12 +3057,18 @@ async function generateOneStructuredChapter(params: {
             .join("\n")
         : "";
 
-    const targetScenes = ADAPTATION_BOUNDS.targetScenesPerChapter;
-    const minScenes = ADAPTATION_BOUNDS.minScenesPerChapter;
-    const maxScenes = ADAPTATION_BOUNDS.maxScenesPerChapter;
+    const lengthPlan = computeAdaptationLengthPlan(plan.originalPageLength, plan.totalChapters);
+    const targetScenes = lengthPlan.targetScenesPerChapter;
+    const minScenes = lengthPlan.minScenesPerChapter;
+    const maxScenes = lengthPlan.maxScenesPerChapter;
+    const scaleNote = lengthPlan.originalPageLength
+      ? `TARGET LENGTH SCALE: The original published work is ${lengthPlan.originalPageLength} print pages; this full adaptation targets ~${lengthPlan.targetPages} adapted book pages (~${lengthPlan.targetWords.toLocaleString()} words — 50% of the original print length), so this chapter should carry ~${lengthPlan.targetWordsPerChapter.toLocaleString()} words across ${targetScenes} distinct scenes.`
+      : `TARGET LENGTH SCALE: Aim for ~${lengthPlan.targetWordsPerChapter.toLocaleString()} words across ${targetScenes} distinct scenes in this chapter.`;
 
-    // PASS 1: Chapter Scene Blueprint (plans 5–7 distinct, non-repetitive dramatic scenes + continuity beat)
+    // PASS 1: Chapter Scene Blueprint (plans scaled distinct, non-repetitive dramatic scenes + continuity beat)
     const blueprintPrompt = `Plan Chapter ${chapterId} of ${plan.totalChapters} for a MAXIMALLY EXPANDED, ORIGINAL, DISCLOSED editorial visual-novel adaptation inspired by "${plan.title}" by ${plan.author} (${plan.year}).
+
+${scaleNote}
 
 CRITICAL COPYRIGHT, SAFETY & STRUCTURE RULES:
 1. NEVER quote or reproduce verbatim prose, catchphrases, or dialogue from any copyrighted edition. Design fresh, original dramatized scenes that explore the story's dramatic arc, atmosphere, relationships, and themes.
@@ -2751,12 +3087,13 @@ ${plan.preservedBespokeThemeKeys && plan.preservedBespokeThemeKeys.length > 0 ? 
 ${synopsisFull ? `\nFull Adaptation Reference Brief:\n${synopsisFull.slice(0, 10_000)}` : ""}
 ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}`;
 
-    const blueprintResp = await callGeminiWithRetry(() =>
-      gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: blueprintPrompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    const blueprintResp = await callGeminiWithRetry(
+      () =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: blueprintPrompt,
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: "application/json",
           responseSchema: {
             type: Type.OBJECT,
@@ -2779,10 +3116,17 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
                 },
               },
             },
-            required: ["chapterTitle", "continuitySummary", "scenes"],
+              required: ["chapterTitle", "continuitySummary", "scenes"],
+            },
           },
-        },
-      }),
+        }),
+      3,
+      {
+        module: "Book Import Pipeline",
+        purpose: "Original Adaptation Blueprint",
+        callType: "text",
+        novelId: plan.novelId,
+      },
     );
     recordGeminiUsageOnPlan(plan, blueprintResp.usageMetadata);
     const blueprint = JSON.parse(blueprintResp.text || "{}");
@@ -2851,7 +3195,7 @@ COPYRIGHT, SAFETY & LITERARY CRAFT RULES:
 1. NEVER quote or reproduce verbatim sentences or dialogue from any copyrighted edition. Write 100% fresh, richly atmospheric narration and psychologically textured dialogue that honors the work's themes, historical world, and character arcs.
 2. CONTENT SAFETY: Handle painful or adult themes with dignified, non-graphic literary restraint; NEVER depict sexual exploitation or abuse of minors.
 3. ${isOpeningPair ? 'CRITICAL: The VERY FIRST dialogue line of Scene 1 MUST be spoken by "narrator" and MUST begin with "Editorial Note: This is an original visual-novel adaptation..." explaining that it is a newly written editorial dramatization rather than the copyrighted source text.' : "Begin seamlessly from the preceding scene's dramatic momentum without repeating exposition."}
-4. For EACH scene in the blueprint below, target ${ADAPTATION_BOUNDS.minDialogsPerScene} to ${ADAPTATION_BOUNDS.maxDialogsPerScene} vivid dialogue and narration entries (hard max <= ${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} entries per scene). Make each entry substantive (35–85 words) with concrete sensory detail, distinct character voice, subtext, and emotional progression.
+4. For EACH scene in the blueprint below, target ${lengthPlan.minDialogsPerScene} to ${lengthPlan.maxDialogsPerScene} vivid dialogue and narration entries (hard max <= ${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} entries per scene). Make each entry substantive (${lengthPlan.minWordsPerEntry}–${lengthPlan.maxWordsPerEntry} words) with concrete sensory detail, distinct character voice, subtext, and emotional progression so this chapter reaches ~${lengthPlan.targetWordsPerChapter.toLocaleString()} words${lengthPlan.originalPageLength ? ` (calibrated toward ~${lengthPlan.targetPages} adapted book pages — 50% of the ${lengthPlan.originalPageLength}-page original)` : ""}.
 5. Balance rich "narrator" atmosphere/interiority with sharp multi-character spoken exchanges. Use ONLY characterIds from [${charListText}].
 6. Keep scene titles numeral-free, concrete, and evocative (ZERO digits, NO Roman numerals, NO standalone "I"), and preserve each scene's semantic snake_case "background" key.
 
@@ -2862,35 +3206,43 @@ ${JSON.stringify(pair, null, 2)}
 
 ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n${repairFeedback}` : ""}`;
 
-      const draftResp = await callGeminiWithRetry(() =>
-        gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: draftPrompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                scenes: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING },
-                      background: { type: Type.STRING },
-                      backgroundDescription: { type: Type.STRING },
-                      precedence: { type: Type.STRING },
-                      dialogue: { type: Type.ARRAY, items: dialogueItemSchema(false) },
+      const draftResp = await callGeminiWithRetry(
+        () =>
+          gAI.models.generateContent({
+            model: "gemini-4-hydrogen",
+            contents: draftPrompt,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  scenes: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        background: { type: Type.STRING },
+                        backgroundDescription: { type: Type.STRING },
+                        precedence: { type: Type.STRING },
+                        dialogue: { type: Type.ARRAY, items: dialogueItemSchema(false) },
+                      },
+                      required: ["title", "backgroundDescription", "precedence", "dialogue"],
                     },
-                    required: ["title", "backgroundDescription", "precedence", "dialogue"],
                   },
                 },
+                required: ["scenes"],
               },
-              required: ["scenes"],
             },
-          },
-        }),
+          }),
+        3,
+        {
+          module: "Book Import Pipeline",
+          purpose: "Original Adaptation Chapter Draft",
+          callType: "text",
+          novelId: plan.novelId,
+        },
       );
       recordGeminiUsageOnPlan(plan, draftResp.usageMetadata);
       const parsedPair = JSON.parse(draftResp.text || "{}");
@@ -3017,6 +3369,13 @@ ${chunk}`,
             },
           },
         }),
+        3,
+        {
+          module: "Book Import Pipeline",
+          purpose: "Adapt Chapter Excerpt to Scenes",
+          callType: "text",
+          novelId: plan.novelId,
+        },
       );
       recordGeminiUsageOnPlan(plan, chResp.usageMetadata);
 
@@ -3124,14 +3483,22 @@ async function generateAndCritiqueDraftCover(params: {
   };
 
   const invokeCoverModel = async (prompt: string): Promise<{ buffer: Buffer; mimeType: string } | null> => {
-    const imgResp = await callGeminiWithRetry(() =>
-      gAI.models.generateContent({
-        model: "gemini-3.1-flash-lite-image",
-        contents: prompt,
-        config: {
-          imageConfig: { aspectRatio: "3:4" },
-        },
-      }),
+    const imgResp = await callGeminiWithRetry(
+      () =>
+        gAI.models.generateContent({
+          model: "gemini-3.1-flash-lite-image",
+          contents: prompt,
+          config: {
+            imageConfig: { aspectRatio: "3:4" },
+          },
+        }),
+      3,
+      {
+        module: "Book Import Pipeline",
+        purpose: "Generate Import Book Cover Art",
+        callType: "image",
+        novelId: plan.novelId,
+      },
     );
     const parts = imgResp.candidates?.[0]?.content?.parts || [];
     const inlineImage = parts.find((p: any) => p?.inlineData?.data)?.inlineData;
@@ -3414,6 +3781,13 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
             },
           },
         }),
+        3,
+        {
+          module: "Book Import Pipeline",
+          purpose: "Generate Book Catalog Metadata",
+          callType: "text",
+          novelId: plan.novelId,
+        },
       );
       recordGeminiUsageOnPlan(plan, metaResp.usageMetadata);
       const metaJson = JSON.parse(metaResp.text || "{}");
@@ -3484,6 +3858,22 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
         }
       }
 
+      if (!plan.originalPageLength && plan.options.bookMode === "editorial_adaptation") {
+        try {
+          const groundedLen = await lookupOriginalPageLengthWithGrounding({
+            gAI,
+            title: plan.title,
+            author: plan.author,
+            year: plan.year,
+          });
+          if (groundedLen.originalPageLength) {
+            plan.originalPageLength = groundedLen.originalPageLength;
+          }
+        } catch {
+          // Non-fatal: publish stage will retry grounded lookup if still missing
+        }
+      }
+
       recordStageTransition(plan, "metadata", "completed");
       plan.stage = resolveNextStageAfter("metadata", plan.options);
       plan.stageLabel = "Extracting Dramatis Personae";
@@ -3492,6 +3882,7 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
         plan.wikidataId ? `QID=${plan.wikidataId}` : "",
         plan.openLibraryWorkId ? `OL=${plan.openLibraryWorkId}` : "",
         plan.translatedBy ? `tr="${plan.translatedBy}"` : "",
+        plan.originalPageLength ? `origPages=${plan.originalPageLength}` : "",
       ]
         .filter(Boolean)
         .join(", ");
@@ -3612,6 +4003,13 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
             },
           },
         }),
+        3,
+        {
+          module: "Book Import Pipeline",
+          purpose: "Extract Dramatis Personae",
+          callType: "text",
+          novelId: plan.novelId,
+        },
       );
       recordGeminiUsageOnPlan(plan, charResp.usageMetadata);
 
@@ -3868,31 +4266,39 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
             .join("\n\n")
             .slice(0, 16_000);
 
-          const abResp = await callGeminiWithRetry(() =>
-            gAI.models.generateContent({
-              model: "gemini-4-hydrogen",
-              contents: `Condense this chapter from "${plan.title}" into 1 concise visual-novel highlight scene (6 to 12 dialogue/narration entries) preserving iconic lines and tone.
+          const abResp = await callGeminiWithRetry(
+            () =>
+              gAI.models.generateContent({
+                model: "gemini-4-hydrogen",
+                contents: `Condense this chapter from "${plan.title}" into 1 concise visual-novel highlight scene (6 to 12 dialogue/narration entries) preserving iconic lines and tone.
 Allowed characterIds: [${charListText}].
 Scene title MUST be vivid and numeral-free.
 ${isVerse ? 'Include "modernText" on every entry (including narrator).' : ""}
 Chapter Title: ${ch.title}
 Content:
 ${summaryInput}`,
-              config: {
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-                responseMimeType: "application/json",
-                responseSchema: {
-                  type: Type.OBJECT,
-                  properties: {
-                    title: { type: Type.STRING },
-                    backgroundDescription: { type: Type.STRING },
-                    precedence: { type: Type.STRING },
-                    dialogue: { type: Type.ARRAY, items: dialogueItemSchema(isVerse) },
+                config: {
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  responseMimeType: "application/json",
+                  responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      backgroundDescription: { type: Type.STRING },
+                      precedence: { type: Type.STRING },
+                      dialogue: { type: Type.ARRAY, items: dialogueItemSchema(isVerse) },
+                    },
+                    required: ["title", "backgroundDescription", "dialogue"],
                   },
-                  required: ["title", "backgroundDescription", "dialogue"],
                 },
-              },
-            }),
+              }),
+            3,
+            {
+              module: "Book Import Pipeline",
+              purpose: "Condense Chapter for Abridged Edition",
+              callType: "text",
+              novelId: plan.novelId,
+            },
           );
           recordGeminiUsageOnPlan(plan, abResp.usageMetadata);
           const parsedAb = JSON.parse(abResp.text || "{}");
@@ -4092,6 +4498,7 @@ ${summaryInput}`,
           shortOverview: plan.shortOverview,
           genre: plan.genre,
           greatestBooksScore: plan.greatestBooksScore,
+          originalPageLength: plan.originalPageLength,
           previousRepairedChapterIds: plan.repairedChapterIds,
           repairRoundsUsed: plan.repairRoundsUsed,
         });
@@ -4128,7 +4535,13 @@ ${summaryInput}`,
               repairFeedback:
                 chIssues ||
                 (plan.options.bookMode === "editorial_adaptation"
-                  ? `Produce ${ADAPTATION_BOUNDS.minScenesPerChapter}–${ADAPTATION_BOUNDS.maxScenesPerChapter} vivid original scenes (target ${ADAPTATION_BOUNDS.minDialogsPerScene}–${ADAPTATION_BOUNDS.maxDialogsPerScene} lines each, <=${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} max), numeral-free titles, valid characterIds, zero verbatim copyrighted prose, and Editorial Note on Chapter 1 Line 1.`
+                  ? (() => {
+                      const lp = computeAdaptationLengthPlan(
+                        plan.originalPageLength,
+                        plan.totalChapters,
+                      );
+                      return `Produce ${lp.minScenesPerChapter}–${lp.maxScenesPerChapter} vivid original scenes (target ${lp.minDialogsPerScene}–${lp.maxDialogsPerScene} lines each, ${lp.minWordsPerEntry}–${lp.maxWordsPerEntry} words/entry, ~${lp.targetWordsPerChapter.toLocaleString()} words/chapter, <=${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} max), numeral-free titles, valid characterIds, zero verbatim copyrighted prose, and Editorial Note on Chapter 1 Line 1.`;
+                    })()
                   : `Ensure 100% verbatim prose retention, numeral-free titles, <=${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} dialogs/scene, and valid characterIds.`),
             });
             await s3WriteJson(
@@ -4169,6 +4582,7 @@ ${summaryInput}`,
         shortOverview: plan.shortOverview,
         genre: plan.genre,
         greatestBooksScore: plan.greatestBooksScore,
+        originalPageLength: plan.originalPageLength,
         previousRepairedChapterIds: plan.repairedChapterIds,
         repairRoundsUsed: plan.repairRoundsUsed,
       });
@@ -4324,6 +4738,7 @@ ${summaryInput}`,
           preserveExistingSprites,
           speakingCounts,
           maxSprites: MAX_SPRITES_PER_BOOK,
+          principalOnly: true,
         });
         plan.spriteTargetIds = selection.targetIds;
         plan.skippedExistingSpriteIds = selection.skippedExistingIds;
@@ -4334,8 +4749,10 @@ ${summaryInput}`,
         appendPlanLog(
           plan,
           selection.targetIds.length > 0
-            ? `Sprite stage queued ${selection.targetIds.length} portrait(s) to generate${selection.skippedExistingIds.length > 0 ? ` (${selection.skippedExistingIds.length} existing S3 sprite(s) preserved at $0)` : ""} out of ${selection.eligibleCount} cast member(s) (max ${selection.maxSprites} sprites/book).`
-            : `Sprite stage: ${selection.skippedExistingIds.length} existing S3 sprite(s) already cover the ${selection.maxSprites}-sprite cap — preserved at $0.`,
+            ? `Sprite stage queued ${selection.targetIds.length} principal-figure portrait(s) to generate${selection.skippedExistingIds.length > 0 ? ` (${selection.skippedExistingIds.length} existing S3 sprite(s) preserved at $0)` : ""} out of ${selection.principalCount} principal figure(s) (${selection.eligibleCount} total cast, max ${selection.maxSprites}/book).`
+            : selection.principalCount === 0
+              ? `Sprite stage: 0 principal figures marked (isMain=true) out of ${selection.eligibleCount} cast member(s) — skipped sprite generation.`
+              : `Sprite stage: all ${selection.principalCount} principal figure(s) already covered by ${selection.skippedExistingIds.length} preserved S3 sprite(s) at $0.`,
         );
       }
 
@@ -4363,6 +4780,7 @@ ${summaryInput}`,
               title: plan.title,
               stylePrompt: plan.stylePrompt,
               character: char,
+              novelId: plan.novelId,
             });
             const jpgKey = scratchKey(jobId, `sprites/${charId}.jpg`);
             const metaKey = scratchKey(jobId, `sprites/${charId}.json`);
@@ -4906,6 +5324,27 @@ async function publishScratchJobAtomically(
     }
   }
 
+  if (!plan.originalPageLength && plan.options.bookMode === "editorial_adaptation") {
+    const gAI = deps.getGenAI();
+    if (gAI) {
+      try {
+        const groundedLen = await lookupOriginalPageLengthWithGrounding({
+          gAI,
+          title: plan.title,
+          author: plan.author,
+          year: plan.year,
+        });
+        if (groundedLen.originalPageLength) {
+          plan.originalPageLength = groundedLen.originalPageLength;
+        }
+      } catch {
+        // Non-fatal: best-effort grounded original page length lookup
+      }
+    }
+  }
+
+  const normalizedOriginalPageLength = normalizeOriginalPageLength(plan.originalPageLength);
+
   const metadata: NovelMetadata = {
     id: plan.novelId,
     title: plan.title,
@@ -4930,6 +5369,7 @@ async function publishScratchJobAtomically(
     stylePrompt: (plan.stylePrompt || "").trim().slice(0, 800),
     abridgedEstimate: formatReadingEstimate(Math.round(effectiveWordCount * 0.18)),
     unabridgedEstimate: formatReadingEstimate(effectiveWordCount),
+    ...(normalizedOriginalPageLength ? { originalPageLength: normalizedOriginalPageLength } : {}),
     genre: plan.genre.length > 0 ? plan.genre : ["Literary Fiction"],
     mood: plan.mood.length > 0 ? plan.mood : ["Atmospheric", "Literary"],
     allowedVersions:
@@ -5454,6 +5894,7 @@ async function analyzeBookSourceInternal(
     adaptationMode,
     adaptationSynopsis,
     adaptationChapters,
+    originalPageLength: rawOriginalPageLength,
     cleaningOptions,
     recleanToken,
     options,
@@ -5461,6 +5902,8 @@ async function analyzeBookSourceInternal(
     reimportReason,
     reimportOptions,
   } = body || {};
+
+  const normalizedOriginalPageLength = normalizeOriginalPageLength(rawOriginalPageLength);
 
   const normalizedCleaningOptions: SourceCleaningOptions = {
     stripFrontBackMatter: cleaningOptions?.stripFrontBackMatter !== false,
@@ -5486,6 +5929,15 @@ async function analyzeBookSourceInternal(
   let sourceParseReport: CachedAnalysisEntry["sourceParseReport"] = undefined;
   let cachedEpubBuffer: Buffer | undefined = undefined;
   let parsedEpub: ParsedEpubBook | null = null;
+  let adaptationLengthPlan =
+    adaptationMode === true
+      ? computeAdaptationLengthPlan(
+          normalizedOriginalPageLength,
+          typeof adaptationChapters === "number" && adaptationChapters > 0
+            ? adaptationChapters
+            : Number.parseInt(String(adaptationChapters || ""), 10) || null,
+        )
+      : null;
 
   if (adaptationMode === true) {
     sourceKind = "adaptation";
@@ -5497,16 +5949,10 @@ async function analyzeBookSourceInternal(
         "Editorial Adaptation mode requires both Book Title and Author.",
       );
     }
-    const chapterCount = Math.max(
-      ADAPTATION_BOUNDS.minChapters,
-      Math.min(
-        ADAPTATION_BOUNDS.maxChapters,
-        Number.parseInt(
-          String(adaptationChapters || ADAPTATION_BOUNDS.defaultChapters),
-          10,
-        ) || ADAPTATION_BOUNDS.defaultChapters,
-      ),
-    );
+    const planForSizing =
+      adaptationLengthPlan || computeAdaptationLengthPlan(normalizedOriginalPageLength, null);
+    adaptationLengthPlan = planForSizing;
+    const chapterCount = planForSizing.chapters;
     const synopsisStr = String(adaptationSynopsis || "")
       .trim()
       .slice(0, ADAPTATION_BOUNDS.maxSynopsisChars);
@@ -5516,8 +5962,8 @@ async function analyzeBookSourceInternal(
       index: idx + 1,
       title: cleanNumeralFreeHeading(parsedOutline[idx]?.title || "", idx),
       text: "",
-      wordCount: ADAPTATION_BOUNDS.estimatedWordsPerChapter,
-      charCount: ADAPTATION_BOUNDS.estimatedCharsPerChapter,
+      wordCount: planForSizing.targetWordsPerChapter,
+      charCount: planForSizing.estimatedCharsPerChapter,
     }));
   } else {
     const cachedReclean =
@@ -5799,14 +6245,18 @@ async function analyzeBookSourceInternal(
     wordCount,
     chapterCount: chapters.length,
     estimatedDialogs:
-      sourceKind === "adaptation"
+      sourceKind === "adaptation" && adaptationLengthPlan
         ? chapters.length *
-          (ADAPTATION_BOUNDS.targetScenesPerChapter * ADAPTATION_BOUNDS.targetDialogsPerScene + 1)
+          (adaptationLengthPlan.targetScenesPerChapter * adaptationLengthPlan.targetDialogsPerScene +
+            1)
         : Math.max(
             chapters.length * 6,
             Math.round(wordCount / 65) + chapters.length,
           ),
-    estimatedBookPages: Math.max(1, Math.round(wordCount / 250)),
+    estimatedBookPages:
+      sourceKind === "adaptation" && adaptationLengthPlan
+        ? adaptationLengthPlan.targetPages
+        : Math.max(1, Math.round(wordCount / 250)),
     estimatedUnabridgedMinutes: Math.max(5, Math.round(wordCount / 225)),
     estimatedAbridgedMinutes: Math.max(
       5,
@@ -5837,7 +6287,9 @@ async function analyzeBookSourceInternal(
         : null,
   };
 
-  const estimate = estimateImportCost(metrics, normalizedOptions);
+  const estimate = estimateImportCost(metrics, normalizedOptions, {
+    originalPageLength: normalizedOriginalPageLength,
+  });
 
   pruneAnalysisCache();
   const analysisToken = crypto.randomBytes(16).toString("hex");
@@ -5901,6 +6353,7 @@ async function createBookImportJobInternal(
     greatestAuthorScore,
     goodreadsRating,
     goodreadsUrl,
+    originalPageLength: rawOriginalPageLength,
     wikidataId: rawWikidataId,
     openLibraryWorkId: rawOpenLibraryWorkId,
     wikipediaUrl: rawWikipediaUrl,
@@ -5981,11 +6434,23 @@ async function createBookImportJobInternal(
   const estimate = estimateImportCost(entry.metrics, normalizedOptions, {
     existingSpriteCount:
       reimportMode && reimportOptions?.preserveSpritesAndCharacterIds !== false
-        ? reimportSnapshot?.characterAudit.spriteCharacterIds.length || 0
+        ? reimportSnapshot?.characterAudit.principalSpriteCharacterIds?.length ??
+          reimportSnapshot?.characterAudit.spriteCharacterIds.length ??
+          0
         : 0,
     preserveExistingSprites: Boolean(
       reimportMode && reimportOptions?.preserveSpritesAndCharacterIds !== false,
     ),
+    estimatedCastSize:
+      reimportMode &&
+      reimportSnapshot &&
+      (reimportSnapshot.characterAudit.principalCharacterIds?.length || 0) > 0
+        ? reimportSnapshot.characterAudit.principalCharacterIds.length
+        : undefined,
+    originalPageLength:
+      normalizeOriginalPageLength(rawOriginalPageLength) ??
+      reimportSnapshot?.metadata?.originalPageLength ??
+      null,
   });
   const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
   const existingMeta =
@@ -6158,6 +6623,14 @@ async function createBookImportJobInternal(
     greatestAuthorScore: parsedAuthorScore,
     goodreadsRating: parsedGrRating,
     goodreadsUrl: cleanGrUrl,
+    ...(() => {
+      const initOriginalPageLength = normalizeOriginalPageLength(
+        rawOriginalPageLength ??
+          existingMeta?.originalPageLength ??
+          reimportSnapshot?.metadata?.originalPageLength,
+      );
+      return initOriginalPageLength ? { originalPageLength: initOriginalPageLength } : {};
+    })(),
     totalChapters: targetChapters.length,
     completedChapterIndices: [],
     abridgedCompletedIndices: [],
@@ -6732,6 +7205,25 @@ export function registerBookImportRoutes(
     }
   });
 
+  // Admin: Bulk add/update books in the Reimport Queue atomically
+  app.post("/api/import-queue/reimport/bulk", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+      if (rawItems.length === 0) {
+        return res.status(400).json({ success: false, error: "items array is required." });
+      }
+      const result = await bulkUpsertReimportQueueInS3(deps, rawItems, {
+        preserveHigherSeverity: req.body?.preserveHigherSeverity !== false,
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to bulk update reimport queue",
+      });
+    }
+  });
+
   // Admin: Dismiss / remove a book from the Reimport Queue
   app.delete(
     "/api/import-queue/reimport/:novelId",
@@ -6966,14 +7458,15 @@ export function registerBookImportRoutes(
           error: "Gemini API is not configured on the server for adaptation research.",
         });
       }
+      const explicitDesired = Number.parseInt(String(desiredChapters ?? ""), 10);
       const research = await researchAdaptationMaterial({
         gAI,
         title: cleanTitle,
         author: cleanAuthor,
         year: typeof year === "string" ? year.trim() : undefined,
         desiredChapters:
-          Number.parseInt(String(desiredChapters || ADAPTATION_BOUNDS.defaultChapters), 10) ||
-          ADAPTATION_BOUNDS.defaultChapters,
+          Number.isFinite(explicitDesired) && explicitDesired > 0 ? explicitDesired : undefined,
+        originalPageLength: normalizeOriginalPageLength(req.body?.originalPageLength),
       });
       return res.json({
         success: true,
@@ -7445,6 +7938,7 @@ export function registerBookImportRoutes(
           stylePrompt: plan.stylePrompt,
           character: char,
           customPromptNote,
+          novelId: plan.novelId,
         });
 
         const jpgKey = scratchKey(jobId, `sprites/${charId}.jpg`);
@@ -7580,6 +8074,12 @@ export function registerBookImportRoutes(
         if (typeof body.goodreadsUrl === "string") {
           const trimmed = body.goodreadsUrl.trim();
           plan.goodreadsUrl = /^https?:\/\//i.test(trimmed) ? trimmed.slice(0, 400) : "";
+        }
+        if (body.originalPageLength === null || body.originalPageLength === "") {
+          delete plan.originalPageLength;
+        } else if (body.originalPageLength !== undefined) {
+          const normalized = normalizeOriginalPageLength(body.originalPageLength);
+          if (normalized) plan.originalPageLength = normalized;
         }
         if (body.translatedBy === null || body.translatedBy === "") {
           delete plan.translatedBy;
@@ -8107,6 +8607,449 @@ export function registerBookImportRoutes(
         return res.status(statusCode).json({
           success: false,
           error: err?.message || "Failed to clear headless batch state",
+        });
+      }
+    },
+  );
+
+  // Admin: Unified Job Status & Complete History (merges active/paused/completed batch runs + individual S3 jobs + catalog history)
+  app.get(
+    "/api/import/overview",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const forceRefresh = req.query.refresh === "1";
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+
+        const [headlessBatch, batchHistory, scratchPlans, archivedRecords, manifest] =
+          await Promise.all([
+            headlessWorker.getStatus(),
+            headlessWorker.getBatchHistory(),
+            s3Client && bucket ? listScratchPlansFromS3(s3Client, bucket) : Promise.resolve([]),
+            s3Client && bucket
+              ? listArchivedStatusRecordsFromS3(s3Client, bucket, 300, forceRefresh)
+              : Promise.resolve([]),
+            loadCatalogManifestFromS3(deps, false).catch(() => null),
+          ]);
+
+        type UnifiedStatus =
+          | "running"
+          | "queued"
+          | "paused"
+          | "awaiting_review"
+          | "completed"
+          | "failed"
+          | "cancelled"
+          | "skipped";
+
+        interface UnifiedJobEntry {
+          id: string;
+          jobId?: string;
+          novelId?: string;
+          title: string;
+          author: string;
+          origin: "batch" | "individual";
+          mode: "import" | "reimport";
+          batchId?: string;
+          batchItemId?: string;
+          status: UnifiedStatus;
+          stage: string;
+          stageLabel: string;
+          progressPercent: number;
+          completedChapters: number;
+          totalChapters: number;
+          actualCostUsd: number;
+          startedAt: number;
+          updatedAt: number;
+          finishedAt: number | null;
+          hasScratchCheckpoint: boolean;
+          backgroundRunning: boolean;
+          sourceUrl?: string;
+          error: string | null;
+          errorCount: number;
+          logs: string[];
+          isCurrentBatch?: boolean;
+          fromCatalogManifest?: boolean;
+        }
+
+        const activeSingleSet = new Set(headlessBatch.activeSingleJobIds || []);
+        const scratchJobIds = new Set(scratchPlans.map((p) => p.jobId));
+
+        // Build lookup from jobId -> batch metadata across current batch & archived batch history
+        const jobBatchMeta = new Map<
+          string,
+          { batchId: string; batchItemId: string; isCurrentBatch: boolean; mode: "import" | "reimport" }
+        >();
+        for (const histBatch of batchHistory) {
+          for (const it of histBatch.items || []) {
+            if (it.jobId && !jobBatchMeta.has(it.jobId)) {
+              jobBatchMeta.set(it.jobId, {
+                batchId: histBatch.batchId,
+                batchItemId: it.itemId,
+                isCurrentBatch: histBatch.batchId === headlessBatch.state.batchId,
+                mode: it.mode || histBatch.mode || "import",
+              });
+            }
+          }
+        }
+        if (headlessBatch.state.batchId) {
+          for (const it of headlessBatch.state.items || []) {
+            if (it.jobId) {
+              jobBatchMeta.set(it.jobId, {
+                batchId: headlessBatch.state.batchId,
+                batchItemId: it.item.id,
+                isCurrentBatch: true,
+                mode: it.item.mode || headlessBatch.state.mode || "import",
+              });
+            }
+          }
+        }
+
+        const normalizeJobStatus = (
+          rawStatus: string,
+          jobId: string | undefined,
+          hasScratch: boolean,
+        ): UnifiedStatus => {
+          const isSingleBg = Boolean(jobId && activeSingleSet.has(jobId));
+          const isBatchActiveJob = Boolean(
+            jobId &&
+              headlessBatch.activeLoopRunning &&
+              headlessBatch.state.items.some(
+                (i) => i.jobId === jobId && (i.status === "running" || i.status === "resolving"),
+              ),
+          );
+          if (rawStatus === "completed") return "completed";
+          if (rawStatus === "awaiting_review") return "awaiting_review";
+          if (rawStatus === "failed") return "failed";
+          if (rawStatus === "skipped") return "skipped";
+          if (rawStatus === "cancelled") return hasScratch ? "paused" : "cancelled";
+          if (rawStatus === "running" || rawStatus === "resolving") {
+            if (isSingleBg || isBatchActiveJob) return "running";
+            return hasScratch ? "paused" : "failed";
+          }
+          if (rawStatus === "queued" || rawStatus === "pending") {
+            return isSingleBg || isBatchActiveJob ? "running" : hasScratch ? "paused" : "queued";
+          }
+          if (rawStatus === "paused") return "paused";
+          return "paused";
+        };
+
+        const byId = new Map<string, UnifiedJobEntry>();
+
+        // 1. Archived status records (complete historical S3 record for every import job)
+        for (const rec of archivedRecords) {
+          const bMeta = jobBatchMeta.get(rec.jobId);
+          const hasScratch = scratchJobIds.has(rec.jobId);
+          const bgRunning =
+            activeSingleSet.has(rec.jobId) ||
+            Boolean(
+              headlessBatch.activeLoopRunning &&
+                headlessBatch.state.items.some(
+                  (i) => i.jobId === rec.jobId && (i.status === "running" || i.status === "resolving"),
+                ),
+            );
+          const openErrors = (rec.errors || []).filter(
+            (e) => e.status === "open" && e.severity === "error",
+          );
+          byId.set(rec.jobId, {
+            id: rec.jobId,
+            jobId: rec.jobId,
+            novelId: rec.novelId,
+            title: rec.title,
+            author: rec.author,
+            origin: bMeta ? "batch" : "individual",
+            mode: bMeta?.mode || (rec.isReimport ? "reimport" : "import"),
+            ...(bMeta ? { batchId: bMeta.batchId, batchItemId: bMeta.batchItemId, isCurrentBatch: bMeta.isCurrentBatch } : {}),
+            status: normalizeJobStatus(rec.status, rec.jobId, hasScratch),
+            stage: rec.stage || "metadata",
+            stageLabel: rec.stageLabel || rec.stage || "Processing",
+            progressPercent: Number(rec.progressPercent || 0),
+            completedChapters: Array.isArray(rec.completedChapterIndices)
+              ? rec.completedChapterIndices.length
+              : 0,
+            totalChapters: Number(rec.totalChapters || 0),
+            actualCostUsd: Number(rec.actualCostUsd || 0),
+            startedAt: rec.startedAt || rec.updatedAt || Date.now(),
+            updatedAt: rec.updatedAt || rec.startedAt || Date.now(),
+            finishedAt: rec.finishedAt ?? null,
+            hasScratchCheckpoint: hasScratch,
+            backgroundRunning: bgRunning,
+            ...(rec.sourceUrl ? { sourceUrl: rec.sourceUrl } : {}),
+            error: rec.error || null,
+            errorCount: openErrors.length,
+            logs: Array.isArray(rec.logs) ? rec.logs.slice(-50) : [],
+          });
+        }
+
+        // 2. Live S3 scratch plans (authoritative for in-progress / paused / awaiting_review jobs)
+        for (const plan of scratchPlans) {
+          const bMeta = jobBatchMeta.get(plan.jobId);
+          const bgRunning =
+            activeSingleSet.has(plan.jobId) ||
+            Boolean(
+              headlessBatch.activeLoopRunning &&
+                headlessBatch.state.items.some(
+                  (i) => i.jobId === plan.jobId && (i.status === "running" || i.status === "resolving"),
+                ),
+            );
+          const openErrors = (plan.errors || []).filter(
+            (e) => e.status === "open" && e.severity === "error",
+          );
+          byId.set(plan.jobId, {
+            id: plan.jobId,
+            jobId: plan.jobId,
+            novelId: plan.novelId,
+            title: plan.title,
+            author: plan.author,
+            origin: bMeta ? "batch" : "individual",
+            mode: bMeta?.mode || (plan.isReimport ? "reimport" : "import"),
+            ...(bMeta ? { batchId: bMeta.batchId, batchItemId: bMeta.batchItemId, isCurrentBatch: bMeta.isCurrentBatch } : {}),
+            status: normalizeJobStatus(plan.status, plan.jobId, true),
+            stage: plan.stage || "metadata",
+            stageLabel: plan.stageLabel || plan.stage || "Processing",
+            progressPercent: Number(plan.progressPercent || 0),
+            completedChapters: Array.isArray(plan.completedChapterIndices)
+              ? plan.completedChapterIndices.length
+              : 0,
+            totalChapters: Number(plan.totalChapters || 0),
+            actualCostUsd: Number(plan.actualCostUsd || 0),
+            startedAt: plan.startedAt || plan.updatedAt || Date.now(),
+            updatedAt: plan.updatedAt || plan.startedAt || Date.now(),
+            finishedAt: plan.finishedAt ?? null,
+            hasScratchCheckpoint: true,
+            backgroundRunning: bgRunning,
+            ...(plan.sourceUrl ? { sourceUrl: plan.sourceUrl } : {}),
+            error: plan.error || null,
+            errorCount: openErrors.length,
+            logs: Array.isArray(plan.logs) ? plan.logs.slice(-50) : [],
+          });
+        }
+
+        // 3. Recent in-memory completed jobs
+        for (const [id, snap] of recentCompletedJobs.entries()) {
+          if (byId.has(id)) continue;
+          const bMeta = jobBatchMeta.get(id);
+          byId.set(id, {
+            id,
+            jobId: id,
+            novelId: snap.novelId,
+            title: snap.title,
+            author: snap.author,
+            origin: bMeta ? "batch" : "individual",
+            mode: bMeta?.mode || (snap.isReimport ? "reimport" : "import"),
+            ...(bMeta ? { batchId: bMeta.batchId, batchItemId: bMeta.batchItemId, isCurrentBatch: bMeta.isCurrentBatch } : {}),
+            status: "completed",
+            stage: "completed",
+            stageLabel: snap.stageLabel || "Published to S3",
+            progressPercent: 100,
+            completedChapters: snap.completedChapters || snap.totalChapters || 0,
+            totalChapters: snap.totalChapters || 0,
+            actualCostUsd: Number(snap.actualCostUsd || 0),
+            startedAt: snap.startedAt,
+            updatedAt: snap.updatedAt,
+            finishedAt: snap.finishedAt,
+            hasScratchCheckpoint: scratchJobIds.has(id),
+            backgroundRunning: false,
+            error: null,
+            errorCount: 0,
+            logs: Array.isArray(snap.logs) ? snap.logs.slice(-50) : [],
+          });
+        }
+
+        // 4. Current headless batch items (overlaps jobId or adds queued/resolving/failed/skipped items without jobId)
+        if (headlessBatch.state.batchId) {
+          for (const entry of headlessBatch.state.items || []) {
+            const key = entry.jobId || `batch:${headlessBatch.state.batchId}:${entry.item.id}`;
+            const existing = byId.get(key);
+            const isItemActive =
+              headlessBatch.activeLoopRunning &&
+              (entry.status === "running" || entry.status === "resolving");
+            const mappedStatus: UnifiedStatus =
+              entry.status === "resolving" || entry.status === "running"
+                ? isItemActive
+                  ? "running"
+                  : "paused"
+                : entry.status === "pending"
+                  ? "queued"
+                  : entry.status;
+
+            byId.set(key, {
+              id: key,
+              ...(entry.jobId ? { jobId: entry.jobId } : {}),
+              novelId: entry.publishedNovelId || existing?.novelId || entry.item.novelId,
+              title: entry.item.title,
+              author: entry.item.author,
+              origin: "batch",
+              mode: entry.item.mode || headlessBatch.state.mode || "import",
+              batchId: headlessBatch.state.batchId,
+              batchItemId: entry.item.id,
+              isCurrentBatch: true,
+              status: mappedStatus,
+              stage: entry.stage || existing?.stage || mappedStatus,
+              stageLabel: entry.statusMessage || entry.stageLabel || existing?.stageLabel || mappedStatus,
+              progressPercent: Math.max(
+                Number(entry.progressPercent || 0),
+                existing?.progressPercent || 0,
+              ),
+              completedChapters: entry.completedChapters ?? existing?.completedChapters ?? 0,
+              totalChapters: entry.totalChapters ?? existing?.totalChapters ?? 0,
+              actualCostUsd: Math.max(
+                Number(entry.actualCostUsd || 0),
+                existing?.actualCostUsd || 0,
+              ),
+              startedAt: existing?.startedAt || headlessBatch.state.startedAt || entry.updatedAt,
+              updatedAt: Math.max(entry.updatedAt || 0, existing?.updatedAt || 0),
+              finishedAt:
+                mappedStatus === "completed" || mappedStatus === "failed" || mappedStatus === "skipped"
+                  ? existing?.finishedAt || entry.updatedAt
+                  : null,
+              hasScratchCheckpoint: Boolean(
+                entry.hasScratchCheckpoint || (entry.jobId && scratchJobIds.has(entry.jobId)),
+              ),
+              backgroundRunning: isItemActive,
+              ...(entry.item.sourceUrl || existing?.sourceUrl
+                ? { sourceUrl: entry.item.sourceUrl || existing?.sourceUrl }
+                : {}),
+              error: entry.error || existing?.error || null,
+              errorCount: existing?.errorCount || (entry.error ? 1 : 0),
+              logs:
+                entry.logs && entry.logs.length > 0
+                  ? entry.logs.slice(-50)
+                  : existing?.logs || [],
+            });
+          }
+        }
+
+        // 5. Historical batch items that failed/skipped before creating an S3 jobId
+        for (const histBatch of batchHistory) {
+          if (histBatch.batchId === headlessBatch.state.batchId) continue;
+          for (const it of histBatch.items || []) {
+            if (it.jobId && byId.has(it.jobId)) continue;
+            const key = it.jobId || `batch:${histBatch.batchId}:${it.itemId}`;
+            if (byId.has(key)) continue;
+            const mappedStatus: UnifiedStatus =
+              it.status === "pending"
+                ? "cancelled"
+                : it.status === "resolving" || it.status === "running"
+                  ? "paused"
+                  : it.status;
+            byId.set(key, {
+              id: key,
+              ...(it.jobId ? { jobId: it.jobId } : {}),
+              ...(it.publishedNovelId || it.novelId
+                ? { novelId: it.publishedNovelId || it.novelId }
+                : {}),
+              title: it.title,
+              author: it.author,
+              origin: "batch",
+              mode: it.mode || histBatch.mode || "import",
+              batchId: histBatch.batchId,
+              batchItemId: it.itemId,
+              isCurrentBatch: false,
+              status: mappedStatus,
+              stage: mappedStatus,
+              stageLabel: it.statusMessage || mappedStatus,
+              progressPercent: Number(it.progressPercent || 0),
+              completedChapters: it.completedChapters ?? 0,
+              totalChapters: it.totalChapters ?? 0,
+              actualCostUsd: Number(it.actualCostUsd || 0),
+              startedAt: histBatch.startedAt || it.updatedAt,
+              updatedAt: it.updatedAt || histBatch.updatedAt,
+              finishedAt: histBatch.finishedAt || it.updatedAt,
+              hasScratchCheckpoint: Boolean(it.jobId && scratchJobIds.has(it.jobId)),
+              backgroundRunning: false,
+              error: it.error || null,
+              errorCount: it.error ? 1 : 0,
+              logs: [],
+            });
+          }
+        }
+
+        // 6. Backfill older cloud-imported books from catalog/manifest.json if no job archive exists for that novelId
+        const coveredCompletedNovelIds = new Set<string>();
+        for (const j of byId.values()) {
+          if (j.status === "completed" && j.novelId) {
+            coveredCompletedNovelIds.add(j.novelId);
+          }
+        }
+        for (const rec of manifest?.payload?.records || []) {
+          if (!rec?.id || coveredCompletedNovelIds.has(rec.id)) continue;
+          const ts = Date.parse(rec.updatedAt || rec.createdAt || "") || 0;
+          byId.set(`catalog:${rec.id}`, {
+            id: `catalog:${rec.id}`,
+            novelId: rec.id,
+            title: rec.metadata?.title || rec.id,
+            author: rec.metadata?.author || "Unknown Author",
+            origin: "individual",
+            mode: "import",
+            status: "completed",
+            stage: "completed",
+            stageLabel: "Published in cloud catalog",
+            progressPercent: 100,
+            completedChapters: rec.chapterCount || 0,
+            totalChapters: rec.chapterCount || 0,
+            actualCostUsd: 0,
+            startedAt: Date.parse(rec.createdAt || "") || ts,
+            updatedAt: ts,
+            finishedAt: ts || null,
+            hasScratchCheckpoint: false,
+            backgroundRunning: false,
+            error: null,
+            errorCount: 0,
+            logs: [],
+            fromCatalogManifest: true,
+          });
+        }
+
+        // Sort: running first, then awaiting_review, then paused/queued, then newest updatedAt
+        const statusRank: Record<UnifiedStatus, number> = {
+          running: 0,
+          awaiting_review: 1,
+          paused: 2,
+          queued: 3,
+          failed: 4,
+          completed: 5,
+          cancelled: 6,
+          skipped: 7,
+        };
+
+        const jobs = Array.from(byId.values()).sort((a, b) => {
+          const aActiveGroup = statusRank[a.status] <= 3 ? statusRank[a.status] : 10;
+          const bActiveGroup = statusRank[b.status] <= 3 ? statusRank[b.status] : 10;
+          if (aActiveGroup !== bActiveGroup) return aActiveGroup - bActiveGroup;
+          return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0);
+        });
+
+        const summary = {
+          total: jobs.length,
+          running: jobs.filter((j) => j.status === "running").length,
+          paused: jobs.filter((j) => j.status === "paused" || j.status === "queued").length,
+          awaitingReview: jobs.filter((j) => j.status === "awaiting_review").length,
+          completed: jobs.filter((j) => j.status === "completed").length,
+          failed: jobs.filter((j) => j.status === "failed").length,
+          cancelledOrSkipped: jobs.filter(
+            (j) => j.status === "cancelled" || j.status === "skipped",
+          ).length,
+          batchJobs: jobs.filter((j) => j.origin === "batch").length,
+          individualJobs: jobs.filter((j) => j.origin === "individual").length,
+          totalCostUsd: Number(
+            jobs.reduce((sum, j) => sum + Number(j.actualCostUsd || 0), 0).toFixed(4),
+          ),
+        };
+
+        return res.json({
+          success: true,
+          generatedAt: Date.now(),
+          headlessBatch,
+          batchHistory,
+          jobs,
+          summary,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to load unified import job overview",
         });
       }
     },

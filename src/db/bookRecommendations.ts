@@ -8,6 +8,10 @@ import {
 import { NOVELS_METADATA } from '../data/novels/metadata.ts';
 import { NOVEL_SHORT_OVERVIEWS } from '../data/novelShortOverviews.ts';
 import type { NovelMetadata } from '../types.ts';
+import {
+  instrumentGenAI,
+  withApiCostContext,
+} from '../../server/apiCostTracker.ts';
 
 const THEMATIC_PROFILE_MODEL = 'gemini-4-hydrogen';
 
@@ -19,14 +23,16 @@ function getThematicGeminiClient(): GoogleGenAI | null {
   if (!apiKey) return null;
   if (!cachedThematicClient || cachedThematicKey !== apiKey) {
     cachedThematicKey = apiKey;
-    cachedThematicClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
+    cachedThematicClient = instrumentGenAI(
+      new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
         },
-      },
-    });
+      }),
+    );
   }
   return cachedThematicClient;
 }
@@ -517,14 +523,22 @@ ${bookEntries}`;
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      const response = await client.models.generateContent({
-        model: THEMATIC_PROFILE_MODEL,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: THEMATIC_PROFILE_RESPONSE_SCHEMA,
+      const response = await withApiCostContext(
+        {
+          module: 'Related Books',
+          purpose: 'Generate Thematic Book Profiles',
+          callType: 'text',
         },
-      });
+        () =>
+          client.models.generateContent({
+            model: THEMATIC_PROFILE_MODEL,
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: THEMATIC_PROFILE_RESPONSE_SCHEMA,
+            },
+          }),
+      );
       const rawText = (response.text || '').trim();
       if (!rawText) throw new Error('Empty thematic profile response');
       const parsed = JSON.parse(rawText) as {

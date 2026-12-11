@@ -2,6 +2,7 @@ import zlib from "zlib";
 import { GetObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { Type, type GoogleGenAI } from "@google/genai";
 import type { NovelMetadata } from "../src/types.ts";
+import { withApiCostContext } from "./apiCostTracker.ts";
 
 const INITIAL_TOKEN_RE = /^[a-z]$/i;
 
@@ -214,9 +215,16 @@ export async function detectTranslatorForImportBook(params: {
   }
 
   try {
-    const resp = await gAI.models.generateContent({
-      model: "gemini-4-hydrogen",
-      contents: `Determine whether this literary work was originally written in a non-English language, and if so identify the English translator of the specific edition shown in opening_excerpt / source_url.
+    const resp = await withApiCostContext(
+      {
+        module: "Translator Detection",
+        purpose: "Detect Book Edition Translator",
+        callType: "text",
+      },
+      () =>
+        gAI.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: `Determine whether this literary work was originally written in a non-English language, and if so identify the English translator of the specific edition shown in opening_excerpt / source_url.
 
 Book: "${params.title}" by ${params.author} (${params.year || "classic"})
 source_url: ${params.sourceUrl || "(none)"}
@@ -226,20 +234,21 @@ Rules:
 - If the book was originally written in English (including British, American, Irish, Australian, Canadian, or English-language works, or Shakespeare), set isTranslated: false and translator: "".
 - If it was originally written in a non-English language AND you can identify the exact English translator of THIS edition from the opening_excerpt or source_url with at least medium confidence (e.g., Constance Garnett, Richard Pevear & Larissa Volokhonsky, C. K. Scott Moncrieff, Louise & Aylmer Maude, Benjamin Jowett, Gregory Rabassa, Stuart Gilbert, Matthew Ward, Donald Keene, Andrew Hurley, etc.), return the full canonical translator name(s) and confidence "high" or "medium".
 - If you cannot reliably identify the translator of this specific edition, set translator: "" and confidence: "low".`,
-      config: {
-        temperature: 0.1,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            isTranslated: { type: Type.BOOLEAN },
-            translator: { type: Type.STRING },
-            confidence: { type: Type.STRING, enum: ["high", "medium", "low"] },
+          config: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                isTranslated: { type: Type.BOOLEAN },
+                translator: { type: Type.STRING },
+                confidence: { type: Type.STRING, enum: ["high", "medium", "low"] },
+              },
+              required: ["isTranslated", "translator", "confidence"],
+            },
           },
-          required: ["isTranslated", "translator", "confidence"],
-        },
-      },
-    });
+        }),
+    );
     const parsed = JSON.parse(resp.text || "{}") as {
       isTranslated?: boolean;
       translator?: string;

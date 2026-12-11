@@ -554,7 +554,7 @@ export const ReadingMilestoneProgressBar: React.FC<
     ? "bg-white/15"
     : darkSurface
       ? "bg-[#2d261f]"
-      : "bg-[#e5ddd0]";
+      : "bg-[#b4976c]";
 
   const fillGradientClass = isStage
     ? "bg-gradient-to-r from-amber-600/95 via-amber-400 to-amber-200"
@@ -575,7 +575,7 @@ export const ReadingMilestoneProgressBar: React.FC<
             "px-3 md:px-5 py-3.5 border-b",
             darkSurface
               ? "bg-[#1a1612] border-[#302820]"
-              : "bg-[#faf7f1] border-[#e4dccf]",
+              : "bg-[#faf7f1] border-[#ab8e65]",
           ),
         isStage &&
           "px-3 sm:px-6 pt-2 pb-2.5 bg-[#120f0c]/78 backdrop-blur-md border-t border-white/10",
@@ -613,7 +613,7 @@ export const ReadingMilestoneProgressBar: React.FC<
                     ? "text-[#f5efe6] hover:text-amber-200"
                     : darkSurface
                       ? "text-[#f3ede3] hover:text-amber-300"
-                      : "text-[#1c1917] hover:text-[#8b5e21]",
+                      : "text-[#1b1109] hover:text-[#8b5e21]",
                 )}
                 title="Open full reading progress & milestones"
               >
@@ -646,7 +646,7 @@ export const ReadingMilestoneProgressBar: React.FC<
                     ? "text-[#f5efe6]"
                     : darkSurface
                       ? "text-[#f3ede3]"
-                      : "text-[#1c1917]",
+                      : "text-[#1b1109]",
                 )}
               >
                 <span className="font-semibold">{computed.headline}</span>
@@ -748,7 +748,7 @@ export const ReadingMilestoneProgressBar: React.FC<
                 ),
                 darkSurface
                   ? "bg-[#191511] border-[#453a2d] text-[#f3ede3]"
-                  : "bg-[#fffdf9] border-[#d6c9b4] text-[#1c1917]",
+                  : "bg-[#fffdf9] border-[#d6c9b4] text-[#1b1109]",
               )}
             >
               {hoveredMilestone ? (
@@ -826,7 +826,7 @@ export const ReadingMilestoneProgressBar: React.FC<
                     ? "bg-black/45"
                     : darkSurface
                       ? "bg-[#14110e]/70"
-                      : "bg-[#fbf9f5]/85",
+                      : "bg-[#dcc7a5]/85",
                 )}
               />
             ))}
@@ -913,7 +913,7 @@ export const ReadingMilestoneProgressBar: React.FC<
                         ? "bg-[#1a1510] border-white/45 group-hover:border-amber-200"
                         : darkSurface
                           ? "bg-[#191511] border-[#645748] group-hover:border-[#d4a052]"
-                          : "bg-[#fbf9f5] border-[#bfaE96] group-hover:border-[#9c6b27]",
+                          : "bg-[#dcc7a5] border-[#bfaE96] group-hover:border-[#9c6b27]",
                   )}
                 />
               </button>
@@ -958,10 +958,10 @@ export const ReadingMilestoneProgressBar: React.FC<
                           : milestone.reached
                             ? darkSurface
                               ? "text-[#dfd5c7]"
-                              : "text-[#2c241a]"
+                              : "text-[#21150c]"
                             : darkSurface
                               ? "text-[#867b6d] hover:text-[#cfc5b7]"
-                              : "text-[#857766] hover:text-[#2c241a]",
+                              : "text-[#857766] hover:text-[#2d1f13]",
                       )}
                     >
                       {milestone.key === "complete" && (
