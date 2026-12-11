@@ -176,6 +176,96 @@ export function extractTranslatorFromImportSource(
 }
 
 /**
+ * Full single-book translator detection used by the import & reimport harnesses:
+ *   1. Deterministic URL/front-matter extraction (Standard Ebooks slug, Gutenberg header, "Translated by ...")
+ *   2. Gutendex metadata API for Project Gutenberg URLs
+ *   3. Gemini identification fallback when a work was originally written in a non-English language
+ */
+export async function detectTranslatorForImportBook(params: {
+  title: string;
+  author: string;
+  year?: string;
+  sourceUrl?: string;
+  rawText?: string;
+  gAI?: GoogleGenAI | null;
+}): Promise<{ translatedBy: string | null; source: "deterministic" | "gutendex" | "gemini" | "none" }> {
+  const deterministic = extractTranslatorFromImportSource(params.sourceUrl, params.rawText);
+  if (deterministic) {
+    return { translatedBy: deterministic.slice(0, 160), source: "deterministic" };
+  }
+
+  const pgId = extractGutenbergIdFromUrl(params.sourceUrl);
+  if (pgId) {
+    try {
+      const gutendexMap = await fetchGutendexTranslatorsByIds([pgId]);
+      const fromGutendex = gutendexMap.get(pgId);
+      if (fromGutendex) {
+        return { translatedBy: fromGutendex.slice(0, 160), source: "gutendex" };
+      }
+    } catch {
+      // Non-fatal: fall through to Gemini fallback
+    }
+  }
+
+  const gAI = params.gAI;
+  const excerpt = String(params.rawText || "").replace(/\s+/g, " ").trim().slice(0, 1500);
+  if (!gAI || !params.title.trim() || !params.author.trim() || excerpt.length < 80) {
+    return { translatedBy: null, source: "none" };
+  }
+
+  try {
+    const resp = await gAI.models.generateContent({
+      model: "gemini-4-hydrogen",
+      contents: `Determine whether this literary work was originally written in a non-English language, and if so identify the English translator of the specific edition shown in opening_excerpt / source_url.
+
+Book: "${params.title}" by ${params.author} (${params.year || "classic"})
+source_url: ${params.sourceUrl || "(none)"}
+opening_excerpt: ${JSON.stringify(excerpt)}
+
+Rules:
+- If the book was originally written in English (including British, American, Irish, Australian, Canadian, or English-language works, or Shakespeare), set isTranslated: false and translator: "".
+- If it was originally written in a non-English language AND you can identify the exact English translator of THIS edition from the opening_excerpt or source_url with at least medium confidence (e.g., Constance Garnett, Richard Pevear & Larissa Volokhonsky, C. K. Scott Moncrieff, Louise & Aylmer Maude, Benjamin Jowett, Gregory Rabassa, Stuart Gilbert, Matthew Ward, Donald Keene, Andrew Hurley, etc.), return the full canonical translator name(s) and confidence "high" or "medium".
+- If you cannot reliably identify the translator of this specific edition, set translator: "" and confidence: "low".`,
+      config: {
+        temperature: 0.1,
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            isTranslated: { type: Type.BOOLEAN },
+            translator: { type: Type.STRING },
+            confidence: { type: Type.STRING, enum: ["high", "medium", "low"] },
+          },
+          required: ["isTranslated", "translator", "confidence"],
+        },
+      },
+    });
+    const parsed = JSON.parse(resp.text || "{}") as {
+      isTranslated?: boolean;
+      translator?: string;
+      confidence?: string;
+    };
+    const candidate = String(parsed.translator || "")
+      .replace(/^translated\s+by\s+/i, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 160);
+    if (
+      parsed.isTranslated &&
+      candidate.length >= 3 &&
+      parsed.confidence !== "low" &&
+      !/^(?:unknown|none|n\/a|english|original)$/i.test(candidate)
+    ) {
+      return { translatedBy: candidate, source: "gemini" };
+    }
+  } catch {
+    // Non-fatal: translator detection is best-effort
+  }
+
+  return { translatedBy: null, source: "none" };
+}
+
+/**
  * Batch-fetches translator names from Gutendex for Project Gutenberg ebook IDs.
  */
 export async function fetchGutendexTranslatorsByIds(

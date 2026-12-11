@@ -16,7 +16,7 @@ import {
 const DISCOVERY_MODEL = "gemini-4-hydrogen";
 const VALIDATION_MODEL = "gemini-4-hydrogen";
 const S3_CACHE_PREFIX = "highlights-discover-cache";
-const CACHE_SCHEMA_VERSION = 3;
+const CACHE_SCHEMA_VERSION = 4;
 const MEMORY_CACHE_TTL_MS = 30 * 60 * 1000;
 const MEMORY_CACHE_MAX = 300;
 
@@ -420,6 +420,7 @@ function buildEditionAnchors(data: LoadedNovelEditionData): EditionAnchors {
   for (let cIdx = 0; cIdx < Math.min(2, chapters.length) && charBudget < 420; cIdx++) {
     const scenes = chapters[cIdx]?.scenes || [];
     for (const sc of scenes) {
+      if (sc?.id?.endsWith("-intro")) continue;
       for (const line of sc?.dialogue || []) {
         const text = typeof line?.text === "string" ? line.text.trim() : "";
         if (text.length < 30) continue;
@@ -582,6 +583,7 @@ function findLexicalCandidatePassages(
     const scenes = ch?.scenes || [];
     for (let sIdx = 0; sIdx < scenes.length; sIdx++) {
       const sc = scenes[sIdx];
+      if (sc?.id?.endsWith("-intro")) continue;
       const sceneTitle = sc?.title || `Scene ${sIdx + 1}`;
       const dialogue = sc?.dialogue || [];
 

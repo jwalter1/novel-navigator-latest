@@ -179,6 +179,10 @@ export interface ReimportSnapshot {
     hasStylePrompt: boolean;
     hasHideChapterNumbering: boolean;
     hasShortOverview: boolean;
+    hasWikidataId: boolean;
+    hasOpenLibraryWorkId: boolean;
+    hasWikipediaUrl: boolean;
+    hasTranslatedBy: boolean;
     canPreserveDirectly: boolean;
   };
   cover: {
@@ -501,6 +505,10 @@ export async function captureReimportSnapshot(params: {
       hasStylePrompt: Boolean(metadata?.stylePrompt),
       hasHideChapterNumbering: Boolean(metadata?.hideChapterNumbering),
       hasShortOverview: Boolean(shortOverview),
+      hasWikidataId: Boolean(metadata?.wikidataId),
+      hasOpenLibraryWorkId: Boolean(metadata?.openLibraryWorkId),
+      hasWikipediaUrl: Boolean(metadata?.wikipediaUrl),
+      hasTranslatedBy: Boolean(metadata?.translatedBy),
       canPreserveDirectly,
     },
     cover: {

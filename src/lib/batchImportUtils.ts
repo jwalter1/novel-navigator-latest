@@ -1,24 +1,24 @@
-import type { NovelMetadata } from "../types";
-import type { ImportQueueItem } from "../services/importQueueService";
+import type { NovelMetadata } from "../types.ts";
+import type { ImportQueueItem } from "../services/importQueueService.ts";
 import type {
   DiscoveredBookSource,
   DiscoverySourceArchive,
   ReimportQueueEntryDto,
-} from "../services/importService";
-import type { ImportBookMode } from "./importCostEstimator";
-import type { BookImportDraft } from "../components/BookImporterTab";
+} from "../services/importService.ts";
+import type { ImportBookMode } from "./importCostEstimator.ts";
+import type { BookImportDraft } from "../components/BookImporterTab.tsx";
 import {
   canonicalizeBookTitle,
   extractAuthorSurname,
-} from "./bookSearchDedupe";
+} from "./bookSearchDedupe.ts";
 import {
   cleanImportQueueNote,
   getQuickBookOverview,
   isMeaningfulImportQueueNote,
-} from "../data/novelShortOverviews";
-import { lookupGreatestBooksListPremise } from "../data/greatestBooksListPremises";
-import { getGreatestBooksScoreForBook } from "../data/greatestBooksScores";
-import { getGreatestAuthorScore } from "../data/greatestAuthorsScores";
+} from "../data/novelShortOverviews.ts";
+import { lookupGreatestBooksListPremise } from "../data/greatestBooksListPremises.ts";
+import { getGreatestBooksScoreForBook } from "../data/greatestBooksScores.ts";
+import { getGreatestAuthorScore } from "../data/greatestAuthorsScores.ts";
 
 export type BatchImportMode = "import" | "reimport";
 
@@ -30,6 +30,7 @@ export interface BatchQueueItem {
   queueItemId?: string;
   title: string;
   author: string;
+  translatedBy?: string;
   year?: string;
   sourceUrl?: string;
   shortOverview?: string;
@@ -39,6 +40,9 @@ export interface BatchQueueItem {
   recommendedBookMode?: ImportBookMode;
   goodreadsRating?: number;
   goodreadsUrl?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
+  wikipediaUrl?: string;
   greatestBooksScore?: number | null;
   greatestAuthorScore?: number | null;
 }
@@ -282,6 +286,8 @@ export function buildBatchQueueItemFromImportQueue(
     author: item.author,
     year: item.year,
     sourceUrl: item.sourceUrl,
+    wikidataId: item.wikidataId,
+    openLibraryWorkId: item.openLibraryWorkId,
     shortOverview: preservedPremise,
     greatestBooksScore: getGreatestBooksScoreForBook({
       importedNovelId: item.importedNovelId,
@@ -309,6 +315,7 @@ export function buildBatchQueueItemFromReimport(
     novelId: novel.id,
     title: novel.title,
     author: novel.author,
+    translatedBy: novel.translatedBy,
     year: novel.year,
     reimportReason: `${entry.category}: ${entry.reason}`,
     reimportCategory: entry.category,
@@ -316,6 +323,9 @@ export function buildBatchQueueItemFromReimport(
     recommendedBookMode: entry.recommendedBookMode,
     goodreadsRating: novel.goodreadsRating,
     goodreadsUrl: novel.goodreadsUrl,
+    wikidataId: novel.wikidataId,
+    openLibraryWorkId: novel.openLibraryWorkId,
+    wikipediaUrl: novel.wikipediaUrl,
     shortOverview: preservedPremise,
     greatestBooksScore: getGreatestBooksScoreForBook({
       importedNovelId: novel.id,
@@ -338,11 +348,15 @@ export function batchItemToBookImportDraft(
     recommendedBookMode: item.recommendedBookMode,
     title: item.title,
     author: item.author,
+    translatedBy: item.translatedBy,
     year: item.year,
     sourceUrl: item.sourceUrl,
     queueItemId: item.queueItemId,
     goodreadsRating: item.goodreadsRating,
     goodreadsUrl: item.goodreadsUrl,
+    wikidataId: item.wikidataId,
+    openLibraryWorkId: item.openLibraryWorkId,
+    wikipediaUrl: item.wikipediaUrl,
     shortOverview: item.shortOverview,
     greatestBooksScore: item.greatestBooksScore,
     greatestAuthorScore: item.greatestAuthorScore,

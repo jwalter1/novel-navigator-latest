@@ -1742,6 +1742,7 @@ export function buildCharacterSpritePrompt(
 
 export async function optimizeSpriteWithImageMagick(
   rawBuffer: Buffer,
+  fallbackMimeType = "image/jpeg",
 ): Promise<{
   buffer: Buffer;
   contentType: string;
@@ -1780,7 +1781,7 @@ export async function optimizeSpriteWithImageMagick(
   } catch {
     return {
       buffer: rawBuffer,
-      contentType: "image/jpeg",
+      contentType: fallbackMimeType || "image/jpeg",
       optimizedByImageMagick: false,
     };
   } finally {
@@ -1821,10 +1822,14 @@ export async function generateCharacterSpriteWithGemini(params: {
 
   const parts: any[] = response?.candidates?.[0]?.content?.parts || [];
   let base64Image = "";
+  let rawMimeType = "image/jpeg";
   for (const part of parts) {
     if (part?.thought) continue;
     if (part?.inlineData?.data) {
       base64Image = part.inlineData.data;
+      if (typeof part.inlineData.mimeType === "string" && part.inlineData.mimeType) {
+        rawMimeType = part.inlineData.mimeType;
+      }
       break;
     }
   }
@@ -1836,7 +1841,7 @@ export async function generateCharacterSpriteWithGemini(params: {
   }
 
   const rawBuffer = Buffer.from(base64Image, "base64");
-  const optimized = await optimizeSpriteWithImageMagick(rawBuffer);
+  const optimized = await optimizeSpriteWithImageMagick(rawBuffer, rawMimeType);
 
   return {
     buffer: optimized.buffer,

@@ -73,7 +73,9 @@ Remove ONLY the temporary generated cover file from `src/assets/images/` via `rm
 
 Append a `NovelMetadata` object to `NOVELS_METADATA`:
 
-- Include `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, **`hideChapterNumbering: true`**, and `importedAt`.
+- Include `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `wikipediaUrl`, `wikidataId`, `openLibraryWorkId`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, **`hideChapterNumbering: true`**, and `importedAt`.
+- **Translator (`translatedBy`)**: For translated non-English works, record the verified English translator (`translatedBy`) from Standard Ebooks URL metadata, Gutenberg/Gutendex headers, front matter, or edition verification (omit for original English-language works).
+- **Canonical Work Authority IDs (`wikidataId`, `openLibraryWorkId`) & `wikipediaUrl`**: Preserve any existing/queued IDs and resolve missing `wikidataId` (`Q...`), `openLibraryWorkId` (`OL...W`), and `wikipediaUrl` via `server/workAuthorityResolver.ts` (never invent IDs).
 - Assign genres strictly from the existing audited 25-genre taxonomy (zero singleton genres):
   `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
 - Add `'<book-id>': '<premise>'` to `NOVEL_SHORT_OVERVIEWS` in `src/data/novelShortOverviews.ts`, **preserving** any meaningful (non-boilerplate) premise already on the import queue item (`next_queued_book.ts`), in `src/data/greatestBooksListPremises.ts`, or in `NOVEL_SHORT_OVERVIEWS` (for reimports); only author a new ~10–15 word standalone premise when none exists.
@@ -107,7 +109,7 @@ npx tsx skills/import_book/scripts/assign_voices.ts <book-id>
 editionTotal = sum(scene.dialogue.length) + chapters.length
 ```
 
-Add `'<book-id>': { abridged, unabridged, total: unabridged }` to `NOVEL_PAGE_COUNTS`, then compute and write structure checksums (`abridgedHash`, `unabridgedHash`, and book page estimates):
+Add `'<book-id>': { abridged, unabridged, total: unabridged }` to `NOVEL_PAGE_COUNTS`, then compute and write structure checksums (`abridgedHash`, `unabridgedHash`, `abridgedBookPages`, and `unabridgedBookPages` — also used to append deterministic cache-busting version tags on bundle requests):
 
 ```bash
 npx tsx skills/import_book/scripts/update_structure_hashes.ts <book-id>

@@ -13,6 +13,7 @@ import {
   useActiveImmersiveWordIndex,
   useLiveReadProgress,
 } from "../lib/audioProgressStore";
+import { findSavedHighlightSpansInText } from "../lib/highlightMatcher";
 
 export interface VisualImmersiveProgressBarProps {
   isDarkMode: boolean;
@@ -125,37 +126,27 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
         );
 
         if (currentDialogueHighlights.length > 0) {
-          const highlightTexts = Array.from(
-            new Set(
-              currentDialogueHighlights
-                .map((h) => h.text.trim())
-                .filter((t) => t.length > 0 && rawText.includes(t)),
-            ),
-          ).sort((a, b) => b.length - a.length);
-
-          if (highlightTexts.length > 0) {
-            const escaped = highlightTexts.map((t) =>
-              t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+          const spans = findSavedHighlightSpansInText(
+            rawText,
+            currentDialogueHighlights.map((h) => h.text),
+          );
+          for (const span of spans) {
+            const isJustApplied = Boolean(
+              isHighlightRecentHere &&
+                recentlyAppliedHighlight &&
+                (span.matchedText === recentlyAppliedHighlight.text ||
+                  recentlyAppliedHighlight.text.includes(span.matchedText) ||
+                  span.matchedText.includes(recentlyAppliedHighlight.text) ||
+                  currentDialogueHighlights.some(
+                    (h) => h.text.trim() === recentlyAppliedHighlight.text.trim(),
+                  )),
             );
-            const regex = new RegExp(`(${escaped.join("|")})`, "g");
-            let match: RegExpExecArray | null;
-            while ((match = regex.exec(rawText)) !== null) {
-              if (match[0].length > 0) {
-                const isJustApplied = Boolean(
-                  isHighlightRecentHere &&
-                    recentlyAppliedHighlight &&
-                    (match[0] === recentlyAppliedHighlight.text ||
-                      recentlyAppliedHighlight.text.includes(match[0]) ||
-                      match[0].includes(recentlyAppliedHighlight.text)),
-                );
-                result.push({
-                  start: match.index,
-                  end: match.index + match[0].length,
-                  kind: "saved",
-                  isJustApplied,
-                });
-              }
-            }
+            result.push({
+              start: span.start,
+              end: span.end,
+              kind: "saved",
+              isJustApplied,
+            });
           }
         }
 

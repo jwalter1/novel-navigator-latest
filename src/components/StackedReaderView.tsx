@@ -265,6 +265,7 @@ export interface StackedReaderViewProps {
   onVocabWordHover?: (targetEl: HTMLElement | null) => void;
   onShareQuote?: (payload: QuoteSharePayload) => void;
   onViewReady?: () => void;
+  jumpRequestNonce?: number;
 }
 
 export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
@@ -363,6 +364,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   onVocabWordHover,
   onShareQuote,
   onViewReady,
+  jumpRequestNonce = 0,
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const clickSelectTimerRef = useRef<number | null>(null);
@@ -604,22 +606,42 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     } catch {}
   }, [showModernEnglish]);
 
+  const lastHandledJumpNonceRef = useRef<number>(jumpRequestNonce);
+  const pendingForceScrollRef = useRef<boolean>(
+    jumpRequestNonce > 0 || currentDialogueIndex > 0,
+  );
+  const pendingJumpUsedWindowResetRef = useRef<boolean>(false);
+
   // Re-center infinite scroll window when edition or chapter/scene jumps outside rendered range
   useEffect(() => {
     const sessionChanged = lastWindowSessionKeyRef.current !== viewSessionKey;
+    const isExplicitJump = jumpRequestNonce !== lastHandledJumpNonceRef.current;
+
     if (sessionChanged) {
       lastWindowSessionKeyRef.current = viewSessionKey;
       isUserScrollDetachedRef.current = false;
       setIsUserScrollDetached(false);
     }
 
-    const detached = !sessionChanged && isUserScrollDetachedRef.current;
+    if (isExplicitJump) {
+      lastHandledJumpNonceRef.current = jumpRequestNonce;
+      pendingForceScrollRef.current = true;
+      isUserScrollDetachedRef.current = false;
+      setIsUserScrollDetached(false);
+      setIsScrollFocusing(false);
+      setScrollFocalLocation(null);
+      setSceneTextFilter("");
+      setSpeakerFilter("all");
+    }
+
+    const detached = !sessionChanged && !isExplicitJump && isUserScrollDetachedRef.current;
 
     setWindowRange((prev) => {
       if (flatScenes.length === 0) return { start: 0, end: 0 };
       const maxIdx = flatScenes.length - 1;
       const clampedActive = Math.max(0, Math.min(maxIdx, activeFlatIndex));
       if (clampedActive >= prev.start && clampedActive <= prev.end) {
+        pendingJumpUsedWindowResetRef.current = false;
         // Keep at least two lookahead scenes mounted below the active scene for instant transitions
         const desiredEnd = Math.min(maxIdx, Math.max(prev.end, clampedActive + 2));
         if (desiredEnd === prev.end && prev.end <= maxIdx) return prev;
@@ -632,6 +654,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           end: Math.max(0, Math.min(maxIdx, prev.end)),
         };
       }
+      pendingJumpUsedWindowResetRef.current = true;
       return {
         start: clampedActive,
         end: Math.min(maxIdx, clampedActive + 2),
@@ -641,7 +664,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
       setIsScrollFocusing(false);
       setScrollFocalLocation(null);
     }
-  }, [activeFlatIndex, flatScenes.length, selectedNovelId, activeVersion, viewSessionKey]);
+  }, [activeFlatIndex, flatScenes.length, selectedNovelId, activeVersion, viewSessionKey, jumpRequestNonce]);
 
   // Keep focal location synced to playback whenever active passage steps forward/backward
   // (unless the user manually repositioned the scroll)
@@ -1399,7 +1422,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           programmaticScrollTimerRef.current = window.setTimeout(() => {
             isProgrammaticScrollRef.current = false;
             programmaticScrollTimerRef.current = null;
-          }, 80);
+          }, 180);
         } else {
           lastScrollTopRef.current = container.scrollTop;
         }
@@ -1426,7 +1449,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
           programmaticScrollTimerRef.current = window.setTimeout(() => {
             isProgrammaticScrollRef.current = false;
             programmaticScrollTimerRef.current = null;
-          }, 80);
+          }, 180);
         }
       };
 
@@ -1470,24 +1493,64 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     scrollToActiveRow,
   ]);
 
-  // Smoothly scroll active dialogue into view as playback progresses across scenes
-  // (skipped if the user manually repositioned the scroll, until they click Jump to Active / resume Auto-Scroll)
+  // Smoothly scroll active dialogue into view as playback progresses across scenes,
+  // and always force-scroll on explicit jumps (highlights, bookmarks, search, quick jump)
+  // even if scroll was detached, autoFollow is off, or the target scene just mounted.
   useEffect(() => {
-    if (!autoFollow || isUserScrollDetachedRef.current) return;
+    const isForcedJump = pendingForceScrollRef.current;
+    if (!isForcedJump && (!autoFollow || isUserScrollDetachedRef.current)) return;
+
     const activeKey = `${currentChapterIndex}-${currentSceneIndex}-${currentDialogueIndex}`;
-    if (rowRefs.current[activeKey]) {
-      const raf = requestAnimationFrame(() => {
-        if (isUserScrollDetachedRef.current) return;
-        scrollToActiveRow("smooth");
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-    const timer = window.setTimeout(() => {
-      if (isUserScrollDetachedRef.current) return;
-      scrollToActiveRow("smooth");
-    }, 35);
-    return () => window.clearTimeout(timer);
-  }, [currentChapterIndex, currentSceneIndex, currentDialogueIndex, autoFollow, scrollToActiveRow]);
+    let rafId: number | null = null;
+    let settleTimer: number | null = null;
+    let cancelled = false;
+    let attempts = 0;
+
+    const tryScroll = () => {
+      if (cancelled) return;
+      if (!isForcedJump && isUserScrollDetachedRef.current) return;
+
+      const rowEl = rowRefs.current[activeKey];
+      if (rowEl && rowEl.isConnected) {
+        const useInstant = isForcedJump && pendingJumpUsedWindowResetRef.current;
+        if (isForcedJump) {
+          pendingForceScrollRef.current = false;
+          pendingJumpUsedWindowResetRef.current = false;
+        }
+        scrollToActiveRow(useInstant ? "auto" : "smooth");
+        if (isForcedJump) {
+          // Re-align once after any scene artwork or font layout settles
+          settleTimer = window.setTimeout(() => {
+            if (!cancelled && !isUserScrollDetachedRef.current) {
+              scrollToActiveRow("auto");
+            }
+          }, 160);
+        }
+        return;
+      }
+
+      if (attempts < 8) {
+        attempts += 1;
+        rafId = requestAnimationFrame(tryScroll);
+      }
+    };
+
+    rafId = requestAnimationFrame(tryScroll);
+    return () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+    };
+  }, [
+    currentChapterIndex,
+    currentSceneIndex,
+    currentDialogueIndex,
+    windowRange.start,
+    windowRange.end,
+    jumpRequestNonce,
+    autoFollow,
+    scrollToActiveRow,
+  ]);
 
   const expandNextScene = useCallback(() => {
     const now = performance.now();
@@ -1540,7 +1603,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     // Avoid forced synchronous layout reads (scrollHeight / getBoundingClientRect)
     // during programmatic smooth scroll glides; scrollToActiveRow already resets
     // offscreen/scroll-focus states and IntersectionObserver handles bottom expansion.
-    if (isProgrammaticScrollRef.current) return;
+    if (isProgrammaticScrollRef.current || pendingForceScrollRef.current) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
@@ -1578,7 +1641,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     }
 
     scrollRafRef.current = requestAnimationFrame(() => {
-      if (isProgrammaticScrollRef.current) return;
+      if (isProgrammaticScrollRef.current || pendingForceScrollRef.current) return;
       const c = scrollContainerRef.current;
       if (!c) return;
       const cRect = c.getBoundingClientRect();

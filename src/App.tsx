@@ -318,7 +318,9 @@ import {
   NOVELS_METADATA,
 } from "./data/bookData";
 import {
+  matchQuoteToChapters,
   normalizeHighlightKey,
+  normalizeHighlightText,
   resolveDiscoveredHighlightLocation,
   type DiscoveredHighlightCandidate,
   type MatchedHighlightLocation,
@@ -598,7 +600,9 @@ export default function App() {
     chapterTitle?: string;
     sceneTitle?: string;
     matchText?: string;
+    highlightId?: string;
   } | null>(null);
+  const [jumpRequestNonce, setJumpRequestNonce] = useState(0);
   const skipProgressRestoreNovelRef = useRef<string | null>(null);
   const pendingAutoStartRef = useRef<{
     novelId: string;
@@ -1383,6 +1387,9 @@ export default function App() {
             ...item.metadata,
             coverImage: item.metadata.coverImage || prev.coverImage,
             translatedBy: item.metadata.translatedBy || prev.translatedBy,
+            wikidataId: item.metadata.wikidataId || prev.wikidataId,
+            openLibraryWorkId: item.metadata.openLibraryWorkId || prev.openLibraryWorkId,
+            wikipediaUrl: item.metadata.wikipediaUrl || prev.wikipediaUrl,
             goodreadsRating: item.metadata.goodreadsRating ?? prev.goodreadsRating,
             goodreadsUrl: item.metadata.goodreadsUrl || prev.goodreadsUrl,
           };
@@ -1630,6 +1637,9 @@ export default function App() {
         (str || "").replace(/\s+/g, " ").trim().toLowerCase();
 
       const rawNeedle = norm(target.matchText).replace(/(?:\.\.\.|…)+$/g, "").trim();
+      const looseNeedle = normalizeHighlightText(
+        (target.matchText || "").replace(/(?:\.\.\.|…)+$/g, ""),
+      );
       const targetChapterTitle = norm(target.chapterTitle);
       const targetSceneTitle = norm(target.sceneTitle);
 
@@ -1646,18 +1656,33 @@ export default function App() {
         ? Math.max(0, Math.min(target.dialogueIndex, directSc.dialogue.length - 1))
         : 0;
       const directLine = directSc?.dialogue?.[safeDialogue];
+      const directNextLine = directSc?.dialogue?.[safeDialogue + 1];
 
-      const doesLineMatch = (lineText?: string) => {
-        if (!rawNeedle) return false;
+      const doesLineMatch = (lineText?: string, nextLineText?: string) => {
+        if (!rawNeedle && !looseNeedle) return false;
         const lineNorm = norm(lineText);
         if (!lineNorm) return false;
-        if (lineNorm.includes(rawNeedle)) return true;
+        if (rawNeedle && lineNorm.includes(rawNeedle)) return true;
         if (rawNeedle.length >= 20 && rawNeedle.includes(lineNorm)) return true;
+
+        const looseLine = normalizeHighlightText(lineText || "");
+        if (looseNeedle.length >= 12 && looseLine.includes(looseNeedle)) return true;
+        if (looseLine.length >= 20 && looseNeedle.includes(looseLine)) return true;
+
+        if (nextLineText && looseNeedle.length >= 16) {
+          const loosePair = `${looseLine} ${normalizeHighlightText(nextLineText)}`.trim();
+          if (loosePair.includes(looseNeedle)) return true;
+        }
         return false;
       };
 
-      // 1. Verify if stored indices already point to the exact matching text (and scene if same indices)
-      if (directLine && (!rawNeedle || doesLineMatch(directLine.text))) {
+      const isDirectIntro = Boolean(directSc?.id?.endsWith("-intro"));
+
+      // 1. Verify if stored indices already point to the exact matching text (skipping intro cards when matchText is provided)
+      if (
+        directLine &&
+        (!rawNeedle || (!isDirectIntro && doesLineMatch(directLine.text, directNextLine?.text)))
+      ) {
         return {
           chapterIndex: safeChapter,
           sceneIndex: safeScene,
@@ -1666,9 +1691,10 @@ export default function App() {
         };
       }
 
-      // 2. Search entire novel for matching passage text (handles intro scenes, repagination, index shifts)
-      if (rawNeedle.length >= 6) {
+      // 2. Search entire novel for matching passage text (handles intro scenes, repagination, punctuation differences, and index shifts)
+      if (rawNeedle.length >= 6 || looseNeedle.length >= 6) {
         const needlePrefix = rawNeedle.slice(0, Math.min(40, rawNeedle.length));
+        const loosePrefix = looseNeedle.slice(0, Math.min(40, looseNeedle.length));
         let bestMatch: {
           chapterIndex: number;
           sceneIndex: number;
@@ -1690,6 +1716,7 @@ export default function App() {
           const scenesList = ch?.scenes || [];
           for (let sIdx = 0; sIdx < scenesList.length; sIdx++) {
             const sc = scenesList[sIdx];
+            if (sc?.id?.endsWith("-intro")) continue;
             const scTitleNorm = norm(sc?.title);
             const sceneBonus =
               targetSceneTitle &&
@@ -1701,18 +1728,31 @@ export default function App() {
 
             const dialogueList = sc?.dialogue || [];
             for (let dIdx = 0; dIdx < dialogueList.length; dIdx++) {
-              const lineNorm = norm(dialogueList[dIdx]?.text);
+              const lineText = dialogueList[dIdx]?.text || "";
+              const lineNorm = norm(lineText);
               if (!lineNorm) continue;
+              const looseLine = normalizeHighlightText(lineText);
 
               let textScore = 0;
               if (lineNorm === rawNeedle || lineNorm.startsWith(rawNeedle)) {
                 textScore = 1000;
-              } else if (lineNorm.includes(rawNeedle)) {
+              } else if (rawNeedle && lineNorm.includes(rawNeedle)) {
                 textScore = 750;
+              } else if (looseNeedle.length >= 12 && looseLine.includes(looseNeedle)) {
+                textScore = 720;
               } else if (lineNorm.length >= 20 && rawNeedle.startsWith(lineNorm)) {
                 textScore = 650;
+              } else if (looseLine.length >= 20 && looseNeedle.includes(looseLine)) {
+                textScore = 620;
               } else if (needlePrefix.length >= 16 && lineNorm.includes(needlePrefix)) {
                 textScore = 450;
+              } else if (loosePrefix.length >= 16 && looseLine.includes(loosePrefix)) {
+                textScore = 430;
+              } else if (looseNeedle.length >= 20 && dIdx + 1 < dialogueList.length) {
+                const nextLoose = normalizeHighlightText(dialogueList[dIdx + 1]?.text || "");
+                if (nextLoose && `${looseLine} ${nextLoose}`.includes(looseNeedle)) {
+                  textScore = 700;
+                }
               }
 
               if (textScore > 0) {
@@ -1741,6 +1781,24 @@ export default function App() {
             dialogueIndex: bestMatch.dialogueIndex,
             matchedText: true,
           };
+        }
+
+        // 2b. Fuzzy lexical/bigram match for slightly paraphrased or older imported highlights
+        if (target.matchText && looseNeedle.length >= 14) {
+          const fuzzyMatch = matchQuoteToChapters(
+            target.matchText,
+            chaptersList,
+            target.chapterTitle,
+            target.sceneTitle,
+          );
+          if (fuzzyMatch.matched) {
+            return {
+              chapterIndex: fuzzyMatch.chapterIndex,
+              sceneIndex: fuzzyMatch.sceneIndex,
+              dialogueIndex: fuzzyMatch.dialogueIndex,
+              matchedText: true,
+            };
+          }
         }
       }
 
@@ -2028,6 +2086,50 @@ export default function App() {
             setCurrentChapterIndex(resolved.chapterIndex);
             setCurrentSceneIndex(resolved.sceneIndex);
             setCurrentDialogueIndex(resolved.dialogueIndex);
+            setJumpRequestNonce((n) => n + 1);
+            if (pendingJump.highlightId) {
+              const targetHl = highlightsRef.current.find(
+                (h) => h.id === pendingJump.highlightId,
+              );
+              if (targetHl) {
+                const resolvedCh = data.chapters?.[resolved.chapterIndex];
+                const resolvedSc = resolvedCh?.scenes?.[resolved.sceneIndex];
+                const needsHeal =
+                  targetHl.chapterIndex !== resolved.chapterIndex ||
+                  targetHl.sceneIndex !== resolved.sceneIndex ||
+                  targetHl.dialogueIndex !== resolved.dialogueIndex ||
+                  (targetHl.version && targetHl.version !== version);
+                if (needsHeal) {
+                  const healed: Highlight = {
+                    ...targetHl,
+                    version,
+                    chapterIndex: resolved.chapterIndex,
+                    sceneIndex: resolved.sceneIndex,
+                    dialogueIndex: resolved.dialogueIndex,
+                    chapterTitle: resolvedCh?.title || targetHl.chapterTitle,
+                    sceneTitle: resolvedSc?.title || targetHl.sceneTitle,
+                  };
+                  setHighlights((prev) =>
+                    prev.map((h) => (h.id === healed.id ? healed : h)),
+                  );
+                  void saveHighlight(healed, user?.uid).catch(() => {});
+                }
+                if (
+                  targetHl.aiInsight?.trim() ||
+                  targetHl.source === "companion" ||
+                  targetHl.note?.trim() ||
+                  (targetHl.tags && targetHl.tags.length > 0)
+                ) {
+                  setIsSideNotesCollapsed(false);
+                }
+                triggerAppliedHighlightAnimation(
+                  resolved.chapterIndex,
+                  resolved.sceneIndex,
+                  resolved.dialogueIndex,
+                  targetHl.text,
+                );
+              }
+            }
             pendingJumpRef.current = null;
           } else {
             // Set indices immediately from synced cloud (if already resolved) or local progress
@@ -5901,6 +6003,7 @@ Keep the response concise and formatted with markdown.`;
     setCurrentChapterIndex(cIdx);
     setCurrentSceneIndex(sIdx);
     setCurrentDialogueIndex(dIdx);
+    setJumpRequestNonce((n) => n + 1);
     setHistory([]);
     setIsQuickJumpOpen(false);
     setIsChapterMenuOpen(false);
@@ -5922,6 +6025,7 @@ Keep the response concise and formatted with markdown.`;
     setCurrentChapterIndex(cIdx);
     setCurrentSceneIndex(sIdx);
     setCurrentDialogueIndex(dIdx);
+    setJumpRequestNonce((n) => n + 1);
     setHistory([]);
     setIsVocabularyOpen(false);
     setIsMenuOpen(false);
@@ -6131,6 +6235,7 @@ Keep the response concise and formatted with markdown.`;
     chapterTitle?: string;
     sceneTitle?: string;
     matchText?: string;
+    highlightId?: string;
   }) => {
     handleStopAudio();
     unlockAudio();
@@ -6188,10 +6293,55 @@ Keep the response concise and formatted with markdown.`;
         }
       }
 
+      if (target.highlightId) {
+        const targetHl = highlightsRef.current.find(
+          (h) => h.id === target.highlightId,
+        );
+        if (targetHl) {
+          const resolvedCh = novel.chapters?.[resolved.chapterIndex];
+          const resolvedSc = resolvedCh?.scenes?.[resolved.sceneIndex];
+          const needsHeal =
+            targetHl.chapterIndex !== resolved.chapterIndex ||
+            targetHl.sceneIndex !== resolved.sceneIndex ||
+            targetHl.dialogueIndex !== resolved.dialogueIndex ||
+            (targetHl.version && targetHl.version !== activeVersion);
+          if (needsHeal) {
+            const healed: Highlight = {
+              ...targetHl,
+              version: activeVersion,
+              chapterIndex: resolved.chapterIndex,
+              sceneIndex: resolved.sceneIndex,
+              dialogueIndex: resolved.dialogueIndex,
+              chapterTitle: resolvedCh?.title || targetHl.chapterTitle,
+              sceneTitle: resolvedSc?.title || targetHl.sceneTitle,
+            };
+            setHighlights((prev) =>
+              prev.map((h) => (h.id === healed.id ? healed : h)),
+            );
+            void saveHighlight(healed, user?.uid).catch(() => {});
+          }
+          if (
+            targetHl.aiInsight?.trim() ||
+            targetHl.source === "companion" ||
+            targetHl.note?.trim() ||
+            (targetHl.tags && targetHl.tags.length > 0)
+          ) {
+            setIsSideNotesCollapsed(false);
+          }
+          triggerAppliedHighlightAnimation(
+            resolved.chapterIndex,
+            resolved.sceneIndex,
+            resolved.dialogueIndex,
+            targetHl.text,
+          );
+        }
+      }
+
       pendingJumpRef.current = null;
       setCurrentChapterIndex(resolved.chapterIndex);
       setCurrentSceneIndex(resolved.sceneIndex);
       setCurrentDialogueIndex(resolved.dialogueIndex);
+      setJumpRequestNonce((n) => n + 1);
       setIsMenuOpen(false);
     } else {
       pendingJumpRef.current = {
@@ -6203,6 +6353,7 @@ Keep the response concise and formatted with markdown.`;
         chapterTitle: target.chapterTitle,
         sceneTitle: target.sceneTitle,
         matchText: target.matchText,
+        highlightId: target.highlightId,
       };
       if (desiredVersion !== (bookVersions[target.novelId] || "unabridged")) {
         setBookVersions((prev) => ({
@@ -6413,11 +6564,23 @@ Keep the response concise and formatted with markdown.`;
     setHighlights((prev) => prev.filter((h) => h.id !== highlight.id));
   };
 
+  const resolveEffectiveBookVersion = (novelId: string): BookVersion => {
+    const meta = allMetadata.find((m) => m.id === novelId);
+    const requested: BookVersion =
+      bookVersions[novelId] ||
+      (novel && novel.metadata.id === novelId ? novel.version : undefined) ||
+      "unabridged";
+    if (meta?.allowedVersions && !meta.allowedVersions.includes(requested)) {
+      return meta.allowedVersions[0];
+    }
+    return requested;
+  };
+
   const handleResolveDiscoveredHighlightLocations = async (
     novelId: string,
     candidates: DiscoveredHighlightCandidate[],
   ): Promise<Record<string, MatchedHighlightLocation>> => {
-    const targetVersion: BookVersion = bookVersions[novelId] || "unabridged";
+    const targetVersion: BookVersion = resolveEffectiveBookVersion(novelId);
     let targetChapters =
       novel &&
       novel.metadata.id === novelId &&
@@ -6459,7 +6622,7 @@ Keep the response concise and formatted with markdown.`;
       return { importedCount: 0, skippedDuplicates: 0, matchedCount: 0 };
     }
 
-    const targetVersion: BookVersion = bookVersions[novelId] || "unabridged";
+    const targetVersion: BookVersion = resolveEffectiveBookVersion(novelId);
     const needsLookup = items.some((item) => !item.location);
     let targetChapters =
       novel &&
@@ -6620,6 +6783,14 @@ Keep the response concise and formatted with markdown.`;
 
   const handleLoadHighlight = (highlight: Highlight) => {
     lastActionTime.current = Date.now();
+    if (
+      highlight.aiInsight?.trim() ||
+      highlight.source === "companion" ||
+      highlight.note?.trim() ||
+      (highlight.tags && highlight.tags.length > 0)
+    ) {
+      setIsSideNotesCollapsed(false);
+    }
     void jumpToSavedLocation({
       novelId: highlight.novelId,
       version: highlight.version,
@@ -6629,6 +6800,7 @@ Keep the response concise and formatted with markdown.`;
       chapterTitle: highlight.chapterTitle,
       sceneTitle: highlight.sceneTitle,
       matchText: highlight.text,
+      highlightId: highlight.id,
     });
   };
 
@@ -11168,6 +11340,7 @@ Keep the response concise and formatted with markdown.`;
           currentScene={currentScene}
           currentSceneIndex={currentSceneIndex}
           currentDialogueIndex={currentDialogueIndex}
+          jumpRequestNonce={jumpRequestNonce}
           currentAbsoluteDialogueIndex={currentAbsoluteDialogueIndex}
           totalBookDialogues={totalBookDialogues}
           characters={characters}

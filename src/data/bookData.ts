@@ -1,15 +1,27 @@
 import { BookVersion, Chapter, Character, Novel } from '../types';
 import { NOVELS_METADATA as BASE_METADATA } from './novels/metadata';
+import { getNovelExpectedStructureHash } from './novelPageCounts';
 import { loadImportedNovel } from '../services/novelService';
 import { paginateChapters } from '../services/paginationService';
 import { enrichNovelCharacters } from '../lib/characterEnrichment';
 import { injectChapterIntros } from '../lib/progressChecksums';
-import { getDynamicCatalogRecord, getDynamicNovelMetadata } from '../lib/dynamicCatalog';
+import {
+  getDynamicCatalogRecord,
+  getDynamicNovelMetadata,
+  type ImportedCatalogRecord,
+} from '../lib/dynamicCatalog';
+
+interface ResolvedNovelVersionInfo {
+  dataVersion?: string;
+  structureHash?: string;
+  importedAt?: string;
+}
 
 const jsonCache: Record<string, unknown> = {};
 const jsonPromiseCache: Record<string, Promise<unknown>> = {};
 const staticNovelPromiseCache: Record<string, Promise<Novel | null>> = {};
 const resolvedNovelCache: Record<string, Novel> = {};
+const resolvedNovelVersionCache: Record<string, ResolvedNovelVersionInfo> = {};
 
 const NOVEL_FALLBACK_CACHE_NAME = 'novel-json-fallback-v1';
 let isPageUnloading = false;
@@ -39,6 +51,49 @@ class HttpFetchError extends Error {
   }
 }
 
+function resolveNovelVersionInfo(
+  id: string,
+  version: BookVersion,
+  dynamicRecord?: ImportedCatalogRecord,
+  metadata?: { importedAt?: string },
+): ResolvedNovelVersionInfo {
+  const dataVersion = dynamicRecord?.dataVersion?.trim() || undefined;
+  const structureHash = getNovelExpectedStructureHash(id, version)?.trim() || undefined;
+  const importedAt =
+    metadata?.importedAt?.trim() || dynamicRecord?.metadata?.importedAt?.trim() || undefined;
+  return { dataVersion, structureHash, importedAt };
+}
+
+function buildNovelVersionTag(info: ResolvedNovelVersionInfo): string {
+  const compactImportedAt = info.importedAt
+    ? info.importedAt.replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)
+    : '';
+  const releasePart = info.dataVersion || compactImportedAt;
+  if (releasePart && info.structureHash) {
+    return `${releasePart}-${info.structureHash}`;
+  }
+  return releasePart || info.structureHash || '';
+}
+
+function hasNovelVersionChanged(
+  prev: ResolvedNovelVersionInfo | undefined,
+  next: ResolvedNovelVersionInfo,
+): boolean {
+  if (!prev) return false;
+  if (prev.structureHash && next.structureHash && prev.structureHash !== next.structureHash) {
+    return true;
+  }
+  if (prev.dataVersion && next.dataVersion && prev.dataVersion !== next.dataVersion) {
+    return true;
+  }
+  if (prev.importedAt && next.importedAt && prev.importedAt !== next.importedAt) {
+    return true;
+  }
+  const prevHasAny = Boolean(prev.structureHash || prev.dataVersion || prev.importedAt);
+  const nextHasAny = Boolean(next.structureHash || next.dataVersion || next.importedAt);
+  return !prevHasAny && nextHasAny;
+}
+
 async function readFallbackCacheJson<T>(url: string): Promise<T | null> {
   if (typeof caches === 'undefined') return null;
   try {
@@ -55,12 +110,36 @@ async function writeFallbackCacheJson(url: string, data: unknown): Promise<void>
   if (typeof caches === 'undefined') return;
   try {
     const cache = await caches.open(NOVEL_FALLBACK_CACHE_NAME);
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    const targetUrl = new URL(url, origin);
+    const targetEdition = targetUrl.searchParams.get('version');
+
     await cache.put(
       url,
       new Response(JSON.stringify(data), {
         status: 200,
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
       }),
+    );
+
+    // Prune superseded versions of the same novel resource so re-imports don't accumulate stale entries
+    const existingReqs = await cache.keys();
+    await Promise.all(
+      existingReqs
+        .filter((req) => {
+          try {
+            const reqUrl = new URL(req.url);
+            if (reqUrl.href === targetUrl.href) return false;
+            if (reqUrl.pathname !== targetUrl.pathname) return false;
+            if (targetEdition !== null && reqUrl.searchParams.get('version') !== targetEdition) {
+              return false;
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        })
+        .map((req) => cache.delete(req)),
     );
   } catch {
     // Ignore storage quota or private-mode cache errors
@@ -164,6 +243,9 @@ export function invalidateClientNovelCache(novelId: string): void {
   for (const key of Object.keys(resolvedNovelCache)) {
     if (key.startsWith(`${novelId}:`)) delete resolvedNovelCache[key];
   }
+  for (const key of Object.keys(resolvedNovelVersionCache)) {
+    if (key.startsWith(`${novelId}:`)) delete resolvedNovelVersionCache[key];
+  }
   for (const key of Object.keys(staticNovelPromiseCache)) {
     if (key.startsWith(`${novelId}:`)) delete staticNovelPromiseCache[key];
   }
@@ -202,14 +284,22 @@ export function getCachedNovelData(
 
 export async function getNovelData(id: string, version: BookVersion = 'abridged'): Promise<Novel | null> {
   const cacheKey = `${id}:${version}`;
-  if (resolvedNovelCache[cacheKey]) {
-    return resolvedNovelCache[cacheKey];
-  }
-
   const staticMeta = BASE_METADATA.find((n) => n.id === id);
-  const dynamicRecord = staticMeta ? undefined : getDynamicCatalogRecord(id);
+  const dynamicRecord = getDynamicCatalogRecord(id);
   const metadata = staticMeta || dynamicRecord?.metadata || getDynamicNovelMetadata(id);
   const preferS3Route = Boolean(staticMeta || (dynamicRecord && dynamicRecord.storageMode === 's3'));
+  const versionInfo = resolveNovelVersionInfo(id, version, dynamicRecord, metadata);
+  const versionTag = buildNovelVersionTag(versionInfo);
+
+  if (resolvedNovelCache[cacheKey]) {
+    if (hasNovelVersionChanged(resolvedNovelVersionCache[cacheKey], versionInfo)) {
+      delete resolvedNovelCache[cacheKey];
+      delete resolvedNovelVersionCache[cacheKey];
+      delete staticNovelPromiseCache[cacheKey];
+    } else {
+      return resolvedNovelCache[cacheKey];
+    }
+  }
 
   if (metadata && preferS3Route) {
     if (staticNovelPromiseCache[cacheKey]) {
@@ -218,13 +308,8 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
 
     const buildPromise = (async (): Promise<Novel | null> => {
       const editionFile = version === 'unabridged' ? 'unabridged.json' : 'abridged.json';
-      const versionSuffix =
-        dynamicRecord?.dataVersion
-          ? `?v=${encodeURIComponent(dynamicRecord.dataVersion)}`
-          : '';
-      const bundleVersionParam = dynamicRecord?.dataVersion
-        ? `&v=${encodeURIComponent(dynamicRecord.dataVersion)}`
-        : '';
+      const versionSuffix = versionTag ? `?v=${encodeURIComponent(versionTag)}` : '';
+      const bundleVersionParam = versionTag ? `&v=${encodeURIComponent(versionTag)}` : '';
 
       let characters: Record<string, Character> | null = null;
       let chapters: Chapter[] | null = null;
@@ -283,6 +368,7 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
         version,
       };
       resolvedNovelCache[cacheKey] = novelObj;
+      resolvedNovelVersionCache[cacheKey] = versionInfo;
       return novelObj;
     })();
 

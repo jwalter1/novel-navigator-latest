@@ -139,8 +139,9 @@ Antigravity's `generate_image` tool uses current Gemini image generation (`gemin
 ## 4. Register Metadata & Short Overview (`src/data/novels/metadata.ts`, `src/data/novelShortOverviews.ts`)
 
 1. Append a `NovelMetadata` entry to `NOVELS_METADATA`:
-   - Required fields: `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, `hideChapterNumbering: true`, `importedAt`.
-   - Verify `goodreadsRating`, `goodreadsUrl`, and Wikipedia `homepage` via `google_search` rather than guessing.
+   - Required fields: `id`, `title`, `author`, `year`, `description`, `coverImage: '/images/covers/<book-id>.jpg'`, `accentColor`, `homepage`, `wikipediaUrl`, `wikidataId`, `openLibraryWorkId`, `goodreadsRating`, `goodreadsUrl`, `stylePrompt`, `abridgedEstimate`, `unabridgedEstimate`, `genre`, `mood`, `allowedVersions: ['unabridged', 'abridged']`, `hideChapterNumbering: true`, `importedAt`.
+   - **Translator (`translatedBy`)**: Whenever the edition is an English translation of a non-English work, populate `translatedBy` with the verified translator's canonical name (extracted from Standard Ebooks URL slugs, Gutenberg headers/Gutendex, front matter, or verified against the opening text; omit for works originally written in English).
+   - **Canonical Work Authority IDs (`wikidataId`, `openLibraryWorkId`) & `wikipediaUrl`**: Always preserve any `wikidataId` (`Q...`) and `openLibraryWorkId` (`OL...W`) already attached to the queue item or existing book, and resolve missing values via `server/workAuthorityResolver.ts` (Wikidata/Open Library/Wikipedia — never invent or guess IDs). Verify `goodreadsRating` and `goodreadsUrl` via `google_search` rather than guessing; keep `homepage` pointing to the canonical source edition URL (Standard Ebooks / Gutenberg / Wikisource) and `wikipediaUrl` pointing to the English Wikipedia article.
    - **Genre Discipline (Zero Singletons)**: Use **only** genres from the audited 25-genre taxonomy:
      `Literary Fiction`, `Philosophical Fiction`, `Drama`, `Philosophy`, `Satire`, `Modernist`, `Tragedy`, `Romance`, `Coming-of-Age`, `Russian Literature`, `Adventure`, `Nonfiction`, `Epic`, `Psychological Fiction`, `Religious`, `Dystopian`, `Mystery`, `Fantasy`, `Historical Fiction`, `Science Fiction`, `Expressionist`, `Folklore`, `Political Science`, `Mythology`, `Gothic Fiction`.
 2. **Curated Book Premise (`src/data/novelShortOverviews.ts`)**:
@@ -180,7 +181,7 @@ Add `'<book-id>'` inside `NOVEL_THEMES`:
      ```ts
      '<book-id>': { abridged: <abrTotal>, unabridged: <unabrTotal>, total: <unabrTotal> }
      ```
-   - **Mandatory**: Run the structure checksum updater (accepts one or more `<book-id>`s or `--all`) to record `abridgedHash` and `unabridgedHash`—`validate_book.ts` enforces exact checksum parity:
+   - **Mandatory**: Run the structure checksum updater (accepts one or more `<book-id>`s or `--all`) to record `abridgedHash`, `unabridgedHash`, `abridgedBookPages`, and `unabridgedBookPages`—`validate_book.ts` enforces exact checksum parity and the client uses those hashes/versions to bust browser caches cleanly on reimports:
      ```bash
      npx tsx skills/import_book/scripts/update_structure_hashes.ts <book-id>
      ```

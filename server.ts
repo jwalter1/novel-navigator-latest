@@ -17,6 +17,7 @@ const execFileAsync = promisify(execFile);
 
 import { GoogleGenAI, Type, Modality, ThinkingLevel } from "@google/genai";
 import { sanitizeVisualPrompt } from "./src/lib/visualPromptSanitizer.ts";
+import { prepareRuntimeChapters } from "./src/lib/progressChecksums.ts";
 import {
   sanitizeServerElevenLabsText,
   unwrapBracketsForSpeech,
@@ -973,12 +974,16 @@ async function startServer() {
     const bucket = process.env.AWS_S3_BUCKET_NAME;
     if (client && bucket) {
       const s3Key = `novel-data/${novelId}/${fileName}.gz`;
+      const hasVersionTag = Boolean(req.query.v);
+      const cacheControlHeader = hasVersionTag
+        ? "public, max-age=31536000, immutable"
+        : "public, max-age=86400";
       const sendGzEntry = (entry: S3NovelCacheEntry) => {
         res.removeHeader("Pragma");
         res.removeHeader("Expires");
         res.removeHeader("Surrogate-Control");
         res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.setHeader("Cache-Control", cacheControlHeader);
         res.setHeader("Vary", "Accept-Encoding");
         res.setHeader("ETag", entry.etag);
         if (req.headers["if-none-match"] === entry.etag) {
@@ -5176,7 +5181,8 @@ Rules:
 
         const primaryVersion: "abridged" | "unabridged" =
           requestedVersion === "abridged" ? "abridged" : "unabridged";
-        const [charactersRaw, primaryChaptersRaw] = await Promise.all([
+        const [metadataRaw, charactersRaw, primaryChaptersRaw] = await Promise.all([
+          readNovelFile("metadata.json"),
           readNovelFile("characters.json"),
           readNovelFile(`${primaryVersion}.json`),
         ]);
@@ -5187,9 +5193,10 @@ Rules:
           resolvedVersion = "unabridged";
         }
         if (!Array.isArray(chaptersRaw)) return null;
+        const hideChapterNumbering = Boolean(metadataRaw?.hideChapterNumbering);
         return {
           version: resolvedVersion,
-          chapters: chaptersRaw,
+          chapters: prepareRuntimeChapters(chaptersRaw, hideChapterNumbering),
           characters:
             charactersRaw && typeof charactersRaw === "object" ? charactersRaw : {},
         };

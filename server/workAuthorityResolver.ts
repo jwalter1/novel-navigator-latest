@@ -140,6 +140,7 @@ export interface WorkAuthorityResolutionItem {
   author: string;
   wikidataId?: string;
   openLibraryWorkId?: string;
+  wikipediaUrl?: string;
   sources: string[];
 }
 
@@ -810,10 +811,16 @@ async function searchWikipediaTitlesForBook(
   return results.slice(0, 3);
 }
 
+function buildEnWikipediaUrlFromTitle(title?: string): string | undefined {
+  const clean = String(title || "").trim();
+  if (!clean) return undefined;
+  return `https://en.wikipedia.org/wiki/${encodeURIComponent(clean.replace(/\s+/g, "_")).replace(/%2F/gi, "/")}`;
+}
+
 /**
  * Resolves verified canonical work-level authority IDs (`wikidataId` and `openLibraryWorkId`)
- * across an entire catalog using Wikipedia `pageprops`, Wikidata `wbgetentities` (P31/P50/P629/P648),
- * and Open Library Search API.
+ * plus canonical `wikipediaUrl` across an entire catalog using Wikipedia `pageprops`,
+ * Wikidata `wbgetentities` (P31/P50/P629/P648/enwiki), and Open Library Search API.
  */
 export async function resolveWorkAuthorityIdsForCatalog(
   books: WorkAuthorityBookInput[],
@@ -826,6 +833,7 @@ export async function resolveWorkAuthorityIdsForCatalog(
       book: WorkAuthorityBookInput;
       wikidataId?: string;
       openLibraryWorkId?: string;
+      wikipediaUrl?: string;
       sources: Set<string>;
       changed: boolean;
     }
@@ -838,10 +846,14 @@ export async function resolveWorkAuthorityIdsForCatalog(
     const existingOl = overwriteExisting
       ? undefined
       : normalizeOpenLibraryWorkId(book.openLibraryWorkId);
+    const existingWikipediaUrl = overwriteExisting
+      ? undefined
+      : getDirectWikipediaUrl(book);
     stateByBookId.set(book.id, {
       book,
       wikidataId: existingWiki,
       openLibraryWorkId: existingOl,
+      wikipediaUrl: existingWikipediaUrl,
       sources: new Set<string>(),
       changed: false,
     });
@@ -857,7 +869,7 @@ export async function resolveWorkAuthorityIdsForCatalog(
   const stage1Titles: string[] = [];
 
   for (const state of stateByBookId.values()) {
-    if (state.wikidataId && state.openLibraryWorkId) continue;
+    if (state.wikidataId && state.openLibraryWorkId && state.wikipediaUrl) continue;
     const directUrl = getDirectWikipediaUrl(state.book);
     const directTitle = extractEnWikipediaTitleFromUrl(directUrl);
     if (directTitle) {
@@ -874,10 +886,10 @@ export async function resolveWorkAuthorityIdsForCatalog(
 
   const stage1TitleToQid = await batchFetchWikipediaQids(stage1Titles);
 
-  // Collect all candidate QIDs (plus any already-present wikidataIds that need P648)
+  // Collect all candidate QIDs (plus any already-present wikidataIds that need P648 or enwiki URL)
   const stage1Qids: string[] = [];
   for (const state of stateByBookId.values()) {
-    if (state.wikidataId && !state.openLibraryWorkId) {
+    if (state.wikidataId && (!state.openLibraryWorkId || !state.wikipediaUrl)) {
       stage1Qids.push(state.wikidataId);
     }
     const candidate = directTitleByBookId.get(state.book.id);
@@ -906,15 +918,25 @@ export async function resolveWorkAuthorityIdsForCatalog(
   await batchFetchWikidataLabels(allP50Qids, authorLabelCache);
 
   for (const state of stateByBookId.values()) {
-    // If book already has wikidataId, pull P648 if openLibraryWorkId is missing
-    if (state.wikidataId && !state.openLibraryWorkId) {
+    // If book already has wikidataId, pull P648 and/or enwiki URL if missing
+    if (state.wikidataId && (!state.openLibraryWorkId || !state.wikipediaUrl)) {
       const existingEntity = await resolveCanonicalWorkEntity(state.wikidataId, entityCache);
       if (existingEntity) {
-        const olFromP648 = extractOpenLibraryWorkIdFromWikidata(existingEntity);
-        if (olFromP648) {
-          state.openLibraryWorkId = olFromP648;
-          state.sources.add("wikidata_p648");
-          state.changed = true;
+        if (!state.openLibraryWorkId) {
+          const olFromP648 = extractOpenLibraryWorkIdFromWikidata(existingEntity);
+          if (olFromP648) {
+            state.openLibraryWorkId = olFromP648;
+            state.sources.add("wikidata_p648");
+            state.changed = true;
+          }
+        }
+        if (!state.wikipediaUrl && existingEntity.enwikiTitle) {
+          const wikiUrl = buildEnWikipediaUrlFromTitle(existingEntity.enwikiTitle);
+          if (wikiUrl) {
+            state.wikipediaUrl = wikiUrl;
+            state.sources.add("wikidata_enwiki");
+            state.changed = true;
+          }
         }
       }
     }
@@ -937,6 +959,10 @@ export async function resolveWorkAuthorityIdsForCatalog(
       state.wikidataId = entity.id;
       state.sources.add(candidate.fromOverride ? "wikipedia_override" : "wikipedia_title");
       state.changed = true;
+      if (!state.wikipediaUrl && entity.enwikiTitle) {
+        const wikiUrl = buildEnWikipediaUrlFromTitle(entity.enwikiTitle);
+        if (wikiUrl) state.wikipediaUrl = wikiUrl;
+      }
       if (!state.openLibraryWorkId) {
         const olFromP648 = extractOpenLibraryWorkIdFromWikidata(entity);
         if (olFromP648) {
@@ -1002,6 +1028,10 @@ export async function resolveWorkAuthorityIdsForCatalog(
         state.wikidataId = entity.id;
         state.sources.add("openlibrary_wikidata");
         state.changed = true;
+        if (!state.wikipediaUrl && entity.enwikiTitle) {
+          const wikiUrl = buildEnWikipediaUrlFromTitle(entity.enwikiTitle);
+          if (wikiUrl) state.wikipediaUrl = wikiUrl;
+        }
       }
     }
   }
@@ -1060,6 +1090,10 @@ export async function resolveWorkAuthorityIdsForCatalog(
           state.wikidataId = entity.id;
           state.sources.add("wikipedia_search");
           state.changed = true;
+          if (!state.wikipediaUrl && entity.enwikiTitle) {
+            const wikiUrl = buildEnWikipediaUrlFromTitle(entity.enwikiTitle);
+            if (wikiUrl) state.wikipediaUrl = wikiUrl;
+          }
           if (!state.openLibraryWorkId) {
             const olFromP648 = extractOpenLibraryWorkIdFromWikidata(entity);
             if (olFromP648) {
@@ -1086,8 +1120,10 @@ export async function resolveWorkAuthorityIdsForCatalog(
   for (const state of stateByBookId.values()) {
     const prevWiki = normalizeWikidataId(state.book.wikidataId);
     const prevOl = normalizeOpenLibraryWorkId(state.book.openLibraryWorkId);
+    const prevWikipediaUrl = getDirectWikipediaUrl(state.book);
     const nextWiki = state.wikidataId;
     const nextOl = state.openLibraryWorkId;
+    const nextWikipediaUrl = state.wikipediaUrl;
 
     if (nextWiki) withWikidataCount += 1;
     if (nextOl) withOpenLibraryCount += 1;
@@ -1104,7 +1140,8 @@ export async function resolveWorkAuthorityIdsForCatalog(
 
     if (
       (nextWiki && nextWiki !== prevWiki) ||
-      (nextOl && nextOl !== prevOl)
+      (nextOl && nextOl !== prevOl) ||
+      (nextWikipediaUrl && nextWikipediaUrl !== prevWikipediaUrl)
     ) {
       updates.set(state.book.id, {
         id: state.book.id,
@@ -1112,6 +1149,7 @@ export async function resolveWorkAuthorityIdsForCatalog(
         author: state.book.author,
         ...(nextWiki ? { wikidataId: nextWiki } : {}),
         ...(nextOl ? { openLibraryWorkId: nextOl } : {}),
+        ...(nextWikipediaUrl ? { wikipediaUrl: nextWikipediaUrl } : {}),
         sources: Array.from(state.sources),
       });
     }
@@ -1128,11 +1166,12 @@ export async function resolveWorkAuthorityIdsForCatalog(
 }
 
 /**
- * Resolves canonical work-level authority IDs for a single book (used during new book imports).
+ * Resolves canonical work-level authority IDs (`wikidataId`, `openLibraryWorkId`)
+ * and canonical `wikipediaUrl` for a single book (used during new book imports & reimports).
  */
 export async function resolveWorkAuthorityIdsForBook(
   book: WorkAuthorityBookInput,
-): Promise<WorkAuthorityIds> {
+): Promise<WorkAuthorityIds & { wikipediaUrl?: string }> {
   const result = await resolveWorkAuthorityIdsForCatalog([book], {
     overwriteExisting: false,
   });
@@ -1141,8 +1180,10 @@ export async function resolveWorkAuthorityIdsForBook(
   const openLibraryWorkId = normalizeOpenLibraryWorkId(
     updated?.openLibraryWorkId ?? book.openLibraryWorkId,
   );
+  const wikipediaUrl = updated?.wikipediaUrl ?? getDirectWikipediaUrl(book);
   return {
     ...(wikidataId ? { wikidataId } : {}),
     ...(openLibraryWorkId ? { openLibraryWorkId } : {}),
+    ...(wikipediaUrl ? { wikipediaUrl } : {}),
   };
 }

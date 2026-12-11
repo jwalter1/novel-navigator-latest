@@ -19,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Server,
   Trash2,
   Upload,
   X,
@@ -56,10 +57,12 @@ import {
 import {
   addBookToReimportQueue,
   archiveLibraryBook,
-  fetchReimportQueue,
+  fetchHeadlessImportStatus,
+  fetchReimportQueueState,
   removeBookFromReimportQueue,
   searchBooksForImportQueue,
   unarchiveLibraryBook,
+  type HeadlessWorkerStateDto,
   type QueueBookLookupResult,
   type ReimportQueueEntryDto,
 } from '../services/importService';
@@ -174,8 +177,13 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const [batchRunnerConfig, setBatchRunnerConfig] = useState<{
     mode: BatchImportMode;
     items: BatchQueueItem[];
+    attachToServerBatch?: boolean;
   } | null>(null);
   const [isBatchRunning, setIsBatchRunning] = useState(false);
+  const [headlessServerBatch, setHeadlessServerBatch] = useState<HeadlessWorkerStateDto | null>(
+    null,
+  );
+  const [headlessActiveSingleJobIds, setHeadlessActiveSingleJobIds] = useState<string[]>([]);
   const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(() => new Set());
   const [selectedReimportIds, setSelectedReimportIds] = useState<Set<string>>(() => new Set());
   const [items, setItems] = useState<ImportQueueItem[]>(() => getImportQueueItems());
@@ -192,6 +200,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       reimportedAt: null,
     })),
   );
+  const [completedReimportIds, setCompletedReimportIds] = useState<Record<string, string>>({});
   const [reimportSeverityFilter, setReimportSeverityFilter] = useState<'all' | 'critical' | 'high' | 'standard'>('all');
   const [isReimportAddOpen, setIsReimportAddOpen] = useState(false);
   const [reimportAddQuery, setReimportAddQuery] = useState('');
@@ -213,11 +222,12 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refreshReimportQueue = (force = false) => {
-    void fetchReimportQueue(force)
-      .then((list) => {
+    void fetchReimportQueueState(force)
+      .then(({ items: list, completedIds }) => {
         if (list.length > 0 || force) {
           setReimportItems(list);
         }
+        setCompletedReimportIds(completedIds);
       })
       .catch(() => {});
   };
@@ -258,7 +268,28 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       unsub();
       unsubCatalog();
     };
-  }, [isOpen]);
+  }, [isOpen, isAdmin]);
+
+  // Poll server headless worker status while Import Queue is open for admins
+  useEffect(() => {
+    if (!isOpen || !isAdmin || batchRunnerConfig) return;
+    let active = true;
+    const poll = () => {
+      void fetchHeadlessImportStatus()
+        .then((res) => {
+          if (!active) return;
+          setHeadlessServerBatch(res.state);
+          setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isOpen, isAdmin, batchRunnerConfig]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -361,30 +392,88 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     [archivedNovelIds],
   );
 
-  const itemsWithMatch = useMemo(() => {
-    return items.map((item) => {
-      const matchedNovel =
-        (item.importedNovelId
-          ? catalogNovels.find((n) => n.id === item.importedNovelId) || null
-          : null) ||
-        findMatchingLibraryNovel(item.title, item.author, catalogNovels, {
-          wikidataId: item.wikidataId,
-          openLibraryWorkId: item.openLibraryWorkId,
-        });
-      const isLibraryArchived = Boolean(
-        matchedNovel && archivedNovelIdSet.has(matchedNovel.id),
-      );
-      const isArchived = item.status === 'archived' || isLibraryArchived;
-      const isImported = !isArchived && (item.status === 'imported' || Boolean(matchedNovel));
-      return { item, matchedNovel, isImported, isArchived };
-    });
-  }, [items, catalogNovels, archivedNovelIdSet]);
-
   const novelsById = useMemo(() => {
     const map = new Map<string, NovelMetadata>();
     for (const n of catalogNovels) map.set(n.id, n);
     return map;
   }, [catalogNovels]);
+
+  const completedReimportByNovelId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [novelId, ts] of Object.entries(completedReimportIds)) {
+      if (ts) map.set(novelId, ts);
+    }
+    for (const entry of reimportItems) {
+      if (entry.reimportedAt) {
+        map.set(entry.novelId, entry.reimportedAt);
+      }
+    }
+    return map;
+  }, [completedReimportIds, reimportItems]);
+
+  const itemsWithMatch = useMemo(() => {
+    const representedNovelIds = new Set<string>();
+    const mapped = items.map((item) => {
+      const isAnthologyOnlyLink = item.importedNovelId === 'hugo-and-nebula-masters';
+      const rawImportedNovelId = !isAnthologyOnlyLink ? item.importedNovelId : undefined;
+      const matchedNovel =
+        (rawImportedNovelId
+          ? novelsById.get(rawImportedNovelId) || null
+          : null) ||
+        findMatchingLibraryNovel(item.title, item.author, catalogNovels, {
+          wikidataId: item.wikidataId,
+          openLibraryWorkId: item.openLibraryWorkId,
+        });
+      if (matchedNovel) {
+        representedNovelIds.add(matchedNovel.id);
+      }
+      const isLibraryArchived = Boolean(
+        matchedNovel && archivedNovelIdSet.has(matchedNovel.id),
+      );
+      const isArchived = item.status === 'archived' || isLibraryArchived;
+      const isImported =
+        !isArchived &&
+        ((item.status === 'imported' && !isAnthologyOnlyLink) || Boolean(matchedNovel));
+      const reimportedAt = matchedNovel
+        ? completedReimportByNovelId.get(matchedNovel.id) ?? null
+        : null;
+      return { item, matchedNovel, isImported, isArchived, reimportedAt };
+    });
+
+    // Ensure books completed via the Reimport Queue appear in the Imported list
+    // even if they predated the Import Queue (no Firestore importQueue doc).
+    for (const [novelId, reimportedAt] of completedReimportByNovelId.entries()) {
+      if (representedNovelIds.has(novelId)) continue;
+      const novel = novelsById.get(novelId);
+      if (!novel) continue;
+      const isLibraryArchived = archivedNovelIdSet.has(novel.id);
+      const parsedTs = Date.parse(reimportedAt);
+      const ts = Number.isFinite(parsedTs) ? parsedTs : Date.now();
+      const syntheticItem: ImportQueueItem = {
+        id: `reimported_${novel.id}`,
+        title: novel.title,
+        author: novel.author,
+        year: novel.year,
+        genre: Array.isArray(novel.genre) ? novel.genre.join(', ') : novel.genre,
+        priority: 'normal',
+        status: isLibraryArchived ? 'archived' : 'imported',
+        importedNovelId: novel.id,
+        createdByUid: 'system',
+        createdAt: ts,
+        updatedAt: ts,
+        localOnly: false,
+      };
+      mapped.push({
+        item: syntheticItem,
+        matchedNovel: novel,
+        isImported: !isLibraryArchived,
+        isArchived: isLibraryArchived,
+        reimportedAt,
+      });
+    }
+
+    return mapped;
+  }, [items, catalogNovels, novelsById, archivedNovelIdSet, completedReimportByNovelId]);
 
   const reimportEntries = useMemo(() => {
     const severityOrder: Record<'critical' | 'high' | 'standard', number> = {
@@ -393,6 +482,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       standard: 2,
     };
     return reimportItems
+      .filter((entry) => !entry.reimportedAt)
       .map((entry) => {
         const novel = novelsById.get(entry.novelId) || null;
         const score = novel
@@ -406,9 +496,6 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       })
       .filter((x) => Boolean(x.novel))
       .sort((a, b) => {
-        const aDone = a.entry.reimportedAt ? 1 : 0;
-        const bDone = b.entry.reimportedAt ? 1 : 0;
-        if (aDone !== bDone) return aDone - bDone;
         const sevDiff = severityOrder[a.entry.severity] - severityOrder[b.entry.severity];
         if (sevDiff !== 0) return sevDiff;
         const scoreDiff = (b.score ?? -1) - (a.score ?? -1);
@@ -701,7 +788,9 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
         await archiveLibraryBook(matchedNovel.id);
         await onBookArchiveChanged?.(matchedNovel.id, true);
       }
-      await archiveImportQueueItem(item.id);
+      if (!item.id.startsWith('reimported_')) {
+        await archiveImportQueueItem(item.id);
+      }
       setFeedbackNotice(
         matchedNovel
           ? `Archived "${item.title}". It is now hidden from the library; all data and progress are preserved.`
@@ -726,7 +815,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
         await unarchiveLibraryBook(matchedNovel.id);
         await onBookArchiveChanged?.(matchedNovel.id, false);
       }
-      if (item.status === 'archived') {
+      if (item.status === 'archived' && !item.id.startsWith('reimported_')) {
         await unarchiveImportQueueItem(item.id);
       }
       setFeedbackNotice(
@@ -824,9 +913,13 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       recommendedBookMode: entry.recommendedBookMode,
       title: novel.title,
       author: novel.author,
+      translatedBy: novel.translatedBy,
       year: novel.year,
       goodreadsRating: novel.goodreadsRating,
       goodreadsUrl: novel.goodreadsUrl,
+      wikidataId: novel.wikidataId,
+      openLibraryWorkId: novel.openLibraryWorkId,
+      wikipediaUrl: novel.wikipediaUrl,
       shortOverview:
         (novel.id !== 'hugo-and-nebula-masters'
           ? getQuickBookOverview(novel.id, novel.description)
@@ -1017,19 +1110,22 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             type="button"
             size="sm"
             variant="outline"
-            disabled={isBatchRunning}
             title={
               isBatchRunning
-                ? 'Pause the active batch before returning to the queue'
+                ? 'Return to Import Queue (the server background worker will keep running)'
                 : 'Return to Import Queue'
             }
             onClick={() => {
               setBatchRunnerConfig(null);
-              setIsBatchRunning(false);
               setSelectedImportIds(new Set());
               setSelectedReimportIds(new Set());
               void syncImportQueueFromCloud({ force: true });
               refreshReimportQueue(true);
+              if (isAdmin) {
+                void fetchHeadlessImportStatus()
+                  .then((res) => setHeadlessServerBatch(res.state))
+                  .catch(() => {});
+              }
             }}
             className={cn(
               'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer disabled:opacity-45',
@@ -1052,15 +1148,19 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 id="import-queue-title"
                 className="font-serif font-bold text-base sm:text-lg tracking-tight leading-none truncate"
               >
-                {batchRunnerConfig.mode === 'reimport'
-                  ? 'Batch Reimport Queue'
-                  : 'Batch Import Queue'}
+                {batchRunnerConfig.attachToServerBatch && batchRunnerConfig.items.length === 0
+                  ? 'Headless Worker — Live View'
+                  : batchRunnerConfig.mode === 'reimport'
+                    ? 'Batch Reimport Queue'
+                    : 'Batch Import Queue'}
               </h2>
             </div>
             <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
-              {batchRunnerConfig.mode === 'reimport'
-                ? 'Sequential clean reimport with asset preservation, resumable S3 checkpoints & Firebase sync'
-                : 'Sequential archive discovery, source cleaning, S3 checkpoints & automatic or reviewed publish'}
+              {batchRunnerConfig.attachToServerBatch && batchRunnerConfig.items.length === 0
+                ? 'Live server background worker status, checkpoints, logs & review approvals'
+                : batchRunnerConfig.mode === 'reimport'
+                  ? 'Sequential clean reimport with asset preservation, resumable S3 checkpoints & Firebase sync'
+                  : 'Sequential archive discovery, source cleaning, S3 checkpoints & automatic or reviewed publish'}
             </p>
           </div>
         </div>
@@ -1105,8 +1205,12 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
           <LazyBatchImportRunner
             mode={batchRunnerConfig.mode}
             initialItems={batchRunnerConfig.items}
+            attachToServerBatch={Boolean(batchRunnerConfig.attachToServerBatch)}
             isDarkMode={isDarkMode}
             onRunningChange={setIsBatchRunning}
+            onBatchCleared={() => {
+              setHeadlessServerBatch(null);
+            }}
             onBookImported={async (record) => {
               await onBookImported?.(record);
               void syncImportQueueFromCloud({ force: true });
@@ -1272,6 +1376,102 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               </div>
 
               <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                {isAdmin && (() => {
+                  const batch = headlessServerBatch;
+                  const hasBatchItems = Boolean(batch?.batchId && batch.items.length > 0);
+                  const completedCount = hasBatchItems
+                    ? batch!.items.filter((i) => i.status === 'completed').length
+                    : 0;
+                  const reviewCount = hasBatchItems
+                    ? batch!.items.filter((i) => i.status === 'awaiting_review').length
+                    : 0;
+                  const failedCount = hasBatchItems
+                    ? batch!.items.filter((i) => i.status === 'failed').length
+                    : 0;
+                  const isBatchActive =
+                    hasBatchItems &&
+                    (batch!.status === 'running' || batch!.status === 'pausing');
+                  const isBatchPausedOrReview =
+                    hasBatchItems && (batch!.status === 'paused' || reviewCount > 0);
+                  const isBatchFailed =
+                    hasBatchItems &&
+                    !isBatchActive &&
+                    !isBatchPausedOrReview &&
+                    (batch!.status === 'failed' || failedCount > 0);
+                  const isBatchCompleted =
+                    hasBatchItems &&
+                    !isBatchActive &&
+                    !isBatchPausedOrReview &&
+                    !isBatchFailed &&
+                    batch!.status === 'completed';
+                  const singleJobId =
+                    !hasBatchItems && headlessActiveSingleJobIds.length > 0
+                      ? headlessActiveSingleJobIds[0]
+                      : null;
+
+                  const liveLabel = isBatchActive
+                    ? `Live View (${completedCount}/${batch!.items.length})`
+                    : reviewCount > 0
+                      ? `Live View · ${reviewCount} Review`
+                      : isBatchPausedOrReview
+                        ? `Live View · Paused`
+                        : isBatchFailed
+                          ? `Live View · ${failedCount || 1} Failed`
+                          : isBatchCompleted
+                            ? `Live View · Done (${completedCount}/${batch!.items.length})`
+                            : singleJobId
+                              ? `Live View (${headlessActiveSingleJobIds.length} Job${headlessActiveSingleJobIds.length === 1 ? '' : 's'})`
+                              : 'Live View';
+
+                  const buttonToneClass =
+                    isBatchActive || Boolean(singleJobId)
+                      ? isDarkMode
+                        ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300 hover:bg-emerald-950/85'
+                        : 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                      : isBatchPausedOrReview
+                        ? isDarkMode
+                          ? 'bg-amber-950/50 border-amber-700/60 text-amber-300 hover:bg-amber-950/80'
+                          : 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100'
+                        : isBatchFailed
+                          ? isDarkMode
+                            ? 'bg-rose-950/45 border-rose-800/60 text-rose-300 hover:bg-rose-950/75'
+                            : 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
+                          : isDarkMode
+                            ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
+                            : 'bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]';
+
+                  return (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        if (singleJobId) {
+                          setImporterDraft({ jobId: singleJobId });
+                          setIsImporterOpen(true);
+                          return;
+                        }
+                        setBatchRunnerConfig({
+                          mode: batch?.mode || 'import',
+                          items: [],
+                          attachToServerBatch: true,
+                        });
+                      }}
+                      title="Open the Headless Server Worker Live View to monitor, pause, resume, or inspect background imports"
+                      className={cn(
+                        'h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
+                        buttonToneClass,
+                      )}
+                    >
+                      {isBatchActive || Boolean(singleJobId) ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <Server className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{liveLabel}</span>
+                    </Button>
+                  );
+                })()}
                 {isAdmin && (
                   <Button
                     type="button"
@@ -2331,7 +2531,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 </div>
               ) : (
                 <ul className={cn('divide-y', isDarkMode ? 'divide-[#26211c]' : 'divide-[#ebe5da]')}>
-                  {filteredEntries.map(({ item, matchedNovel, isImported, isArchived }) => {
+                  {filteredEntries.map(({ item, matchedNovel, isImported, isArchived, reimportedAt }) => {
                     const greatestBooksScore = getGreatestBooksScoreForBook({
                       importedNovelId: matchedNovel?.id ?? item.importedNovelId,
                       title: item.title,
@@ -2438,10 +2638,20 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                               </span>
                               {' · '}
                               <span className={cn('font-medium', statusColorClass)}>
-                                {isArchived ? 'Archived' : isImported ? 'Imported' : 'Queued'}
+                                {isArchived
+                                  ? 'Archived'
+                                  : isImported
+                                    ? reimportedAt
+                                      ? 'Reimported'
+                                      : 'Imported'
+                                    : 'Queued'}
                               </span>
                               {' · '}
-                              <span>Added {formatAddedDate(item.createdAt)}</span>
+                              <span>
+                                {reimportedAt
+                                  ? `Reimported ${formatAddedDate(Date.parse(reimportedAt) || item.createdAt)}`
+                                  : `Added ${formatAddedDate(item.createdAt)}`}
+                              </span>
                               {item.localOnly && (
                                 <>
                                   {' · '}
@@ -2557,6 +2767,8 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                                     author: item.author,
                                     year: item.year,
                                     sourceUrl: item.sourceUrl,
+                                    wikidataId: item.wikidataId,
+                                    openLibraryWorkId: item.openLibraryWorkId,
                                     shortOverview: preservedPremise,
                                     queueItemId: item.id,
                                   });

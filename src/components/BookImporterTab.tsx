@@ -51,6 +51,7 @@ import {
   fetchImportSpritePreviewBlobUrl,
   fetchReimportSnapshot,
   getBookImportJob,
+  getBookImportJobWithMeta,
   type ImportErrorQueueEntry,
   type ImportErrorQueueResponse,
   listBookImportJobs,
@@ -60,10 +61,10 @@ import {
   type ReimportPreservationOptions,
   type ReimportSnapshotSummary,
   researchBookAdaptation,
+  runBookImportJobInBackground,
   searchMultiArchiveBookSources,
   type SourceCleaningOptions,
   startBookImportJob,
-  stepBookImportJob,
   updateImportErrorQueueStatus,
   updateImportReview,
 } from "../services/importService";
@@ -93,11 +94,15 @@ export interface BookImportDraft {
   recommendedBookMode?: ImportBookMode;
   title?: string;
   author?: string;
+  translatedBy?: string;
   year?: string;
   sourceUrl?: string;
   queueItemId?: string;
   goodreadsRating?: number;
   goodreadsUrl?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
+  wikipediaUrl?: string;
   shortOverview?: string;
   greatestBooksScore?: number | null;
   greatestAuthorScore?: number | null;
@@ -229,6 +234,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [greatestAuthorScoreInput, setGreatestAuthorScoreInput] = useState<string>("");
   const [goodreadsRatingInput, setGoodreadsRatingInput] = useState<string>("");
   const [goodreadsUrlInput, setGoodreadsUrlInput] = useState<string>("");
+  const [translatedByHint, setTranslatedByHint] = useState<string>("");
+  const [wikidataIdHint, setWikidataIdHint] = useState<string>("");
+  const [openLibraryWorkIdHint, setOpenLibraryWorkIdHint] = useState<string>("");
+  const [wikipediaUrlHint, setWikipediaUrlHint] = useState<string>("");
   const [shortOverviewHint, setShortOverviewHint] = useState<string>("");
   const [linkedQueueItemId, setLinkedQueueItemId] = useState<string | null>(null);
   const [isReimportMode, setIsReimportMode] = useState(false);
@@ -268,6 +277,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   // Resumable Job & Step Runner State
   const [activeJob, setActiveJob] = useState<ClientImportJobSnapshot | null>(null);
   const [scratchDrafts, setScratchDrafts] = useState<ClientImportJobSnapshot[]>([]);
+  const [completedScratchJobs, setCompletedScratchJobs] = useState<ClientImportJobSnapshot[]>([]);
+  const [showCompletedScratch, setShowCompletedScratch] = useState(false);
   const [isStepping, setIsStepping] = useState(false);
   const [isStartingJob, setIsStartingJob] = useState(false);
   const [isPausingJob, setIsPausingJob] = useState(false);
@@ -288,6 +299,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [reviewAuthorScore, setReviewAuthorScore] = useState("");
   const [reviewGrRating, setReviewGrRating] = useState("");
   const [reviewGrUrl, setReviewGrUrl] = useState("");
+  const [reviewTranslatedBy, setReviewTranslatedBy] = useState("");
+  const [reviewWikidataId, setReviewWikidataId] = useState("");
+  const [reviewOpenLibraryWorkId, setReviewOpenLibraryWorkId] = useState("");
+  const [reviewWikipediaUrl, setReviewWikipediaUrl] = useState("");
   const [reviewVoices, setReviewVoices] = useState<
     Record<string, { voiceId: string; voiceName: string }>
   >({});
@@ -310,6 +325,15 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const savedCompletedJobIdsRef = useRef<Set<string>>(new Set());
   const isSteppingRef = useRef(false);
   const pauseRequestedRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      // Stop client polling only; the server background runner continues unattended!
+      mountedRef.current = false;
+    };
+  }, []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [errorQueue, setErrorQueue] = useState<ImportErrorQueueResponse | null>(null);
@@ -348,6 +372,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const refreshScratchJobs = useCallback(async () => {
     const jobs = await listBookImportJobs();
     setScratchDrafts(jobs.filter((j) => j.hasScratchCheckpoint && j.status !== "completed"));
+    setCompletedScratchJobs(jobs.filter((j) => j.hasScratchCheckpoint && j.status === "completed"));
     void refreshErrorQueue(false);
     return jobs;
   }, [refreshErrorQueue]);
@@ -364,6 +389,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     setReviewAuthorScore(draft.greatestAuthorScore != null ? String(draft.greatestAuthorScore) : "");
     setReviewGrRating(draft.goodreadsRating != null ? String(draft.goodreadsRating) : "");
     setReviewGrUrl(draft.goodreadsUrl || "");
+    setReviewTranslatedBy(draft.translatedBy || "");
+    setReviewWikidataId(draft.wikidataId || "");
+    setReviewOpenLibraryWorkId(draft.openLibraryWorkId || "");
+    setReviewWikipediaUrl(draft.wikipediaUrl || "");
     const voiceMap: Record<string, { voiceId: string; voiceName: string }> = {};
     for (const c of draft.characters || []) {
       voiceMap[c.id] = {
@@ -476,6 +505,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       initialDraft.goodreadsRating != null ? String(initialDraft.goodreadsRating) : "",
     );
     setGoodreadsUrlInput(initialDraft.goodreadsUrl || "");
+    setTranslatedByHint(initialDraft.translatedBy || "");
+    setWikidataIdHint(initialDraft.wikidataId || "");
+    setOpenLibraryWorkIdHint(initialDraft.openLibraryWorkId || "");
+    setWikipediaUrlHint(initialDraft.wikipediaUrl || "");
     setShortOverviewHint(initialDraft.shortOverview || "");
 
     const reimporting = Boolean(initialDraft.isReimport && initialDraft.novelId);
@@ -657,9 +690,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     reimportSnapshot,
   ]);
 
-  // Chunked Resumable Step Runner (survives Cloud Run timeouts & restarts)
+  // Headless Server Background Runner + Live Polling (survives closing tab/modal & restarts)
   const driveJobSteps = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, alreadyRunningOnServer = false) => {
       if (isSteppingRef.current) return;
       isSteppingRef.current = true;
       pauseRequestedRef.current = false;
@@ -668,16 +701,20 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       setRetryNotice(null);
 
       try {
-        while (!pauseRequestedRef.current) {
-          const { job, hasMoreSteps } = await stepBookImportJob(jobId, {
-            shouldAbort: () => pauseRequestedRef.current,
-            onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
-              const sec = Math.max(1, Math.round(delayMs / 1000));
-              setRetryNotice(
-                `Temporary hiccup (${reason}) — retrying step in ${sec}s (attempt ${attempt}/${maxRetries})…`,
-              );
-            },
-          });
+        if (!alreadyRunningOnServer) {
+          const started = await runBookImportJobInBackground(jobId);
+          if (mountedRef.current) {
+            setActiveJob(started.job);
+          }
+        }
+
+        while (mountedRef.current && !pauseRequestedRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 2200));
+          if (!mountedRef.current || pauseRequestedRef.current) break;
+
+          const { job, backgroundRunning } = await getBookImportJobWithMeta(jobId);
+          if (!mountedRef.current) break;
+
           setRetryNotice(null);
           setActiveJob(job);
 
@@ -692,20 +729,26 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             break;
           }
 
-          if (job.status === "failed" || job.status === "cancelled" || !hasMoreSteps) {
+          if (job.status === "failed" || job.status === "cancelled" || !backgroundRunning) {
             await refreshScratchJobs();
             break;
           }
         }
       } catch (err: any) {
-        setRetryNotice(null);
-        setErrorMessage(err?.message || "Import step interrupted. Your S3 checkpoints are saved — click Resume.");
-        await refreshScratchJobs();
+        if (mountedRef.current) {
+          setRetryNotice(null);
+          setErrorMessage(
+            err?.message || "Lost connection while polling background job. S3 checkpoints are saved — click Resume.",
+          );
+          await refreshScratchJobs();
+        }
       } finally {
-        setRetryNotice(null);
         isSteppingRef.current = false;
-        setIsStepping(false);
-        setIsPausingJob(false);
+        if (mountedRef.current) {
+          setRetryNotice(null);
+          setIsStepping(false);
+          setIsPausingJob(false);
+        }
       }
     },
     [hydrateReviewFields, persistPublishedJobToFirestore, refreshScratchJobs],
@@ -728,15 +771,29 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     setErrorMessage(null);
     setFirestoreSaveStatus("idle");
     try {
-      const fullJob = await getBookImportJob(draft.jobId);
+      const { job: fullJob, backgroundRunning } = await getBookImportJobWithMeta(draft.jobId);
       setActiveJob(fullJob);
       if (fullJob.status === "awaiting_review") {
         hydrateReviewFields(fullJob);
+      } else if (fullJob.status === "completed") {
+        setShowJobLogs(true);
       } else {
-        void driveJobSteps(fullJob.jobId);
+        void driveJobSteps(fullJob.jobId, backgroundRunning);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || "Failed to load S3 scratch draft.");
+    }
+  };
+
+  const handleInspectCompletedScratch = async (completedJob: ClientImportJobSnapshot) => {
+    setErrorMessage(null);
+    setFirestoreSaveStatus("idle");
+    try {
+      const fullJob = await getBookImportJob(completedJob.jobId);
+      setActiveJob(fullJob);
+      setShowJobLogs(true);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to load completed import scratch & logs.");
     }
   };
 
@@ -1012,12 +1069,16 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         novelId: targetNovelId,
         title: titleHint.trim() || analysis.metrics.title,
         author: authorHint.trim() || analysis.metrics.author,
+        translatedBy: translatedByHint.trim() || undefined,
         year: yearHint.trim() || undefined,
         culture,
         greatestBooksScore: parseOptionalInt(greatestBooksScoreInput, 1, 100),
         greatestAuthorScore: parseOptionalInt(greatestAuthorScoreInput, 1, 100),
         goodreadsRating: parseOptionalFloat(goodreadsRatingInput, 0, 5),
         goodreadsUrl: goodreadsUrlInput.trim() || undefined,
+        wikidataId: wikidataIdHint.trim() || undefined,
+        openLibraryWorkId: openLibraryWorkIdHint.trim() || undefined,
+        wikipediaUrl: wikipediaUrlHint.trim() || undefined,
         shortOverview: shortOverviewHint.trim() || undefined,
         isReimport: isReimportMode,
         reimportOptions: isReimportMode ? reimportOptions : undefined,
@@ -1046,6 +1107,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       const updated = await updateImportReview(activeJob.jobId, {
         title: reviewTitle.trim(),
         author: reviewAuthor.trim(),
+        translatedBy: reviewTranslatedBy.trim(),
         year: reviewYear.trim(),
         shortOverview: reviewShortOverview.trim(),
         description: reviewDescription.trim(),
@@ -1053,6 +1115,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         greatestAuthorScore: parseOptionalInt(reviewAuthorScore, 1, 100),
         goodreadsRating: parseOptionalFloat(reviewGrRating, 0, 5),
         goodreadsUrl: reviewGrUrl.trim(),
+        wikidataId: reviewWikidataId.trim(),
+        openLibraryWorkId: reviewOpenLibraryWorkId.trim(),
+        wikipediaUrl: reviewWikipediaUrl.trim(),
         voiceOverrides,
       });
       setActiveJob(updated);
@@ -1533,6 +1598,101 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Completed Imports with Preserved S3 Scratch & Logs (for post-import debugging) */}
+      {completedScratchJobs.length > 0 && (
+        <div className="bg-emerald-50/50 dark:bg-emerald-950/15 border border-emerald-200/80 dark:border-emerald-900/40 rounded-lg p-3.5 space-y-2.5">
+          <button
+            type="button"
+            onClick={() => setShowCompletedScratch((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left"
+          >
+            <span className="flex items-center gap-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              Completed Imports — Preserved Scratch &amp; Logs ({completedScratchJobs.length})
+            </span>
+            <span className="flex items-center gap-1.5 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+              <span>{showCompletedScratch ? "Hide" : "Inspect / Clean"}</span>
+              {showCompletedScratch ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </span>
+          </button>
+          {showCompletedScratch && (
+            <div className="divide-y divide-emerald-200/70 dark:divide-emerald-900/40 bg-white/80 dark:bg-[#191613] rounded border border-emerald-200/70 dark:border-emerald-900/40">
+              {completedScratchJobs.map((job) => (
+                <div
+                  key={job.jobId}
+                  className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-serif font-bold text-sm text-[#2c241a] dark:text-[#f5efe6] truncate">
+                        {job.title}
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#ebe3d4] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
+                        import-scratch/{job.jobId}/
+                      </span>
+                      {(job.logs?.length || 0) > 0 && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                          {job.logs.length} log lines
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
+                      {job.author} · {job.completedChapters}/{job.totalChapters} chapters ·{" "}
+                      {formatUsd(job.actualCostUsd)} spent
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleInspectCompletedScratch(job)}
+                      className="h-7 text-xs"
+                    >
+                      <Eye className="w-3 h-3 mr-1" />
+                      Inspect Logs
+                    </Button>
+                    {confirmDiscardJobId === job.jobId ? (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          disabled={discardingJobId === job.jobId}
+                          onClick={() => void handleDiscardDraft(job.jobId)}
+                          className="h-7 text-[11px] bg-red-600 hover:bg-red-700 text-white"
+                        >
+                          {discardingJobId === job.jobId ? "Deleting..." : "Confirm"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setConfirmDiscardJobId(null)}
+                          className="h-7 text-[11px]"
+                        >
+                          Keep
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setConfirmDiscardJobId(job.jobId)}
+                        className="h-7 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50"
+                      >
+                        <Trash2 className="w-3 h-3 mr-1" />
+                        Delete Scratch
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -2243,6 +2403,58 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     </div>
                   </div>
 
+                  {/* Edition Translator & Work Authority IDs */}
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Translated By
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewTranslatedBy}
+                        onChange={(e) => setReviewTranslatedBy(e.target.value)}
+                        placeholder="e.g. Constance Garnett"
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Wikidata ID
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewWikidataId}
+                        onChange={(e) => setReviewWikidataId(e.target.value)}
+                        placeholder="e.g. Q214371"
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Open Library Work ID
+                      </label>
+                      <input
+                        type="text"
+                        value={reviewOpenLibraryWorkId}
+                        onChange={(e) => setReviewOpenLibraryWorkId(e.target.value)}
+                        placeholder="e.g. OL468431W"
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#8b7355] mb-1">
+                        Wikipedia URL
+                      </label>
+                      <input
+                        type="url"
+                        value={reviewWikipediaUrl}
+                        onChange={(e) => setReviewWikipediaUrl(e.target.value)}
+                        placeholder="https://en.wikipedia.org/wiki/..."
+                        className="w-full h-8 px-2 rounded bg-[#fdfbf7] dark:bg-[#211c18] border border-[#d4c5b0] dark:border-[#352c23] text-xs"
+                      />
+                    </div>
+                  </div>
+
                   {/* Character Sprites & Voice Cast Audit */}
                   {activeJob.reviewDraft.characters.length > 0 && (
                     <div className="pt-2 space-y-2">
@@ -2456,6 +2668,47 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     : "Skipped"}
                 </strong>
               </span>
+            </div>
+          )}
+
+          {/* Preserved Scratch & Logs Debug Info for Completed Jobs */}
+          {activeJob.status === "completed" && activeJob.hasScratchCheckpoint && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-[#f5efe5] dark:bg-[#191613] border border-[#e0d4c2] dark:border-[#352c23] text-[11px] text-[#6b5d4d] dark:text-[#b8aa98]">
+              <span>
+                Scratch &amp; logs preserved in S3:{" "}
+                <code className="font-mono text-[#2c241a] dark:text-[#efe7dc]">
+                  import-scratch/{activeJob.jobId}/
+                </code>
+              </span>
+              {confirmDiscardJobId === activeJob.jobId ? (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    disabled={discardingJobId === activeJob.jobId}
+                    onClick={() => void handleDiscardDraft(activeJob.jobId)}
+                    className="h-6 text-[10px] bg-red-600 hover:bg-red-700 text-white"
+                  >
+                    {discardingJobId === activeJob.jobId ? "Deleting..." : "Confirm Delete"}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setConfirmDiscardJobId(null)}
+                    className="h-6 text-[10px]"
+                  >
+                    Keep
+                  </Button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscardJobId(activeJob.jobId)}
+                  className="text-[11px] text-red-600 dark:text-red-400 hover:underline flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Delete Scratch
+                </button>
+              )}
             </div>
           )}
 

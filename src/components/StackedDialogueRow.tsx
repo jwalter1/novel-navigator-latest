@@ -38,6 +38,7 @@ import {
   useActiveImmersiveWordIndex,
   useLiveReadProgress,
 } from "../lib/audioProgressStore";
+import { findSavedHighlightSpansInText } from "../lib/highlightMatcher";
 
 export type StackedFontSizePreset = "sm" | "base" | "lg" | "xl";
 
@@ -182,37 +183,25 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
       );
 
       if (!isModern && rowHighlights.length > 0) {
-        const texts = Array.from(
-          new Set(
-            rowHighlights
-              .map((h) => h.text.trim())
-              .filter((t) => t.length > 0 && rawText.includes(t)),
-          ),
-        ).sort((a, b) => b.length - a.length);
-
-        if (texts.length > 0) {
-          const escaped = texts.map((t) =>
-            t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+        const spans = findSavedHighlightSpansInText(
+          rawText,
+          rowHighlights.map((h) => h.text),
+        );
+        for (const span of spans) {
+          const isJustApplied = Boolean(
+            isHighlightRecentForRow &&
+              rowRecentHighlightText &&
+              (span.matchedText === rowRecentHighlightText ||
+                rowRecentHighlightText.includes(span.matchedText) ||
+                span.matchedText.includes(rowRecentHighlightText) ||
+                rowHighlights.some((h) => h.text.trim() === rowRecentHighlightText.trim())),
           );
-          const regex = new RegExp(`(${escaped.join("|")})`, "g");
-          let m: RegExpExecArray | null;
-          while ((m = regex.exec(rawText)) !== null) {
-            if (m[0].length > 0) {
-              const isJustApplied = Boolean(
-                isHighlightRecentForRow &&
-                  rowRecentHighlightText &&
-                  (m[0] === rowRecentHighlightText ||
-                    rowRecentHighlightText.includes(m[0]) ||
-                    m[0].includes(rowRecentHighlightText)),
-              );
-              result.push({
-                start: m.index,
-                end: m.index + m[0].length,
-                kind: "saved",
-                isJustApplied,
-              });
-            }
-          }
+          result.push({
+            start: span.start,
+            end: span.end,
+            kind: "saved",
+            isJustApplied,
+          });
         }
       }
 

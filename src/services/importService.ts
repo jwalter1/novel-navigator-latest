@@ -4,10 +4,12 @@ import { paginateChapters } from "./paginationService";
 import type {
   ActualUsageTracker,
   AnalyzedBookMetrics,
+  ImportBookMode,
   ImportCostEstimate,
   ImportPipelineOptions,
 } from "../lib/importCostEstimator";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
+import type { BatchImportMode, BatchQueueItem } from "../lib/batchImportUtils";
 
 export interface BookSearchResult {
   id: string;
@@ -297,6 +299,10 @@ export interface ReimportSnapshotSummary {
     hasStylePrompt: boolean;
     hasHideChapterNumbering: boolean;
     hasShortOverview: boolean;
+    hasWikidataId?: boolean;
+    hasOpenLibraryWorkId?: boolean;
+    hasWikipediaUrl?: boolean;
+    hasTranslatedBy?: boolean;
     canPreserveDirectly: boolean;
   };
   cover: {
@@ -499,6 +505,7 @@ export interface ImportReviewCharacterSummary {
 export interface ImportReviewDraft {
   title: string;
   author: string;
+  translatedBy?: string;
   year: string;
   description: string;
   shortOverview: string;
@@ -511,6 +518,9 @@ export interface ImportReviewDraft {
   greatestAuthorScore: number | null;
   goodreadsRating: number | null;
   goodreadsUrl: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
+  wikipediaUrl?: string;
   hasCoverDraft: boolean;
   coverRevision: number;
   coverCritic: CoverCriticResult | null;
@@ -672,12 +682,16 @@ export async function startBookImportJob(payload: {
   novelId: string;
   title: string;
   author: string;
+  translatedBy?: string;
   year?: string;
   culture?: string;
   greatestBooksScore?: number | null;
   greatestAuthorScore?: number | null;
   goodreadsRating?: number | null;
   goodreadsUrl?: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
+  wikipediaUrl?: string;
   shortOverview?: string;
   isReimport?: boolean;
   reimportOptions?: Partial<ReimportPreservationOptions>;
@@ -926,6 +940,7 @@ export async function updateImportReview(
   edits: {
     title?: string;
     author?: string;
+    translatedBy?: string | null;
     year?: string;
     description?: string;
     shortOverview?: string;
@@ -933,6 +948,9 @@ export async function updateImportReview(
     greatestAuthorScore?: number | null;
     goodreadsRating?: number | null;
     goodreadsUrl?: string;
+    wikidataId?: string | null;
+    openLibraryWorkId?: string | null;
+    wikipediaUrl?: string | null;
     voiceOverrides?: Array<{
       characterId: string;
       voiceId: string;
@@ -977,17 +995,40 @@ export interface ReimportQueueEntryDto {
   reimportedAt: string | null;
 }
 
-export async function fetchReimportQueue(
+export interface ReimportQueueFetchResult {
+  items: ReimportQueueEntryDto[];
+  completedIds: Record<string, string>;
+}
+
+export async function fetchReimportQueueState(
   forceRefresh = false,
-): Promise<ReimportQueueEntryDto[]> {
+): Promise<ReimportQueueFetchResult> {
   const res = await fetch(
     forceRefresh ? "/api/import-queue/reimport?refresh=1" : "/api/import-queue/reimport",
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.success || !Array.isArray(data.items)) {
-    return [];
+    return { items: [], completedIds: {} };
   }
-  return data.items as ReimportQueueEntryDto[];
+  const completedIds: Record<string, string> = {};
+  if (data.completedIds && typeof data.completedIds === "object" && !Array.isArray(data.completedIds)) {
+    for (const [k, v] of Object.entries(data.completedIds)) {
+      if (typeof k === "string" && typeof v === "string" && v.trim()) {
+        completedIds[k] = v;
+      }
+    }
+  }
+  return {
+    items: data.items as ReimportQueueEntryDto[],
+    completedIds,
+  };
+}
+
+export async function fetchReimportQueue(
+  forceRefresh = false,
+): Promise<ReimportQueueEntryDto[]> {
+  const { items } = await fetchReimportQueueState(forceRefresh);
+  return items;
 }
 
 export async function addBookToReimportQueue(payload: {
@@ -1139,3 +1180,283 @@ export async function fetchImportJobStatusRecord(
     record: data.record as ImportJobStatusRecord,
   };
 }
+
+export async function getBookImportJobWithMeta(
+  jobId: string,
+): Promise<{ job: ClientImportJobSnapshot; backgroundRunning: boolean }> {
+  const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.job) {
+    throw new Error(data?.error || "Failed to fetch import job status");
+  }
+  return {
+    job: data.job as ClientImportJobSnapshot,
+    backgroundRunning: Boolean(data.backgroundRunning),
+  };
+}
+
+export async function runBookImportJobInBackground(
+  jobId: string,
+  options?: { autoPublish?: boolean },
+): Promise<{ job: ClientImportJobSnapshot; backgroundRunning: boolean }> {
+  const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/run-background`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options || {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.job) {
+    throw new Error(data?.error || "Failed to start server background runner for job");
+  }
+  return {
+    job: data.job as ClientImportJobSnapshot,
+    backgroundRunning: Boolean(data.backgroundRunning),
+  };
+}
+
+export type HeadlessWorkerStatus =
+  | "idle"
+  | "running"
+  | "pausing"
+  | "paused"
+  | "completed"
+  | "failed";
+
+export type HeadlessBatchItemStatus =
+  | "pending"
+  | "resolving"
+  | "running"
+  | "awaiting_review"
+  | "completed"
+  | "failed"
+  | "skipped"
+  | "paused";
+
+export interface HeadlessBatchSettingsDto {
+  autoPublish: boolean;
+  continueOnError: boolean;
+  includeAbridged: boolean;
+  generateCover: boolean;
+  runCoverCritic: boolean;
+  generateSprites: boolean;
+  autoAssignVoices: boolean;
+  runValidationHarness: boolean;
+  indexForSearch: boolean;
+  generateEmbeddings: boolean;
+  includeWebSearch: boolean;
+  fallbackToAdaptationIfMissing: boolean;
+  reimportOptions: ReimportPreservationOptions;
+}
+
+export interface HeadlessBatchItemStateDto {
+  item: BatchQueueItem;
+  status: HeadlessBatchItemStatus;
+  statusMessage: string;
+  resolvedSourceLabel?: string;
+  resolvedBookMode?: ImportBookMode;
+  jobId?: string;
+  stage?: string;
+  stageLabel?: string;
+  progressPercent: number;
+  actualCostUsd: number;
+  completedChapters?: number;
+  totalChapters?: number;
+  error: string | null;
+  publishedNovelId?: string;
+  publishedCatalogRecord?: ImportedCatalogRecord;
+  firestoreSynced?: boolean;
+  hasScratchCheckpoint?: boolean;
+  logs: string[];
+  updatedAt: number;
+}
+
+export interface HeadlessWorkerStateDto {
+  version: 1;
+  batchId: string | null;
+  mode: BatchImportMode;
+  status: HeadlessWorkerStatus;
+  startedAt: number | null;
+  updatedAt: number;
+  finishedAt: number | null;
+  startedByUid?: string;
+  activeItemId: string | null;
+  skipRequestedItemId: string | null;
+  notice: string | null;
+  settings: HeadlessBatchSettingsDto;
+  items: HeadlessBatchItemStateDto[];
+}
+
+export interface HeadlessWorkerStatusResponseDto {
+  state: HeadlessWorkerStateDto;
+  activeLoopRunning: boolean;
+  activeSingleJobIds: string[];
+}
+
+export async function fetchHeadlessImportStatus(): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/status");
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to fetch headless worker status");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function startHeadlessImportBatch(payload: {
+  mode: BatchImportMode;
+  items: BatchQueueItem[];
+  settings: Partial<HeadlessBatchSettingsDto>;
+  append?: boolean;
+}): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to start headless server batch");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function pauseHeadlessImportBatch(): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/pause", {
+    method: "POST",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to pause headless batch");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function resumeHeadlessImportBatch(
+  settings?: Partial<HeadlessBatchSettingsDto>,
+): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/resume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(settings ? { settings } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to resume headless batch");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function updateHeadlessImportSettings(
+  settings: Partial<HeadlessBatchSettingsDto>,
+): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/settings", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to update headless batch settings");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function skipHeadlessImportItem(
+  itemId?: string,
+): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/skip", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(itemId ? { itemId } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to skip item");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function retryFailedHeadlessImportItems(
+  itemId?: string,
+): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/retry-failed", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(itemId ? { itemId } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to retry failed items");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function publishHeadlessReviewItem(
+  itemId: string,
+): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/publish-item", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ itemId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to publish reviewed book");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export async function markHeadlessItemFirestoreSynced(jobId: string): Promise<void> {
+  await fetch("/api/import/headless/mark-synced", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jobId }),
+  }).catch(() => {});
+}
+
+export async function clearHeadlessImportBatch(): Promise<HeadlessWorkerStatusResponseDto> {
+  const res = await fetch("/api/import/headless/clear", {
+    method: "POST",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to clear headless batch");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+

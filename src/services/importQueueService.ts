@@ -22,7 +22,10 @@ import { lookupGreatestBooksEntry } from '../data/greatestBooksScores';
 import { NOVELS_METADATA } from '../data/novels/metadata';
 import { REMOVED_IMPORT_QUEUE_IDS } from '../data/curatedImportQueueSeed';
 import { HUGO_NEBULA_AND_REQUESTED_ADDITIONS } from '../data/requestedImportQueueAdditions';
-import { ensureAuxiliaryCatalogLoaded } from '../lib/catalogDataLoader';
+import {
+  ensureAuxiliaryCatalogLoaded,
+  ensureCoreCatalogLoaded,
+} from '../lib/catalogDataLoader';
 import { normalizeBookComparisonKey } from '../lib/bookComparisonKey';
 import {
   cleanImportQueueNote,
@@ -116,6 +119,8 @@ const DELETED_KEY = 'visual_library_import_queue_deleted_v1';
 const DELETED_BOOKS_KEY = 'visual_library_import_queue_deleted_books_v1';
 const SEED_VERSION_KEY = 'visual_library_import_queue_seed_version_v1';
 const REQUESTED_ADDITIONS_VERSION_KEY = 'visual_library_import_queue_requested_version_v1';
+const HUGO_NEBULA_REQUEUE_VERSION_KEY = 'visual_library_import_queue_hn_requeue_version_v1';
+const HUGO_NEBULA_INDIVIDUAL_REQUEUE_VERSION = 'hugo_nebula_masters_individual_v1';
 const MAX_STORED_ITEMS = 1200;
 const CLOUD_QUERY_LIMIT = 1000;
 const ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
@@ -132,6 +137,8 @@ let cloudSyncError: string | null = null;
 let lastCloudItems: ImportQueueItem[] | null = null;
 let inFlightSync: Promise<ImportQueueItem[]> | null = null;
 let isPromotingLocalItems = false;
+let isSyncingRequeuedCloudItems = false;
+const pendingCloudRequeueItems = new Map<string, ImportQueueItem>();
 
 function notifyQueueChange(): void {
   queueEmitter.dispatchEvent(new Event('change'));
@@ -687,12 +694,35 @@ function markRequestedAdditionsApplied(version: string): void {
   }
 }
 
+function getAppliedHugoNebulaRequeueVersion(): string | null {
+  try {
+    return localStorage.getItem(HUGO_NEBULA_REQUEUE_VERSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function markHugoNebulaRequeueApplied(version: string): void {
+  try {
+    localStorage.setItem(HUGO_NEBULA_REQUEUE_VERSION_KEY, version);
+  } catch {
+    // ignore storage warnings
+  }
+}
+
 async function applyCuratedSeedBatchIfNeeded(
   existingItems: ImportQueueItem[],
   options?: { cloudHasItems?: boolean },
-): Promise<{ items: ImportQueueItem[]; addedAny: boolean }> {
+): Promise<{ items: ImportQueueItem[]; addedAny: boolean; requeuedCloudAny: boolean }> {
   const needsInitialSeed = !hasAppliedCuratedSeed();
-  await ensureAuxiliaryCatalogLoaded().catch(() => {});
+  const needsHugoNebulaRequeueCheck =
+    getAppliedHugoNebulaRequeueVersion() !== HUGO_NEBULA_INDIVIDUAL_REQUEUE_VERSION;
+  await Promise.all([
+    ensureAuxiliaryCatalogLoaded().catch(() => {}),
+    needsInitialSeed || needsHugoNebulaRequeueCheck
+      ? ensureCoreCatalogLoaded().catch(() => {})
+      : Promise.resolve(),
+  ]);
   const {
     CURATED_IMPORT_QUEUE_SEED,
     REQUESTED_IMPORT_QUEUE_ADDITIONS,
@@ -701,9 +731,13 @@ async function applyCuratedSeedBatchIfNeeded(
   const needsRequestedAdditions =
     REQUESTED_IMPORT_QUEUE_ADDITIONS.length > 0 &&
     getAppliedRequestedAdditionsVersion() !== REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION;
+  const needsHugoNebulaRequeue =
+    REQUESTED_IMPORT_QUEUE_ADDITIONS.length > 0 &&
+    NOVELS_METADATA.length > 0 &&
+    needsHugoNebulaRequeueCheck;
 
-  if (!needsInitialSeed && !needsRequestedAdditions) {
-    return { items: existingItems, addedAny: false };
+  if (!needsInitialSeed && !needsRequestedAdditions && !needsHugoNebulaRequeue) {
+    return { items: existingItems, addedAny: false, requeuedCloudAny: false };
   }
 
   const deleted = getDeletedIds();
@@ -742,47 +776,59 @@ async function applyCuratedSeedBatchIfNeeded(
     indexSeedItem(existing);
   }
 
+  const findExistingCandidate = (title: string, author: string): ImportQueueItem | null => {
+    const entryTitleKey = normalizeBookComparisonKey(title);
+    const entryAuthorInfo = getParsedAuthorInfo(author);
+    const candidatesSet = new Set<ImportQueueItem>();
+    const titleMatches = entryTitleKey ? seedTitleIndex.get(entryTitleKey) : undefined;
+    if (titleMatches) {
+      for (const item of titleMatches) candidatesSet.add(item);
+    }
+    if (entryAuthorInfo.surnames.length === 0 || entryAuthorInfo.isGeneric) {
+      for (const item of next) candidatesSet.add(item);
+    } else {
+      for (const surname of entryAuthorInfo.surnames) {
+        const surnameMatches = seedSurnameIndex.get(surname);
+        if (surnameMatches) {
+          for (const item of surnameMatches) candidatesSet.add(item);
+        }
+      }
+      for (const item of seedFallbackItems) candidatesSet.add(item);
+    }
+    if (candidatesSet.size === 0) return null;
+    return findDuplicateQueueItem(title, author, Array.from(candidatesSet));
+  };
+
   const baseTs = Date.now();
   let addedAny = false;
+  let requeuedCloudAny = false;
   let offset = 0;
 
-  const enqueueEntries = (entries: typeof CURATED_IMPORT_QUEUE_SEED) => {
+  const enqueueEntries = (
+    entries: typeof CURATED_IMPORT_QUEUE_SEED,
+    opts?: { bypassLocalDeletes?: boolean },
+  ) => {
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
+      if (isPermanentlyRemovedId(entry.id) || existingIds.has(entry.id)) {
+        continue;
+      }
       if (
-        deleted.has(entry.id) ||
-        isPermanentlyRemovedId(entry.id) ||
-        deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)) ||
-        existingIds.has(entry.id)
+        !opts?.bypassLocalDeletes &&
+        (deleted.has(entry.id) || deletedBooks.has(makeDeletedBookKey(entry.title, entry.author)))
       ) {
         continue;
       }
       if (findMatchingLibraryNovel(entry.title, entry.author, NOVELS_METADATA)) continue;
-
-      // Indexed candidate lookup instead of O(N^2) full-queue scan
-      const entryTitleKey = normalizeBookComparisonKey(entry.title);
-      const entryAuthorInfo = getParsedAuthorInfo(entry.author);
-      const candidatesSet = new Set<ImportQueueItem>();
-      const titleMatches = entryTitleKey ? seedTitleIndex.get(entryTitleKey) : undefined;
-      if (titleMatches) {
-        for (const item of titleMatches) candidatesSet.add(item);
-      }
-      if (entryAuthorInfo.surnames.length === 0 || entryAuthorInfo.isGeneric) {
-        for (const item of next) candidatesSet.add(item);
-      } else {
-        for (const surname of entryAuthorInfo.surnames) {
-          const surnameMatches = seedSurnameIndex.get(surname);
-          if (surnameMatches) {
-            for (const item of surnameMatches) candidatesSet.add(item);
-          }
-        }
-        for (const item of seedFallbackItems) candidatesSet.add(item);
-      }
-      if (
-        candidatesSet.size > 0 &&
-        findDuplicateQueueItem(entry.title, entry.author, Array.from(candidatesSet))
-      ) {
+      if (findExistingCandidate(entry.title, entry.author)) {
         continue;
+      }
+
+      if (opts?.bypassLocalDeletes) {
+        removeDeletedId(entry.id);
+        removeDeletedBookKey(entry.title, entry.author);
+        deleted.delete(entry.id);
+        deletedBooks.delete(makeDeletedBookKey(entry.title, entry.author));
       }
 
       const ts = Math.max(1, baseTs - offset);
@@ -829,13 +875,65 @@ async function applyCuratedSeedBatchIfNeeded(
     markRequestedAdditionsApplied(REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION);
   }
 
-  if (!addedAny) {
-    return { items: existingItems, addedAny: false };
+  if (needsHugoNebulaRequeue) {
+    const hugoNebulaEntries = REQUESTED_IMPORT_QUEUE_ADDITIONS.filter((entry) =>
+      entry.id.startsWith('iq_hn_'),
+    );
+
+    // 1. Reset any existing Hugo & Nebula queue items that were marked imported/archived
+    //    only because of the hugo-and-nebula-masters anthology back to 'queued'.
+    for (const entry of hugoNebulaEntries) {
+      if (findMatchingLibraryNovel(entry.title, entry.author, NOVELS_METADATA)) continue;
+
+      const existingIdx = next.findIndex((item) => item.id === entry.id);
+      const matchedExisting =
+        existingIdx >= 0
+          ? next[existingIdx]
+          : findExistingCandidate(entry.title, entry.author);
+
+      if (
+        matchedExisting &&
+        (matchedExisting.status === 'imported' ||
+          matchedExisting.status === 'archived' ||
+          matchedExisting.importedNovelId === 'hugo-and-nebula-masters')
+      ) {
+        const idx = existingIdx >= 0 ? existingIdx : next.indexOf(matchedExisting);
+        const nowTs = Math.max(matchedExisting.updatedAt + 1, Date.now());
+        const resetItem: ImportQueueItem = {
+          ...matchedExisting,
+          status: 'queued',
+          updatedAt: nowTs,
+        };
+        delete resetItem.importedNovelId;
+        if (idx >= 0) {
+          next[idx] = resetItem;
+        }
+        addedAny = true;
+        if (!resetItem.localOnly) {
+          pendingCloudRequeueItems.set(resetItem.id, resetItem);
+          requeuedCloudAny = true;
+        }
+      }
+    }
+
+    // 2. Add any missing Hugo & Nebula Masters books individually back into the queue.
+    enqueueEntries(hugoNebulaEntries, { bypassLocalDeletes: true });
+
+    // Only mark the one-time requeue migration complete once we have evaluated against
+    // the cloud queue and there are no un-flushed cloud status resets waiting for admin sync.
+    if (cloudSyncReady && pendingCloudRequeueItems.size === 0) {
+      markHugoNebulaRequeueApplied(HUGO_NEBULA_INDIVIDUAL_REQUEUE_VERSION);
+    }
+  }
+
+  if (!addedAny && !requeuedCloudAny) {
+    return { items: existingItems, addedAny: false, requeuedCloudAny: false };
   }
 
   return {
     items: sortImportQueueItems(next).slice(0, MAX_STORED_ITEMS),
-    addedAny: true,
+    addedAny,
+    requeuedCloudAny,
   };
 }
 
@@ -874,6 +972,16 @@ function mergeCloudAndLocalItems(
 
   for (const item of cloudItems) {
     if (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) continue;
+    const pendingRequeue = pendingCloudRequeueItems.get(item.id);
+    if (pendingRequeue) {
+      if (item.status === 'queued' && !item.importedNovelId) {
+        pendingCloudRequeueItems.delete(item.id);
+        merged.set(item.id, { ...item, localOnly: false });
+      } else {
+        merged.set(item.id, { ...pendingRequeue, localOnly: false });
+      }
+      continue;
+    }
     merged.set(item.id, { ...item, localOnly: false });
   }
 
@@ -909,10 +1017,12 @@ export function getImportQueueItems(): ImportQueueItem[] {
 
 export function getQueuedBooksCount(novels?: NovelMetadata[]): number {
   return readLocalItems().filter((item) => {
-    if (item.status === 'imported') return false;
+    if (item.status === 'archived') return false;
+    const isAnthologyOnlyLink = item.importedNovelId === 'hugo-and-nebula-masters';
+    if (item.status === 'imported' && !isAnthologyOnlyLink) return false;
     if (novels && novels.length > 0) {
       const matched =
-        (item.importedNovelId
+        (item.importedNovelId && !isAnthologyOnlyLink
           ? novels.some((n) => n.id === item.importedNovelId)
           : false) ||
         Boolean(
@@ -1074,6 +1184,53 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
   }
 }
 
+async function flushPendingCloudRequeueItems(user: User): Promise<void> {
+  if (
+    isSyncingRequeuedCloudItems ||
+    pendingCloudRequeueItems.size === 0 ||
+    !cloudSyncReady ||
+    !isAdminUser(user) ||
+    isFirestoreQuotaExceeded ||
+    isNavigatorOffline()
+  ) {
+    return;
+  }
+
+  isSyncingRequeuedCloudItems = true;
+  try {
+    const itemsToUpdate = Array.from(pendingCloudRequeueItems.values());
+    const BATCH_SIZE = 40;
+    for (let start = 0; start < itemsToUpdate.length; start += BATCH_SIZE) {
+      const chunk = itemsToUpdate.slice(start, start + BATCH_SIZE);
+      try {
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          const ownerUid = item.createdByUid === 'local' ? user.uid : item.createdByUid;
+          batch.set(doc(db, 'importQueue', item.id), toFirestorePayload(item, ownerUid));
+        }
+        await batch.commit();
+        for (const item of chunk) {
+          pendingCloudRequeueItems.delete(item.id);
+        }
+      } catch {
+        for (const item of chunk) {
+          try {
+            const ok = await pushItemToFirestore(item, OperationType.UPDATE);
+            if (ok) pendingCloudRequeueItems.delete(item.id);
+          } catch {
+            // Keep pending for retry
+          }
+        }
+      }
+    }
+    if (pendingCloudRequeueItems.size === 0) {
+      markHugoNebulaRequeueApplied(HUGO_NEBULA_INDIVIDUAL_REQUEUE_VERSION);
+    }
+  } finally {
+    isSyncingRequeuedCloudItems = false;
+  }
+}
+
 export function startImportQueueRealtimeListener(): () => void {
   if (cloudListenerActive && cloudListenerUnsubscribe) {
     return cloudListenerUnsubscribe;
@@ -1115,17 +1272,19 @@ export function startImportQueueRealtimeListener(): () => void {
           cloudSyncError = null;
           reconcileDeletedCloudItems(cloudItems);
           const merged = mergeCloudAndLocalItems(cloudItems, readLocalItems());
-          const { items: finalItems, addedAny } = await applyCuratedSeedBatchIfNeeded(merged, {
-            cloudHasItems: cloudItems.length > 0,
-          });
+          const { items: finalItems, addedAny, requeuedCloudAny } =
+            await applyCuratedSeedBatchIfNeeded(merged, {
+              cloudHasItems: cloudItems.length > 0,
+            });
           writeLocalItems(finalItems);
           notifyQueueChange();
 
-          if (addedAny) {
+          if (addedAny || requeuedCloudAny || pendingCloudRequeueItems.size > 0) {
             const user = getEffectiveUser();
             if (user && user.emailVerified) {
               queueMicrotask(() => {
                 void promoteLocalOnlyItemsToCloud(user);
+                void flushPendingCloudRequeueItems(user);
               });
             }
           }
@@ -1232,8 +1391,13 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       }
 
       const user = getEffectiveUser();
-      if (user && user.emailVerified && finalItems.some((item) => item.localOnly)) {
-        void promoteLocalOnlyItemsToCloud(user);
+      if (user && user.emailVerified) {
+        if (finalItems.some((item) => item.localOnly)) {
+          void promoteLocalOnlyItemsToCloud(user);
+        }
+        if (pendingCloudRequeueItems.size > 0) {
+          void flushPendingCloudRequeueItems(user);
+        }
       }
       return finalItems;
     } catch (error) {
@@ -1270,6 +1434,7 @@ export function setActiveImportQueueUser(user: User | null): void {
       reconcileDeletedCloudItems(lastCloudItems);
     }
     void promoteLocalOnlyItemsToCloud(user);
+    void flushPendingCloudRequeueItems(user);
   }
   notifyQueueChange();
 }
@@ -2017,7 +2182,6 @@ interface IndexedNovelsCatalog {
   byTitle: Map<string, IndexedNovelEntry[]>;
   bySurname: Map<string, IndexedNovelEntry[]>;
   fallbackEntries: IndexedNovelEntry[];
-  hugoNebulaAnthology: NovelMetadata | null;
 }
 
 const indexedNovelsCache = new WeakMap<NovelMetadata[], IndexedNovelsCatalog>();
@@ -2034,12 +2198,8 @@ function getIndexedNovelsCatalog(novels: NovelMetadata[]): IndexedNovelsCatalog 
   const byTitle = new Map<string, IndexedNovelEntry[]>();
   const bySurname = new Map<string, IndexedNovelEntry[]>();
   const fallbackEntries: IndexedNovelEntry[] = [];
-  let hugoNebulaAnthology: NovelMetadata | null = null;
 
   for (const novel of novels) {
-    if (novel.id === 'hugo-and-nebula-masters') {
-      hugoNebulaAnthology = novel;
-    }
     const qid = normalizeWikidataId(novel.wikidataId);
     if (qid && !byWikidataId.has(qid)) {
       byWikidataId.set(qid, novel);
@@ -2085,7 +2245,6 @@ function getIndexedNovelsCatalog(novels: NovelMetadata[]): IndexedNovelsCatalog 
     byTitle,
     bySurname,
     fallbackEntries,
-    hugoNebulaAnthology,
   };
   indexedNovelsCache.set(novels, built);
   return built;
@@ -2165,18 +2324,6 @@ export function findMatchingLibraryNovel(
     }
   }
 
-  const hugoNebulaAnthology = catalog.hugoNebulaAnthology;
-  if (hugoNebulaAnthology && getHugoNebulaTitleKeys().has(normTitle)) {
-    const matchingSeed = HUGO_NEBULA_AND_REQUESTED_ADDITIONS.find(
-      (entry) =>
-        isHugoOrNebulaQueueItem(entry) &&
-        normalizeBookComparisonKey(entry.title) === normTitle &&
-        (authorUnspecified || authorsLikelyMatchInfo(authorInfo, getParsedAuthorInfo(entry.author))),
-    );
-    if (matchingSeed) {
-      return hugoNebulaAnthology;
-    }
-  }
   return null;
 }
 

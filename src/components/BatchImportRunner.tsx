@@ -15,9 +15,11 @@ import {
   Loader2,
   Pause,
   Play,
+  Plus,
   RefreshCw,
   Rocket,
   RotateCcw,
+  Server,
   Settings2,
   SkipForward,
   Sparkles,
@@ -26,964 +28,399 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
-  analyzeBookForImport,
-  cancelBookImportJob,
-  type ClientImportJobSnapshot,
+  clearHeadlessImportBatch,
   DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
-  fetchReimportSnapshot,
-  publishBookImportJob,
+  fetchHeadlessImportStatus,
+  getBookImportJob,
+  type HeadlessBatchItemStateDto,
+  type HeadlessBatchItemStatus,
+  type HeadlessBatchSettingsDto,
+  type HeadlessWorkerStateDto,
+  markHeadlessItemFirestoreSynced,
+  pauseHeadlessImportBatch,
+  publishHeadlessReviewItem,
   type ReimportPreservationOptions,
-  researchBookAdaptation,
-  searchMultiArchiveBookSources,
-  startBookImportJob,
-  stepBookImportJob,
+  resumeHeadlessImportBatch,
+  retryFailedHeadlessImportItems,
+  skipHeadlessImportItem,
+  startHeadlessImportBatch,
+  updateHeadlessImportSettings,
 } from "../services/importService";
 import { saveImportedCatalogRecord } from "../services/novelService";
 import { updateImportQueueItem } from "../services/importQueueService";
 import { invalidateClientNovelCache } from "../data/bookData";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
-import {
-  ADAPTATION_BOUNDS,
-  formatUsd,
-  type ImportBookMode,
-  type ImportPipelineOptions,
-} from "../lib/importCostEstimator";
+import { formatUsd } from "../lib/importCostEstimator";
 import {
   type BatchImportMode,
   batchItemToBookImportDraft,
   type BatchQueueItem,
   isDirectPublicDomainBookUrl,
   isStandardEbooksUrl,
-  pickBestMatchingArchiveSources,
   shouldDefaultToAdaptation,
 } from "../lib/batchImportUtils";
 import type { BookImportDraft } from "./BookImporterTab";
 
-export type BatchItemStatus =
-  | "pending"
-  | "resolving"
-  | "running"
-  | "awaiting_review"
-  | "paused"
-  | "completed"
-  | "failed"
-  | "skipped";
-
-interface BatchItemState {
-  item: BatchQueueItem;
-  status: BatchItemStatus;
-  statusMessage: string;
-  resolvedSourceLabel?: string;
-  resolvedBookMode?: ImportBookMode;
-  jobId?: string;
-  job?: ClientImportJobSnapshot | null;
-  progressPercent: number;
-  actualCostUsd: number;
-  error?: string | null;
-  publishedNovelId?: string | null;
-  logs: string[];
-}
-
-interface BatchRunSettings {
-  autoPublish: boolean;
-  includeAbridged: boolean;
-  generateCover: boolean;
-  runCoverCritic: boolean;
-  generateSprites: boolean;
-  autoAssignVoices: boolean;
-  runValidationHarness: boolean;
-  indexForSearch: boolean;
-  generateEmbeddings: boolean;
-  continueOnError: boolean;
-  includeWebSearch: boolean;
-  fallbackToAdaptationIfMissing: boolean;
-  reimportOptions: ReimportPreservationOptions;
-}
+export type BatchItemStatus = HeadlessBatchItemStatus;
 
 interface BatchImportRunnerProps {
   mode: BatchImportMode;
   initialItems: BatchQueueItem[];
+  /** When true, immediately attach to the existing server background batch instead of staging initialItems. */
+  attachToServerBatch?: boolean;
   isDarkMode?: boolean;
   onBookImported?: (record: ImportedCatalogRecord) => Promise<void> | void;
   onOpenNovel?: (novelId: string) => void;
   onOpenInSingleImporter?: (draft: BookImportDraft) => void;
   onRunningChange?: (isRunning: boolean) => void;
+  onBatchCleared?: () => void;
 }
 
-function makeInitialBatchItemState(item: BatchQueueItem): BatchItemState {
+const DEFAULT_SETTINGS: HeadlessBatchSettingsDto = {
+  autoPublish: true,
+  includeAbridged: true,
+  generateCover: true,
+  runCoverCritic: true,
+  generateSprites: true,
+  autoAssignVoices: true,
+  runValidationHarness: true,
+  indexForSearch: true,
+  generateEmbeddings: true,
+  continueOnError: true,
+  includeWebSearch: false,
+  fallbackToAdaptationIfMissing: false,
+  reimportOptions: { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS },
+};
+
+function makeStagedBatchItem(item: BatchQueueItem): HeadlessBatchItemStateDto {
   return {
     item,
     status: "pending",
-    statusMessage: "Waiting in batch queue",
+    statusMessage: "Ready to submit to server background worker",
     progressPercent: 0,
     actualCostUsd: 0,
     error: null,
-    publishedNovelId: null,
-    job: null,
     logs: [],
+    updatedAt: Date.now(),
   };
-}
-
-function closestAdaptationChapterPreset(target: number): number {
-  return [...ADAPTATION_BOUNDS.chapterPresets].reduce((prev, curr) =>
-    Math.abs(curr - target) < Math.abs(prev - target) ? curr : prev,
-  );
 }
 
 export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
   mode,
   initialItems,
+  attachToServerBatch = false,
   isDarkMode = true,
   onBookImported,
   onOpenNovel,
   onOpenInSingleImporter,
   onRunningChange,
+  onBatchCleared,
 }) => {
-  const [batchItems, setBatchItems] = useState<BatchItemState[]>(() =>
-    initialItems.map(makeInitialBatchItemState),
+  const [stagedItems, setStagedItems] = useState<HeadlessBatchItemStateDto[]>(() =>
+    initialItems.map(makeStagedBatchItem),
   );
-  const [settings, setSettings] = useState<BatchRunSettings>(() => ({
-    autoPublish: true,
-    includeAbridged: true,
-    generateCover: true,
-    runCoverCritic: true,
-    generateSprites: true,
-    autoAssignVoices: true,
-    runValidationHarness: true,
-    indexForSearch: true,
-    generateEmbeddings: true,
-    continueOnError: true,
-    includeWebSearch: false,
-    fallbackToAdaptationIfMissing: false,
+  const [settings, setSettings] = useState<HeadlessBatchSettingsDto>(() => ({
+    ...DEFAULT_SETTINGS,
     reimportOptions: { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS },
   }));
 
-  const [isRunning, setIsRunning] = useState(false);
-  const [isPauseRequested, setIsPauseRequested] = useState(false);
-  const [activeItemId, setActiveItemId] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(true);
-  const [expandedLogIds, setExpandedLogIds] = useState<Set<string>>(() => new Set());
-  const [publishingIds, setPublishingIds] = useState<Set<string>>(() => new Set());
+  const [serverState, setServerState] = useState<HeadlessWorkerStateDto | null>(null);
+  const [activeLoopRunning, setActiveLoopRunning] = useState(false);
+  const [isAttachedToServer, setIsAttachedToServer] = useState(attachToServerBatch);
+  const [isLoadingStatus, setIsLoadingStatus] = useState(true);
+  const [isSubmittingAction, setIsSubmittingAction] = useState(false);
+  const [publishingIds, setPublishingIds] = useState<Set<string>>(new Set());
   const [isPublishingAll, setIsPublishingAll] = useState(false);
-  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [expandedLogIds, setExpandedLogIds] = useState<Set<string>>(new Set());
+  const [localNotice, setLocalNotice] = useState<string | null>(null);
 
-  const itemsRef = useRef<BatchItemState[]>(batchItems);
-  const settingsRef = useRef<BatchRunSettings>(settings);
-  const runningRef = useRef(false);
-  const pauseRequestedRef = useRef(false);
-  const skipItemIdRef = useRef<string | null>(null);
-  const savedJobIdsRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
-
-  useEffect(() => {
-    itemsRef.current = batchItems;
-  }, [batchItems]);
-
-  useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
-
-  useEffect(() => {
-    onRunningChange?.(isRunning);
-  }, [isRunning, onRunningChange]);
+  const savedJobIdsRef = useRef<Set<string>>(new Set());
+  const syncingJobIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
+      // Do NOT pause or cancel the server worker on unmount — it runs headlessly on the server!
       mountedRef.current = false;
-      pauseRequestedRef.current = true;
     };
   }, []);
 
-  const updateItemState = useCallback(
-    (itemId: string, updater: (prev: BatchItemState) => BatchItemState) => {
-      setBatchItems((prev) => {
-        const next = prev.map((entry) => (entry.item.id === itemId ? updater(entry) : entry));
-        itemsRef.current = next;
-        return next;
-      });
-    },
-    [],
-  );
-
-  const appendItemLog = useCallback(
-    (itemId: string, message: string) => {
-      const ts = new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      updateItemState(itemId, (prev) => ({
-        ...prev,
-        logs: [...prev.logs.slice(-60), `[${ts}] ${message}`],
-      }));
-    },
-    [updateItemState],
-  );
-
-  const persistPublishedJob = useCallback(
-    async (item: BatchQueueItem, completedJob: ClientImportJobSnapshot) => {
-      if (
-        completedJob.status !== "completed" ||
-        !completedJob.result?.record ||
-        savedJobIdsRef.current.has(completedJob.jobId)
-      ) {
-        return;
+  // Reconcile any completed server items into client Firestore + live catalog state
+  const reconcileCompletedServerItems = useCallback(
+    async (items: HeadlessBatchItemStateDto[]) => {
+      for (const entry of items) {
+        if (
+          entry.status !== "completed" ||
+          !entry.jobId ||
+          !entry.publishedNovelId ||
+          entry.firestoreSynced ||
+          savedJobIdsRef.current.has(entry.jobId) ||
+          syncingJobIdsRef.current.has(entry.jobId)
+        ) {
+          continue;
+        }
+        const jobId = entry.jobId;
+        syncingJobIdsRef.current.add(jobId);
+        try {
+          let record: ImportedCatalogRecord | undefined = entry.publishedCatalogRecord;
+          if (!record) {
+            const fullJob = await getBookImportJob(jobId).catch(() => null);
+            record = fullJob?.result?.record;
+          }
+          if (record) {
+            invalidateClientNovelCache(record.id);
+            await saveImportedCatalogRecord(record);
+            if (entry.item.queueItemId) {
+              await updateImportQueueItem(entry.item.queueItemId, {
+                status: "imported",
+                importedNovelId: record.id,
+              }).catch(() => {});
+            }
+            await onBookImported?.(record);
+            savedJobIdsRef.current.add(jobId);
+            await markHeadlessItemFirestoreSynced(jobId);
+          }
+        } catch (err) {
+          console.warn(`[BatchImportRunner] Firestore sync deferred for ${jobId}:`, err);
+        } finally {
+          syncingJobIdsRef.current.delete(jobId);
+        }
       }
-      savedJobIdsRef.current.add(completedJob.jobId);
-      invalidateClientNovelCache(completedJob.novelId);
-      await saveImportedCatalogRecord(completedJob.result.record);
-      if (item.queueItemId) {
-        await updateImportQueueItem(item.queueItemId, {
-          status: "imported",
-          importedNovelId: completedJob.novelId,
-        }).catch(() => {});
-      }
-      await onBookImported?.(completedJob.result.record);
     },
     [onBookImported],
   );
 
-  const processSingleBatchItem = useCallback(
-    async (entry: BatchItemState): Promise<"completed" | "awaiting_review" | "paused" | "skipped" | "failed"> => {
-      const { item } = entry;
-      const cfg = settingsRef.current;
-      const isReimport = item.mode === "reimport";
-
-      const isSkipped = () => skipItemIdRef.current === item.id;
-      const isPaused = () => pauseRequestedRef.current || !mountedRef.current;
-
-      try {
-        let currentJob: ClientImportJobSnapshot | null = null;
-
-        // Resume directly from an existing S3 scratch checkpoint when possible
-        if (
-          entry.jobId &&
-          entry.job?.hasScratchCheckpoint &&
-          (entry.status === "paused" || entry.status === "failed")
-        ) {
-          currentJob = entry.job;
-          updateItemState(item.id, (prev) => ({
-            ...prev,
-            status: "running",
-            error: null,
-            statusMessage: `Resuming from S3 checkpoint (${currentJob?.stageLabel || "in progress"})…`,
-          }));
-          appendItemLog(item.id, `Resuming scratch job ${entry.jobId} from S3 checkpoint.`);
-        } else {
-          updateItemState(item.id, (prev) => ({
-            ...prev,
-            status: "resolving",
-            error: null,
-            progressPercent: 2,
-            statusMessage: isReimport
-              ? "Inspecting existing S3 assets…"
-              : "Resolving book source…",
-          }));
-
-          // 1. For reimports, inspect existing S3 assets so we can skip cover generation at $0 when preserved
-          let existingCoverExists = false;
-          if (isReimport && item.novelId) {
-            try {
-              const { snapshot } = await fetchReimportSnapshot(item.novelId);
-              existingCoverExists = Boolean(snapshot.cover.exists);
-              appendItemLog(
-                item.id,
-                `S3 snapshot: ${snapshot.characterCount} chars, cover=${existingCoverExists ? "exists" : "none"}, sprites=${snapshot.characterAudit.spriteCharacterIds.length}.`,
-              );
-            } catch (snapErr: any) {
-              appendItemLog(
-                item.id,
-                `S3 snapshot warning (continuing): ${snapErr?.message || "unavailable"}`,
-              );
-            }
-          }
-
-          if (isSkipped()) {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "skipped",
-              statusMessage: "Skipped by user",
-            }));
-            return "skipped";
-          }
-          if (isPaused()) {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "paused",
-              statusMessage: "Paused before analysis",
-            }));
-            return "paused";
-          }
-
-          const shouldSkipCoverForReimport =
-            isReimport && cfg.reimportOptions.preserveCover && existingCoverExists;
-
-          const basePipelineOptions: ImportPipelineOptions = {
-            bookMode: item.recommendedBookMode || "public_domain_prose",
-            includeAbridged: cfg.includeAbridged,
-            generateCover: shouldSkipCoverForReimport ? false : cfg.generateCover,
-            runCoverCritic: shouldSkipCoverForReimport
-              ? false
-              : cfg.generateCover && cfg.runCoverCritic,
-            generateSprites: cfg.generateSprites,
-            autoAssignVoices: cfg.autoAssignVoices,
-            runValidationHarness: cfg.runValidationHarness,
-            pauseForReview: !cfg.autoPublish,
-            indexForSearch: cfg.indexForSearch,
-            generateEmbeddings: cfg.indexForSearch && cfg.generateEmbeddings,
-            maxChapters: null,
-          };
-
-          let analysisResult: Awaited<ReturnType<typeof analyzeBookForImport>> | null = null;
-          let resolvedSourceLabel = "";
-          let resolvedCulture = "british";
-          let resolvedYear = item.year || "";
-          let resolvedGrRating = item.goodreadsRating ?? null;
-          let resolvedGrUrl = item.goodreadsUrl || "";
-          let resolvedBookScore = item.greatestBooksScore ?? null;
-          let resolvedAuthorScore = item.greatestAuthorScore ?? null;
-
-          const runAdaptationAnalysis = async (reasonLabel: string) => {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              statusMessage: "Researching grounded editorial adaptation…",
-              progressPercent: 5,
-            }));
-            appendItemLog(item.id, `${reasonLabel} — running grounded adaptation research.`);
-            const research = await researchBookAdaptation({
-              title: item.title,
-              author: item.author,
-              year: item.year,
-              desiredChapters: ADAPTATION_BOUNDS.defaultChapters,
-            });
-            const chapters = research.recommendedChapters
-              ? closestAdaptationChapterPreset(research.recommendedChapters)
-              : ADAPTATION_BOUNDS.defaultChapters;
-            if (research.culture) resolvedCulture = research.culture;
-            if (!resolvedYear && research.year) resolvedYear = research.year;
-            if (resolvedGrRating == null && research.goodreadsRating != null) {
-              resolvedGrRating = research.goodreadsRating;
-            }
-            if (!resolvedGrUrl && research.goodreadsUrl) {
-              resolvedGrUrl = research.goodreadsUrl;
-            }
-            if (resolvedBookScore == null && research.suggestedGreatestBooksScore != null) {
-              resolvedBookScore = research.suggestedGreatestBooksScore;
-            }
-            if (resolvedAuthorScore == null && research.suggestedGreatestAuthorScore != null) {
-              resolvedAuthorScore = research.suggestedGreatestAuthorScore;
-            }
-            appendItemLog(
-              item.id,
-              `Adaptation brief ready (${chapters} chapters, culture=${resolvedCulture}). Analyzing…`,
-            );
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              statusMessage: `Analyzing ${chapters}-chapter editorial adaptation…`,
-              progressPercent: 8,
-            }));
-            const analyzed = await analyzeBookForImport({
-              adaptationMode: true,
-              adaptationSynopsis: research.synopsisBrief,
-              adaptationChapters: chapters,
-              titleHint: research.title || item.title,
-              authorHint: research.author || item.author,
-              yearHint: resolvedYear || undefined,
-              reimportReason: isReimport ? item.reimportReason || null : null,
-              reimportOptions: isReimport ? cfg.reimportOptions : undefined,
-              options: {
-                ...basePipelineOptions,
-                bookMode: "editorial_adaptation",
-              },
-            });
-            resolvedSourceLabel = `Editorial Adaptation · ${chapters} ch`;
-            return analyzed;
-          };
-
-          if (shouldDefaultToAdaptation(item)) {
-            analysisResult = await runAdaptationAnalysis(
-              item.recommendedBookMode === "editorial_adaptation"
-                ? "Recommended Editorial Adaptation mode"
-                : `Post-1930 work (${item.year || "copyrighted"})`,
-            );
-          } else {
-            // Public-domain text discovery & analysis — always look for Standard Ebooks EPUB first
-            const candidatesToTry: Array<{ label: string; url: string }> = [];
-            const seenCandidateUrls = new Set<string>();
-            const pushCandidate = (label: string, url: string) => {
-              const trimmed = url.trim();
-              if (!trimmed || seenCandidateUrls.has(trimmed)) return;
-              seenCandidateUrls.add(trimmed);
-              candidatesToTry.push({ label, url: trimmed });
-            };
-
-            const queueUrlIsStandardEbooks = isStandardEbooksUrl(item.sourceUrl);
-            const queueUrlIsPublicDomain = isDirectPublicDomainBookUrl(item.sourceUrl);
-            let searchedArchives = false;
-
-            if (queueUrlIsStandardEbooks) {
-              pushCandidate("Standard Ebooks · EPUB", item.sourceUrl!);
-            } else {
-              const query = item.author ? `${item.title} ${item.author}` : item.title;
-              updateItemState(item.id, (prev) => ({
-                ...prev,
-                statusMessage: "Searching Standard Ebooks & public-domain archives…",
-                progressPercent: 4,
-              }));
-              appendItemLog(
-                item.id,
-                `Searching Standard Ebooks first (plus public-domain archives) for "${query}"…`,
-              );
-              const searchRes = await searchMultiArchiveBookSources(query, cfg.includeWebSearch);
-              searchedArchives = true;
-              const matched = pickBestMatchingArchiveSources(
-                searchRes.results,
-                item.title,
-                item.author,
-                3,
-              );
-              const standardEbooksMatches = matched.filter(
-                (m) => m.source === "standard_ebooks" || isStandardEbooksUrl(m.textUrl),
-              );
-              const otherMatches = matched.filter(
-                (m) => m.source !== "standard_ebooks" && !isStandardEbooksUrl(m.textUrl),
-              );
-              appendItemLog(
-                item.id,
-                `Found ${searchRes.results.length} raw results → ${matched.length} high-confidence match${matched.length === 1 ? "" : "es"} (${standardEbooksMatches.length} Standard Ebooks EPUB).`,
-              );
-              // 1. Standard Ebooks EPUB matches strictly first
-              for (const m of standardEbooksMatches) {
-                pushCandidate(`${m.sourceLabel} · ${m.format.toUpperCase()}`, m.textUrl);
-              }
-              // 2. Existing direct queue URL (e.g. Gutenberg .txt) next
-              if (queueUrlIsPublicDomain && item.sourceUrl) {
-                pushCandidate("Queue Source URL", item.sourceUrl);
-              }
-              // 3. Remaining high-confidence archive fallbacks (Gutenberg, Wikisource, IA, Web)
-              for (const m of otherMatches) {
-                pushCandidate(`${m.sourceLabel} · ${m.format.toUpperCase()}`, m.textUrl);
-              }
-            }
-
-            let lastAnalyzeError: string | null = null;
-            for (const candidate of candidatesToTry) {
-              if (isSkipped() || isPaused()) break;
-              try {
-                updateItemState(item.id, (prev) => ({
-                  ...prev,
-                  statusMessage: `Fetching & analyzing ${candidate.label}…`,
-                  progressPercent: 7,
-                }));
-                appendItemLog(item.id, `Analyzing ${candidate.label} (${candidate.url})`);
-                const analyzed = await analyzeBookForImport({
-                  sourceUrl: candidate.url,
-                  titleHint: item.title,
-                  authorHint: item.author,
-                  yearHint: item.year || undefined,
-                  cleaningOptions: {
-                    stripFrontBackMatter: true,
-                    scrubOcrArtifacts: true,
-                    startMarker: "",
-                    endMarker: "",
-                  },
-                  useAdaptiveSourceParser: isReimport
-                    ? cfg.reimportOptions.useAdaptiveSourceParser
-                    : true,
-                  reimportReason: isReimport ? item.reimportReason || null : null,
-                  reimportOptions: isReimport ? cfg.reimportOptions : undefined,
-                  options: basePipelineOptions,
-                });
-                analysisResult = analyzed;
-                resolvedSourceLabel = candidate.label;
-                break;
-              } catch (err: any) {
-                lastAnalyzeError = err?.message || "Source analysis failed";
-                appendItemLog(item.id, `Candidate failed (${candidate.label}): ${lastAnalyzeError}`);
-              }
-            }
-
-            // If a direct Standard Ebooks queue URL failed and we haven't searched archives yet, run archive search backup
-            if (
-              !analysisResult &&
-              !searchedArchives &&
-              queueUrlIsStandardEbooks &&
-              !isSkipped() &&
-              !isPaused()
-            ) {
-              const query = item.author ? `${item.title} ${item.author}` : item.title;
-              appendItemLog(
-                item.id,
-                `Direct Standard Ebooks URL failed; searching public-domain archives for "${query}"…`,
-              );
-              const searchRes = await searchMultiArchiveBookSources(query, cfg.includeWebSearch);
-              const matched = pickBestMatchingArchiveSources(
-                searchRes.results,
-                item.title,
-                item.author,
-                3,
-              ).filter((m) => !seenCandidateUrls.has(m.textUrl.trim()));
-              for (const m of matched) {
-                if (isSkipped() || isPaused()) break;
-                try {
-                  const label = `${m.sourceLabel} · ${m.format.toUpperCase()}`;
-                  updateItemState(item.id, (prev) => ({
-                    ...prev,
-                    statusMessage: `Fetching & analyzing ${label}…`,
-                    progressPercent: 7,
-                  }));
-                  const analyzed = await analyzeBookForImport({
-                    sourceUrl: m.textUrl,
-                    titleHint: item.title,
-                    authorHint: item.author,
-                    yearHint: item.year || undefined,
-                    cleaningOptions: {
-                      stripFrontBackMatter: true,
-                      scrubOcrArtifacts: true,
-                      startMarker: "",
-                      endMarker: "",
-                    },
-                    useAdaptiveSourceParser: isReimport
-                      ? cfg.reimportOptions.useAdaptiveSourceParser
-                      : true,
-                    reimportReason: isReimport ? item.reimportReason || null : null,
-                    reimportOptions: isReimport ? cfg.reimportOptions : undefined,
-                    options: basePipelineOptions,
-                  });
-                  analysisResult = analyzed;
-                  resolvedSourceLabel = label;
-                  break;
-                } catch (err: any) {
-                  lastAnalyzeError = err?.message || "Archive candidate failed";
-                  appendItemLog(item.id, `Backup candidate failed: ${lastAnalyzeError}`);
-                }
-              }
-            }
-
-            if (!analysisResult && !isSkipped() && !isPaused()) {
-              if (cfg.fallbackToAdaptationIfMissing) {
-                analysisResult = await runAdaptationAnalysis(
-                  "No matching public-domain text found (fallback enabled)",
-                );
-              } else {
-                throw new Error(
-                  lastAnalyzeError
-                    ? `No usable public-domain source found (${lastAnalyzeError}). Open in Single Importer to pick or upload a source manually.`
-                    : "No matching public-domain source found in archives. Open in Single Importer to pick a source, upload a file, or switch to Editorial Adaptation.",
-                );
-              }
-            }
-          }
-
-          if (isSkipped()) {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "skipped",
-              statusMessage: "Skipped by user",
-            }));
-            return "skipped";
-          }
-          if (isPaused()) {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "paused",
-              statusMessage: "Paused before starting pipeline job",
-            }));
-            return "paused";
-          }
-
-          if (!analysisResult) {
-            throw new Error("Book analysis did not return a valid result.");
-          }
-
-          const resolvedBookMode: ImportBookMode =
-            isReimport && item.recommendedBookMode
-              ? item.recommendedBookMode
-              : analysisResult.metrics.detectedBookMode;
-
-          const finalJobOptions: ImportPipelineOptions = {
-            ...basePipelineOptions,
-            bookMode: resolvedBookMode,
-            indexForSearch:
-              basePipelineOptions.indexForSearch && analysisResult.capabilities.sqlReady,
-            generateEmbeddings:
-              basePipelineOptions.generateEmbeddings && analysisResult.capabilities.sqlReady,
-            autoAssignVoices:
-              basePipelineOptions.autoAssignVoices && analysisResult.capabilities.elevenLabsReady,
-          };
-
-          const targetNovelId =
-            isReimport && item.novelId
-              ? item.novelId
-              : analysisResult.metrics.suggestedId;
-
-          const finalBookScore =
-            resolvedBookScore ?? analysisResult.metrics.suggestedGreatestBooksScore ?? null;
-          const finalAuthorScore =
-            resolvedAuthorScore ?? analysisResult.metrics.suggestedGreatestAuthorScore ?? null;
-
-          appendItemLog(
-            item.id,
-            `Analyzed (${analysisResult.metrics.chapterCount} ch, est. ${formatUsd(analysisResult.estimate.expectedUsd)}). Starting S3 pipeline job for "${targetNovelId}"…`,
-          );
-
-          updateItemState(item.id, (prev) => ({
-            ...prev,
-            status: "running",
-            resolvedSourceLabel,
-            resolvedBookMode,
-            progressPercent: 10,
-            statusMessage: "Creating S3 scratch workspace…",
-          }));
-
-          currentJob = await startBookImportJob({
-            analysisToken: analysisResult.analysisToken,
-            novelId: targetNovelId,
-            title: isReimport && item.title.trim() ? item.title : analysisResult.metrics.title || item.title,
-            author: isReimport && item.author.trim() ? item.author : analysisResult.metrics.author || item.author,
-            year: resolvedYear || analysisResult.metrics.year || undefined,
-            culture: resolvedCulture,
-            greatestBooksScore: finalBookScore,
-            greatestAuthorScore: finalAuthorScore,
-            goodreadsRating: resolvedGrRating,
-            goodreadsUrl: resolvedGrUrl || undefined,
-            shortOverview: item.shortOverview || undefined,
-            isReimport,
-            reimportOptions: isReimport ? cfg.reimportOptions : undefined,
-            options: finalJobOptions,
-          });
-
-          updateItemState(item.id, (prev) => ({
-            ...prev,
-            jobId: currentJob!.jobId,
-            job: currentJob,
-            statusMessage: currentJob!.stageLabel || "Pipeline started",
-            progressPercent: Math.max(10, currentJob!.progressPercent),
-            actualCostUsd: currentJob!.actualCostUsd || 0,
-            logs: currentJob!.logs.length > 0 ? currentJob!.logs : prev.logs,
-          }));
-        }
-
-        // 2. Drive the resumable server step loop until completion, review gate, pause, skip, or error
-        if (!currentJob) {
-          throw new Error("Import job was not initialized.");
-        }
-
-        while (true) {
-          if (isSkipped()) {
-            try {
-              await cancelBookImportJob(currentJob.jobId);
-            } catch {
-              // ignore cancel error on skip
-            }
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "skipped",
-              statusMessage: "Skipped by user (checkpoint saved in S3)",
-            }));
-            return "skipped";
-          }
-
-          if (isPaused()) {
-            try {
-              const pausedSnap = await cancelBookImportJob(currentJob.jobId);
-              currentJob = pausedSnap;
-            } catch {
-              // keep latest snapshot
-            }
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "paused",
-              job: currentJob,
-              statusMessage: `Paused at ${currentJob?.stageLabel || "checkpoint"} (resumable)`,
-            }));
-            return "paused";
-          }
-
-          const { job, hasMoreSteps } = await stepBookImportJob(currentJob.jobId, {
-            shouldAbort: () => isPaused() || isSkipped(),
-            onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
-              const sec = Math.max(1, Math.round(delayMs / 1000));
-              const retryMsg = `Temporary glitch (${reason}) — retrying in ${sec}s (${attempt}/${maxRetries})…`;
-              updateItemState(item.id, (prev) => ({
-                ...prev,
-                statusMessage: retryMsg,
-              }));
-              appendItemLog(item.id, retryMsg);
-            },
-          });
-          currentJob = job;
-
-          updateItemState(item.id, (prev) => ({
-            ...prev,
-            job,
-            jobId: job.jobId,
-            progressPercent: job.progressPercent,
-            actualCostUsd: job.actualCostUsd || 0,
-            statusMessage: job.stageLabel || prev.statusMessage,
-            logs: job.logs.length > 0 ? job.logs : prev.logs,
-          }));
-
-          if (job.status === "completed") {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              statusMessage: "Syncing catalog record to Firebase…",
-              progressPercent: 99,
-            }));
-            await persistPublishedJob(item, job);
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "completed",
-              progressPercent: 100,
-              publishedNovelId: job.novelId,
-              statusMessage: isReimport
-                ? "Reimported & published to S3 + Firebase"
-                : "Imported & published to S3 + Firebase",
-              actualCostUsd: job.actualCostUsd || 0,
-            }));
-            return "completed";
-          }
-
-          if (job.status === "awaiting_review") {
-            // If user enabled Straight-Through Processing (even mid-run or on a resumed draft),
-            // automatically approve & publish without pausing for manual review.
-            if (settingsRef.current.autoPublish) {
-              appendItemLog(
-                item.id,
-                "Straight-through processing active — auto-approving & publishing book…",
-              );
-              updateItemState(item.id, (prev) => ({
-                ...prev,
-                status: "running",
-                job,
-                progressPercent: Math.max(94, job.progressPercent),
-                statusMessage: "Auto-approving & publishing to S3 + Firebase…",
-                actualCostUsd: job.actualCostUsd || 0,
-              }));
-              const published = await publishBookImportJob(job.jobId, {
-                shouldAbort: () => isPaused() || isSkipped(),
-                onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
-                  const sec = Math.max(1, Math.round(delayMs / 1000));
-                  const retryMsg = `Auto-publish glitch (${reason}) — retrying in ${sec}s (${attempt}/${maxRetries})…`;
-                  updateItemState(item.id, (prev) => ({
-                    ...prev,
-                    statusMessage: retryMsg,
-                  }));
-                  appendItemLog(item.id, retryMsg);
-                },
-              });
-              await persistPublishedJob(item, published);
-              updateItemState(item.id, (prev) => ({
-                ...prev,
-                status: "completed",
-                job: published,
-                progressPercent: 100,
-                publishedNovelId: published.novelId,
-                statusMessage: isReimport
-                  ? "Auto-approved · Reimported & published to S3 + Firebase"
-                  : "Auto-approved · Imported & published to S3 + Firebase",
-                actualCostUsd: published.actualCostUsd || 0,
-              }));
-              return "completed";
-            }
-
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "awaiting_review",
-              statusMessage: "Ready at Review Gate — approve or inspect in Importer",
-              actualCostUsd: job.actualCostUsd || 0,
-            }));
-            return "awaiting_review";
-          }
-
-          if (job.status === "failed") {
-            throw new Error(job.error || "Import pipeline failed");
-          }
-
-          if (job.status === "cancelled") {
-            updateItemState(item.id, (prev) => ({
-              ...prev,
-              status: "paused",
-              statusMessage: "Paused (checkpoint preserved)",
-            }));
-            return "paused";
-          }
-
-          if (!hasMoreSteps) {
-            break;
-          }
-        }
-
-        return "paused";
-      } catch (err: any) {
-        const message = err?.message || "Unexpected error during batch import";
-        updateItemState(item.id, (prev) => ({
-          ...prev,
-          status: "failed",
-          error: message,
-          statusMessage: "Failed",
-        }));
-        appendItemLog(item.id, `ERROR: ${message}`);
-        return "failed";
+  const applyServerResponse = useCallback(
+    (res: { state: HeadlessWorkerStateDto; activeLoopRunning: boolean }, forceAttach = false) => {
+      if (!mountedRef.current) return;
+      setServerState(res.state);
+      setActiveLoopRunning(res.activeLoopRunning);
+      if (forceAttach) {
+        setIsAttachedToServer(true);
+        setSettings(res.state.settings);
+      } else if (
+        attachToServerBatch &&
+        res.state.batchId &&
+        res.state.items.length > 0
+      ) {
+        setIsAttachedToServer(true);
+        setSettings(res.state.settings);
+      } else if (
+        initialItems.length === 0 &&
+        res.state.batchId &&
+        res.state.items.length > 0
+      ) {
+        setIsAttachedToServer(true);
+        setSettings(res.state.settings);
       }
+      void reconcileCompletedServerItems(res.state.items);
     },
-    [appendItemLog, persistPublishedJob, updateItemState],
+    [attachToServerBatch, initialItems.length, reconcileCompletedServerItems],
   );
 
-  const runBatchLoop = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    pauseRequestedRef.current = false;
-    skipItemIdRef.current = null;
-    setIsRunning(true);
-    setIsPauseRequested(false);
-    setBatchNotice(null);
-    setShowSettings(false);
-
-    try {
-      while (true) {
-        if (pauseRequestedRef.current || !mountedRef.current) break;
-        const nextEntry = itemsRef.current.find(
-          (e) => e.status === "pending" || e.status === "paused",
-        );
-        if (!nextEntry) break;
-
-        setActiveItemId(nextEntry.item.id);
-        const outcome = await processSingleBatchItem(nextEntry);
-        if (skipItemIdRef.current === nextEntry.item.id) {
-          skipItemIdRef.current = null;
+  // Initial fetch on mount
+  useEffect(() => {
+    let active = true;
+    setIsLoadingStatus(true);
+    void fetchHeadlessImportStatus()
+      .then((res) => {
+        if (!active) return;
+        applyServerResponse(res, attachToServerBatch);
+      })
+      .catch((err: any) => {
+        if (active) {
+          setLocalNotice(err?.message || "Could not reach server background worker.");
         }
+      })
+      .finally(() => {
+        if (active) setIsLoadingStatus(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [applyServerResponse, attachToServerBatch]);
 
-        if (outcome === "paused") {
-          break;
-        }
-        if (outcome === "failed" && !settingsRef.current.continueOnError) {
-          setBatchNotice(
-            `Stopped batch after "${nextEntry.item.title}" failed (Continue on error is off).`,
-          );
-          break;
-        }
-      }
-    } finally {
-      runningRef.current = false;
-      if (mountedRef.current) {
-        setIsRunning(false);
-        setIsPauseRequested(false);
-        setActiveItemId(null);
-      }
-    }
-  }, [processSingleBatchItem]);
+  // Poll server background worker every 2.5s while running or pausing
+  const isServerWorkerBusy = Boolean(
+    activeLoopRunning ||
+      serverState?.status === "running" ||
+      serverState?.status === "pausing",
+  );
 
-  const handlePauseBatch = () => {
-    pauseRequestedRef.current = true;
-    setIsPauseRequested(true);
-    setBatchNotice("Pausing after the current step finishes (S3 checkpoint will be saved)…");
-  };
+  useEffect(() => {
+    onRunningChange?.(isServerWorkerBusy);
+  }, [isServerWorkerBusy, onRunningChange]);
 
-  const handleSkipCurrent = () => {
-    if (!activeItemId) return;
-    skipItemIdRef.current = activeItemId;
-    setBatchNotice("Skipping current book after the active step finishes…");
-  };
+  useEffect(() => {
+    if (!isAttachedToServer && !isServerWorkerBusy) return;
+    const pollMs = isServerWorkerBusy ? 2500 : 12000;
+    const timer = window.setInterval(() => {
+      void fetchHeadlessImportStatus()
+        .then((res) => {
+          if (!mountedRef.current) return;
+          setServerState(res.state);
+          setActiveLoopRunning(res.activeLoopRunning);
+          void reconcileCompletedServerItems(res.state.items);
+        })
+        .catch(() => {});
+    }, pollMs);
+    return () => window.clearInterval(timer);
+  }, [isAttachedToServer, isServerWorkerBusy, reconcileCompletedServerItems]);
 
-  const handleRetryFailed = () => {
-    setBatchItems((prev) => {
-      const next = prev.map((entry) =>
-        entry.status === "failed"
-          ? {
-              ...entry,
-              status: "pending" as BatchItemStatus,
-              error: null,
-              statusMessage: entry.job?.hasScratchCheckpoint
-                ? "Queued to resume from S3 checkpoint"
-                : "Queued for retry",
-            }
-          : entry,
-      );
-      itemsRef.current = next;
-      return next;
-    });
-    if (!runningRef.current) {
-      setTimeout(() => {
-        void runBatchLoop();
-      }, 0);
-    }
-  };
+  // Effective displayed items & mode
+  const effectiveMode: BatchImportMode =
+    isAttachedToServer && serverState?.batchId ? serverState.mode : mode;
+  const displayedItems: HeadlessBatchItemStateDto[] =
+    isAttachedToServer && serverState?.batchId ? serverState.items : stagedItems;
+  const activeItemId = isAttachedToServer ? serverState?.activeItemId || null : null;
+  const isRunning = isAttachedToServer && isServerWorkerBusy;
+  const isPauseRequested = isAttachedToServer && serverState?.status === "pausing";
+  const batchNotice = localNotice || (isAttachedToServer ? serverState?.notice || null : null);
 
-  const handleRetrySingle = (itemId: string) => {
-    setBatchItems((prev) => {
-      const next = prev.map((entry) =>
-        entry.item.id === itemId
-          ? {
-              ...entry,
-              status: "pending" as BatchItemStatus,
-              error: null,
-              statusMessage: "Queued for retry",
-            }
-          : entry,
-      );
-      itemsRef.current = next;
-      return next;
-    });
-    if (!runningRef.current) {
-      setTimeout(() => {
-        void runBatchLoop();
-      }, 0);
-    }
-  };
+  const hasActiveOtherServerBatch = Boolean(
+    !isAttachedToServer &&
+      serverState?.batchId &&
+      serverState.items.length > 0 &&
+      (serverState.status === "running" ||
+        serverState.status === "pausing" ||
+        serverState.status === "paused" ||
+        serverState.items.some((e) => e.status === "awaiting_review")),
+  );
 
-  const handleApproveAndPublish = async (entry: BatchItemState) => {
-    if (!entry.jobId || publishingIds.has(entry.item.id)) return;
-    setPublishingIds((prev) => new Set(prev).add(entry.item.id));
-    updateItemState(entry.item.id, (prev) => ({
+  const handleUpdateSetting = async (patch: Partial<HeadlessBatchSettingsDto>) => {
+    setSettings((prev) => ({
       ...prev,
-      statusMessage: "Publishing to S3 & syncing Firebase…",
-      error: null,
+      ...patch,
+      reimportOptions: patch.reimportOptions
+        ? { ...prev.reimportOptions, ...patch.reimportOptions }
+        : prev.reimportOptions,
     }));
+    if (isAttachedToServer && serverState?.batchId) {
+      try {
+        const res = await updateHeadlessImportSettings(patch);
+        applyServerResponse(res, true);
+      } catch (err: any) {
+        setLocalNotice(err?.message || "Failed to update live worker settings.");
+      }
+    }
+  };
+
+  const handleStartOrResume = async () => {
+    if (isSubmittingAction) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
     try {
-      const published = await publishBookImportJob(entry.jobId, {
-        onRetry: ({ attempt, maxRetries, delayMs, reason }) => {
-          const sec = Math.max(1, Math.round(delayMs / 1000));
-          const retryMsg = `Publish glitch (${reason}) — retrying in ${sec}s (${attempt}/${maxRetries})…`;
-          updateItemState(entry.item.id, (prev) => ({
-            ...prev,
-            statusMessage: retryMsg,
-          }));
-          appendItemLog(entry.item.id, retryMsg);
-        },
-      });
-      await persistPublishedJob(entry.item, published);
-      updateItemState(entry.item.id, (prev) => ({
-        ...prev,
-        status: "completed",
-        job: published,
-        progressPercent: 100,
-        actualCostUsd: published.actualCostUsd || prev.actualCostUsd,
-        publishedNovelId: published.novelId,
-        statusMessage:
-          entry.item.mode === "reimport"
-            ? "Reimported & published to S3 + Firebase"
-            : "Imported & published to S3 + Firebase",
-      }));
+      if (isAttachedToServer && serverState?.batchId) {
+        const res = await resumeHeadlessImportBatch(settings);
+        applyServerResponse(res, true);
+      } else {
+        const itemsToRun = stagedItems.map((e) => e.item);
+        if (itemsToRun.length === 0) return;
+        const res = await startHeadlessImportBatch({
+          mode,
+          items: itemsToRun,
+          settings,
+          append: false,
+        });
+        applyServerResponse(res, true);
+      }
     } catch (err: any) {
-      updateItemState(entry.item.id, (prev) => ({
-        ...prev,
-        error: err?.message || "Failed to publish staged book",
-        statusMessage: "Publish failed — retry or inspect in Importer",
-      }));
+      setLocalNotice(err?.message || "Failed to start headless server batch.");
     } finally {
-      setPublishingIds((prev) => {
-        const next = new Set(prev);
-        next.delete(entry.item.id);
-        return next;
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handleAppendStagedToServerBatch = async () => {
+    if (isSubmittingAction || stagedItems.length === 0) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
+    try {
+      const res = await startHeadlessImportBatch({
+        mode: serverState?.mode || mode,
+        items: stagedItems.map((e) => e.item),
+        settings,
+        append: true,
       });
+      applyServerResponse(res, true);
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to append items to active server batch.");
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handlePauseBatch = async () => {
+    if (isSubmittingAction) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
+    try {
+      const res = await pauseHeadlessImportBatch();
+      applyServerResponse(res, true);
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to pause server batch.");
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handleSkipCurrent = async () => {
+    if (!activeItemId || isSubmittingAction) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
+    try {
+      const res = await skipHeadlessImportItem(activeItemId);
+      applyServerResponse(res, true);
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to skip active book.");
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handleRetryFailed = async (itemId?: string) => {
+    if (isSubmittingAction) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
+    try {
+      const res = await retryFailedHeadlessImportItems(itemId);
+      applyServerResponse(res, true);
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to queue retry on server.");
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handleApproveAndPublish = async (entry: HeadlessBatchItemStateDto) => {
+    if (!entry.jobId || publishingIds.has(entry.item.id)) return;
+    setLocalNotice(null);
+    setPublishingIds((prev) => {
+      const next = new Set(prev);
+      next.add(entry.item.id);
+      return next;
+    });
+    try {
+      const res = await publishHeadlessReviewItem(entry.item.id);
+      applyServerResponse(res, true);
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to publish staged book.");
+    } finally {
+      if (mountedRef.current) {
+        setPublishingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(entry.item.id);
+          return next;
+        });
+      }
     }
   };
 
   const handlePublishAllReviewed = async () => {
     if (isPublishingAll) return;
-    const ready = itemsRef.current.filter(
+    const ready = displayedItems.filter(
       (e) => e.status === "awaiting_review" && Boolean(e.jobId),
     );
     if (ready.length === 0) return;
@@ -997,24 +434,52 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     }
   };
 
-  const handleMoveItem = (index: number, delta: -1 | 1) => {
+  const handleClearBatch = async () => {
+    if (isRunning || isSubmittingAction) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
+    try {
+      const res = await clearHeadlessImportBatch();
+      setServerState(res.state);
+      setActiveLoopRunning(res.activeLoopRunning);
+      setIsAttachedToServer(attachToServerBatch);
+      onBatchCleared?.();
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to clear batch.");
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handleManualRefreshStatus = async () => {
+    if (isLoadingStatus) return;
+    setLocalNotice(null);
+    setIsLoadingStatus(true);
+    try {
+      const res = await fetchHeadlessImportStatus();
+      applyServerResponse(res, attachToServerBatch || isAttachedToServer);
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Could not refresh server background worker status.");
+    } finally {
+      if (mountedRef.current) setIsLoadingStatus(false);
+    }
+  };
+
+  const handleMoveStagedItem = (index: number, delta: -1 | 1) => {
+    if (isAttachedToServer) return;
     const target = index + delta;
-    if (target < 0 || target >= batchItems.length) return;
-    setBatchItems((prev) => {
+    if (target < 0 || target >= stagedItems.length) return;
+    setStagedItems((prev) => {
       const copy = [...prev];
       const [moved] = copy.splice(index, 1);
       copy.splice(target, 0, moved);
-      itemsRef.current = copy;
       return copy;
     });
   };
 
-  const handleRemoveItem = (itemId: string) => {
-    setBatchItems((prev) => {
-      const next = prev.filter((e) => e.item.id !== itemId);
-      itemsRef.current = next;
-      return next;
-    });
+  const handleRemoveStagedItem = (itemId: string) => {
+    if (isAttachedToServer) return;
+    setStagedItems((prev) => prev.filter((e) => e.item.id !== itemId));
   };
 
   const toggleLogExpanded = (itemId: string) => {
@@ -1037,7 +502,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     let totalCostUsd = 0;
     let progressSum = 0;
 
-    for (const e of batchItems) {
+    for (const e of displayedItems) {
       totalCostUsd += e.actualCostUsd || 0;
       if (e.status === "pending") pending++;
       else if (e.status === "paused") {
@@ -1061,7 +526,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
       }
     }
 
-    const total = batchItems.length;
+    const total = displayedItems.length;
     const overallPercent = total > 0 ? Math.round(progressSum / total) : 0;
     return {
       total,
@@ -1076,7 +541,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
       overallPercent,
       hasRunnable: pending + paused > 0,
     };
-  }, [batchItems]);
+  }, [displayedItems]);
 
   const cardBg = isDarkMode
     ? "bg-[#1b1713] border-[#2f2922]"
@@ -1085,11 +550,71 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     ? "bg-[#14110e] border-[#2a241e]"
     : "bg-[#f6f2ea] border-[#e5dfd3]";
   const mutedText = isDarkMode ? "text-[#9c9284]" : "text-[#665e53]";
-
-  const isReimportBatch = mode === "reimport";
+  const isReimportBatch = effectiveMode === "reimport";
 
   return (
     <div className="space-y-4">
+      {/* Existing Active Server Batch Banner (when opening newly staged items while another server batch exists) */}
+      {hasActiveOtherServerBatch && serverState && (
+        <div
+          className={cn(
+            "rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+            isDarkMode
+              ? "bg-sky-950/30 border-sky-800/55 text-sky-200"
+              : "bg-sky-50 border-sky-200 text-sky-900",
+          )}
+        >
+          <div className="min-w-0 text-xs space-y-0.5">
+            <div className="font-semibold flex items-center gap-1.5">
+              <Server className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Server background batch is already{" "}
+                {serverState.status === "running" || serverState.status === "pausing"
+                  ? "running"
+                  : serverState.status}{" "}
+                ({serverState.items.length} books)
+              </span>
+            </div>
+            <p className="opacity-85 text-[11px]">
+              Switch to monitor it live, or append your {stagedItems.length} selected book
+              {stagedItems.length === 1 ? "" : "s"} to its queue.
+            </p>
+          </div>
+          <div className="flex items-center flex-wrap gap-2 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setIsAttachedToServer(true);
+                setSettings(serverState.settings);
+              }}
+              className={cn(
+                "h-7.5 px-2.5 text-[11px] font-semibold rounded-lg gap-1 cursor-pointer",
+                isDarkMode
+                  ? "bg-sky-950/60 border-sky-700/60 text-sky-200 hover:bg-sky-900/60"
+                  : "bg-white border-sky-300 text-sky-800 hover:bg-sky-100",
+              )}
+            >
+              <Eye className="w-3 h-3" />
+              <span>View Active Batch</span>
+            </Button>
+            {stagedItems.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                disabled={isSubmittingAction}
+                onClick={() => void handleAppendStagedToServerBatch()}
+                className="h-7.5 px-2.5 text-[11px] font-semibold rounded-lg gap-1 bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Append ({stagedItems.length})</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Top Batch Control Bar & Summary */}
       <div className={cn("rounded-xl border p-4 space-y-3.5", cardBg)}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1114,7 +639,28 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                 )}
                 <span>
                   {stats.total} {stats.total === 1 ? "book" : "books"} in{" "}
-                  {isReimportBatch ? "Batch Reimport" : "Batch Import"}
+                  {isReimportBatch ? "Headless Batch Reimport" : "Headless Batch Import"}
+                </span>
+              </span>
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold",
+                  isRunning
+                    ? isDarkMode
+                      ? "bg-emerald-950/50 border-emerald-700/50 text-emerald-300"
+                      : "bg-emerald-50 border-emerald-300 text-emerald-800"
+                    : isDarkMode
+                      ? "bg-[#231e19] border-[#352e27] text-[#b8afa2]"
+                      : "bg-[#f3efe7] border-[#ddd5c8] text-[#5a5248]",
+                )}
+              >
+                <Server className="w-2.5 h-2.5" />
+                <span>
+                  {isRunning
+                    ? "Server Worker Active"
+                    : isAttachedToServer
+                      ? "Server-Backed · S3 Persisted"
+                      : "Server Background Worker"}
                 </span>
               </span>
               <span className={cn("text-xs tabular-nums", mutedText)}>
@@ -1128,7 +674,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               </span>
             </div>
 
-            <div className={cn("mt-1 flex items-center gap-3 text-[11px] tabular-nums", mutedText)}>
+            <div className={cn("mt-1 flex items-center flex-wrap gap-3 text-[11px] tabular-nums", mutedText)}>
               <span className="inline-flex items-center gap-1">
                 <DollarSign className="w-3 h-3 text-emerald-500" />
                 Actual spend:{" "}
@@ -1146,11 +692,34 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                 </strong>
               </span>
               <span>·</span>
-              <span>Runs sequentially with S3 checkpoints</span>
+              <span>
+                {isRunning
+                  ? "Safe to close this modal or browser tab — server continues running"
+                  : "Runs headlessly on server with durable S3 checkpoints"}
+              </span>
             </div>
           </div>
 
           <div className="flex items-center flex-wrap gap-2 shrink-0">
+            {isAttachedToServer && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isLoadingStatus}
+                onClick={() => void handleManualRefreshStatus()}
+                title="Refresh server background worker status from S3"
+                className={cn(
+                  "h-8 px-2.5 text-xs rounded-lg gap-1.5 cursor-pointer",
+                  isDarkMode
+                    ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+                    : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                )}
+              >
+                <RefreshCw className={cn("w-3.5 h-3.5", isLoadingStatus && "animate-spin")} />
+                <span>Refresh</span>
+              </Button>
+            )}
             <Button
               type="button"
               size="sm"
@@ -1189,12 +758,13 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               </Button>
             )}
 
-            {!isRunning && stats.failed > 0 && (
+            {isAttachedToServer && !isRunning && stats.failed > 0 && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={handleRetryFailed}
+                disabled={isSubmittingAction}
+                onClick={() => void handleRetryFailed()}
                 className={cn(
                   "h-8 px-2.5 text-xs font-medium rounded-lg gap-1.5 cursor-pointer",
                   isDarkMode
@@ -1207,14 +777,33 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               </Button>
             )}
 
+            {isAttachedToServer && !isRunning && serverState?.batchId && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isSubmittingAction}
+                onClick={() => void handleClearBatch()}
+                className={cn(
+                  "h-8 px-2.5 text-xs font-medium rounded-lg gap-1.5 cursor-pointer",
+                  isDarkMode
+                    ? "bg-[#221d18] border-[#352e27] text-[#b8afa2] hover:text-rose-300 hover:bg-[#2b251f]"
+                    : "bg-white border-[#d9d2c5] text-[#5a5248] hover:text-rose-700 hover:bg-[#f2ede4]",
+                )}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear Batch</span>
+              </Button>
+            )}
+
             {isRunning ? (
               <>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!activeItemId}
-                  onClick={handleSkipCurrent}
+                  disabled={!activeItemId || isSubmittingAction}
+                  onClick={() => void handleSkipCurrent()}
                   className={cn(
                     "h-8 px-2.5 text-xs font-medium rounded-lg gap-1.5 cursor-pointer",
                     isDarkMode
@@ -1228,8 +817,8 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isPauseRequested}
-                  onClick={handlePauseBatch}
+                  disabled={isPauseRequested || isSubmittingAction}
+                  onClick={() => void handlePauseBatch()}
                   className="h-8 px-3 text-xs font-semibold rounded-lg gap-1.5 bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
                 >
                   <Pause className="w-3.5 h-3.5" />
@@ -1240,8 +829,8 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               <Button
                 type="button"
                 size="sm"
-                disabled={!stats.hasRunnable}
-                onClick={() => void runBatchLoop()}
+                disabled={!stats.hasRunnable || isSubmittingAction || isLoadingStatus}
+                onClick={() => void handleStartOrResume()}
                 className={cn(
                   "h-8 px-3.5 text-xs font-semibold rounded-lg gap-1.5 text-white cursor-pointer disabled:opacity-45",
                   isReimportBatch
@@ -1249,13 +838,17 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     : "bg-[#8b7355] hover:bg-[#735e44]",
                 )}
               >
-                <Play className="w-3.5 h-3.5 fill-current" />
+                {isSubmittingAction ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                )}
                 <span>
-                  {stats.paused > 0
-                    ? `Resume Batch (${stats.pending + stats.paused})`
+                  {isAttachedToServer && stats.paused > 0
+                    ? `Resume Server Batch (${stats.pending + stats.paused})`
                     : isReimportBatch
-                      ? `Start Batch Reimport (${stats.pending})`
-                      : `Start Batch Import (${stats.pending})`}
+                      ? `Start Headless Reimport (${stats.pending + stats.paused})`
+                      : `Start Headless Import (${stats.pending + stats.paused})`}
                 </span>
               </Button>
             )}
@@ -1282,7 +875,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
             </div>
             <p className={cn("text-[11px] mt-0.5", mutedText)}>
               {settings.autoPublish
-                ? "Straight-through processing: each book is automatically approved and published to S3, search & Firebase with zero manual stops."
+                ? "Straight-through processing: each book is automatically approved and published to S3 & catalog with zero manual stops."
                 : "Manual review gate: each book pauses after voice casting so you can inspect covers, sprites & validation before publishing."}
             </p>
           </div>
@@ -1301,10 +894,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               type="button"
               role="radio"
               aria-checked={settings.autoPublish}
-              onClick={() => {
-                settingsRef.current = { ...settingsRef.current, autoPublish: true };
-                setSettings((prev) => ({ ...prev, autoPublish: true }));
-              }}
+              onClick={() => void handleUpdateSetting({ autoPublish: true })}
               className={cn(
                 "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5",
                 settings.autoPublish
@@ -1321,10 +911,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
               type="button"
               role="radio"
               aria-checked={!settings.autoPublish}
-              onClick={() => {
-                settingsRef.current = { ...settingsRef.current, autoPublish: false };
-                setSettings((prev) => ({ ...prev, autoPublish: false }));
-              }}
+              onClick={() => void handleUpdateSetting({ autoPublish: false })}
               className={cn(
                 "px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5",
                 !settings.autoPublish
@@ -1345,12 +932,12 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           <div className="flex items-center justify-between text-[11px] tabular-nums">
             <span className={mutedText}>
               {isRunning
-                ? "Batch pipeline running sequentially…"
+                ? "Server background worker running sequentially (survives closing tab)…"
                 : stats.total > 0 && stats.completed === stats.total
                   ? "All books in batch completed!"
                   : stats.paused > 0
                     ? "Batch paused — S3 checkpoints preserved for resume"
-                    : "Ready to run"}
+                    : "Ready to submit to server worker"}
             </span>
             <span className="font-semibold">{stats.overallPercent}%</span>
           </div>
@@ -1384,13 +971,15 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
             )}
           >
             <span>{batchNotice}</span>
-            <button
-              type="button"
-              onClick={() => setBatchNotice(null)}
-              className="text-[11px] underline underline-offset-2 cursor-pointer shrink-0"
-            >
-              Dismiss
-            </button>
+            {localNotice && (
+              <button
+                type="button"
+                onClick={() => setLocalNotice(null)}
+                className="text-[11px] underline underline-offset-2 cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1410,11 +999,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   <input
                     type="checkbox"
                     checked={settings.autoPublish}
-                    onChange={(e) => {
-                      const nextVal = e.target.checked;
-                      settingsRef.current = { ...settingsRef.current, autoPublish: nextVal };
-                      setSettings((prev) => ({ ...prev, autoPublish: nextVal }));
-                    }}
+                    onChange={(e) => void handleUpdateSetting({ autoPublish: e.target.checked })}
                     className="mt-0.5 accent-emerald-600"
                   />
                   <span>
@@ -1432,9 +1017,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     type="checkbox"
                     checked={settings.includeAbridged}
                     disabled={isRunning}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, includeAbridged: e.target.checked }))
-                    }
+                    onChange={(e) => void handleUpdateSetting({ includeAbridged: e.target.checked })}
                     className="mt-0.5 accent-amber-600"
                   />
                   <span>
@@ -1451,11 +1034,10 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     checked={settings.generateCover}
                     disabled={isRunning}
                     onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
+                      void handleUpdateSetting({
                         generateCover: e.target.checked,
-                        runCoverCritic: e.target.checked ? prev.runCoverCritic : false,
-                      }))
+                        runCoverCritic: e.target.checked ? settings.runCoverCritic : false,
+                      })
                     }
                     className="mt-0.5 accent-amber-600"
                   />
@@ -1474,9 +1056,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     type="checkbox"
                     checked={settings.generateSprites}
                     disabled={isRunning}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, generateSprites: e.target.checked }))
-                    }
+                    onChange={(e) => void handleUpdateSetting({ generateSprites: e.target.checked })}
                     className="mt-0.5 accent-amber-600"
                   />
                   <span>
@@ -1493,7 +1073,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     checked={settings.autoAssignVoices}
                     disabled={isRunning}
                     onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, autoAssignVoices: e.target.checked }))
+                      void handleUpdateSetting({ autoAssignVoices: e.target.checked })
                     }
                     className="mt-0.5 accent-amber-600"
                   />
@@ -1511,11 +1091,10 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     checked={settings.indexForSearch}
                     disabled={isRunning}
                     onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
+                      void handleUpdateSetting({
                         indexForSearch: e.target.checked,
-                        generateEmbeddings: e.target.checked ? prev.generateEmbeddings : false,
-                      }))
+                        generateEmbeddings: e.target.checked ? settings.generateEmbeddings : false,
+                      })
                     }
                     className="mt-0.5 accent-amber-600"
                   />
@@ -1540,10 +1119,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   <input
                     type="checkbox"
                     checked={settings.continueOnError}
-                    disabled={isRunning}
-                    onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, continueOnError: e.target.checked }))
-                    }
+                    onChange={(e) => void handleUpdateSetting({ continueOnError: e.target.checked })}
                     className="mt-0.5 accent-amber-600"
                   />
                   <span>
@@ -1560,7 +1136,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     checked={settings.includeWebSearch}
                     disabled={isRunning}
                     onChange={(e) =>
-                      setSettings((prev) => ({ ...prev, includeWebSearch: e.target.checked }))
+                      void handleUpdateSetting({ includeWebSearch: e.target.checked })
                     }
                     className="mt-0.5 accent-amber-600"
                   />
@@ -1578,10 +1154,9 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     checked={settings.fallbackToAdaptationIfMissing}
                     disabled={isRunning}
                     onChange={(e) =>
-                      setSettings((prev) => ({
-                        ...prev,
+                      void handleUpdateSetting({
                         fallbackToAdaptationIfMissing: e.target.checked,
-                      }))
+                      })
                     }
                     className="mt-0.5 accent-amber-600"
                   />
@@ -1631,13 +1206,12 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                       checked={settings.reimportOptions[key]}
                       disabled={isRunning}
                       onChange={(e) =>
-                        setSettings((prev) => ({
-                          ...prev,
+                        void handleUpdateSetting({
                           reimportOptions: {
-                            ...prev.reimportOptions,
+                            ...settings.reimportOptions,
                             [key]: e.target.checked,
                           },
-                        }))
+                        })
                       }
                       className="accent-amber-600"
                     />
@@ -1652,17 +1226,55 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
 
       {/* Per-Book Queue List */}
       <div className="space-y-2.5">
-        {batchItems.length === 0 ? (
-          <div className={cn("rounded-xl border p-8 text-center text-xs", cardBg, mutedText)}>
-            No books remaining in this batch. Return to the queue to select books.
+        {displayedItems.length === 0 ? (
+          <div className={cn("rounded-xl border p-8 text-center space-y-2.5", cardBg)}>
+            <div className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#8b7355]/15 text-[#8b7355] mx-auto">
+              {isLoadingStatus ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Server className="w-4 h-4" />
+              )}
+            </div>
+            <p className="text-sm font-semibold">
+              {isLoadingStatus
+                ? "Checking server background worker…"
+                : isAttachedToServer
+                  ? "Server background worker is idle"
+                  : "No books in this batch"}
+            </p>
+            <p className={cn("text-xs max-w-md mx-auto leading-relaxed", mutedText)}>
+              {isAttachedToServer
+                ? "No headless batch is currently active on the server. Return to the Import Queue, check one or more books to import or reimport, and click Batch Import / Batch Reimport to launch one."
+                : "Return to the Import Queue to select books for batch import or reimport."}
+            </p>
+            {isAttachedToServer && (
+              <div className="pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isLoadingStatus}
+                  onClick={() => void handleManualRefreshStatus()}
+                  className={cn(
+                    "h-8 px-3 text-xs rounded-lg gap-1.5 cursor-pointer",
+                    isDarkMode
+                      ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+                      : "bg-white border-[#d9d2c5] text-[#26211b] hover:bg-[#f2ede4]",
+                  )}
+                >
+                  <RefreshCw className={cn("w-3.5 h-3.5", isLoadingStatus && "animate-spin")} />
+                  <span>Refresh Status</span>
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
-          batchItems.map((entry, idx) => {
+          displayedItems.map((entry, idx) => {
             const { item } = entry;
             const isActive = activeItemId === item.id;
             const isPublishing = publishingIds.has(item.id);
             const isLogExpanded = expandedLogIds.has(item.id);
-            const canReorder = !isRunning && entry.status === "pending";
+            const canReorder = !isAttachedToServer && !isRunning && entry.status === "pending";
             const defaultToAdapt = shouldDefaultToAdaptation(item);
 
             const statusBadge = (() => {
@@ -1818,9 +1430,9 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                       >
                         {entry.error || entry.statusMessage}
                       </span>
-                      {entry.job && entry.job.totalChapters > 0 && (
+                      {typeof entry.totalChapters === "number" && entry.totalChapters > 0 && (
                         <span className={cn("tabular-nums shrink-0", mutedText)}>
-                          ({entry.job.completedChapters}/{entry.job.totalChapters} ch)
+                          ({entry.completedChapters || 0}/{entry.totalChapters} ch)
                         </span>
                       )}
                     </div>
@@ -1848,21 +1460,6 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                         />
                       </div>
                     )}
-
-                    {entry.status === "completed" && entry.job?.result && (
-                      <p className={cn("mt-1.5 text-[11px] tabular-nums", mutedText)}>
-                        {entry.job.totalChapters} chapters
-                        {entry.job.result.spritesGenerated
-                          ? ` · ${entry.job.result.spritesGenerated} sprites generated`
-                          : entry.job.result.spritesPreserved
-                            ? ` · ${entry.job.result.spritesPreserved} sprites preserved`
-                            : ""}
-                        {entry.job.result.voicesAssigned
-                          ? ` · ${entry.job.result.voicesAssigned} voices`
-                          : ""}
-                        {entry.job.result.searchIndexed ? " · Search indexed" : ""}
-                      </p>
-                    )}
                   </div>
 
                   {/* Row Actions */}
@@ -1888,7 +1485,6 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={isRunning}
                             onClick={() =>
                               onOpenInSingleImporter(
                                 batchItemToBookImportDraft(item, entry.jobId),
@@ -1934,8 +1530,8 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={isRunning}
-                          onClick={() => handleRetrySingle(item.id)}
+                          disabled={isRunning || isSubmittingAction}
+                          onClick={() => void handleRetryFailed(item.id)}
                           className={cn(
                             "h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer",
                             isDarkMode
@@ -1951,7 +1547,6 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={isRunning}
                             onClick={() =>
                               onOpenInSingleImporter(
                                 batchItemToBookImportDraft(item, entry.jobId),
@@ -1972,27 +1567,18 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                       </>
                     )}
 
-                    {(entry.logs.length > 0 || (entry.job?.errors?.length || 0) > 0) && (
+                    {entry.logs.length > 0 && (
                       <button
                         type="button"
                         onClick={() => toggleLogExpanded(item.id)}
                         className={cn(
                           "h-7 px-2 rounded-md text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer",
-                          (entry.job?.errorCount || 0) > 0
-                            ? isDarkMode
-                              ? "text-rose-300 hover:bg-rose-950/40"
-                              : "text-rose-700 hover:bg-rose-50"
-                            : isDarkMode
-                              ? "text-[#a99f91] hover:text-[#ece6dd] hover:bg-white/5"
-                              : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
+                          isDarkMode
+                            ? "text-[#a99f91] hover:text-[#ece6dd] hover:bg-white/5"
+                            : "text-[#665e53] hover:text-[#1a1a1a] hover:bg-black/5",
                         )}
                       >
-                        <span>
-                          Logs ({entry.logs.length})
-                          {(entry.job?.errorCount || 0) > 0
-                            ? ` · ${entry.job!.errorCount} err`
-                            : ""}
-                        </span>
+                        <span>Logs ({entry.logs.length})</span>
                         {isLogExpanded ? (
                           <ChevronUp className="w-3 h-3" />
                         ) : (
@@ -2006,7 +1592,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                         <button
                           type="button"
                           disabled={idx === 0}
-                          onClick={() => handleMoveItem(idx, -1)}
+                          onClick={() => handleMoveStagedItem(idx, -1)}
                           title="Move earlier in batch"
                           aria-label={`Move ${item.title} earlier`}
                           className={cn(
@@ -2020,8 +1606,8 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                         </button>
                         <button
                           type="button"
-                          disabled={idx === batchItems.length - 1}
-                          onClick={() => handleMoveItem(idx, 1)}
+                          disabled={idx === displayedItems.length - 1}
+                          onClick={() => handleMoveStagedItem(idx, 1)}
                           title="Move later in batch"
                           aria-label={`Move ${item.title} later`}
                           className={cn(
@@ -2035,7 +1621,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleRemoveItem(item.id)}
+                          onClick={() => handleRemoveStagedItem(item.id)}
                           title="Remove from this batch"
                           aria-label={`Remove ${item.title} from batch`}
                           className={cn(
@@ -2052,94 +1638,37 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   </div>
                 </div>
 
-                {/* Expandable Live Logs + Structured Validation/Stage Errors */}
-                {isLogExpanded && (entry.logs.length > 0 || (entry.job?.errors?.length || 0) > 0) && (
-                  <div className="mt-3 space-y-2">
-                    {entry.job?.errors && entry.job.errors.length > 0 && (
-                      <div
-                        className={cn(
-                          "rounded-lg border p-2.5 max-h-44 overflow-y-auto text-[11px] space-y-1.5 custom-scrollbar",
-                          isDarkMode
-                            ? "bg-rose-950/20 border-rose-900/50 text-rose-200"
-                            : "bg-rose-50/80 border-rose-200 text-rose-950",
-                        )}
-                      >
-                        <div className="font-semibold flex items-center justify-between gap-2">
-                          <span>
-                            Queued Validation &amp; Stage Errors ({entry.job.errors.length})
-                          </span>
-                          {entry.job.statusRecordS3Key && (
-                            <span className="font-mono text-[10px] opacity-75">
-                              S3: {entry.job.statusRecordS3Key}
-                            </span>
-                          )}
-                        </div>
-                        {entry.job.errors.slice(0, 15).map((errItem) => {
-                          const paramPairs = Object.entries(errItem.params || {}).filter(
-                            ([, v]) => v !== undefined && v !== null && v !== "",
-                          );
-                          return (
-                            <div
-                              key={errItem.id}
-                              className={cn(
-                                "rounded p-1.5 border space-y-0.5",
-                                isDarkMode
-                                  ? "bg-[#15110e] border-rose-900/40"
-                                  : "bg-white/90 border-rose-200/70",
-                              )}
-                            >
-                              <div className="font-mono text-[10px]">
-                                [{errItem.severity.toUpperCase()}][{errItem.stage}][{errItem.code}]{" "}
-                                {errItem.message}
-                              </div>
-                              {paramPairs.length > 0 && (
-                                <div className="font-mono text-[9.5px] opacity-80 break-words">
-                                  params:{" "}
-                                  {paramPairs
-                                    .map(([k, v]) => `${k}=${Array.isArray(v) ? `[${v.join(",")}]` : String(v)}`)
-                                    .join(", ")}
-                                </div>
-                              )}
-                              {errItem.stepInput && Object.keys(errItem.stepInput).length > 0 && (
-                                <div className="font-mono text-[9.5px] opacity-75 break-words">
-                                  input: {JSON.stringify(errItem.stepInput).slice(0, 260)}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                    {entry.logs.length > 0 && (
-                      <div
-                        className={cn(
-                          "rounded-lg border p-2.5 max-h-44 overflow-y-auto font-mono text-[11px] leading-relaxed space-y-0.5 custom-scrollbar",
-                          isDarkMode
-                            ? "bg-[#100e0b] border-[#2a241e] text-[#bfb5a8]"
-                            : "bg-[#f8f5ee] border-[#e2dacd] text-[#453e36]",
-                        )}
-                      >
-                        {entry.logs.slice(-40).map((line, lineIdx) => (
-                          <div
-                            key={lineIdx}
-                            className={cn(
-                              "break-words",
-                              /\[(VALIDATION ERROR|ERROR)\]/.test(line)
+                {/* Expandable Live Logs */}
+                {isLogExpanded && entry.logs.length > 0 && (
+                  <div className="mt-3">
+                    <div
+                      className={cn(
+                        "rounded-lg border p-2.5 max-h-48 overflow-y-auto font-mono text-[11px] leading-relaxed space-y-0.5 custom-scrollbar",
+                        isDarkMode
+                          ? "bg-[#100e0b] border-[#2a241e] text-[#bfb5a8]"
+                          : "bg-[#f8f5ee] border-[#e2dacd] text-[#453e36]",
+                      )}
+                    >
+                      {entry.logs.slice(-50).map((line, lineIdx) => (
+                        <div
+                          key={lineIdx}
+                          className={cn(
+                            "break-words",
+                            /\[(VALIDATION ERROR|ERROR)\]|ERROR:/.test(line)
+                              ? isDarkMode
+                                ? "text-rose-400"
+                                : "text-rose-700 font-semibold"
+                              : /\[(VALIDATION WARN|WARNING)\]/.test(line)
                                 ? isDarkMode
-                                  ? "text-rose-400"
-                                  : "text-rose-700 font-semibold"
-                                : /\[(VALIDATION WARN|WARNING)\]/.test(line)
-                                  ? isDarkMode
-                                    ? "text-amber-300"
-                                    : "text-amber-700"
-                                  : "",
-                            )}
-                          >
-                            {line}
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                                  ? "text-amber-300"
+                                  : "text-amber-700"
+                                : "",
+                          )}
+                        >
+                          {line}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
