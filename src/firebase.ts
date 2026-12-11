@@ -5,15 +5,19 @@ import {
   indexedDBLocalPersistence,
   browserLocalPersistence,
   GoogleAuthProvider,
+  FacebookAuthProvider,
   OAuthProvider,
   signInWithPopup,
   signInWithCredential,
+  linkWithCredential,
+  linkWithPopup,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   signOut,
   deleteUser,
   onAuthStateChanged,
   type Auth,
+  type AuthCredential,
   type User,
 } from 'firebase/auth';
 import { getFirestore, initializeFirestore, doc, setDoc, getDoc, onSnapshot, getDocFromServer, deleteDoc, collection, getDocs, getDocsFromServer, query, where, limit, writeBatch, setLogLevel, type Firestore } from 'firebase/firestore';
@@ -59,6 +63,9 @@ appleProvider.addScope('name');
 export const yahooProvider = new OAuthProvider('yahoo.com');
 yahooProvider.addScope('email');
 yahooProvider.addScope('profile');
+export const facebookProvider = new FacebookAuthProvider();
+facebookProvider.addScope('email');
+facebookProvider.addScope('public_profile');
 
 export enum OperationType {
   CREATE = 'create',
@@ -204,9 +211,12 @@ void testConnection();
 
 export {
   GoogleAuthProvider,
+  FacebookAuthProvider,
   OAuthProvider,
   signInWithPopup,
   signInWithCredential,
+  linkWithCredential,
+  linkWithPopup,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   signOut,
@@ -226,4 +236,4 @@ export {
   limit,
   writeBatch,
 };
-export type { User };
+export type { AuthCredential, User };

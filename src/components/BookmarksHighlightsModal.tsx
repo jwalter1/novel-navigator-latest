@@ -39,7 +39,30 @@ import { extractSingleVocabWord } from '../lib/vocabularyExtractor';
 import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
 import { NovelMetadata } from '../types';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
-import type { QuoteSharePayload } from '../lib/quoteImageGenerator';
+import {
+  shareHighlightCardToFacebook,
+  type QuoteSharePayload,
+} from '../lib/quoteImageGenerator';
+import {
+  buildBlueskyShareIntentUrl,
+  buildGmailShareIntentUrl,
+  buildRedditShareIntentUrl,
+  buildSmsShareIntentUrl,
+  buildThreadsShareIntentUrl,
+  buildWhatsAppShareIntentUrl,
+  buildXShareIntentUrl,
+  canUseNativeWebShare,
+  copyTextToClipboard,
+  triggerNativeWebShare,
+} from '../lib/socialShare';
+import {
+  BlueskyBrandIcon,
+  FacebookBrandIcon,
+  RedditBrandIcon,
+  ThreadsBrandIcon,
+  WhatsAppBrandIcon,
+  XBrandIcon,
+} from './SocialShareIcons';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 import { ImportPopularHighlightsPanel } from './ImportPopularHighlightsPanel';
 import type {
@@ -139,6 +162,11 @@ export function BookmarksHighlightsModal({
   const [shareMenuTarget, setShareMenuTarget] = useState<string | null>(null);
   const [shareFeedback, setShareFeedback] = useState<{ targetId: string; label: string } | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [facebookShareBusyId, setFacebookShareBusyId] = useState<string | null>(null);
+  const [facebookReadyLink, setFacebookReadyLink] = useState<{
+    targetId: string;
+    facebookShareUrl: string;
+  } | null>(null);
   const [expandedInsightIds, setExpandedInsightIds] = useState<Set<string>>(() => new Set());
   const [addingVocabId, setAddingVocabId] = useState<string | null>(null);
   const [addedVocabIds, setAddedVocabIds] = useState<Set<string>>(() => new Set());
@@ -169,6 +197,8 @@ export function BookmarksHighlightsModal({
       setShareMenuTarget(null);
       setShareFeedback(null);
       setShareError(null);
+      setFacebookShareBusyId(null);
+      setFacebookReadyLink(null);
       setExpandedInsightIds(new Set());
       setIsImportPanelOpen(false);
       if (initialEditingItem) {
@@ -760,6 +790,8 @@ export function BookmarksHighlightsModal({
 
   interface SharePayload {
     title: string;
+    quoteText: string;
+    shortContext: string;
     fullText: string;
     xText: string;
     filename: string;
@@ -788,6 +820,8 @@ export function BookmarksHighlightsModal({
           : `${buildAttributionContext(first.novelId, first.chapterTitle, undefined, true)} (+${filteredHighlights.length - 1} more)`;
       return {
         title,
+        quoteText: first.text,
+        shortContext: firstContext,
         fullText,
         xText: formatXWithContext(first.text, firstContext),
         filename: `highlights-${slugify(singleBookTitle || 'all-books')}.txt`,
@@ -812,6 +846,8 @@ export function BookmarksHighlightsModal({
           : `${buildAttributionContext(first.novelId, first.chapterTitle, undefined, true)} (+${filteredBookmarks.length - 1} more)`;
       return {
         title,
+        quoteText: first.previewText,
+        shortContext: firstContext,
         fullText,
         xText: formatXWithContext(first.previewText, firstContext),
         filename: `bookmarks-${slugify(singleBookTitle || 'all-books')}.txt`,
@@ -825,6 +861,8 @@ export function BookmarksHighlightsModal({
     const shortContext = buildAttributionContext(highlight.novelId, highlight.chapterTitle, undefined, true);
     return {
       title: `Highlight from ${bookTitle}`,
+      quoteText: highlight.text,
+      shortContext,
       fullText: formatPassageWithContext(highlight.text, context),
       xText: formatXWithContext(highlight.text, shortContext),
       filename: `highlight-${slugify(bookTitle)}-${slugify(highlight.chapterTitle)}.txt`,
@@ -837,19 +875,43 @@ export function BookmarksHighlightsModal({
     const shortContext = buildAttributionContext(bookmark.novelId, bookmark.chapterTitle, undefined, true);
     return {
       title: `Bookmark from ${bookTitle}`,
+      quoteText: bookmark.previewText,
+      shortContext,
       fullText: formatPassageWithContext(bookmark.previewText, context),
       xText: formatXWithContext(bookmark.previewText, shortContext),
       filename: `bookmark-${slugify(bookTitle)}-${slugify(bookmark.chapterTitle)}.txt`,
     };
   };
 
-  const notifyShareAction = (targetId: string, label: string) => {
+  const notifyShareAction = (targetId: string, label: string, closeMenu = true) => {
     setShareError(null);
     setShareFeedback({ targetId, label });
-    setShareMenuTarget(null);
+    if (closeMenu) {
+      setShareMenuTarget(null);
+    }
     setTimeout(() => {
       setShareFeedback((prev) => (prev?.targetId === targetId ? null : prev));
     }, 2200);
+  };
+
+  const handleCopySocialQuote = async (payload: SharePayload, targetId: string) => {
+    const ok = await copyTextToClipboard(payload.fullText);
+    if (ok) {
+      notifyShareAction(targetId, 'Quote copied');
+    } else {
+      setShareError('Unable to copy quote to clipboard.');
+      setTimeout(() => setShareError(null), 2500);
+    }
+  };
+
+  const handleNativeShare = async (payload: SharePayload, targetId: string) => {
+    const result = await triggerNativeWebShare({
+      title: payload.title,
+      text: payload.fullText,
+    });
+    if (result === 'shared') {
+      notifyShareAction(targetId, 'Shared');
+    }
   };
 
   const handleDownloadShare = (payload: SharePayload, targetId: string) => {
@@ -871,21 +933,56 @@ export function BookmarksHighlightsModal({
     }
   };
 
-  const XLogoIcon = ({ className }: { className?: string }) => (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className={className} fill="currentColor">
-      <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-    </svg>
-  );
+  const handleShareCardToFacebook = async (
+    quoteCardPayload: QuoteSharePayload,
+    targetId: string,
+    closeMenu = false,
+  ) => {
+    if (facebookShareBusyId) return;
+    setShareError(null);
+    setFacebookShareBusyId(targetId);
+    try {
+      const published = await shareHighlightCardToFacebook(quoteCardPayload, {
+        isDarkMode,
+      });
+      setFacebookReadyLink({
+        targetId,
+        facebookShareUrl: published.facebookShareUrl,
+      });
+      notifyShareAction(targetId, 'Facebook ready', closeMenu);
+    } catch (err) {
+      setShareError(
+        err instanceof Error
+          ? err.message
+          : 'Could not publish highlight card for Facebook.',
+      );
+      setTimeout(() => setShareError(null), 3500);
+    } finally {
+      setFacebookShareBusyId((prev) => (prev === targetId ? null : prev));
+    }
+  };
+
+  const nativeShareAvailable = canUseNativeWebShare();
 
   const renderShareOptions = (
     payload: SharePayload,
     targetId: string,
     layout: 'dropdown' | 'inline',
     quoteCardPayload?: QuoteSharePayload,
+    options?: { excludePrimarySocials?: boolean },
   ) => {
-    const gmailHref = `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(payload.title)}&body=${encodeURIComponent(truncateText(payload.fullText, 2500))}`;
-    const xHref = `https://x.com/intent/tweet?text=${encodeURIComponent(payload.xText)}`;
-    const iMessageHref = `sms:&body=${encodeURIComponent(truncateText(payload.fullText, 1800))}`;
+    const gmailHref = buildGmailShareIntentUrl(payload.title, payload.fullText);
+    const xHref = buildXShareIntentUrl(payload.quoteText, payload.shortContext);
+    const threadsHref = buildThreadsShareIntentUrl(payload.quoteText, payload.shortContext);
+    const blueskyHref = buildBlueskyShareIntentUrl(payload.quoteText, payload.shortContext);
+    const whatsappHref = buildWhatsAppShareIntentUrl(payload.quoteText, payload.shortContext);
+    const redditHref = buildRedditShareIntentUrl(
+      payload.title,
+      payload.quoteText,
+      payload.shortContext,
+    );
+    const iMessageHref = buildSmsShareIntentUrl(payload.fullText);
+    const excludePrimary = Boolean(options?.excludePrimarySocials);
 
     const itemClass =
       layout === 'dropdown'
@@ -896,7 +993,7 @@ export function BookmarksHighlightsModal({
               : 'text-[#21150c] hover:bg-[#c1a67d]',
           )
         : cn(
-            'inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-sans font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap',
+            'inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-sans font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap',
             isDarkMode
               ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] hover:bg-[#2c251f]'
               : 'bg-[#decaa9] border-[#96784e] text-[#21150c] hover:bg-[#c1a67d]',
@@ -904,7 +1001,7 @@ export function BookmarksHighlightsModal({
 
     return (
       <>
-        {onShareQuoteImage && quoteCardPayload && (
+        {!excludePrimary && onShareQuoteImage && quoteCardPayload && (
           <button
             type="button"
             onClick={(e) => {
@@ -913,48 +1010,161 @@ export function BookmarksHighlightsModal({
               onShareQuoteImage(quoteCardPayload);
             }}
             className={itemClass}
-            title="Create aesthetic quote image for Instagram, X, or Pinterest"
+            title="Create aesthetic quote image for Facebook, Instagram, X, or Pinterest"
           >
             <ImageIcon className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span>Quote Image</span>
+            <span>Quote Card</span>
           </button>
         )}
+        {!excludePrimary && quoteCardPayload && (
+          <button
+            type="button"
+            disabled={facebookShareBusyId === targetId}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleShareCardToFacebook(quoteCardPayload, targetId, true);
+            }}
+            className={itemClass}
+            title="Publish quote card and open Facebook post composer"
+          >
+            {facebookShareBusyId === targetId ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1877F2] shrink-0" />
+            ) : (
+              <FacebookBrandIcon className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+            )}
+            <span>Facebook</span>
+          </button>
+        )}
+        {!excludePrimary && (
+          <>
+            <a
+              href={xHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.stopPropagation();
+                notifyShareAction(targetId, 'Opened X');
+              }}
+              className={itemClass}
+            >
+              <XBrandIcon className="w-3 h-3 shrink-0" />
+              <span>X</span>
+            </a>
+            <a
+              href={threadsHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.stopPropagation();
+                notifyShareAction(targetId, 'Opened Threads');
+              }}
+              className={itemClass}
+            >
+              <ThreadsBrandIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>Threads</span>
+            </a>
+            <a
+              href={blueskyHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.stopPropagation();
+                notifyShareAction(targetId, 'Opened Bluesky');
+              }}
+              className={itemClass}
+            >
+              <BlueskyBrandIcon className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+              <span>Bluesky</span>
+            </a>
+          </>
+        )}
+        <a
+          href={whatsappHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            e.stopPropagation();
+            notifyShareAction(targetId, 'Opened WhatsApp');
+          }}
+          className={itemClass}
+        >
+          <WhatsAppBrandIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span>WhatsApp</span>
+        </a>
+        <a
+          href={redditHref}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            e.stopPropagation();
+            notifyShareAction(targetId, 'Opened Reddit');
+          }}
+          className={itemClass}
+        >
+          <RedditBrandIcon className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
+          <span>Reddit</span>
+        </a>
         <a
           href={gmailHref}
           target="_blank"
           rel="noopener noreferrer"
-          onClick={() => notifyShareAction(targetId, 'Gmail opened')}
+          onClick={(e) => {
+            e.stopPropagation();
+            notifyShareAction(targetId, 'Gmail opened');
+          }}
           className={itemClass}
         >
           <Mail className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
           <span>Gmail</span>
         </a>
-        <a
-          href={xHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => notifyShareAction(targetId, 'Opened X')}
-          className={itemClass}
-        >
-          <XLogoIcon className="w-3.5 h-3.5 shrink-0" />
-          <span>X</span>
-        </a>
+        {!excludePrimary && (
+          <a
+            href={iMessageHref}
+            onClick={(e) => {
+              e.stopPropagation();
+              notifyShareAction(targetId, 'iMessage opened');
+            }}
+            className={itemClass}
+          >
+            <MessageCircle className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>iMessage</span>
+          </a>
+        )}
         <button
           type="button"
-          onClick={() => handleDownloadShare(payload, targetId)}
+          onClick={(e) => {
+            e.stopPropagation();
+            void handleCopySocialQuote(payload, targetId);
+          }}
+          className={itemClass}
+        >
+          <Copy className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 shrink-0" />
+          <span>Copy Quote</span>
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleDownloadShare(payload, targetId);
+          }}
           className={itemClass}
         >
           <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>Download</span>
         </button>
-        <a
-          href={iMessageHref}
-          onClick={() => notifyShareAction(targetId, 'iMessage opened')}
-          className={itemClass}
-        >
-          <MessageCircle className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-          <span>iMessage</span>
-        </a>
+        {nativeShareAvailable && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleNativeShare(payload, targetId);
+            }}
+            className={itemClass}
+          >
+            <Share2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span>System Share</span>
+          </button>
+        )}
       </>
     );
   };
@@ -1229,25 +1439,27 @@ export function BookmarksHighlightsModal({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => {
-                const payload = getCollectionSharePayload();
-                if (payload) handleDownloadShare(payload, 'header');
-              }}
+              onClick={() =>
+                setShareMenuTarget((prev) => (prev === 'header' ? null : 'header'))
+              }
               disabled={
                 activeTab === 'highlights'
                   ? filteredHighlights.length === 0
                   : filteredBookmarks.length === 0
               }
+              aria-expanded={shareMenuTarget === 'header'}
               title={
                 activeTab === 'highlights'
-                  ? 'Download visible highlights'
-                  : 'Download visible bookmarks'
+                  ? 'Share visible highlights'
+                  : 'Share visible bookmarks'
               }
               className={cn(
                 'h-6 px-2 text-[11px] font-sans font-semibold whitespace-nowrap cursor-pointer gap-1',
-                isDarkMode
-                  ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                  : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
+                shareMenuTarget === 'header'
+                  ? 'border-amber-600 bg-amber-600/15 text-amber-800 dark:text-amber-300'
+                  : isDarkMode
+                    ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
+                    : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
               )}
             >
               {shareFeedback?.targetId === 'header' ? (
@@ -1257,8 +1469,8 @@ export function BookmarksHighlightsModal({
                 </>
               ) : (
                 <>
-                  <Download className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                  <span>Download</span>
+                  <Share2 className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                  <span>Share</span>
                 </>
               )}
             </Button>
@@ -1291,6 +1503,26 @@ export function BookmarksHighlightsModal({
             </Button>
           </div>
         </div>
+
+        {shareMenuTarget === 'header' && (() => {
+          const collectionPayload = getCollectionSharePayload();
+          if (!collectionPayload) return null;
+          return (
+            <div
+              className={cn(
+                'mb-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5 shrink-0',
+                isDarkMode
+                  ? 'bg-[#171310] border-[#3d342b]'
+                  : 'bg-[#d4bc97] border-[#b2956b]',
+              )}
+            >
+              <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-400 mr-0.5">
+                Share {activeTab === 'highlights' ? `${filteredHighlights.length}` : `${filteredBookmarks.length}`}:
+              </span>
+              {renderShareOptions(collectionPayload, 'header', 'inline')}
+            </div>
+          );
+        })()}
 
         {shareError && (
           <div className="mb-1.5 px-2 py-1 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-[11px] text-red-700 dark:text-red-300 shrink-0">
@@ -2075,9 +2307,36 @@ export function BookmarksHighlightsModal({
                   const isInsightExpanded = expandedInsightIds.has(highlight.id);
                   const showNovelLabel = !hideBookBadge;
                   const highlightSharePayload = getHighlightSharePayload(highlight);
-                  const highlightIMessageHref = `sms:&body=${encodeURIComponent(
-                    truncateText(highlightSharePayload.fullText, 1800),
-                  )}`;
+                  const highlightShareTargetId = `highlight:${highlight.id}`;
+                  const highlightQuoteCardPayload: QuoteSharePayload = {
+                    text: highlight.text,
+                    bookTitle:
+                      novelMetaMap.get(highlight.novelId)?.title || highlight.novelId,
+                    author: novelMetaMap.get(highlight.novelId)?.author || '',
+                    chapterTitle: highlight.chapterTitle,
+                    coverImage: novelMetaMap.get(highlight.novelId)?.coverImage,
+                  };
+                  const highlightXHref = buildXShareIntentUrl(
+                    highlightSharePayload.quoteText,
+                    highlightSharePayload.shortContext,
+                  );
+                  const highlightThreadsHref = buildThreadsShareIntentUrl(
+                    highlightSharePayload.quoteText,
+                    highlightSharePayload.shortContext,
+                  );
+                  const highlightBlueskyHref = buildBlueskyShareIntentUrl(
+                    highlightSharePayload.quoteText,
+                    highlightSharePayload.shortContext,
+                  );
+                  const highlightIMessageHref = buildSmsShareIntentUrl(
+                    highlightSharePayload.fullText,
+                  );
+                  const isHighlightShareExpanded =
+                    shareMenuTarget === highlightShareTargetId;
+                  const activeHighlightShareFeedback =
+                    shareFeedback?.targetId === highlightShareTargetId
+                      ? shareFeedback.label
+                      : null;
 
                   const highlightChapterKey = makeChapterKey(
                     highlight.novelId,
@@ -2167,50 +2426,6 @@ export function BookmarksHighlightsModal({
                               <Copy className="w-3 h-3" />
                             )}
                           </Button>
-                          <a
-                            href={highlightIMessageHref}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              notifyShareAction(`highlight:${highlight.id}:imessage`, 'iMessage opened');
-                            }}
-                            title="Share quote via iMessage"
-                            aria-label="Share quote via iMessage"
-                            className="inline-flex items-center justify-center gap-1 rounded-md h-6 w-6 sm:w-auto sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                          >
-                            {shareFeedback?.targetId === `highlight:${highlight.id}:imessage` ? (
-                              <Check className="w-3 h-3 text-emerald-600 shrink-0" />
-                            ) : (
-                              <MessageCircle className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                            )}
-                            <span className="hidden sm:inline">iMessage</span>
-                          </a>
-                          {onShareQuoteImage && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-6 w-6 sm:w-auto p-0 sm:px-1.5 text-[11px] font-sans font-medium text-stone-500 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white cursor-pointer gap-1 whitespace-nowrap shrink-0"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onShareQuoteImage({
-                                  text: highlight.text,
-                                  bookTitle:
-                                    novelMetaMap.get(highlight.novelId)?.title ||
-                                    highlight.novelId,
-                                  author:
-                                    novelMetaMap.get(highlight.novelId)?.author ||
-                                    '',
-                                  chapterTitle: highlight.chapterTitle,
-                                  coverImage:
-                                    novelMetaMap.get(highlight.novelId)?.coverImage,
-                                });
-                              }}
-                              title="Create quote image"
-                              aria-label="Create quote image"
-                            >
-                              <ImageIcon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span className="hidden sm:inline">Image</span>
-                            </Button>
-                          )}
                           <Button
                             variant="ghost"
                             size="icon"
@@ -2353,9 +2568,187 @@ export function BookmarksHighlightsModal({
 
                       {isEditing && renderInlineEditor(() => commitHighlightEdit(highlight))}
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-gray-400 dark:text-gray-500 mt-1.5 pt-1 border-t border-[#f0e8dc] dark:border-[#2a231d]">
-                        <span>{new Date(highlight.timestamp).toLocaleString()}</span>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-gray-400 dark:text-gray-500 mt-1.5 pt-1.5 border-t border-[#d8c4a4] dark:border-[#2a231d]">
+                        <div className="flex items-center flex-wrap gap-1 font-sans">
+                          {onShareQuoteImage && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setShareMenuTarget(null);
+                                onShareQuoteImage(highlightQuoteCardPayload);
+                              }}
+                              title="Create quote card for Facebook, Instagram, X, or Pinterest"
+                              aria-label="Create quote card"
+                              className={cn(
+                                'inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                                isDarkMode
+                                  ? 'bg-[#26201a] border-[#3d342b] text-amber-200 hover:bg-[#312921] hover:border-amber-500/50'
+                                  : 'bg-[#d5bd97] border-[#9f8157] text-[#24170c] hover:bg-[#c6aa80]',
+                              )}
+                            >
+                              <ImageIcon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span>Quote Card</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={facebookShareBusyId === highlightShareTargetId}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleShareCardToFacebook(
+                                highlightQuoteCardPayload,
+                                highlightShareTargetId,
+                                false,
+                              );
+                            }}
+                            title="Open a Facebook post with this highlight card preview"
+                            aria-label="Share highlight card on Facebook"
+                            className={cn(
+                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60',
+                              isDarkMode
+                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
+                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
+                            )}
+                          >
+                            {facebookShareBusyId === highlightShareTargetId ? (
+                              <Loader2 className="w-3 h-3 animate-spin text-[#1877F2] shrink-0" />
+                            ) : (
+                              <FacebookBrandIcon className="w-3 h-3 text-[#1877F2] shrink-0" />
+                            )}
+                            <span className="hidden sm:inline">Facebook</span>
+                          </button>
+                          <a
+                            href={highlightXHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              notifyShareAction(highlightShareTargetId, 'Opened X', false);
+                            }}
+                            title="Share quote on X"
+                            aria-label="Share quote on X"
+                            className={cn(
+                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                              isDarkMode
+                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
+                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
+                            )}
+                          >
+                            <XBrandIcon className="w-3 h-3 shrink-0" />
+                            <span className="hidden sm:inline">X</span>
+                          </a>
+                          <a
+                            href={highlightThreadsHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              notifyShareAction(highlightShareTargetId, 'Opened Threads', false);
+                            }}
+                            title="Share quote on Threads"
+                            aria-label="Share quote on Threads"
+                            className={cn(
+                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                              isDarkMode
+                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
+                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
+                            )}
+                          >
+                            <ThreadsBrandIcon className="w-3 h-3 shrink-0" />
+                            <span className="hidden md:inline">Threads</span>
+                          </a>
+                          <a
+                            href={highlightBlueskyHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              notifyShareAction(highlightShareTargetId, 'Opened Bluesky', false);
+                            }}
+                            title="Share quote on Bluesky"
+                            aria-label="Share quote on Bluesky"
+                            className={cn(
+                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                              isDarkMode
+                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
+                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
+                            )}
+                          >
+                            <BlueskyBrandIcon className="w-3 h-3 text-sky-500 dark:text-sky-400 shrink-0" />
+                            <span className="hidden lg:inline">Bluesky</span>
+                          </a>
+                          <a
+                            href={highlightIMessageHref}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              notifyShareAction(highlightShareTargetId, 'iMessage opened', false);
+                            }}
+                            title="Share quote via iMessage"
+                            aria-label="Share quote via iMessage"
+                            className={cn(
+                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                              isDarkMode
+                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
+                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
+                            )}
+                          >
+                            <MessageCircle className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                            <span className="hidden sm:inline">iMessage</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setShareMenuTarget((prev) =>
+                                prev === highlightShareTargetId ? null : highlightShareTargetId,
+                              );
+                            }}
+                            aria-expanded={isHighlightShareExpanded}
+                            title="More social sharing options (WhatsApp, Reddit, Gmail, Copy, Download)"
+                            aria-label="More sharing options"
+                            className={cn(
+                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                              isHighlightShareExpanded
+                                ? isDarkMode
+                                  ? 'bg-amber-600/20 text-amber-200'
+                                  : 'bg-[#c5aa80] text-[#1b1109]'
+                                : isDarkMode
+                                  ? 'text-[#a89b8b] hover:text-white hover:bg-white/10'
+                                  : 'text-[#5b4733] hover:text-[#1b1109] hover:bg-black/8',
+                            )}
+                          >
+                            <Share2 className="w-3 h-3 shrink-0" />
+                            <span>More</span>
+                          </button>
+                          {activeHighlightShareFeedback && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400 ml-1">
+                              <Check className="w-3 h-3 shrink-0" />
+                              <span>{activeHighlightShareFeedback}</span>
+                            </span>
+                          )}
+                          {facebookReadyLink?.targetId === highlightShareTargetId && (
+                            <a
+                              href={facebookReadyLink.facebookShareUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex items-center gap-0.5 text-[10.5px] font-medium underline underline-offset-2 text-[#1877F2] hover:opacity-80 ml-1 whitespace-nowrap"
+                            >
+                              <span>Open Post</span>
+                            </a>
+                          )}
+                        </div>
                         <div className="flex items-center gap-1 ml-auto">
+                          <span
+                            title={new Date(highlight.timestamp).toLocaleString()}
+                            className="hidden sm:inline text-[10px] text-[#7c6d5c] dark:text-[#84786a] mr-1 tabular-nums"
+                          >
+                            {new Date(highlight.timestamp).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                            })}
+                          </span>
                           {onAddHighlightToVocab &&
                             Boolean(extractSingleVocabWord(highlight.text)) && (
                               <Button
@@ -2404,11 +2797,34 @@ export function BookmarksHighlightsModal({
                               onLoadHighlight(highlight);
                             }}
                           >
-                            <span>Jump to highlight</span>
+                            <span>Jump</span>
                             <ChevronRight className="w-3 h-3" />
                           </Button>
                         </div>
                       </div>
+
+                      {isHighlightShareExpanded && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={cn(
+                            'mt-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5',
+                            isDarkMode
+                              ? 'bg-[#171310] border-[#3d342b]'
+                              : 'bg-[#d4bc97] border-[#b2956b]',
+                          )}
+                        >
+                          <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-400 mr-0.5">
+                            More ways:
+                          </span>
+                          {renderShareOptions(
+                            highlightSharePayload,
+                            highlightShareTargetId,
+                            'inline',
+                            highlightQuoteCardPayload,
+                            { excludePrimarySocials: true },
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 };

@@ -44,6 +44,8 @@ import {
 import { renderPrivacyPolicyHtml } from "./server/privacyPolicyHtml.ts";
 import { renderSupportPageHtml } from "./server/supportPageHtml.ts";
 import { renderMarketingPageHtml } from "./server/marketingPageHtml.ts";
+import { registerQuoteShareRoutes } from "./server/quoteShareCardStore.ts";
+import { registerFacebookDataDeletionRoutes } from "./server/facebookDataDeletion.ts";
 import { closeSqlPool, isNeonConfigured, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
 import {
   bootstrapSearchDatabaseSchema,
@@ -936,6 +938,16 @@ async function startServer() {
 
   app.get(["/marketing", "/about"], (_req, res) => {
     sendStandaloneHtml(res, cachedMarketingPageHtml);
+  });
+
+  registerQuoteShareRoutes(app, {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+  });
+
+  registerFacebookDataDeletionRoutes(app, {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
   });
 
   // Serve pre-compressed novel JSON data from local data/novels/ or AWS S3 fallback (novel-data/*)

@@ -43,7 +43,7 @@ export const PRIVACY_POLICY_CONTENT: PrivacyPolicyDocument = {
     },
     {
       label: 'Account Data (Optional)',
-      value: 'Email address, display name, and user ID when signing in with Apple or Google — used solely for app functionality.',
+      value: 'Email address, display name, and user ID when signing in with Apple, Google, Facebook, or Yahoo — used solely for app functionality.',
     },
     {
       label: 'Tracking & Advertising',
@@ -74,7 +74,7 @@ export const PRIVACY_POLICY_CONTENT: PrivacyPolicyDocument = {
       bullets: [
         {
           lead: 'Account Information (Optional):',
-          text: 'If you sign in with Apple or Google (powered by Firebase Authentication), we receive your display name, email address (including an Apple Hide My Email relay address if selected), optional profile photo URL, and a unique User ID. In accordance with our iOS Privacy Manifest, Email Address, Name, and User ID are linked to your account exclusively for App Functionality and are never used for tracking.',
+          text: 'If you sign in with Apple, Google, Facebook, or Yahoo (powered by Firebase Authentication), we receive your display name, email address (including an Apple Hide My Email relay address if selected), optional profile photo URL, and a unique User ID. In accordance with our iOS Privacy Manifest, Email Address, Name, and User ID are linked to your account exclusively for App Functionality and are never used for tracking.',
         },
         {
           lead: 'Synced Reading & Library Data (When Signed In):',
@@ -126,7 +126,7 @@ export const PRIVACY_POLICY_CONTENT: PrivacyPolicyDocument = {
       bullets: [
         {
           lead: 'Google Firebase (Authentication & Cloud Firestore):',
-          text: 'Handles optional Sign in with Apple and Google Sign-In authentication and stores synced reading progress and library data for signed-in accounts.',
+          text: 'Handles optional Sign in with Apple, Google, Facebook, and Yahoo authentication and stores synced reading progress and library data for signed-in accounts.',
         },
         {
           lead: 'Google Gemini API:',
@@ -170,6 +170,10 @@ export const PRIVACY_POLICY_CONTENT: PrivacyPolicyDocument = {
         {
           lead: 'Clear Local Device Data:',
           text: 'You can erase locally stored reading progress and offline caches at any time by clearing website data in your browser or uninstalling the Novel Navigator app from your iOS device.',
+        },
+        {
+          lead: 'Facebook Data Deletion Requests:',
+          text: 'If you signed in with Facebook, you can also initiate data deletion directly from Facebook Settings -> Apps and Websites -> Novel Navigator -> Remove, or view instructions and check a confirmation code at /data-deletion/facebook.',
         },
         {
           lead: 'Email Deletion & Privacy Requests:',

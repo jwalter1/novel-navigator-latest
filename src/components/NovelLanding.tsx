@@ -1,7 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
-import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Check, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp } from 'lucide-react';
+import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Check, Copy, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp } from 'lucide-react';
 import { Novel, NovelMetadata, BookVersion } from '../types';
 import { User } from '../firebase';
 import { Button } from '@/components/ui/button';
@@ -48,12 +48,23 @@ import {
 } from '../services/readingHistoryService';
 import { PWAInstallButton } from './PWAInstallButton';
 
-import type {
-  LibraryPassageJumpTarget,
-  LibrarySectionBookmarkTarget,
-  UnifiedSearchTab,
-} from './LibrarySearchModal';
+import type { LibraryPassageJumpTarget, UnifiedSearchTab } from './LibrarySearchModal';
 import type { BookChatSession, Bookmark, Highlight } from '../services/cacheService';
+import {
+  shareHighlightCardToFacebook,
+  type QuoteSharePayload,
+} from '../lib/quoteImageGenerator';
+import {
+  buildThreadsShareIntentUrl,
+  buildXShareIntentUrl,
+  copyTextToClipboard,
+  formatQuoteForSocial,
+} from '../lib/socialShare';
+import {
+  FacebookBrandIcon,
+  ThreadsBrandIcon,
+  XBrandIcon,
+} from './SocialShareIcons';
 
 const HEADER_SEARCH_TAB_LABELS: Record<UnifiedSearchTab, string> = {
   all: 'All',
@@ -1174,7 +1185,7 @@ interface NovelLandingProps {
   onSelectHighlightFromSearch?: (highlight: Highlight) => void;
   onSelectBookmarkFromSearch?: (bookmark: Bookmark) => void;
   onSelectChatFromSearch?: (session: BookChatSession) => void;
-  onToggleSectionBookmark?: (target: LibrarySectionBookmarkTarget) => Promise<void> | void;
+  onShareQuoteImage?: (payload: QuoteSharePayload) => void;
   highlights?: Highlight[];
   bookmarks?: Bookmark[];
   isBookmarksOpen?: boolean;
@@ -1355,7 +1366,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onSelectHighlightFromSearch,
   onSelectBookmarkFromSearch,
   onSelectChatFromSearch,
-  onToggleSectionBookmark,
+  onShareQuoteImage,
   highlights,
   bookmarks,
   isBookmarksOpen = false,
@@ -1541,6 +1552,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   } | null>(null);
   const highlightsButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const highlightsTooltipRef = React.useRef<HTMLDivElement | null>(null);
+  const [copiedTooltipItemId, setCopiedTooltipItemId] = React.useState<string | null>(null);
+  const [facebookSharingTooltipItemId, setFacebookSharingTooltipItemId] = React.useState<string | null>(null);
+  const copiedTooltipTimerRef = React.useRef<number | null>(null);
   const highlightsCloseTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const highlightsLastPointerTypeRef = React.useRef<string>('mouse');
 
@@ -1871,6 +1885,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       }
       if (historyCloseTimerRef.current !== null) {
         clearTimeout(historyCloseTimerRef.current);
+      }
+      if (copiedTooltipTimerRef.current !== null) {
+        window.clearTimeout(copiedTooltipTimerRef.current);
       }
     };
   }, []);
@@ -3532,9 +3549,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         )}
       >
         {/* Primary 3-Zone Top Bar */}
-        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-4 sm:gap-8">
+        <div className="max-w-7xl mx-auto px-4 h-20 sm:h-24 flex items-center justify-between gap-4 sm:gap-8">
           {/* Zone 1: Brand Wordmark */}
-          <h1 className="text-lg sm:text-xl font-serif font-bold tracking-tight whitespace-nowrap shrink-0">
+          <h1 className="text-xl sm:text-2xl md:text-[26px] font-serif font-bold tracking-tight whitespace-nowrap shrink-0">
             Classic Literature
           </h1>
 
@@ -3543,11 +3560,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             {(onJumpToPassage || onOpenLibrarySearch) && (
               <div
                 ref={headerSearchContainerRef}
-                className="relative hidden sm:block w-full max-w-[300px] md:max-w-[380px] lg:max-w-[440px] min-w-[200px]"
+                className="relative hidden sm:block w-full max-w-[320px] md:max-w-[400px] lg:max-w-[460px] min-w-[200px]"
               >
                 <div
                   className={cn(
-                    "flex items-center gap-2 h-8 px-2.5 rounded-lg border text-xs font-sans transition-all",
+                    "flex items-center gap-2.5 h-10 sm:h-11 px-3 rounded-lg border text-xs sm:text-sm font-sans transition-all",
                     isHeaderSearchOpen
                       ? isDarkMode
                         ? "bg-[#191511] border-amber-500/60 text-slate-100 ring-1 ring-amber-500/25"
@@ -3557,7 +3574,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         : "light-vellum-inset text-[#2e1c0e] hover:border-[#7c5324]/70 hover:bg-[#e8d5b6]/75"
                   )}
                 >
-                  <SearchIcon className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                  <SearchIcon className="w-4 h-4 shrink-0 opacity-75" />
                   {headerSearchTab !== 'all' && (
                     <button
                       type="button"
@@ -3600,7 +3617,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     aria-expanded={isHeaderSearchOpen}
                     aria-haspopup="listbox"
                     className={cn(
-                      "w-full bg-transparent outline-none text-xs font-sans min-w-0",
+                      "w-full bg-transparent outline-none text-xs sm:text-sm font-sans min-w-0",
                       isDarkMode
                         ? "text-slate-100 placeholder:text-slate-400"
                         : "text-[#1b1109] placeholder:text-[#706558]"
@@ -3675,7 +3692,6 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         recentBooks={mostRecentReadings}
                         currentlyReadingNovelIds={currentlyReadingNovelIds}
                         onToggleCurrentlyReading={onToggleCurrentlyReading}
-                        onToggleSectionBookmark={onToggleSectionBookmark}
                         activeUserId={user?.uid ?? null}
                         onSelectBook={(id) => {
                           setIsHeaderSearchOpen(false);
@@ -3766,7 +3782,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 aria-label="Search library"
                 title="Search books, chapters, scenes, and text"
                 className={cn(
-                  "sm:hidden h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                  "sm:hidden h-9 w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                   isDarkMode
                     ? "text-amber-300 hover:text-amber-200 hover:bg-white/10"
                     : "text-amber-800 hover:text-amber-950 hover:bg-[#d9c6a8]"
@@ -3782,7 +3798,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
                 title={isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
                 className={cn(
-                  "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                  "h-9 w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                   isDarkMode
                     ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
                     : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
@@ -3807,7 +3823,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     aria-label="API Cost Dashboard"
                     title="API Cost Dashboard"
                     className={cn(
-                      "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                      "h-9 w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                       isDarkMode
                         ? "text-slate-400 hover:text-amber-300 hover:bg-white/10"
                         : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
@@ -3822,7 +3838,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   aria-label="Asset Generation Admin"
                   title="Asset Generation Admin"
                   className={cn(
-                    "h-8 w-8 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                    "h-9 w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                     isDarkMode
                       ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
                       : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
@@ -3835,7 +3851,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
             <div
               className={cn(
-                "h-4 w-px mx-1 hidden sm:block",
+                "h-5 w-px mx-1 hidden sm:block",
                 isDarkMode ? "bg-[#2a2f3c]" : "bg-[#aa8c60]"
               )}
               aria-hidden="true"
@@ -3866,7 +3882,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       src={user.photoURL}
                       alt={user.displayName || 'Account'}
                       className={cn(
-                        "w-7 h-7 rounded-full shrink-0 object-cover border",
+                        "w-8 h-8 rounded-full shrink-0 object-cover border",
                         isDarkMode ? "border-[#2e3442]" : "border-[#9b7d53]"
                       )}
                       referrerPolicy="no-referrer"
@@ -3874,7 +3890,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   ) : (
                     <div
                       className={cn(
-                        "w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 border",
+                        "w-8 h-8 rounded-full flex items-center justify-center text-xs font-semibold shrink-0 border",
                         isDarkMode
                           ? "bg-[#1e222c] border-[#2e3442] text-slate-200"
                           : "bg-[#bc9f75] border-[#9b7d53] text-[#21150c]"
@@ -3905,7 +3921,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 aria-haspopup="dialog"
                 aria-expanded={isAuthModalOpen}
                 className={cn(
-                  "h-8 px-3.5 text-xs font-medium rounded-md shrink-0 whitespace-nowrap cursor-pointer border transition-all",
+                  "h-9 px-4 text-xs font-medium rounded-md shrink-0 whitespace-nowrap cursor-pointer border transition-all",
                   isDarkMode
                     ? "bg-slate-100 text-slate-900 border-transparent hover:bg-white"
                     : "light-walnut-btn"
@@ -3927,7 +3943,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               : "light-vellum-strip"
           )}
         >
-          <div className="max-w-7xl mx-auto px-4 py-2 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar font-sans text-xs">
+          <div className="max-w-7xl mx-auto px-4 py-2.5 sm:py-3 flex items-center justify-between gap-4 overflow-x-auto no-scrollbar font-sans text-xs">
             <button
               ref={goalStatsButtonRef}
               type="button"
@@ -6181,7 +6197,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           (() => {
             const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
             const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
-            const popoverWidth = Math.min(360, Math.max(260, viewportWidth - 24));
+            const popoverWidth = Math.min(392, Math.max(272, viewportWidth - 24));
             const anchorCenterX =
               highlightsTooltipAnchor.left + highlightsTooltipAnchor.width / 2;
             const left = Math.max(
@@ -6283,6 +6299,19 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           hoveredEntryContext.itemId === item.id;
                         const record =
                           item.kind === 'highlight' ? item.highlight : item.bookmark;
+                        const meta = novelLookupById.get(record.novelId);
+                        const bookTitle = meta?.title || record.novelId;
+                        const bookAuthor = meta?.author || '';
+                        const socialAttribution = bookAuthor
+                          ? `${bookTitle} by ${bookAuthor}`
+                          : bookTitle;
+                        const xHref = buildXShareIntentUrl(item.text, socialAttribution);
+                        const threadsHref = buildThreadsShareIntentUrl(
+                          item.text,
+                          socialAttribution,
+                        );
+                        const isCopied = copiedTooltipItemId === item.id;
+
                         const openRowContext = (el: HTMLElement) => {
                           cancelHighlightsTooltipClose();
                           const r = el.getBoundingClientRect();
@@ -6312,22 +6341,44 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             },
                           });
                         };
+
+                        const iconBtnClass = cn(
+                          'w-6 h-6 rounded-md shrink-0 inline-flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+                          isDarkMode
+                            ? 'text-[#bfb4a5] hover:text-amber-200 hover:bg-[#342c24]'
+                            : 'text-[#4c3824] hover:text-[#1b1109] hover:bg-[#d8c19e]',
+                        );
+
                         return (
-                          <li key={item.id}>
+                          <li
+                            key={item.id}
+                            onMouseEnter={(e) => openRowContext(e.currentTarget)}
+                            onFocus={(e) => openRowContext(e.currentTarget)}
+                            onMouseLeave={() =>
+                              setHoveredEntryContext((prev) =>
+                                prev?.itemId === item.id ? null : prev,
+                              )
+                            }
+                            onBlur={(e) => {
+                              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                                setHoveredEntryContext((prev) =>
+                                  prev?.itemId === item.id ? null : prev,
+                                );
+                              }
+                            }}
+                            className={cn(
+                              'group flex items-center gap-1 rounded-lg transition-colors',
+                              isItemHovered
+                                ? isDarkMode
+                                  ? 'bg-[#26201a] text-amber-100'
+                                  : 'bg-[#efe8dc] text-amber-950'
+                                : isDarkMode
+                                  ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
+                                  : 'text-[#1b1109] hover:bg-[#b99d73] hover:text-amber-950',
+                            )}
+                          >
                             <button
                               type="button"
-                              onMouseEnter={(e) => openRowContext(e.currentTarget)}
-                              onFocus={(e) => openRowContext(e.currentTarget)}
-                              onMouseLeave={() =>
-                                setHoveredEntryContext((prev) =>
-                                  prev?.itemId === item.id ? null : prev,
-                                )
-                              }
-                              onBlur={() =>
-                                setHoveredEntryContext((prev) =>
-                                  prev?.itemId === item.id ? null : prev,
-                                )
-                              }
                               onClick={() => {
                                 setHoveredEntryContext(null);
                                 closeHighlightsTooltipImmediately();
@@ -6337,29 +6388,164 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                                   onSelectBookmarkFromSearch?.(item.bookmark);
                                 }
                               }}
+                              className="flex-1 min-w-0 text-left px-2.5 py-2 rounded-lg font-serif text-[13px] leading-snug cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600"
+                            >
+                              <span className="line-clamp-2 block">{item.text}</span>
+                            </button>
+                            <div
                               className={cn(
-                                'group w-full flex items-center justify-between gap-2 text-left px-2.5 py-2 rounded-lg font-serif text-[13px] leading-snug transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
-                                isItemHovered
-                                  ? isDarkMode
-                                    ? 'bg-[#26201a] text-amber-100'
-                                    : 'bg-[#efe8dc] text-amber-950'
-                                  : isDarkMode
-                                    ? 'text-[#ece6dd] hover:bg-[#26201a] hover:text-amber-100'
-                                    : 'text-[#1b1109] hover:bg-[#b99d73] hover:text-amber-950',
+                                'pr-1.5 flex items-center gap-0.5 shrink-0 transition-opacity',
+                                isItemHovered || isCopied || facebookSharingTooltipItemId === item.id
+                                  ? 'opacity-100'
+                                  : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100',
                               )}
                             >
-                              <span className="line-clamp-2 flex-1 min-w-0">{item.text}</span>
-                              <ChevronRight
-                                aria-hidden="true"
-                                className={cn(
-                                  'w-3.5 h-3.5 shrink-0 transition-opacity',
-                                  isItemHovered
-                                    ? 'opacity-80'
-                                    : 'opacity-0 group-hover:opacity-75 group-focus-visible:opacity-75',
-                                  isDarkMode ? 'text-amber-300' : 'text-amber-800',
+                              {onShareQuoteImage && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setHoveredEntryContext(null);
+                                    closeHighlightsTooltipImmediately();
+                                    const cachedNovel = getCachedNovelData(
+                                      record.novelId,
+                                      record.version || 'unabridged',
+                                    );
+                                    const passageCtx = extractPassageContextFromNovel(
+                                      cachedNovel,
+                                      record.chapterIndex,
+                                      record.sceneIndex,
+                                      record.dialogueIndex,
+                                    );
+                                    onShareQuoteImage({
+                                      text:
+                                        item.kind === 'highlight'
+                                          ? item.text
+                                          : passageCtx?.current?.text || item.text,
+                                      bookTitle,
+                                      author: bookAuthor,
+                                      chapterTitle:
+                                        record.chapterTitle?.trim() ||
+                                        cachedNovel?.chapters?.[record.chapterIndex]?.title,
+                                      characterName: passageCtx?.current?.speaker,
+                                      coverImage: meta?.coverImage,
+                                    });
+                                  }}
+                                  title="Create quote card for Facebook, Instagram, X, or Pinterest"
+                                  aria-label="Create quote card"
+                                  className={cn(
+                                    iconBtnClass,
+                                    isDarkMode
+                                      ? 'text-amber-300/90 hover:text-amber-200'
+                                      : 'text-amber-800 hover:text-amber-950',
+                                  )}
+                                >
+                                  <ImageIcon className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={facebookSharingTooltipItemId === item.id}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const cachedNovel = getCachedNovelData(
+                                    record.novelId,
+                                    record.version || 'unabridged',
+                                  );
+                                  const passageCtx = extractPassageContextFromNovel(
+                                    cachedNovel,
+                                    record.chapterIndex,
+                                    record.sceneIndex,
+                                    record.dialogueIndex,
+                                  );
+                                  setFacebookSharingTooltipItemId(item.id);
+                                  void shareHighlightCardToFacebook(
+                                    {
+                                      text:
+                                        item.kind === 'highlight'
+                                          ? item.text
+                                          : passageCtx?.current?.text || item.text,
+                                      bookTitle,
+                                      author: bookAuthor,
+                                      chapterTitle:
+                                        record.chapterTitle?.trim() ||
+                                        cachedNovel?.chapters?.[record.chapterIndex]?.title,
+                                      characterName: passageCtx?.current?.speaker,
+                                      coverImage: meta?.coverImage,
+                                    },
+                                    { isDarkMode },
+                                  )
+                                    .catch((err) => {
+                                      console.warn('Facebook highlight card share failed:', err);
+                                    })
+                                    .finally(() => {
+                                      setFacebookSharingTooltipItemId((prev) =>
+                                        prev === item.id ? null : prev,
+                                      );
+                                    });
+                                }}
+                                title="Open a Facebook post with this highlight card preview"
+                                aria-label="Share highlight card on Facebook"
+                                className={cn(iconBtnClass, 'disabled:opacity-60')}
+                              >
+                                {facebookSharingTooltipItemId === item.id ? (
+                                  <Loader2 className="w-3 h-3 animate-spin text-[#1877F2]" />
+                                ) : (
+                                  <FacebookBrandIcon className="w-3 h-3 text-[#1877F2]" />
                                 )}
-                              />
-                            </button>
+                              </button>
+                              <a
+                                href={xHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                title="Share quote on X"
+                                aria-label="Share quote on X"
+                                className={iconBtnClass}
+                              >
+                                <XBrandIcon className="w-3 h-3" />
+                              </a>
+                              <a
+                                href={threadsHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                title="Share quote on Threads"
+                                aria-label="Share quote on Threads"
+                                className={iconBtnClass}
+                              >
+                                <ThreadsBrandIcon className="w-3.5 h-3.5" />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void copyTextToClipboard(
+                                    formatQuoteForSocial(item.text, socialAttribution),
+                                  ).then((ok) => {
+                                    if (!ok) return;
+                                    setCopiedTooltipItemId(item.id);
+                                    if (copiedTooltipTimerRef.current) {
+                                      window.clearTimeout(copiedTooltipTimerRef.current);
+                                    }
+                                    copiedTooltipTimerRef.current = window.setTimeout(() => {
+                                      setCopiedTooltipItemId((prev) =>
+                                        prev === item.id ? null : prev,
+                                      );
+                                    }, 1800);
+                                  });
+                                }}
+                                title={isCopied ? 'Quote copied!' : 'Copy formatted quote'}
+                                aria-label="Copy formatted quote"
+                                className={iconBtnClass}
+                              >
+                                {isCopied ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                              </button>
+                            </div>
                           </li>
                         );
                       })}

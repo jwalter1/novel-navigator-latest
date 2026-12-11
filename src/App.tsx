@@ -165,7 +165,6 @@ import type { SelectedCharacterVoiceTarget } from "./components/CharacterVoiceMo
 import { ReaderTopDropdowns } from "./components/ReaderTopDropdowns";
 import { MenuQuickJumpBar } from "./components/MenuQuickJumpBar";
 import type { ReadingSessionSummaryData } from "./components/ReadingSessionSummaryModal";
-import type { LibrarySectionBookmarkTarget } from "./components/LibrarySearchModal";
 import { VocabHoverCard, VocabHoverWindowState } from "./components/VocabHoverCard";
 import { VocabWordTooltip } from "./components/VocabWordTooltip";
 import {
@@ -2323,6 +2322,20 @@ export default function App() {
         if (profileSyncedUidRef.current !== currentUser.uid) {
           profileSyncedUidRef.current = currentUser.uid;
           void upsertCurrentUserProfile(currentUser);
+          const facebookProviderInfo = currentUser.providerData?.find(
+            (p) =>
+              p.providerId === "facebook.com" &&
+              /^\d{1,32}$/.test(p.uid || ""),
+          );
+          if (facebookProviderInfo?.uid) {
+            void fetch("/api/facebook/register-identity", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                facebookUserId: facebookProviderInfo.uid,
+              }),
+            }).catch(() => {});
+          }
         }
 
         if (isAdminUser(currentUser)) {
@@ -6257,97 +6270,6 @@ Keep the response concise and formatted with markdown.`;
     }
   };
 
-  const handleToggleSearchSectionBookmark = async (
-    target: LibrarySectionBookmarkTarget,
-  ) => {
-    const bookmarkSceneIndex = target.kind === "chapter" ? 0 : target.sceneIndex;
-    const lockKey = `${target.novelId}:${target.version}:${target.chapterIndex}:${bookmarkSceneIndex}`;
-    if (pendingChapterBookmarkKeysRef.current.has(lockKey)) return;
-    pendingChapterBookmarkKeysRef.current.add(lockKey);
-
-    try {
-      const existing = bookmarks.find(
-        (b) =>
-          b.novelId === target.novelId &&
-          (!b.version || b.version === target.version) &&
-          b.chapterIndex === target.chapterIndex &&
-          b.sceneIndex === bookmarkSceneIndex &&
-          b.dialogueIndex === 0,
-      );
-
-      if (existing) {
-        await handleDeleteBookmark(existing);
-        setErrorMessage(
-          target.kind === "chapter"
-            ? "Chapter bookmark removed"
-            : "Scene bookmark removed",
-        );
-        setTimeout(() => setErrorMessage(null), 2000);
-        return;
-      }
-
-      const activeLoadedVersion: BookVersion | null =
-        selectedNovelId === target.novelId && novel
-          ? novel.version || bookVersions[selectedNovelId] || "unabridged"
-          : null;
-      const loadedNovel =
-        activeLoadedVersion === target.version && novel
-          ? novel
-          : getCachedNovelData(target.novelId, target.version);
-
-      const targetChap = loadedNovel?.chapters?.[target.chapterIndex];
-      const targetSc = targetChap?.scenes?.[bookmarkSceneIndex];
-      const targetLine = targetSc?.dialogue?.[0];
-
-      const chapterTitle = (
-        targetChap?.title ||
-        target.chapterTitle ||
-        `Chapter ${target.chapterNumber}`
-      ).trim();
-      const sceneTitle = (
-        targetSc?.title ||
-        (target.kind === "scene" ? target.sceneTitle : chapterTitle)
-      ).trim();
-
-      const rawLineText = targetLine?.text?.trim() || "";
-      let preview = "";
-      if (rawLineText) {
-        preview =
-          rawLineText.length > 140
-            ? rawLineText.substring(0, 140) + "..."
-            : rawLineText;
-      } else if (target.kind === "chapter") {
-        preview = /^chapter\b/i.test(chapterTitle)
-          ? chapterTitle
-          : `Chapter ${target.chapterNumber}: ${chapterTitle}`;
-      } else {
-        preview = sceneTitle || chapterTitle;
-      }
-
-      const newBookmark: Bookmark = {
-        id: crypto.randomUUID(),
-        novelId: target.novelId,
-        version: target.version,
-        chapterIndex: target.chapterIndex,
-        sceneIndex: bookmarkSceneIndex,
-        dialogueIndex: 0,
-        timestamp: Date.now(),
-        chapterTitle,
-        sceneTitle,
-        previewText: preview,
-        uid: user?.uid,
-      };
-      const saved = await saveBookmark(newBookmark, user?.uid);
-      setBookmarks((prev) => [saved, ...prev]);
-      setErrorMessage(
-        target.kind === "chapter" ? "Chapter bookmarked!" : "Scene bookmarked!",
-      );
-      setTimeout(() => setErrorMessage(null), 2000);
-    } finally {
-      pendingChapterBookmarkKeysRef.current.delete(lockKey);
-    }
-  };
-
   const jumpToSavedLocation = async (target: {
     novelId: string;
     version?: BookVersion;
@@ -6492,17 +6414,6 @@ Keep the response concise and formatted with markdown.`;
 
   const handleLoadBookmark = (bookmark: Bookmark) => {
     lastActionTime.current = Date.now();
-    const trimmedPreview = (bookmark.previewText || "").trim();
-    const chapterTitleTrimmed = (bookmark.chapterTitle || "").trim();
-    const sceneTitleTrimmed = (bookmark.sceneTitle || "").trim();
-    const isSectionTitlePreview =
-      bookmark.dialogueIndex === 0 &&
-      Boolean(trimmedPreview) &&
-      (trimmedPreview === chapterTitleTrimmed ||
-        trimmedPreview === sceneTitleTrimmed ||
-        (Boolean(chapterTitleTrimmed) &&
-          /^chapter\s+\d+:\s+/i.test(trimmedPreview) &&
-          trimmedPreview.replace(/^chapter\s+\d+:\s+/i, "") === chapterTitleTrimmed));
     void jumpToSavedLocation({
       novelId: bookmark.novelId,
       version: bookmark.version,
@@ -6511,7 +6422,7 @@ Keep the response concise and formatted with markdown.`;
       dialogueIndex: bookmark.dialogueIndex,
       chapterTitle: bookmark.chapterTitle,
       sceneTitle: bookmark.sceneTitle,
-      matchText: isSectionTitlePreview ? undefined : bookmark.previewText,
+      matchText: bookmark.previewText,
     });
   };
 
@@ -13983,7 +13894,7 @@ Keep the response concise and formatted with markdown.`;
             onSelectHighlightFromSearch={handleSelectHighlightFromSearch}
             onSelectBookmarkFromSearch={handleSelectBookmarkFromSearch}
             onSelectChatFromSearch={handleSelectChatFromSearch}
-            onToggleSectionBookmark={handleToggleSearchSectionBookmark}
+            onShareQuoteImage={handleOpenQuoteShare}
             highlights={highlights}
             bookmarks={bookmarks}
             isBookmarksOpen={isBookmarksOpen && Boolean(bookmarksAnchorEl)}
@@ -17782,7 +17693,6 @@ Keep the response concise and formatted with markdown.`;
               bookmarks={bookmarks}
               currentlyReadingNovelIds={currentlyReadingNovelIds}
               onToggleCurrentlyReading={toggleCurrentlyReading}
-              onToggleSectionBookmark={handleToggleSearchSectionBookmark}
               activeUserId={user?.uid ?? null}
               onSelectBook={(id) => {
                 if (!selectedNovelId) {

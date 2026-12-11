@@ -1,12 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { X, LogOut, Trash2, AlertTriangle, Loader2, ShieldCheck } from 'lucide-react';
+import { X, LogOut, Trash2, AlertTriangle, Loader2, ShieldCheck, Link2, Check } from 'lucide-react';
 import type { User } from '../firebase';
 import {
   signInWithAppleAccount,
+  signInWithFacebookAccount,
   signInWithGoogleAccount,
   signInWithYahooAccount,
   signOutAccount,
   deleteCurrentUserAccount,
+  linkProviderToCurrentUser,
+  getPendingAccountLink,
+  clearPendingAccountLink,
+  type AuthProviderKind,
+  type PendingAccountLinkInfo,
 } from '../lib/nativeAuth';
 import { isNativeAndroid } from '../lib/platform';
 import { cn } from '@/lib/utils';
@@ -70,6 +76,15 @@ const YahooLogo: React.FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
+const FacebookLogo: React.FC<{ className?: string }> = ({ className }) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+    <path
+      fill="#1877F2"
+      d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073C0 18.1 4.388 23.094 10.125 24v-8.437H7.078v-3.49h3.047V9.413c0-3.025 1.792-4.697 4.533-4.697 1.312 0 2.686.235 2.686.235v2.971H15.83c-1.491 0-1.956.93-1.956 1.886v2.265h3.328l-.532 3.49h-2.796V24C19.612 23.094 24 18.1 24 12.073z"
+    />
+  </svg>
+);
+
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   onClose,
@@ -83,17 +98,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   anchorAlign = 'right',
 }) => {
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
-  const [busyAction, setBusyAction] = useState<'apple' | 'google' | 'yahoo' | 'signout' | 'delete' | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    | 'apple'
+    | 'google'
+    | 'facebook'
+    | 'yahoo'
+    | 'link-apple'
+    | 'link-google'
+    | 'link-facebook'
+    | 'link-yahoo'
+    | 'signout'
+    | 'delete'
+    | null
+  >(null);
 
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [pendingLink, setPendingLink] = useState<PendingAccountLinkInfo | null>(null);
+  const [, setProviderRefreshTick] = useState(0);
 
   useEffect(() => {
     if (isOpen) {
       setErrorMsg(null);
+      setStatusMsg(null);
       setBusyAction(null);
       setDeleteConfirmText('');
+      setPendingLink(getPendingAccountLink());
       setConfirmDeleteStep(initialView === 'delete' && Boolean(user));
     }
   }, [isOpen, initialView, user]);
@@ -113,15 +145,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleAppleSignIn = async () => {
     setErrorMsg(null);
+    setStatusMsg(null);
     setBusyAction('apple');
     try {
       const signedInUser = await signInWithAppleAccount();
+      setPendingLink(getPendingAccountLink());
       if (signedInUser) {
         onClose();
       }
     } catch (error) {
+      const nextPending = getPendingAccountLink();
+      setPendingLink(nextPending);
       const message = error instanceof Error ? error.message : 'Sign in with Apple failed.';
-      setErrorMsg(message);
+      if (!nextPending) setErrorMsg(message);
     } finally {
       setBusyAction(null);
     }
@@ -129,15 +165,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
+    setStatusMsg(null);
     setBusyAction('google');
     try {
       const signedInUser = await signInWithGoogleAccount();
+      setPendingLink(getPendingAccountLink());
       if (signedInUser) {
         onClose();
       }
     } catch (error) {
+      const nextPending = getPendingAccountLink();
+      setPendingLink(nextPending);
       const message = error instanceof Error ? error.message : 'Google Sign-In failed.';
-      setErrorMsg(message);
+      if (!nextPending) setErrorMsg(message);
     } finally {
       setBusyAction(null);
     }
@@ -145,14 +185,56 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleYahooSignIn = async () => {
     setErrorMsg(null);
+    setStatusMsg(null);
     setBusyAction('yahoo');
     try {
       const signedInUser = await signInWithYahooAccount();
+      setPendingLink(getPendingAccountLink());
       if (signedInUser) {
         onClose();
       }
     } catch (error) {
+      const nextPending = getPendingAccountLink();
+      setPendingLink(nextPending);
       const message = error instanceof Error ? error.message : 'Yahoo Sign-In failed.';
+      if (!nextPending) setErrorMsg(message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleFacebookSignIn = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusyAction('facebook');
+    try {
+      const signedInUser = await signInWithFacebookAccount();
+      setPendingLink(getPendingAccountLink());
+      if (signedInUser) {
+        onClose();
+      }
+    } catch (error) {
+      const nextPending = getPendingAccountLink();
+      setPendingLink(nextPending);
+      const message = error instanceof Error ? error.message : 'Facebook Sign-In failed.';
+      if (!nextPending) setErrorMsg(message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleLinkProvider = async (kind: AuthProviderKind, label: string) => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusyAction(`link-${kind}`);
+    try {
+      const linkedUser = await linkProviderToCurrentUser(kind);
+      if (linkedUser) {
+        setProviderRefreshTick((n) => n + 1);
+        setStatusMsg(`${label} is now linked to your account. You can sign in with it anytime.`);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : `Could not link ${label}.`;
       setErrorMsg(message);
     } finally {
       setBusyAction(null);
@@ -198,9 +280,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         ? 'Apple'
         : p.providerId === 'google.com'
           ? 'Google'
-          : p.providerId === 'yahoo.com'
-            ? 'Yahoo'
-            : p.providerId,
+          : p.providerId === 'facebook.com'
+            ? 'Facebook'
+            : p.providerId === 'yahoo.com'
+              ? 'Yahoo'
+              : p.providerId,
     )
     .join(', ');
 
@@ -272,6 +356,52 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
+          {!user && pendingLink && (
+            <div
+              role="status"
+              className={cn(
+                'rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5',
+                isDarkMode
+                  ? 'bg-amber-950/35 border-amber-500/35 text-amber-100'
+                  : 'bg-amber-50 border-amber-300 text-amber-950',
+              )}
+            >
+              <Link2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p>
+                  An account already exists
+                  {pendingLink.email ? ` for ${pendingLink.email}` : ' with this email'}. Sign in below with the provider you originally used (such as Google or Apple) to automatically link{' '}
+                  <strong>{pendingLink.providerLabel}</strong> to your account.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearPendingAccountLink();
+                    setPendingLink(null);
+                  }}
+                  className="text-[11px] font-medium underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  Cancel linking
+                </button>
+              </div>
+            </div>
+          )}
+
+          {statusMsg && (
+            <div
+              role="status"
+              className={cn(
+                'rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5',
+                isDarkMode
+                  ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
+                  : 'bg-emerald-50 border-emerald-300 text-emerald-900',
+              )}
+            >
+              <Check className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{statusMsg}</span>
+            </div>
+          )}
+
           {errorMsg && (
             <div
               role="alert"
@@ -334,6 +464,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   </button>
                 );
 
+                const facebookButton = (
+                  <button
+                    key="facebook"
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={handleFacebookSignIn}
+                    className={cn(
+                      'w-full h-11 rounded-lg border px-4 flex items-center justify-center gap-2.5 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60',
+                      isDarkMode
+                        ? 'bg-[#221d19] border-[#3d342b] text-[#f2ece4] hover:bg-[#2b241f]'
+                        : 'bg-[#decaa9] border-[#d6c9b8] text-[#1f1a15] hover:bg-[#f6f1e8]',
+                    )}
+                  >
+                    {busyAction === 'facebook' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FacebookLogo className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>Continue with Facebook</span>
+                  </button>
+                );
+
                 const yahooButton = (
                   <button
                     key="yahoo"
@@ -357,8 +509,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 );
 
                 return isNativeAndroid()
-                  ? [googleButton, appleButton, yahooButton]
-                  : [appleButton, googleButton, yahooButton];
+                  ? [googleButton, appleButton, facebookButton, yahooButton]
+                  : [appleButton, googleButton, facebookButton, yahooButton];
               })()}
 
               <div className="pt-2 text-center">
@@ -432,6 +584,84 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 highlightsCount={highlightsCount}
                 onSyncNow={onSyncNow}
               />
+
+              {/* Linked Sign-In Methods */}
+              <div
+                className={cn(
+                  'rounded-lg border p-3.5 space-y-2.5',
+                  isDarkMode
+                    ? 'bg-[#201b17] border-[#332b23]'
+                    : 'bg-[#d7c09c]/60 border-[#a78a61]/70',
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold flex items-center gap-1.5">
+                    <Link2 className="w-3.5 h-3.5 opacity-75" />
+                    <span>Sign-In Methods</span>
+                  </p>
+                  <span className="text-[11px] opacity-65">Link providers to use any login</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { kind: 'google' as const, providerId: 'google.com', label: 'Google', Icon: GoogleLogo },
+                      { kind: 'facebook' as const, providerId: 'facebook.com', label: 'Facebook', Icon: FacebookLogo },
+                      { kind: 'apple' as const, providerId: 'apple.com', label: 'Apple', Icon: AppleLogo },
+                      { kind: 'yahoo' as const, providerId: 'yahoo.com', label: 'Yahoo', Icon: YahooLogo },
+                    ]
+                  ).map(({ kind, providerId, label, Icon }) => {
+                    const isLinked = Boolean(
+                      user.providerData?.some((p) => p.providerId === providerId),
+                    );
+                    const isLinkingThis = busyAction === `link-${kind}`;
+                    return (
+                      <div
+                        key={kind}
+                        className={cn(
+                          'rounded-md border px-2.5 py-2 flex items-center justify-between gap-2 text-xs',
+                          isDarkMode
+                            ? 'bg-[#181411] border-[#342c24]'
+                            : 'bg-[#f6f1e8] border-[#c8b69b]',
+                        )}
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0 font-medium">
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{label}</span>
+                        </span>
+                        {isLinked ? (
+                          <span
+                            className={cn(
+                              'inline-flex items-center gap-1 text-[11px] font-medium shrink-0',
+                              isDarkMode ? 'text-emerald-300' : 'text-emerald-800',
+                            )}
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Linked</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleLinkProvider(kind, label)}
+                            className={cn(
+                              'text-[11px] font-semibold px-2 py-0.5 rounded border transition-colors cursor-pointer disabled:opacity-50 shrink-0',
+                              isDarkMode
+                                ? 'border-[#4a3f34] hover:bg-white/10 text-[#ece6dd]'
+                                : 'border-[#b9a282] hover:bg-black/5 text-[#21150c]',
+                            )}
+                          >
+                            {isLinkingThis ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              'Link'
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Actions */}
               <div className="space-y-2.5">

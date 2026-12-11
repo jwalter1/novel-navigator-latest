@@ -22,15 +22,21 @@ import {
   QuotePlatformId,
   QuoteSharePayload,
   QuoteThemeId,
+  PublishedQuoteCardLink,
   buildInstagramUrl,
   buildPinterestPinUrl,
   buildShareCaption,
   buildXShareUrl,
+  canNativeShareImageFiles,
   copyQuoteCardImageToClipboard,
   downloadQuoteCardPng,
   getQuotePlatform,
+  nativeShareQuoteImage,
+  openExternalUrlInNewTab,
+  publishQuoteCardShareLink,
   renderQuoteCardToCanvas,
 } from "../lib/quoteImageGenerator";
+import { FacebookBrandIcon } from "./SocialShareIcons";
 
 interface QuoteShareModalProps {
   isOpen: boolean;
@@ -108,9 +114,14 @@ export function QuoteShareModal({
   const [isEditingText, setIsEditingText] = useState<boolean>(false);
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [publishedFbLink, setPublishedFbLink] =
+    useState<PublishedQuoteCardLink | null>(null);
+  const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const [copiedImage, setCopiedImage] = useState<boolean>(false);
   const [downloadedPng, setDownloadedPng] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [isPublishingFacebook, setIsPublishingFacebook] =
+    useState<boolean>(false);
 
   // Sync draft text and sensible defaults whenever a new quote payload opens
   useEffect(() => {
@@ -118,6 +129,8 @@ export function QuoteShareModal({
     setEditableText(payload.text.trim());
     setIsEditingText(false);
     setStatusMessage(null);
+    setPublishedFbLink(null);
+    setCopiedShareLink(false);
     setCopiedImage(false);
     setDownloadedPng(false);
     setUseCoverBackdrop(false);
@@ -309,6 +322,51 @@ export function QuoteShareModal({
     }
   };
 
+  const handleShareToFacebook = async () => {
+    if (isPublishingFacebook || isExporting) return;
+    setIsPublishingFacebook(true);
+    setCopiedShareLink(false);
+    const fbPlatformId: QuotePlatformId = "facebook";
+    if (platformId !== fbPlatformId) {
+      setPlatformId(fbPlatformId);
+    }
+    const exportOpts: QuoteCardRenderOptions = {
+      ...renderOptions,
+      platformId: fbPlatformId,
+    };
+    showTransientStatus("Publishing highlight card link for Facebook preview…");
+    try {
+      const published = await publishQuoteCardShareLink(activePayload, exportOpts);
+      setPublishedFbLink(published);
+      openExternalUrlInNewTab(published.facebookShareUrl);
+      showTransientStatus(
+        "Highlight card published — opened Facebook post composer with card preview.",
+      );
+    } catch (err) {
+      showTransientStatus(
+        err instanceof Error
+          ? err.message
+          : "Could not publish highlight card for Facebook.",
+      );
+    } finally {
+      setIsPublishingFacebook(false);
+    }
+  };
+
+  const handleNativeShareImage = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    try {
+      const result = await nativeShareQuoteImage(activePayload, renderOptions);
+      if (result === "shared") {
+        showTransientStatus("Shared quote card image.");
+      }
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const nativeImageShareSupported = canNativeShareImageFiles();
   const xShareHref = buildXShareUrl(activePayload);
   const pinterestHref = buildPinterestPinUrl();
   const instagramHref = buildInstagramUrl();
@@ -474,6 +532,9 @@ export function QuoteShareModal({
                           )}
                           {preset.platformGroup === "x" && (
                             <XBrandIcon className="w-3 h-3 shrink-0" />
+                          )}
+                          {preset.platformGroup === "facebook" && (
+                            <FacebookBrandIcon className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
                           )}
                           {preset.platformGroup === "pinterest" && (
                             <PinterestIcon className="w-3.5 h-3.5 shrink-0" />
@@ -781,7 +842,7 @@ export function QuoteShareModal({
                 </button>
               </div>
 
-              {/* Share Directly to Instagram, X, and Pinterest */}
+              {/* Share Directly to Facebook, Instagram, X, and Pinterest */}
               <div>
                 <span
                   className={cn(
@@ -791,26 +852,29 @@ export function QuoteShareModal({
                 >
                   Share to Platform
                 </span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <a
-                    href={instagramHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => {
-                      void handlePreparePlatformExport("instagram");
-                    }}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isPublishingFacebook || isExporting}
+                    onClick={() => void handleShareToFacebook()}
                     className={cn(
-                      "h-9 px-2 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                      "h-9 px-2 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
                       isDarkMode
-                        ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#c9a46b] hover:text-white"
-                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1e1a16]",
+                        ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#1877F2] hover:text-white"
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1877F2]",
                     )}
-                    title="Save Instagram-sized PNG, copy caption, and open Instagram"
+                    title="Publish 1200×630 quote card link and open Facebook post composer"
                   >
-                    <InstagramIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span>Instagram</span>
-                    <ExternalLink className="w-2.5 h-2.5 opacity-55 shrink-0" />
-                  </a>
+                    {isPublishingFacebook ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <FacebookBrandIcon className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
+                    )}
+                    <span>{isPublishingFacebook ? "Preparing…" : "Facebook"}</span>
+                    {!isPublishingFacebook && (
+                      <ExternalLink className="w-2.5 h-2.5 opacity-55 shrink-0" />
+                    )}
+                  </button>
 
                   <a
                     href={xShareHref}
@@ -829,6 +893,26 @@ export function QuoteShareModal({
                   >
                     <XBrandIcon className="w-3 h-3 shrink-0" />
                     <span>X</span>
+                    <ExternalLink className="w-2.5 h-2.5 opacity-55 shrink-0" />
+                  </a>
+
+                  <a
+                    href={instagramHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => {
+                      void handlePreparePlatformExport("instagram");
+                    }}
+                    className={cn(
+                      "h-9 px-2 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                      isDarkMode
+                        ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#c9a46b] hover:text-white"
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1e1a16]",
+                    )}
+                    title="Save Instagram-sized PNG, copy caption, and open Instagram"
+                  >
+                    <InstagramIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>Instagram</span>
                     <ExternalLink className="w-2.5 h-2.5 opacity-55 shrink-0" />
                   </a>
 
@@ -852,19 +936,75 @@ export function QuoteShareModal({
                     <ExternalLink className="w-2.5 h-2.5 opacity-55 shrink-0" />
                   </a>
                 </div>
+
+                {nativeImageShareSupported && (
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => void handleNativeShareImage()}
+                    className={cn(
+                      "mt-1.5 w-full h-8 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                      isDarkMode
+                        ? "border-[#312920] bg-[#1a1612] text-[#e8dfd1] hover:border-[#c9a46b] hover:text-white"
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2c251e] hover:border-[#1e1a16]",
+                    )}
+                  >
+                    <Share2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Share Image via Device Sheet</span>
+                  </button>
+                )}
               </div>
 
               {statusMessage && (
-                <p
+                <div
                   role="status"
                   className={cn(
-                    "text-[11px] leading-relaxed pt-1 flex items-start gap-1.5",
+                    "text-[11px] leading-relaxed pt-1 space-y-1.5",
                     isDarkMode ? "text-[#d4b078]" : "text-[#6e4f24]",
                   )}
                 >
-                  <Share2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                  <span>{statusMessage}</span>
-                </p>
+                  <p className="flex items-start gap-1.5">
+                    <Share2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{statusMessage}</span>
+                  </p>
+                  {publishedFbLink && (
+                    <div className="flex items-center flex-wrap gap-2 pl-5">
+                      <a
+                        href={publishedFbLink.facebookShareUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline underline-offset-2 font-medium inline-flex items-center gap-1 hover:opacity-80"
+                      >
+                        <span>Open Facebook Post</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard
+                            ?.writeText(publishedFbLink.shareUrl)
+                            .then(() => {
+                              setCopiedShareLink(true);
+                              window.setTimeout(() => setCopiedShareLink(false), 2000);
+                            });
+                        }}
+                        className="underline underline-offset-2 font-medium inline-flex items-center gap-1 cursor-pointer hover:opacity-80"
+                      >
+                        {copiedShareLink ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-500" />
+                            <span>Link copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy Card Link</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>

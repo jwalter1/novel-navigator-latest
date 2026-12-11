@@ -11,13 +11,14 @@ export type QuotePlatformId =
   | "instagram-post"
   | "instagram-story"
   | "x"
+  | "facebook"
   | "pinterest";
 
 export interface QuotePlatformPreset {
   id: QuotePlatformId;
   label: string;
   shortLabel: string;
-  platformGroup: "instagram" | "x" | "pinterest";
+  platformGroup: "instagram" | "x" | "facebook" | "pinterest";
   aspectLabel: string;
   width: number;
   height: number;
@@ -58,6 +59,17 @@ export const QUOTE_PLATFORMS: QuotePlatformPreset[] = [
     height: 900,
     filenameTag: "x",
     hint: "Widescreen timeline card",
+  },
+  {
+    id: "facebook",
+    label: "Facebook Post",
+    shortLabel: "Facebook",
+    platformGroup: "facebook",
+    aspectLabel: "1.91:1",
+    width: 1200,
+    height: 630,
+    filenameTag: "facebook",
+    hint: "Open Graph link card",
   },
   {
     id: "pinterest",
@@ -881,3 +893,108 @@ export async function nativeShareQuoteImage(
     return "unsupported";
   }
 }
+
+export interface PublishedQuoteCardLink {
+  id: string;
+  shareUrl: string;
+  imageUrl: string;
+  facebookShareUrl: string;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Could not encode PNG image."));
+      }
+    };
+    reader.onerror = () => reject(new Error("Could not read PNG blob."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export function openExternalUrlInNewTab(url: string): void {
+  if (typeof document === "undefined") return;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
+    const anchor = document.createElement("a");
+    anchor.href = parsed.toString();
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.style.display = "none";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+  } catch {
+    // Ignore malformed URLs
+  }
+}
+
+export async function publishQuoteCardShareLink(
+  payload: QuoteSharePayload,
+  options: QuoteCardRenderOptions,
+): Promise<PublishedQuoteCardLink> {
+  const preset = getQuotePlatform(options.platformId);
+  const blob = await exportQuoteCardPngBlob(payload, options);
+  const imageDataUrl = await blobToDataUrl(blob);
+
+  const response = await fetch("/api/share-quote-card", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      imageDataUrl,
+      text: sanitizeQuoteText(payload.text),
+      bookTitle: payload.bookTitle,
+      author: payload.author,
+      chapterTitle: payload.chapterTitle,
+      characterName: payload.characterName,
+      width: preset.width,
+      height: preset.height,
+    }),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as Partial<PublishedQuoteCardLink> & {
+    error?: string;
+  };
+  if (!response.ok || !data.facebookShareUrl || !data.shareUrl || !data.imageUrl || !data.id) {
+    throw new Error(data.error || "Failed to publish highlight card link.");
+  }
+
+  return {
+    id: data.id,
+    shareUrl: data.shareUrl,
+    imageUrl: data.imageUrl,
+    facebookShareUrl: data.facebookShareUrl,
+  };
+}
+
+export async function shareHighlightCardToFacebook(
+  payload: QuoteSharePayload,
+  options?: Partial<QuoteCardRenderOptions> & { isDarkMode?: boolean },
+): Promise<PublishedQuoteCardLink> {
+  const renderOpts: QuoteCardRenderOptions = {
+    platformId: options?.platformId ?? "facebook",
+    themeId:
+      options?.themeId ??
+      (options?.isDarkMode === false ? "archival-paper" : "obsidian-ink"),
+    italicQuote: options?.italicQuote ?? true,
+    align: options?.align ?? "center",
+    showChapter: options?.showChapter ?? Boolean(payload.chapterTitle?.trim()),
+    showCharacter:
+      options?.showCharacter ??
+      Boolean(
+        payload.characterName?.trim() &&
+          payload.characterName.trim().toLowerCase() !== "narrator",
+      ),
+    useCoverBackdrop: options?.useCoverBackdrop ?? false,
+  };
+
+  const published = await publishQuoteCardShareLink(payload, renderOpts);
+  openExternalUrlInNewTab(published.facebookShareUrl);
+  return published;
+}
+
