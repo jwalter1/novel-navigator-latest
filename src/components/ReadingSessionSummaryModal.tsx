@@ -21,7 +21,7 @@ import {
   ReadingGoalSummary,
 } from "../services/readingStatsService";
 import { BookVersion } from "../types";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 import { formatSessionDuration } from "../lib/formatSessionDuration";
 export { formatSessionDuration };
 
@@ -227,22 +227,14 @@ export const ReadingSessionSummaryModal: React.FC<
                       : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
                   )}
                 />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  disabled={isDeleting}
+                <ModalCloseButton
                   onClick={onClose}
-                  aria-label="Close session summary"
-                  className={cn(
-                    "h-9 w-9 rounded-none shrink-0 transition-colors",
-                    isDarkMode
-                      ? "text-[#c9beae] hover:bg-[#241e19] hover:text-white dark:hover:bg-[#241e19] dark:hover:text-white"
-                      : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
-                  )}
-                >
-                  <X className="w-4 h-4" />
-                </Button>
+                  isDarkMode={isDarkMode}
+                  disabled={isDeleting}
+                  shape="square"
+                  className="sm:h-9 sm:w-9"
+                  ariaLabel="Close session summary"
+                />
               </div>
             </div>
 

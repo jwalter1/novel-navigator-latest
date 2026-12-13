@@ -28,7 +28,13 @@ import { resolveBackendUrl } from '../lib/platform';
 import { resolveCoverThumbnail, sanitizeS3Url } from '../lib/resolutionUtils';
 import { getCachedNovelAssetMetadata } from '../lib/currentlyReadingPreloader';
 import { CachedAsset } from './CachedAsset';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import {
+  ModalCloseButton,
+  ModalMaximizeButton,
+  useModalMaximize,
+  isMobileModalViewport,
+  MOBILE_MODAL_MEDIA_QUERY,
+} from './ModalMaximizeButton';
 import { SearchableBookDropdown } from './SearchableBookDropdown';
 import {
   getBookChats,
@@ -434,6 +440,9 @@ const EMPTY_TAB_DESCRIPTIONS: Record<UnifiedSearchTab, string> = {
 
 const INITIAL_VISIBLE_RECENT_ROWS = 3;
 const MAX_RECENT_PER_TAB = 10;
+const MOBILE_RECENT_INITIAL_BATCH = 8;
+const MOBILE_RECENT_BATCH_SIZE = 8;
+const MAX_MOBILE_RECENT_PER_TAB = 100;
 const NON_CHARACTER_SPEAKER_RE = /^(narrator|narration|system|unknown|none|stage|direction|epigraph|title|heading)$/i;
 
 class NonJsonSearchResponseError extends Error {
@@ -954,9 +963,16 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [showAllRecents, setShowAllRecents] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    isMobileModalViewport(),
+  );
+  const [mobileRecentLimit, setMobileRecentLimit] = useState<number>(
+    MOBILE_RECENT_INITIAL_BATCH,
+  );
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const recentLoadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const semanticAbortRef = useRef<AbortController | null>(null);
   const semanticTimerRef = useRef<number | null>(null);
@@ -1955,7 +1971,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
           if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
           return a.novel.title.localeCompare(b.novel.title);
         })
-        .slice(0, 5)
+        .slice(0, 50)
         .map(({ novel: itemNovel, timestamp, matchedHistory }) => {
           const activeEdition = summary.novelActiveEdition[itemNovel.id];
           const defaultVersion: BookVersion =
@@ -2114,6 +2130,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return [...readingBooks, ...searchOnlyBooks].sort((a, b) => b.sortTs - a.sortTs);
   }, [effectiveRecentBooks, filteredRecentSearchItems, latestReadNovelId]);
 
+  const effectiveMaxRecentPerTab = isMobileViewport
+    ? MAX_MOBILE_RECENT_PER_TAB
+    : MAX_RECENT_PER_TAB;
+
   const blendedMostRecent = useMemo<BlendedRecentEntry[]>(() => {
     const nonBookSearchEntries: BlendedRecentEntry[] = filteredRecentSearchItems
       .filter((sel) => sel.kind !== 'book')
@@ -2128,22 +2148,22 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     const combined = [...recentBookEntries, ...nonBookSearchEntries].sort(
       (a, b) => b.sortTs - a.sortTs,
     );
-    if (combined.length <= MAX_RECENT_PER_TAB) return combined;
+    if (combined.length <= effectiveMaxRecentPerTab) return combined;
 
-    const sliced = combined.slice(0, MAX_RECENT_PER_TAB);
+    const sliced = combined.slice(0, effectiveMaxRecentPerTab);
     if (latestReadNovelId && !sliced.some((e) => e.kind === 'book-reading' && e.isLatestRead)) {
       const latestEntry = recentBookEntries.find(
         (e) => e.kind === 'book-reading' && e.isLatestRead,
       );
       if (latestEntry) {
-        return [...sliced.slice(0, MAX_RECENT_PER_TAB - 1), latestEntry];
+        return [...sliced.slice(0, effectiveMaxRecentPerTab - 1), latestEntry];
       }
     }
     return sliced;
-  }, [recentBookEntries, filteredRecentSearchItems, latestReadNovelId]);
+  }, [recentBookEntries, filteredRecentSearchItems, latestReadNovelId, effectiveMaxRecentPerTab]);
 
   const recentItemsByTab = useMemo<Record<UnifiedSearchTab, BlendedRecentEntry[]>>(() => {
-    const booksTab = recentBookEntries.slice(0, MAX_RECENT_PER_TAB);
+    const booksTab = recentBookEntries.slice(0, effectiveMaxRecentPerTab);
 
     // Characters: recent character search picks + recently encountered speakers in reading history
     const charMap = new Map<string, BlendedRecentEntry>();
@@ -2190,7 +2210,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     const charactersTab = Array.from(charMap.values())
       .sort((a, b) => b.sortTs - a.sortTs)
-      .slice(0, MAX_RECENT_PER_TAB);
+      .slice(0, effectiveMaxRecentPerTab);
 
     const pickMostRecentDistinctBooks = (
       entries: BlendedRecentEntry[],
@@ -2202,13 +2222,23 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       }
       const seenNovelIds = new Set<string>();
       const distinct: BlendedRecentEntry[] = [];
+      const overflow: BlendedRecentEntry[] = [];
       for (const entry of sorted) {
         const novelId =
           entry.kind === 'book-reading' ? entry.book.novel.id : entry.selection.novelId;
-        if (novelId && seenNovelIds.has(novelId)) continue;
+        if (novelId && seenNovelIds.has(novelId)) {
+          if (isMobileViewport) overflow.push(entry);
+          continue;
+        }
         if (novelId) seenNovelIds.add(novelId);
         distinct.push(entry);
         if (distinct.length >= limit) break;
+      }
+      if (isMobileViewport && distinct.length < limit && overflow.length > 0) {
+        for (const extra of overflow) {
+          distinct.push(extra);
+          if (distinct.length >= limit) break;
+        }
       }
       return distinct;
     };
@@ -2268,7 +2298,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     const chaptersTab = pickMostRecentDistinctBooks(
       Array.from(chapterMap.values()),
-      MAX_RECENT_PER_TAB,
+      effectiveMaxRecentPerTab,
     );
 
     // Scenes: recent scene search picks + most recently read scenes (one per book)
@@ -2325,7 +2355,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     const scenesTab = pickMostRecentDistinctBooks(
       Array.from(sceneMap.values()),
-      MAX_RECENT_PER_TAB,
+      effectiveMaxRecentPerTab,
     );
 
     // Full Text / Passages: recent passage search picks + most recently read passages (one per book)
@@ -2390,7 +2420,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     const textTab = pickMostRecentDistinctBooks(
       Array.from(passageMap.values()),
-      MAX_RECENT_PER_TAB,
+      effectiveMaxRecentPerTab,
     );
 
     // Saved: most recent highlights & bookmarks (merged with recent search picks)
@@ -2489,7 +2519,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     const savedTab = Array.from(savedMap.values())
       .sort((a, b) => b.sortTs - a.sortTs)
-      .slice(0, MAX_RECENT_PER_TAB);
+      .slice(0, effectiveMaxRecentPerTab);
 
     // Companion: most recent AI Companion chats (merged with recent search picks)
     const chatMap = new Map<string, BlendedRecentEntry>();
@@ -2539,7 +2569,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     const companionTab = Array.from(chatMap.values())
       .sort((a, b) => b.sortTs - a.sortTs)
-      .slice(0, MAX_RECENT_PER_TAB);
+      .slice(0, effectiveMaxRecentPerTab);
 
     return {
       all: blendedMostRecent,
@@ -2562,24 +2592,77 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     novelById,
     selectedAuthor,
     selectedNovelId,
+    effectiveMaxRecentPerTab,
+    isMobileViewport,
   ]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia(MOBILE_MODAL_MEDIA_QUERY);
+    setIsMobileViewport(mql.matches);
+    const handleChange = (event: MediaQueryListEvent) => {
+      setIsMobileViewport(event.matches);
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleChange);
+      return () => mql.removeEventListener('change', handleChange);
+    }
+    mql.addListener(handleChange);
+    return () => mql.removeListener(handleChange);
+  }, []);
+
   const activeEmptyRecentItems = recentItemsByTab[activeTab];
-  const visibleEmptyRecentItems = useMemo(
-    () =>
-      showAllRecents
-        ? activeEmptyRecentItems
-        : activeEmptyRecentItems.slice(0, INITIAL_VISIBLE_RECENT_ROWS),
-    [activeEmptyRecentItems, showAllRecents],
-  );
+  const visibleEmptyRecentItems = useMemo(() => {
+    if (isMobileViewport) {
+      return activeEmptyRecentItems.slice(0, mobileRecentLimit);
+    }
+    return showAllRecents
+      ? activeEmptyRecentItems
+      : activeEmptyRecentItems.slice(0, INITIAL_VISIBLE_RECENT_ROWS);
+  }, [activeEmptyRecentItems, isMobileViewport, mobileRecentLimit, showAllRecents]);
   const hiddenRecentCount = Math.max(
     0,
     activeEmptyRecentItems.length - visibleEmptyRecentItems.length,
   );
+  const hasMoreMobileRecents = isMobileViewport && hiddenRecentCount > 0;
+
+  const loadMoreMobileRecents = useCallback(() => {
+    setMobileRecentLimit((prev) =>
+      prev >= activeEmptyRecentItems.length
+        ? prev
+        : Math.min(activeEmptyRecentItems.length, prev + MOBILE_RECENT_BATCH_SIZE),
+    );
+  }, [activeEmptyRecentItems.length]);
 
   useEffect(() => {
     setShowAllRecents(false);
+    setMobileRecentLimit(MOBILE_RECENT_INITIAL_BATCH);
   }, [isOpen, activeTab, selectedAuthor, selectedNovelId]);
+
+  useEffect(() => {
+    if (!isOpen || !hasMoreMobileRecents || query.trim().length >= 2) return;
+    const rootEl = listRef.current;
+    const sentinelEl = recentLoadMoreSentinelRef.current;
+    if (!rootEl || !sentinelEl) return;
+
+    if (typeof IntersectionObserver === 'function') {
+      const observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            loadMoreMobileRecents();
+          }
+        },
+        {
+          root: rootEl,
+          rootMargin: '0px 0px 180px 0px',
+          threshold: 0.01,
+        },
+      );
+      observer.observe(sentinelEl);
+      return () => observer.disconnect();
+    }
+    return undefined;
+  }, [isOpen, hasMoreMobileRecents, query, visibleEmptyRecentItems.length, loadMoreMobileRecents]);
 
   const flatItems = useMemo<FlatNavItem[]>(() => {
     if (query.trim().length < 2) {
@@ -3198,7 +3281,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       >
         {!isInline && (
           <>
-            <div className="flex items-center justify-between gap-2 sm:gap-3 mb-2.5 flex-wrap">
+            <div className="flex items-center justify-between gap-2 sm:gap-3 mb-2.5">
               <div className="flex items-center gap-2 min-w-0">
                 <Search
                   className={cn(
@@ -3206,7 +3289,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     isDarkMode ? 'text-amber-400/90' : 'text-amber-700',
                   )}
                 />
-                <h2 className="font-serif font-semibold text-sm sm:text-base tracking-tight truncate">
+                <h2 className="font-serif font-semibold text-base tracking-tight truncate">
                   Search Library
                 </h2>
               </div>
@@ -3217,7 +3300,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   onClick={() => setShowFilters((v) => !v)}
                   aria-expanded={showFilters}
                   className={cn(
-                    'inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md text-xs font-sans transition-colors cursor-pointer border',
+                    'inline-flex items-center gap-1.5 px-2.5 h-9 sm:h-7 rounded-md text-xs font-sans transition-colors cursor-pointer border',
                     showFilters || activeFilterCount > 0
                       ? isDarkMode
                         ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
@@ -3243,19 +3326,11 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       : 'text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
                   )}
                 />
-                <button
-                  type="button"
+                <ModalCloseButton
                   onClick={onClose}
-                  aria-label="Close library search"
-                  className={cn(
-                    'p-1.5 rounded-md transition-colors cursor-pointer',
-                    isDarkMode
-                      ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-[#241f1a]'
-                      : 'text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
-                  )}
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                  isDarkMode={isDarkMode}
+                  ariaLabel="Close library search"
+                />
               </div>
             </div>
 
@@ -3591,6 +3666,13 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
             {/* Results Area */}
             <div
               ref={listRef}
+              onScroll={(e) => {
+                if (!hasMoreMobileRecents || query.trim().length >= 2) return;
+                const el = e.currentTarget;
+                if (el.scrollHeight - el.scrollTop - el.clientHeight <= 180) {
+                  loadMoreMobileRecents();
+                }
+              }}
               className="flex-1 overflow-y-auto px-4 py-3 space-y-4 min-h-[300px]"
             >
               {/* Empty initial state: Per-tab Most Recent items + Example Queries */}
@@ -4071,29 +4153,56 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         })}
                       </div>
 
-                      {activeEmptyRecentItems.length > INITIAL_VISIBLE_RECENT_ROWS && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllRecents((prev) => !prev)}
-                          className={cn(
-                            'w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border text-[12px] font-sans font-medium transition-colors cursor-pointer',
-                            isDarkMode
-                              ? 'border-[#2d261e] bg-[#1a1612]/70 text-[#bfb5a7] hover:bg-[#231d17] hover:text-[#f0e8dc] hover:border-[#3d342a]'
-                              : 'border-[#e6dfd4] bg-[#f8f5ef] text-[#5e5448] hover:bg-[#efe9de] hover:text-[#231e19] hover:border-[#d6ccbe]',
-                          )}
-                        >
-                          {showAllRecents ? (
-                            <>
-                              <span>Show less</span>
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            </>
-                          ) : (
-                            <>
-                              <span>Show more ({hiddenRecentCount})</span>
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            </>
-                          )}
-                        </button>
+                      {isMobileViewport ? (
+                        hasMoreMobileRecents ? (
+                          <div
+                            ref={recentLoadMoreSentinelRef}
+                            onClick={loadMoreMobileRecents}
+                            className={cn(
+                              'w-full flex items-center justify-center gap-2 py-2.5 px-3 text-[11px] font-sans cursor-pointer select-none',
+                              isDarkMode ? 'text-[#9c9284]' : 'text-[#6e6459]',
+                            )}
+                          >
+                            <Loader2 className="w-3.5 h-3.5 animate-spin opacity-70" />
+                            <span>Loading more recents ({hiddenRecentCount} more)…</span>
+                          </div>
+                        ) : (
+                          activeEmptyRecentItems.length > MOBILE_RECENT_INITIAL_BATCH && (
+                            <div
+                              className={cn(
+                                'w-full text-center py-1.5 text-[11px] font-sans',
+                                isDarkMode ? 'text-[#7f7568]' : 'text-[#7b7063]',
+                              )}
+                            >
+                              Showing all {activeEmptyRecentItems.length} recent items
+                            </div>
+                          )
+                        )
+                      ) : (
+                        activeEmptyRecentItems.length > INITIAL_VISIBLE_RECENT_ROWS && (
+                          <button
+                            type="button"
+                            onClick={() => setShowAllRecents((prev) => !prev)}
+                            className={cn(
+                              'w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border text-[12px] font-sans font-medium transition-colors cursor-pointer',
+                              isDarkMode
+                                ? 'border-[#2d261e] bg-[#1a1612]/70 text-[#bfb5a7] hover:bg-[#231d17] hover:text-[#f0e8dc] hover:border-[#3d342a]'
+                                : 'border-[#e6dfd4] bg-[#f8f5ef] text-[#5e5448] hover:bg-[#efe9de] hover:text-[#231e19] hover:border-[#d6ccbe]',
+                            )}
+                          >
+                            {showAllRecents ? (
+                              <>
+                                <span>Show less</span>
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              </>
+                            ) : (
+                              <>
+                                <span>Show more ({hiddenRecentCount})</span>
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              </>
+                            )}
+                          </button>
+                        )
                       )}
                     </section>
 

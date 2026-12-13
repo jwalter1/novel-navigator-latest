@@ -30,7 +30,7 @@ import {
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
 import { ReadingTimeline } from './ReadingTimeline';
 import { NovelMetadata } from '../types';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { SearchableBookDropdown } from './SearchableBookDropdown';
 
 interface ReadingSessionLogViewProps {
@@ -1396,7 +1396,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                 </h2>
                 <p
                   className={cn(
-                    'text-xs font-sans',
+                    'hidden sm:block text-xs font-sans',
                     isDarkMode ? 'text-[#9e8f7c]' : 'text-[#6e5f4d]',
                   )}
                 >
@@ -1417,28 +1417,20 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                       : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
                   )}
                 />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
+                <ModalCloseButton
                   onClick={onClose}
-                  aria-label="Close reading session log"
-                  className={cn(
-                    'h-9 w-9 rounded-none shrink-0 transition-colors',
-                    isDarkMode
-                      ? 'text-[#c9beae] hover:bg-[#241e19] hover:text-white dark:hover:bg-[#241e19] dark:hover:text-white'
-                      : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]',
-                  )}
-                >
-                  <X className="w-4 h-4" />
-                </Button>
+                  isDarkMode={isDarkMode}
+                  shape="square"
+                  className="sm:h-9 sm:w-9"
+                  ariaLabel="Close reading session log"
+                />
               </div>
             </div>
 
             {/* Segmented View Bar */}
             <div
               className={cn(
-                'px-6 py-2.5 border-b flex items-center gap-2 shrink-0',
+                'px-3.5 sm:px-6 py-2 sm:py-2.5 border-b flex items-center gap-2 shrink-0 overflow-x-auto no-scrollbar',
                 isDarkMode
                   ? 'bg-[#13100d] border-[#2a231c]'
                   : 'bg-[#cbb38e] border-[#ae926a]',

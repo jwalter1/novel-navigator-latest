@@ -125,6 +125,12 @@ export const AmbientAtmosphereSelector: React.FC<
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (
+        target instanceof Element &&
+        target.closest("[data-ambient-backdrop='true']")
+      ) {
+        return;
+      }
+      if (
         panelRef.current?.contains(target) ||
         triggerRef.current?.contains(target)
       ) {
@@ -272,9 +278,22 @@ export const AmbientAtmosphereSelector: React.FC<
       {isOpen &&
         panelCoords &&
         createPortal(
-          <div
-            ref={panelRef}
-            onClick={(e) => e.stopPropagation()}
+          <>
+            <div
+              data-ambient-backdrop="true"
+              aria-hidden="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsOpen(false);
+              }}
+              className="sm:hidden fixed inset-0 z-[155] bg-black/30 backdrop-blur-[1px]"
+            />
+            <div
+              ref={panelRef}
+              onClick={(e) => e.stopPropagation()}
             style={{
               position: "fixed",
               top: `max(var(--modal-safe-pad-t), ${panelCoords.top}px)`,
@@ -334,13 +353,13 @@ export const AmbientAtmosphereSelector: React.FC<
                   onClick={() => setIsOpen(false)}
                   aria-label="Close Ambient Atmosphere selector"
                   className={cn(
-                    "p-1 rounded transition-colors cursor-pointer",
+                    "h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md border sm:border-0 touch-manipulation transition-colors cursor-pointer",
                     isDarkMode
-                      ? "text-[#9c9284] hover:text-white hover:bg-[#2a2219]"
-                      : "text-[#7a6b58] hover:text-black hover:bg-[#efe6d6]",
+                      ? "border-[#382f25] bg-[#241e18] sm:bg-transparent text-[#d6cbbe] sm:text-[#9c9284] hover:text-white hover:bg-[#2a2219]"
+                      : "border-[#c7b396] bg-[#efe5d5] sm:bg-transparent text-[#3d2817] sm:text-[#7a6b58] hover:text-black hover:bg-[#efe6d6]",
                   )}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 </button>
               </div>
             </div>
@@ -558,7 +577,8 @@ export const AmbientAtmosphereSelector: React.FC<
                 )}
               />
             </div>
-          </div>,
+          </div>
+          </>,
           document.body,
         )}
     </>

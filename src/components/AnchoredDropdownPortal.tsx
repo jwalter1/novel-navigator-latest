@@ -201,7 +201,7 @@ export const AnchoredDropdownPortal: React.FC<AnchoredDropdownPortalProps> = ({
             onClose();
           }
         }}
-        className="fixed inset-0 z-[150] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm modal-maximized-backdrop"
+        className="fixed inset-0 z-[150] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm modal-maximized-backdrop overscroll-contain"
       >
         <div
           ref={panelRef}
@@ -210,7 +210,7 @@ export const AnchoredDropdownPortal: React.FC<AnchoredDropdownPortalProps> = ({
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledBy}
           onClick={(e) => e.stopPropagation()}
-          className="w-full h-full flex flex-col min-h-0"
+          className="w-full h-full flex flex-col min-h-0 overscroll-contain"
         >
           {children}
         </div>

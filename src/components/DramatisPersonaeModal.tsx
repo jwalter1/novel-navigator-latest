@@ -13,7 +13,7 @@ import { Character } from '../types';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { CachedAsset } from './CachedAsset';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 interface DramatisPersonaeModalProps {
   isOpen: boolean;
@@ -363,20 +363,14 @@ export function DramatisPersonaeModal({
                     : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
                 )}
               />
-              <Button
-                variant="ghost"
-                size="icon"
+              <ModalCloseButton
                 onClick={onClose}
-                aria-label="Close Dramatis Personae"
-                className={cn(
-                  'h-10 w-10 rounded-none transition-colors',
-                  isDarkMode
-                    ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]'
-                )}
-              >
-                <X className="w-5 h-5" />
-              </Button>
+                isDarkMode={isDarkMode}
+                shape="square"
+                className="sm:h-10 sm:w-10"
+                iconClassName="sm:w-5 sm:h-5"
+                ariaLabel="Close Dramatis Personae"
+              />
             </div>
           </header>
 

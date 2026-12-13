@@ -16,7 +16,7 @@ import {
   splitHighlightSegments,
 } from "../lib/quickJumpSearch";
 import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 
 function countSceneWords(dialogue?: Array<{ text?: string }>): number {
   if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
@@ -278,7 +278,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
         >
           <Card
             className={cn(
-              "max-w-2xl w-full max-h-[min(86dvh,var(--modal-safe-max-h))] flex flex-col p-5 sm:p-6 rounded-none shadow-2xl border overflow-hidden gap-0",
+              "max-w-2xl w-full max-h-[min(86dvh,var(--modal-safe-max-h))] flex flex-col p-3.5 sm:p-6 rounded-none shadow-2xl border overflow-hidden gap-0",
               isDarkMode
                 ? "bg-[#181512] border-[#3d342b] text-[#ece6dd]"
                 : "bg-[#decaa9] border-[#96784e] text-[#21150c]",
@@ -347,8 +347,11 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                         showBookmarkedOnly && "fill-current",
                       )}
                     />
-                    <span className="tabular-nums">
+                    <span className="tabular-nums hidden sm:inline">
                       Bookmarked ({totalBookmarkedCount})
+                    </span>
+                    <span className="tabular-nums sm:hidden">
+                      {totalBookmarkedCount}
                     </span>
                   </button>
                 )}
@@ -361,6 +364,12 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                       ? "text-[#b6a897] hover:bg-[#2a231c] hover:text-white"
                       : "text-[#3d2817] hover:bg-[#bca076] hover:text-[#241910]",
                   )}
+                />
+                <ModalCloseButton
+                  onClick={onClose}
+                  isDarkMode={isDarkMode}
+                  shape="square"
+                  ariaLabel="Close Select Chapter"
                 />
               </div>
             </div>

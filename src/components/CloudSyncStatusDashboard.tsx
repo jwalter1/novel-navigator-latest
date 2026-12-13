@@ -29,7 +29,7 @@ import {
   subscribeToProgress,
 } from '../services/progressService';
 import { cn } from '@/lib/utils';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 export interface CloudSyncStatusDashboardProps {
   user: User | null;
@@ -507,19 +507,11 @@ export const CloudSyncStatusModal: React.FC<CloudSyncStatusModalProps> = ({
                   : 'text-[#3d2817] hover:text-black hover:bg-black/5',
               )}
             />
-            <button
-              type="button"
+            <ModalCloseButton
               onClick={onClose}
-              aria-label="Close"
-              className={cn(
-                'h-8 w-8 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer',
-                isDarkMode
-                  ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                  : 'text-[#3d2817] hover:text-black hover:bg-black/5',
-              )}
-            >
-              <X className="w-4 h-4" />
-            </button>
+              isDarkMode={isDarkMode}
+              ariaLabel="Close Cloud Sync"
+            />
           </div>
         </div>
 

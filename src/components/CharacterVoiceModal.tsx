@@ -34,7 +34,7 @@ import {
 import { useElevenLabsVoiceTags } from "../services/voiceTagsService";
 import { VoiceTagsControl } from "./VoiceTagsControl";
 import { auth } from "../firebase";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 
 export interface SelectedCharacterVoiceTarget {
   id: string;
@@ -645,21 +645,14 @@ export const CharacterVoiceModal: React.FC<CharacterVoiceModalProps> = ({
                     : "text-[#21150c] hover:bg-[#bca076] hover:text-[#241910]",
                 )}
               />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
+              <ModalCloseButton
                 onClick={onClose}
-                aria-label="Close voice modal"
-                className={cn(
-                  "h-9 w-9 rounded-none shrink-0 cursor-pointer",
-                  isDarkMode
-                    ? "text-[#ece6dd] hover:bg-white/10 hover:text-white dark:hover:bg-white/10 dark:hover:text-white"
-                    : "text-[#21150c] hover:bg-[#bca076] hover:text-[#241910] dark:hover:bg-gray-100 dark:hover:text-[#241910]",
-                )}
-              >
-                <X className="w-5 h-5" />
-              </Button>
+                isDarkMode={isDarkMode}
+                shape="square"
+                className="sm:h-9 sm:w-9"
+                iconClassName="sm:w-5 sm:h-5"
+                ariaLabel="Close voice modal"
+              />
             </div>
           </div>
 

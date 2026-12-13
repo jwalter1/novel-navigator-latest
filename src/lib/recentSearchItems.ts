@@ -40,7 +40,7 @@ export interface RecentSearchSelection {
 }
 
 const STORAGE_PREFIX = 'visualLibrary.recentSearchItems.v1:';
-const MAX_RECENT_SEARCH_ITEMS = 12;
+const MAX_RECENT_SEARCH_ITEMS = 60;
 export const RECENT_SEARCH_UPDATED_EVENT = 'visual-library-recent-search-updated';
 
 function getStorageKey(uid?: string | null): string {

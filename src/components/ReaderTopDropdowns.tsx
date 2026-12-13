@@ -6,6 +6,7 @@ import React, {
   useCallback,
   useMemo,
 } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { ChevronDown, MoveHorizontal, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -582,6 +583,25 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
         </Button>
       </div>
 
+      {/* Mobile Tap-Away Backdrop for Chapter / Scene Dropdowns */}
+      {(isTopChapterMenuOpen || isTopSceneMenuOpen) &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            aria-hidden="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsTopChapterMenuOpen(false);
+              setIsTopSceneMenuOpen(false);
+            }}
+            className="sm:hidden fixed inset-0 z-[95] bg-black/35 backdrop-blur-[1px]"
+          />,
+          document.body,
+        )}
+
       {/* Opened Chapter Dropdown Menu (rendered outside overflow-x-auto strip to prevent clipping) */}
       <AnimatePresence>
         {isTopChapterMenuOpen && (
@@ -617,6 +637,25 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
                 "cursor-grab active:cursor-grabbing select-none",
             )}
           >
+            {/* Mobile Header Bar with Prominent Close Button */}
+            <div className="sm:hidden flex items-center justify-between px-3 py-2 bg-[#141414] border-b border-white/15">
+              <span className="text-[11px] font-semibold uppercase tracking-widest text-white/80">
+                Select Chapter
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsTopChapterMenuOpen(false);
+                }}
+                aria-label="Close chapter list"
+                className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-semibold border border-white/20 bg-white/10 text-white active:bg-white/20 touch-manipulation cursor-pointer transition-colors"
+              >
+                <span>Close</span>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
             {chapterBounds.overflowRight > 0 && (
               <div className="flex items-center justify-between px-3 py-1.5 bg-white/5 border-b border-white/10 text-[11px] text-white/60 select-none md:hidden">
                 <span>Drag horizontally to view full menu</span>
@@ -791,6 +830,25 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
                 "cursor-grab active:cursor-grabbing select-none",
             )}
           >
+            {/* Mobile Header Bar with Prominent Close Button */}
+            <div className="sm:hidden flex items-center justify-between px-3 py-2 bg-[#141414] border-b border-white/15">
+              <span className="text-[11px] font-semibold uppercase tracking-widest text-white/80">
+                Select Scene
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsTopSceneMenuOpen(false);
+                }}
+                aria-label="Close scene list"
+                className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-semibold border border-white/20 bg-white/10 text-white active:bg-white/20 touch-manipulation cursor-pointer transition-colors"
+              >
+                <span>Close</span>
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
             {sceneBounds.overflowRight > 0 && (
               <div className="flex items-center justify-between px-3 py-1.5 bg-white/5 border-b border-white/10 text-[11px] text-white/60 select-none md:hidden">
                 <span>Drag horizontally to view full menu</span>

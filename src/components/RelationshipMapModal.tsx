@@ -29,7 +29,7 @@ import {
   ConnectionType,
   RelationshipLink,
 } from '../lib/relationshipGraph';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 export type { CharacterNode, ConnectionType, RelationshipLink };
 export { TYPE_CONFIG };
@@ -962,7 +962,7 @@ export function RelationshipMapModal({
                 </div>
                 <p
                   className={cn(
-                    'text-xs font-sans truncate mt-0.5',
+                    'hidden sm:block text-xs font-sans truncate mt-0.5',
                     isDarkMode ? 'text-[#9e8f7c]' : 'text-[#6e5f4d]',
                   )}
                 >
@@ -972,7 +972,7 @@ export function RelationshipMapModal({
             </div>
 
             {/* Zoom & Close Controls */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <div
                 className={cn(
                   'flex items-center border p-0.5',
@@ -1042,20 +1042,12 @@ export function RelationshipMapModal({
                 )}
               />
 
-              <Button
-                variant="ghost"
-                size="icon"
+              <ModalCloseButton
                 onClick={onClose}
-                aria-label="Close Relationship Map"
-                className={cn(
-                  'w-9 h-9 rounded-none transition-colors',
-                  isDarkMode
-                    ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-white'
-                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-black',
-                )}
-              >
-                <X className="w-4 h-4" />
-              </Button>
+                isDarkMode={isDarkMode}
+                shape="square"
+                ariaLabel="Close Relationship Map"
+              />
             </div>
           </header>
 

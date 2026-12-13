@@ -58,7 +58,7 @@ import type { QuoteSharePayload } from "./lib/quoteImageGenerator";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ModalMaximizeButton, useModalMaximizeMap } from "./components/ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximizeMap } from "./components/ModalMaximizeButton";
 import { cn } from "@/lib/utils";
 import {
   TextOffsetRange,
@@ -14491,20 +14491,17 @@ Keep the response concise and formatted with markdown.`;
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="relative">
-                  <div className="absolute top-4 right-4 flex items-center gap-1 z-10">
+                  <div className="absolute top-3 right-3 sm:top-4 sm:right-4 flex items-center gap-1.5 z-10">
                     <ModalMaximizeButton
                       isMaximized={Boolean(maximizedInlineModals.imageGenerator)}
                       onToggle={() => toggleInlineModalMaximize("imageGenerator")}
                       className="h-9 w-9 rounded-md text-gray-500 hover:text-black hover:bg-black/5 dark:text-[#bfb3a2] dark:hover:text-white dark:hover:bg-white/10"
                     />
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="text-gray-500 hover:text-black"
+                    <ModalCloseButton
                       onClick={() => setIsImageGeneratorOpen(false)}
-                    >
-                      <ChevronDown className="w-6 h-6 rotate-180" />
-                    </Button>
+                      isDarkMode={isDarkMode}
+                      ariaLabel="Close Image Generator"
+                    />
                   </div>
                   <Suspense fallback={<ModalLoadingFallback isDarkMode={isDarkMode} />}>
                     <ImageGenerator
@@ -14630,22 +14627,12 @@ Keep the response concise and formatted with markdown.`;
                           : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
                       )}
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
+                    <ModalCloseButton
                       onClick={() => setIsVoiceSettingsOpen(false)}
+                      isDarkMode={isDarkMode}
+                      ariaLabel="Close voice settings"
                       title="Close Voice Settings (Esc)"
-                      aria-label="Close voice settings"
-                      className={cn(
-                        "h-8 w-8 rounded-lg cursor-pointer shrink-0",
-                        isDarkMode
-                          ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                          : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
-                      )}
-                    >
-                      <X className="w-4 h-4" />
-                    </Button>
+                    />
                   </div>
                 </div>
 
@@ -15046,22 +15033,12 @@ Keep the response concise and formatted with markdown.`;
                           : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
                       )}
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
+                    <ModalCloseButton
                       onClick={() => setIsSettingsOpen(false)}
+                      isDarkMode={isDarkMode}
+                      ariaLabel="Close settings"
                       title="Close Settings (Esc)"
-                      aria-label="Close settings"
-                      className={cn(
-                        "h-8 w-8 rounded-lg shrink-0 cursor-pointer",
-                        isDarkMode
-                          ? "text-[#bfb3a2] hover:text-white hover:bg-white/10"
-                          : "text-[#3d2817] hover:text-[#241910] hover:bg-black/5",
-                      )}
-                    >
-                      <X className="w-4 h-4" />
-                    </Button>
+                    />
                   </div>
                 </div>
 
@@ -16383,16 +16360,24 @@ Keep the response concise and formatted with markdown.`;
                       </p>
                     </div>
                   </div>
-                  <ModalMaximizeButton
-                    isMaximized={Boolean(maximizedInlineModals.regeneratePortrait)}
-                    onToggle={() => toggleInlineModalMaximize("regeneratePortrait")}
-                    className={cn(
-                      "h-9 w-9 rounded-none",
-                      isDarkMode
-                        ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
-                        : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
-                    )}
-                  />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <ModalMaximizeButton
+                      isMaximized={Boolean(maximizedInlineModals.regeneratePortrait)}
+                      onToggle={() => toggleInlineModalMaximize("regeneratePortrait")}
+                      className={cn(
+                        "h-9 w-9 rounded-none",
+                        isDarkMode
+                          ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
+                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
+                      )}
+                    />
+                    <ModalCloseButton
+                      onClick={() => setIsRegenerateModalOpen(false)}
+                      isDarkMode={isDarkMode}
+                      shape="square"
+                      ariaLabel="Close Regenerate Portrait"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-6">
@@ -16537,6 +16522,12 @@ Keep the response concise and formatted with markdown.`;
                           ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
                           : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
                       )}
+                    />
+                    <ModalCloseButton
+                      onClick={() => setIsSpriteHistoryOpen(false)}
+                      isDarkMode={isDarkMode}
+                      shape="square"
+                      ariaLabel="Close Portrait History"
                     />
                   </div>
                 </div>
@@ -16771,20 +16762,12 @@ Keep the response concise and formatted with markdown.`;
                                 : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2d1f13]",
                             )}
                           />
-                          <Button
-                            variant="ghost"
-                            size="icon"
+                          <ModalCloseButton
                             onClick={() => setIsCharLoreOpen(false)}
-                            aria-label="Close character dossier"
-                            className={cn(
-                              "rounded-none shrink-0",
-                              isDarkMode
-                                ? "text-[#c9beae] hover:bg-white/10 hover:text-white"
-                                : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2d1f13]",
-                            )}
-                          >
-                            <X className="w-5 h-5" />
-                          </Button>
+                            isDarkMode={isDarkMode}
+                            shape="square"
+                            ariaLabel="Close character dossier"
+                          />
                         </div>
                       </div>
 
@@ -16945,11 +16928,19 @@ Keep the response concise and formatted with markdown.`;
                     </Button>
                     <h2 className="text-2xl font-bold">Jump to Dialog</h2>
                   </div>
-                  <ModalMaximizeButton
-                    isMaximized={Boolean(maximizedInlineModals.nav)}
-                    onToggle={() => toggleInlineModalMaximize("nav")}
-                    className="h-9 w-9 rounded-none text-[#1b1109] hover:bg-[#bca076]"
-                  />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <ModalMaximizeButton
+                      isMaximized={Boolean(maximizedInlineModals.nav)}
+                      onToggle={() => toggleInlineModalMaximize("nav")}
+                      className="h-9 w-9 rounded-none text-[#1b1109] hover:bg-[#bca076]"
+                    />
+                    <ModalCloseButton
+                      onClick={() => setIsNavOpen(false)}
+                      isDarkMode={false}
+                      shape="square"
+                      ariaLabel="Close Jump to Dialog"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-6">
@@ -17033,22 +17024,22 @@ Keep the response concise and formatted with markdown.`;
                 )}
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="flex items-center justify-end sm:justify-between gap-2 mb-1.5 sm:mb-1 px-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Close asset manager"
-                    className="text-white hover:bg-white/20 rounded-full min-h-[44px] min-w-[44px]"
-                    onClick={() => setIsAdminOpen(false)}
-                  >
-                    <X className="w-6 h-6" />
-                  </Button>
+                <div className="sticky top-0 z-20 flex items-center justify-end gap-2 py-1.5 sm:py-1 px-2 sm:px-1 bg-black/75 sm:bg-transparent backdrop-blur-sm sm:backdrop-blur-none">
                   <ModalMaximizeButton
                     isMaximized={Boolean(maximizedInlineModals.admin)}
                     onToggle={() => toggleInlineModalMaximize("admin")}
                     className="text-white hover:bg-white/20 rounded-full min-h-[44px] min-w-[44px]"
                     iconClassName="w-5 h-5"
                   />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Close asset manager"
+                    className="text-white bg-white/15 sm:bg-transparent hover:bg-white/25 rounded-full min-h-[44px] min-w-[44px]"
+                    onClick={() => setIsAdminOpen(false)}
+                  >
+                    <X className="w-6 h-6" />
+                  </Button>
                 </div>
                 {(() => {
                   const isAdminManagingActiveReaderNovel = Boolean(

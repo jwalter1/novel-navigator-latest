@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { motion } from "motion/react";
 import {
   Play,
@@ -15,6 +15,8 @@ import {
   Loader2,
   StickyNote,
   Share2,
+  MoreHorizontal,
+  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Character, DialogueLine, Scene } from "../types";
@@ -421,6 +423,27 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
       [speaker, line, scene, dIdx],
     );
 
+    const [isMobileOptionsOpen, setIsMobileOptionsOpen] = useState(false);
+
+    const handleOpenVoiceTarget = () => {
+      if (speaker) {
+        handlersRef.current?.onOpenVoiceModal({
+          id: speaker.id,
+          name: speaker.name,
+          gender: speaker.gender,
+          description: speaker.description,
+          personality: speaker.personality,
+        });
+      } else {
+        handlersRef.current?.onOpenVoiceModal({
+          id: "narrator",
+          name: "Narrator",
+          gender: "male",
+          description: "A clear, expressive literary narrator voice.",
+        });
+      }
+    };
+
     const hasNotes = useMemo(
       () =>
         rowBookmarks.some((b) => b.note) ||
@@ -661,23 +684,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (speaker) {
-                    handlersRef.current?.onOpenVoiceModal({
-                      id: speaker.id,
-                      name: speaker.name,
-                      gender: speaker.gender,
-                      description: speaker.description,
-                      personality: speaker.personality,
-                    });
-                  } else {
-                    handlersRef.current?.onOpenVoiceModal({
-                      id: "narrator",
-                      name: "Narrator",
-                      gender: "male",
-                      description:
-                        "A clear, expressive literary narrator voice.",
-                    });
-                  }
+                  handleOpenVoiceTarget();
                 }}
                 title={`Assign or Search Voice for ${speakerName}`}
                 className={cn(
@@ -875,6 +882,42 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
             >
               #{String(dIdx + 1).padStart(2, "0")}
             </span>
+
+            {/* Mobile-only passage options toggle */}
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsMobileOptionsOpen((prev) => !prev);
+              }}
+              aria-label={
+                isMobileOptionsOpen
+                  ? "Close passage options"
+                  : "Passage options"
+              }
+              aria-expanded={isMobileOptionsOpen}
+              className={cn(
+                "sm:hidden h-7 w-7 -mr-1 inline-flex items-center justify-center shrink-0 touch-manipulation cursor-pointer bg-transparent border-0 transition-colors",
+                isMobileOptionsOpen
+                  ? isDarkMode
+                    ? "text-amber-300"
+                    : "text-[#5c3d14]"
+                  : isActive
+                    ? isDarkMode
+                      ? "text-amber-200/85 active:text-amber-200"
+                      : "text-[#6b481b] active:text-[#21150c]"
+                    : isDarkMode
+                      ? "text-[#9a8e7f] active:text-white"
+                      : "text-[#7d6c58] active:text-[#21150c]",
+              )}
+            >
+              {isMobileOptionsOpen ? (
+                <X className="w-4 h-4" />
+              ) : (
+                <MoreHorizontal className="w-4 h-4" />
+              )}
+            </button>
           </div>
         </div>
 
@@ -1081,6 +1124,203 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   </span>
                 </div>
               ))}
+          </div>
+        )}
+
+        {/* Mobile-only Expandable Passage Options Tray */}
+        {isMobileOptionsOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            role="toolbar"
+            aria-label="Passage options"
+            className={cn(
+              "sm:hidden mt-2.5 pt-2.5 border-t grid grid-cols-4 gap-1.5 font-sans",
+              isDarkMode ? "border-[#2f2720]" : "border-[#c7ad87]",
+            )}
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current?.onPlayButtonClick(
+                  cIdx,
+                  sIdx,
+                  dIdx,
+                  isActive,
+                );
+              }}
+              className={cn(
+                "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                isDarkMode
+                  ? "border-amber-500/40 bg-[#231d17] text-amber-300 active:bg-amber-500/20"
+                  : "border-[#9b7d53] bg-[#decaa9] text-[#5c3d14] active:bg-[#d2b88f]",
+              )}
+            >
+              {playButtonState === "pause" ? (
+                <Pause className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Play className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate max-w-full">
+                {playButtonState === "pause"
+                  ? "Pause"
+                  : playButtonState === "resume"
+                    ? "Resume"
+                    : "Read"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenVoiceTarget();
+              }}
+              className={cn(
+                "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                isDarkMode
+                  ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                  : "light-vellum-btn",
+              )}
+            >
+              <Mic className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-full">Voice</span>
+            </button>
+
+            {canRegenerateAudio && (
+              <button
+                type="button"
+                disabled={isAudioLoadingForActive}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current?.onRegenerateAudio?.();
+                }}
+                className={cn(
+                  "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors disabled:opacity-50",
+                  isDarkMode
+                    ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                    : "light-vellum-btn",
+                )}
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-full">Regen</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current?.onBookmarkDialogue(dIdx, cIdx, sIdx);
+              }}
+              className={cn(
+                "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                isDarkMode
+                  ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                  : "light-vellum-btn",
+              )}
+            >
+              <BookmarkIcon
+                className={cn(
+                  "w-3.5 h-3.5 shrink-0",
+                  isBookmarked && "fill-current text-amber-500",
+                )}
+              />
+              <span className="truncate max-w-full">
+                {isBookmarked ? "Saved" : "Bookmark"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current?.onAnnotateDialogue(
+                  dIdx,
+                  line.text,
+                  cIdx,
+                  sIdx,
+                );
+              }}
+              className={cn(
+                "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                isDarkMode
+                  ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                  : "light-vellum-btn",
+              )}
+            >
+              <Highlighter className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-full">Highlight</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current?.onAskCompanionDialogue(
+                  dIdx,
+                  line.text,
+                  cIdx,
+                  sIdx,
+                );
+              }}
+              className={cn(
+                "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                isDarkMode
+                  ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                  : "light-vellum-btn",
+              )}
+            >
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-full">Explain</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handlersRef.current?.onCopyLine(rowKey, line.text, speakerName);
+              }}
+              className={cn(
+                "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                isDarkMode
+                  ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                  : "light-vellum-btn",
+              )}
+            >
+              {isCopied ? (
+                <Check className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate max-w-full">
+                {isCopied ? "Copied" : "Copy"}
+              </span>
+            </button>
+
+            {handlersRef.current?.onShareLine && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handlersRef.current?.onShareLine?.(
+                    line.text,
+                    speakerName,
+                    cIdx,
+                  );
+                }}
+                className={cn(
+                  "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                  isDarkMode
+                    ? "border-[#3a3026] bg-[#1e1a15] text-[#d7ccbc] active:bg-[#2a231c]"
+                    : "border-[#9b7d53] bg-[#decaa9] text-[#3d2817] active:bg-[#d2b88f]",
+                )}
+              >
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-full">Share</span>
+              </button>
+            )}
           </div>
         )}
 

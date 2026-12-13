@@ -35,7 +35,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { NOVELS_METADATA } from '../data/bookData';
 import { resolveSceneBackground, resolveCoverImage, getDeterministicSceneKey, getDeterministicPageKey } from '../lib/resolutionUtils';
 import { buildTextGroundedImagePrompt, distillVisualPromptWithAI } from '../lib/backgroundPromptUtils';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 interface BackgroundSelectorProps {
   isOpen: boolean;
@@ -709,23 +709,23 @@ export function BackgroundSelector({
         {/* Header */}
         <div
           className={cn(
-            "p-6 border-b",
+            "p-3.5 sm:p-6 border-b shrink-0",
             isDarkMode
               ? "bg-[#1f1a16] border-[#352c23]"
               : "bg-[#c8af89] border-[#96784e]"
           )}
         >
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4">
-            <div className="flex flex-col gap-1 min-w-0">
-              <div className="flex items-center gap-3">
-                <h2 className={cn("text-2xl font-bold font-serif", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
+          <div className="flex flex-col gap-3 mb-3 sm:mb-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <h2 className={cn("text-xl sm:text-2xl font-bold font-serif truncate", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
                   Background Selector
                 </h2>
                 <Button 
                   variant="ghost" 
                   size="icon" 
                   className={cn(
-                    "h-8 w-8 rounded-none border",
+                    "h-8 w-8 rounded-none border shrink-0",
                     isDarkMode
                       ? "text-[#c4a77d] border-[#3d342b] hover:bg-[#8b7355] hover:text-white"
                       : "text-[#8b7355] border-[#96784e] hover:bg-[#8b7355] hover:text-white"
@@ -737,8 +737,28 @@ export function BackgroundSelector({
                   <RefreshCw className={cn("w-4 h-4", isRefreshing && "animate-spin")} />
                 </Button>
               </div>
-              
-              <div className="flex items-center gap-3 flex-wrap">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <ModalMaximizeButton
+                  isMaximized={isMaximized}
+                  onToggle={toggleMaximize}
+                  className={cn(
+                    "h-9 w-9 rounded-none",
+                    isDarkMode
+                      ? "text-[#bfb3a2] hover:bg-white/10 hover:text-white"
+                      : "text-[#5c4d3c] hover:bg-[#e8dec9]",
+                  )}
+                />
+                <ModalCloseButton
+                  onClick={onClose}
+                  isDarkMode={isDarkMode}
+                  shape="square"
+                  ariaLabel="Close Background Selector"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1 min-w-0">
+              <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
                 {/* Scope Toggle */}
                 <div className={cn("flex p-1 rounded-sm gap-1", isDarkMode ? "bg-[#141210] border border-[#352c23]" : "bg-[#e8dec9]")}>
                   <button
@@ -896,32 +916,6 @@ export function BackgroundSelector({
                   </div>
                 )}
               </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <ModalMaximizeButton
-                isMaximized={isMaximized}
-                onToggle={toggleMaximize}
-                className={cn(
-                  "h-9 w-9 rounded-none",
-                  isDarkMode
-                    ? "text-[#bfb3a2] hover:bg-white/10 hover:text-white"
-                    : "text-[#5c4d3c] hover:bg-[#e8dec9]",
-                )}
-              />
-              <Button 
-                variant="ghost" 
-                size="icon" 
-                onClick={onClose}
-                className={cn(
-                  "rounded-none",
-                  isDarkMode
-                    ? "text-[#bfb3a2] hover:bg-white/10 hover:text-white"
-                    : "text-[#5c4d3c] hover:bg-[#e8dec9]"
-                )}
-              >
-                <X className="w-6 h-6" />
-              </Button>
             </div>
           </div>
 

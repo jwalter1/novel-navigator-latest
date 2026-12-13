@@ -91,7 +91,11 @@ import {
   type QueueBookLookupResult,
   type ReimportQueueEntryDto,
 } from '../services/importService';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import {
+  ModalCloseButton,
+  ModalMaximizeButton,
+  useModalMaximize,
+} from './ModalMaximizeButton';
 import { getGreatestBooksScoreForBook } from '../data/greatestBooksScores';
 import { getGreatestAuthorScore } from '../data/greatestAuthorsScores';
 import { REIMPORT_CANDIDATE_SEEDS } from '../data/reimportQueueSeed';
@@ -2995,11 +2999,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       {/* Combined Import Status & History Header */}
       <div
         className={cn(
-          'px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
+          'px-3 sm:px-5 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 sm:gap-3 shrink-0',
           isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
         )}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <Button
             type="button"
             size="sm"
@@ -3010,18 +3014,19 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               refreshReimportQueue(true);
             }}
             className={cn(
-              'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
+              'h-9 sm:h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
               isDarkMode
                 ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
                 : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Queue</span>
+            <span className="hidden sm:inline">Back to Queue</span>
+            <span className="sm:hidden">Back</span>
           </Button>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Server className="w-4 h-4 text-amber-500 shrink-0" />
+              <Server className="w-4 h-4 text-amber-500 shrink-0 hidden sm:block" />
               <h2
                 id="import-queue-title"
                 className="font-serif font-bold text-base sm:text-lg tracking-tight leading-none truncate"
@@ -3029,7 +3034,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 Import Status &amp; History
               </h2>
             </div>
-            <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
+            <p className={cn('hidden sm:block text-[11px] mt-1 truncate', mutedText)}>
               Combined live status and complete history for batch and individual book imports
             </p>
           </div>
@@ -3046,24 +3051,16 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           />
-          <button
-            type="button"
+          <ModalCloseButton
             onClick={onClose}
-            aria-label="Close Import Status & History"
-            className={cn(
-              'p-1.5 rounded-lg transition-colors cursor-pointer',
-              isDarkMode
-                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
-            )}
-          >
-            <X className="w-4 h-4" />
-          </button>
+            isDarkMode={isDarkMode}
+            ariaLabel="Close Import Status & History"
+          />
         </div>
       </div>
 
       {/* Combined Job Status & History Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 custom-scrollbar">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-5 custom-scrollbar">
         <React.Suspense
           fallback={
             <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#8b7355]">
@@ -3117,11 +3114,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       {/* Batch Runner Header */}
       <div
         className={cn(
-          'px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
+          'px-3 sm:px-5 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 sm:gap-3 shrink-0',
           isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
         )}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <Button
             type="button"
             size="sm"
@@ -3144,21 +3141,22 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               }
             }}
             className={cn(
-              'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer disabled:opacity-45',
+              'h-9 sm:h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer disabled:opacity-45',
               isDarkMode
                 ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
                 : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Queue</span>
+            <span className="hidden sm:inline">Back to Queue</span>
+            <span className="sm:hidden">Back</span>
           </Button>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               {batchRunnerConfig.mode === 'reimport' ? (
-                <RefreshCw className="w-4 h-4 text-amber-500 shrink-0" />
+                <RefreshCw className="w-4 h-4 text-amber-500 shrink-0 hidden sm:block" />
               ) : (
-                <Layers className="w-4 h-4 text-amber-500 shrink-0" />
+                <Layers className="w-4 h-4 text-amber-500 shrink-0 hidden sm:block" />
               )}
               <h2
                 id="import-queue-title"
@@ -3171,7 +3169,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     : 'Batch Import Queue'}
               </h2>
             </div>
-            <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
+            <p className={cn('hidden sm:block text-[11px] mt-1 truncate', mutedText)}>
               {batchRunnerConfig.attachToServerBatch && batchRunnerConfig.items.length === 0
                 ? 'Live server background worker status, checkpoints, logs & review approvals'
                 : batchRunnerConfig.mode === 'reimport'
@@ -3192,24 +3190,16 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           />
-          <button
-            type="button"
+          <ModalCloseButton
             onClick={onClose}
-            aria-label="Close Batch Runner"
-            className={cn(
-              'p-1.5 rounded-lg transition-colors cursor-pointer',
-              isDarkMode
-                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
-            )}
-          >
-            <X className="w-4 h-4" />
-          </button>
+            isDarkMode={isDarkMode}
+            ariaLabel="Close Batch Runner"
+          />
         </div>
       </div>
 
       {/* Embedded Batch Import / Reimport Runner */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 custom-scrollbar">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-5 custom-scrollbar">
         <React.Suspense
           fallback={
             <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#8b7355]">
@@ -3259,11 +3249,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       {/* Cloud Importer Header */}
       <div
         className={cn(
-          'px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0',
+          'px-3 sm:px-5 py-2.5 sm:py-3.5 border-b flex items-center justify-between gap-2 sm:gap-3 shrink-0',
           isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
         )}
       >
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <Button
             type="button"
             size="sm"
@@ -3277,18 +3267,19 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               void refreshLiveWorkerData(true);
             }}
             className={cn(
-              'h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
+              'h-9 sm:h-8 px-2.5 rounded-lg text-xs font-medium gap-1.5 shrink-0 cursor-pointer',
               isDarkMode
                 ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
                 : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
             )}
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Queue</span>
+            <span className="hidden sm:inline">Back to Queue</span>
+            <span className="sm:hidden">Back</span>
           </Button>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Upload className="w-4 h-4 text-amber-500 shrink-0" />
+              <Upload className="w-4 h-4 text-amber-500 shrink-0 hidden sm:block" />
               <h2
                 id="import-queue-title"
                 className="font-serif font-bold text-base sm:text-lg tracking-tight leading-none truncate"
@@ -3298,7 +3289,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   : 'Import Book to Cloud'}
               </h2>
             </div>
-            <p className={cn('text-[11px] mt-1 truncate', mutedText)}>
+            <p className={cn('hidden sm:block text-[11px] mt-1 truncate', mutedText)}>
               {focusedImporterBook?.title
                 ? [focusedImporterBook.title, focusedImporterBook.author]
                     .filter(Boolean)
@@ -3319,24 +3310,16 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
             )}
           />
-          <button
-            type="button"
+          <ModalCloseButton
             onClick={onClose}
-            aria-label="Close Import Book"
-            className={cn(
-              'p-1.5 rounded-lg transition-colors cursor-pointer',
-              isDarkMode
-                ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
-            )}
-          >
-            <X className="w-4 h-4" />
-          </button>
+            isDarkMode={isDarkMode}
+            ariaLabel="Close Import Book"
+          />
         </div>
       </div>
 
       {/* Embedded Single-Book Cloud Importer */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 custom-scrollbar">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-5 custom-scrollbar">
         <React.Suspense
           fallback={
             <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-[#8b7355]">
@@ -3382,31 +3365,53 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             {/* Header */}
             <div
               className={cn(
-                'px-5 py-4 border-b flex items-start justify-between gap-4 shrink-0',
+                'px-3 sm:px-5 py-2.5 sm:py-4 border-b flex flex-col gap-2.5 shrink-0',
                 isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
               )}
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <ListPlus className="w-4.5 h-4.5 text-amber-500 shrink-0" />
-                  <h2
-                    id="import-queue-title"
-                    className="font-serif font-bold text-lg tracking-tight leading-none"
-                  >
-                    Import Queue
-                  </h2>
+              {/* Top Row: Title + Window Controls pinned at top-right */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <ListPlus className="w-4.5 h-4.5 text-amber-500 shrink-0" />
+                    <h2
+                      id="import-queue-title"
+                      className="font-serif font-bold text-lg tracking-tight leading-none truncate"
+                    >
+                      Import Queue
+                    </h2>
+                  </div>
+                  <p className={cn('text-xs mt-1 sm:mt-1.5 tabular-nums truncate', mutedText)}>
+                    {counts.queued} queued
+                    {counts.pinned > 0 ? ` (${counts.pinned} pinned)` : ''}
+                    {' · '}
+                    {counts.inProgress} in process
+                    {' · '}
+                    {counts.reimport} to reimport · {counts.imported} imported
+                  </p>
                 </div>
-                <p className={cn('text-xs mt-1.5 tabular-nums', mutedText)}>
-                  {counts.queued} queued
-                  {counts.pinned > 0 ? ` (${counts.pinned} pinned)` : ''}
-                  {' · '}
-                  {counts.inProgress} in process
-                  {' · '}
-                  {counts.reimport} to reimport · {counts.imported} imported
-                </p>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <ModalMaximizeButton
+                    isMaximized={isMaximized}
+                    onToggle={toggleMaximize}
+                    className={cn(
+                      'p-1.5 rounded-lg transition-colors',
+                      isDarkMode
+                        ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                        : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
+                    )}
+                  />
+                  <ModalCloseButton
+                    onClick={onClose}
+                    isDarkMode={isDarkMode}
+                    ariaLabel="Close Import Queue"
+                  />
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+              {/* Action Strip: Single-line swipeable rail on mobile, tidy wrap on larger screens */}
+              <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">
                 {isAdmin && (() => {
                   const batch = headlessServerBatch;
                   const hasBatchItems = Boolean(batch?.batchId && batch.items.length > 0);
@@ -3481,7 +3486,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       }}
                       title="Open combined Import Status & History for all active, paused, review-gated, and completed batch and individual imports"
                       className={cn(
-                        'h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
+                        'h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold gap-1.5 whitespace-nowrap shrink-0 cursor-pointer',
                         buttonToneClass,
                       )}
                     >
@@ -3503,7 +3508,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       setIsImporterOpen(true);
                     }}
                     title="Open the Direct Cloud Book Importer (search archives, clean text, research adaptations, estimate costs & publish)"
-                    className="h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#8b7355] hover:bg-[#735e44] text-white gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-xs font-semibold bg-[#8b7355] hover:bg-[#735e44] text-white gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Cloud className="w-3.5 h-3.5" />
                     <span>Import Book</span>
@@ -3524,7 +3529,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       : `Add the next ${nextGreatestCandidates.nextBatch.length} highest-rated books not yet imported or queued (${nextGreatestCandidates.totalRemaining} remaining)`
                   }
                   className={cn(
-                    'h-8 px-2.5 sm:px-3 rounded-lg text-xs font-medium gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45',
+                    'h-9 sm:h-8 px-2.5 sm:px-3 rounded-lg text-xs font-medium gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45',
                     isDarkMode
                       ? 'bg-[#1f1b17] border-[#352e27] text-[#ece6dd] hover:bg-[#2a241e]'
                       : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
@@ -3553,7 +3558,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     setFeedbackError(null);
                     setIsAddFormOpen((prev) => !prev);
                   }}
-                  className="h-8 px-3 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 sm:h-8 px-3 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {isAddFormOpen ? (
                     <>
@@ -3567,29 +3572,6 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     </>
                   )}
                 </Button>
-                <ModalMaximizeButton
-                  isMaximized={isMaximized}
-                  onToggle={toggleMaximize}
-                  className={cn(
-                    'p-1.5 rounded-lg transition-colors',
-                    isDarkMode
-                      ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                      : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
-                  )}
-                />
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Close Import Queue"
-                  className={cn(
-                    'p-1.5 rounded-lg transition-colors cursor-pointer',
-                    isDarkMode
-                      ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                      : 'text-[#665e53] hover:text-[#241910] hover:bg-black/5',
-                  )}
-                >
-                  <X className="w-4 h-4" />
-                </button>
               </div>
             </div>
 
@@ -3837,7 +3819,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             {/* Filter & Search Toolbar */}
             <div
               className={cn(
-                'px-5 py-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0',
+                'px-3 sm:px-5 py-2 sm:py-3 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-2.5 shrink-0',
                 isDarkMode ? 'border-[#2a241e]' : 'border-[#e6e0d5]',
               )}
             >
@@ -3846,7 +3828,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 role="tablist"
                 aria-label="Switch import queue view"
                 className={cn(
-                  'inline-flex items-center flex-wrap p-0.5 rounded-lg border text-xs tabular-nums self-start',
+                  'flex sm:inline-flex items-center overflow-x-auto no-scrollbar sm:flex-wrap p-1 sm:p-0.5 rounded-lg border text-xs tabular-nums w-full sm:w-auto max-w-full',
                   isDarkMode
                     ? 'bg-[#110f0c] border-[#2c2620]'
                     : 'bg-[#f1ede5] border-[#dfd8cc]',
@@ -3874,7 +3856,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       aria-selected={active}
                       onClick={() => setActiveTab(tab.key)}
                       className={cn(
-                        'px-2.5 py-1 rounded-md font-medium transition-colors whitespace-nowrap cursor-pointer inline-flex items-center gap-1',
+                        'min-h-[34px] sm:min-h-0 px-3 sm:px-2.5 py-1.5 sm:py-1 rounded-md font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1',
                         active
                           ? isDarkMode
                             ? 'bg-[#26201a] text-[#ece6dd] shadow-xs'
@@ -3921,7 +3903,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                         ? 'Filter archived books'
                         : 'Filter queued books'
                     }
-                    className={cn(inputClass, 'pl-8 pr-7 h-8')}
+                    className={cn(inputClass, 'pl-8 pr-7 h-9 sm:h-8')}
                   />
                   {searchQuery && (
                     <button
@@ -3929,11 +3911,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       onClick={() => setSearchQuery('')}
                       aria-label="Clear filter"
                       className={cn(
-                        'absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer',
+                        'absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer',
                         mutedText,
                       )}
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                     </button>
                   )}
                 </div>
@@ -4016,11 +3998,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 {/* Reimport Area Toolbar: Severity filters + Add Library Book */}
                 <div
                   className={cn(
-                    'px-5 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0',
+                    'px-3 sm:px-5 py-2 sm:py-2.5 border-b flex items-center justify-between gap-2 text-xs shrink-0',
                     subtleBg,
                   )}
                 >
-                  <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar sm:flex-wrap min-w-0 flex-1">
                     {(
                       [
                         { key: 'all', label: `All (${reimportEntries.length})` },
@@ -4053,7 +4035,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                           type="button"
                           onClick={() => setReimportSeverityFilter(f.key)}
                           className={cn(
-                            'px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
+                            'min-h-[32px] sm:min-h-0 px-2.5 sm:px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0',
                             active
                               ? isDarkMode
                                 ? 'bg-[#2a231c] text-[#f5efe6]'
@@ -4072,12 +4054,13 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                       type="button"
                       onClick={() => setIsReimportAddOpen((v) => !v)}
                       className={cn(
-                        'inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap',
+                        'inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 pl-1',
                         isDarkMode ? 'text-amber-300 hover:text-amber-200' : 'text-amber-800 hover:text-amber-900',
                       )}
                     >
-                      {isReimportAddOpen ? <X className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
-                      <span>{isReimportAddOpen ? 'Close Picker' : 'Queue Library Book'}</span>
+                      {isReimportAddOpen ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                      <span className="hidden sm:inline">{isReimportAddOpen ? 'Close Picker' : 'Queue Library Book'}</span>
+                      <span className="sm:hidden">{isReimportAddOpen ? 'Close' : 'Add'}</span>
                     </button>
                   )}
                 </div>
@@ -4307,7 +4290,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   </div>
                 )}
 
-                <div className="flex-1 overflow-y-auto px-5 py-3">
+                <div className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-3">
                   {filteredReimportEntries.length === 0 ? (
                     <div className="py-12 px-4 text-center max-w-md mx-auto">
                       <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500/80 mb-2.5" />
@@ -4674,14 +4657,14 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   {/* In Process Sub-Tab Toolbar */}
                   <div
                     className={cn(
-                      'px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0',
+                      'px-3 sm:px-5 py-2 border-b flex items-center justify-between gap-2 text-xs shrink-0',
                       subtleBg,
                     )}
                   >
                     <div
                       role="tablist"
                       aria-label="Filter in-process books by status"
-                      className="flex items-center flex-wrap gap-1.5 tabular-nums"
+                      className="flex items-center overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 tabular-nums w-full"
                     >
                       {(
                         [
@@ -4710,7 +4693,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                               setSelectedInProcessIds(new Set());
                             }}
                             className={cn(
-                              'px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1',
+                              'min-h-[32px] sm:min-h-0 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1',
                               active
                                 ? isDarkMode
                                   ? 'bg-[#2a231c] text-[#f5efe6]'
@@ -5026,7 +5009,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 </div>
               )}
 
-              <div className="flex-1 overflow-y-auto px-5 py-3">
+              <div className="flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-3">
               {!syncState.ready && items.length === 0 ? (
                 <div className={cn('py-14 flex flex-col items-center justify-center gap-2 text-xs', mutedText)}>
                   <Loader2 className="w-5 h-5 animate-spin text-amber-500" />

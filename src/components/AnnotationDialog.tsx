@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 interface AnnotationDialogProps {
   isOpen: boolean;
@@ -143,10 +143,10 @@ export function AnnotationDialog({
     >
       <Card
         className={cn(
-          'w-full max-w-lg max-h-[var(--modal-safe-max-h)] overflow-y-auto p-6 rounded-xl shadow-2xl border flex flex-col',
+          'w-full max-w-lg max-h-[var(--modal-safe-max-h)] overflow-y-auto p-5 sm:p-6 rounded-xl shadow-2xl border flex flex-col',
           isDarkMode
             ? 'bg-[#191613] border-[#3d342b] text-[#ece6dd]'
-            : 'bg-[#decaa9] border-[#96784e] text-[#21150c]',
+            : 'bg-[#faf6ee] border-[#ddd0bc] text-[#2a1f14]',
           isMaximized && 'modal-maximized-panel',
         )}
         onClick={(e) => e.stopPropagation()}
@@ -154,42 +154,44 @@ export function AnnotationDialog({
         <div className="flex items-start justify-between gap-3 mb-4 shrink-0">
           <div className="flex items-center gap-2.5">
             {mode === 'bookmark' ? (
-              <BookmarkIcon className="w-5 h-5 text-amber-600 shrink-0" />
+              <BookmarkIcon className={cn('w-5 h-5 shrink-0', isDarkMode ? 'text-amber-500' : 'text-[#9a631f]')} />
             ) : (
-              <Highlighter className="w-5 h-5 text-amber-500 shrink-0" />
+              <Highlighter className={cn('w-5 h-5 shrink-0', isDarkMode ? 'text-amber-400' : 'text-[#9a631f]')} />
             )}
             <div>
               <h2 className="text-lg font-bold font-serif leading-tight">{titleText}</h2>
-              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+              <p className={cn('text-xs mt-0.5', isDarkMode ? 'text-[#a89b8b]' : 'text-[#6d5943]')}>
                 {chapterTitle} · {sceneTitle}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1 shrink-0 -mr-2 -mt-1">
+          <div className="flex items-center gap-1 shrink-0 -mr-1 -mt-1">
             <ModalMaximizeButton
               isMaximized={isMaximized}
               onToggle={toggleMaximize}
-              className="h-8 w-8 rounded-md text-gray-400 hover:text-[#241910] hover:bg-black/5 dark:hover:text-white dark:hover:bg-white/10"
+              className={cn(
+                'h-8 w-8 rounded-md',
+                isDarkMode
+                  ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
+                  : 'text-[#6b5640] hover:text-[#2a1f14] hover:bg-[#ebe0ce]',
+              )}
               iconClassName="w-3.5 h-3.5"
             />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="text-gray-400 hover:text-[#241910] dark:hover:text-white cursor-pointer"
+            <ModalCloseButton
               onClick={onClose}
-              aria-label="Close dialog"
-            >
-              <X className="w-4 h-4" />
-            </Button>
+              isDarkMode={isDarkMode}
+              ariaLabel="Close dialog"
+            />
           </div>
         </div>
 
         <div
           className={cn(
-            'mb-4 pl-3 border-l-2 border-amber-500/70 text-xs italic font-serif leading-relaxed shrink-0',
+            'mb-4 pl-3 py-1.5 pr-2.5 rounded-r-md border-l-2 text-xs italic font-serif leading-relaxed shrink-0',
             !isMaximized && 'line-clamp-3',
-            isDarkMode ? 'text-[#d8cfc2]' : 'text-gray-700',
+            isDarkMode
+              ? 'border-amber-500/70 bg-[#211c17]/60 text-[#d8cfc2]'
+              : 'border-[#b87d32] bg-[#f3ece0] text-[#3d2e1e]',
           )}
         >
           "{excerptText}"
@@ -202,13 +204,15 @@ export function AnnotationDialog({
                 htmlFor="annotation-note-input"
                 className={cn(
                   'text-[11px] font-semibold uppercase tracking-wider flex items-center gap-1.5',
-                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#3d2817]',
+                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#4a3723]',
                 )}
               >
-                <StickyNote className="w-3.5 h-3.5 text-amber-600" />
+                <StickyNote className={cn('w-3.5 h-3.5', isDarkMode ? 'text-amber-500' : 'text-[#9a631f]')} />
                 Custom Note (optional)
               </label>
-              <span className="text-[10px] text-gray-400 tabular-nums">{note.length}/2000</span>
+              <span className={cn('text-[10px] tabular-nums', isDarkMode ? 'text-[#9c8e7e]' : 'text-[#7d6852]')}>
+                {note.length}/2000
+              </span>
             </div>
             <textarea
               id="annotation-note-input"
@@ -223,11 +227,11 @@ export function AnnotationDialog({
               rows={isMaximized ? 10 : 3}
               placeholder="Add personal notes, character observations, or context..."
               className={cn(
-                'w-full rounded-md border px-3 py-2 text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-amber-600 resize-y',
+                'w-full rounded-lg border px-3 py-2 text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-amber-600 resize-y',
                 isMaximized && 'flex-1 min-h-[200px]',
                 isDarkMode
                   ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#786c5e]'
-                  : 'bg-[#decaa9] border-[#96784e] text-[#21150c] placeholder:text-gray-400',
+                  : 'bg-[#fcfaf5] border-[#d8cab4] text-[#2a1f14] placeholder:text-[#8d765c]',
               )}
             />
           </div>
@@ -238,13 +242,15 @@ export function AnnotationDialog({
                 htmlFor="annotation-tag-input"
                 className={cn(
                   'text-[11px] font-semibold uppercase tracking-wider flex items-center gap-1.5',
-                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#3d2817]',
+                  isDarkMode ? 'text-[#cfc3b3]' : 'text-[#4a3723]',
                 )}
               >
-                <Tag className="w-3.5 h-3.5 text-amber-600" />
+                <Tag className={cn('w-3.5 h-3.5', isDarkMode ? 'text-amber-500' : 'text-[#9a631f]')} />
                 Tags (optional)
               </label>
-              <span className="text-[10px] text-gray-400 tabular-nums">{tags.length}/10</span>
+              <span className={cn('text-[10px] tabular-nums', isDarkMode ? 'text-[#9c8e7e]' : 'text-[#7d6852]')}>
+                {tags.length}/10
+              </span>
             </div>
 
             {tags.length > 0 && (
@@ -253,17 +259,20 @@ export function AnnotationDialog({
                   <span
                     key={tag}
                     className={cn(
-                      'inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs border font-sans',
+                      'inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs border font-sans',
                       isDarkMode
                         ? 'bg-[#2a231c] border-[#4a3e34] text-[#e5dccf]'
-                        : 'bg-[#decaa9] border-[#96784e] text-[#3d3225]',
+                        : 'bg-[#f2e9da] border-[#d6c6ad] text-[#3d2e1e]',
                     )}
                   >
                     <span>#{tag}</span>
                     <button
                       type="button"
                       onClick={() => removeTag(tag)}
-                      className="text-gray-400 hover:text-red-500 cursor-pointer ml-0.5"
+                      className={cn(
+                        'cursor-pointer ml-0.5 transition-colors',
+                        isDarkMode ? 'text-[#9c8e7e] hover:text-red-400' : 'text-[#7d6852] hover:text-[#9b352c]',
+                      )}
                       aria-label={`Remove tag ${tag}`}
                     >
                       <X className="w-3 h-3" />
@@ -290,10 +299,10 @@ export function AnnotationDialog({
                 placeholder="e.g. motif, character, favorite quote..."
                 disabled={tags.length >= 10}
                 className={cn(
-                  'h-8 text-xs',
+                  'h-8.5 text-xs rounded-lg',
                   isDarkMode
-                    ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                    : 'bg-[#decaa9] border-[#96784e] text-[#21150c]',
+                    ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#786c5e]'
+                    : 'bg-[#fcfaf5] border-[#d8cab4] text-[#2a1f14] placeholder:text-[#8d765c]',
                 )}
               />
               <Button
@@ -306,10 +315,10 @@ export function AnnotationDialog({
                   setTagInput('');
                 }}
                 className={cn(
-                  'h-8 px-2.5 text-xs whitespace-nowrap shrink-0 cursor-pointer',
+                  'h-8.5 px-2.5 text-xs whitespace-nowrap shrink-0 cursor-pointer rounded-lg',
                   isDarkMode
                     ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                    : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#f1e9dd]',
+                    : 'border-[#d6c6ad] bg-[#f3ece0] text-[#2a1f14] hover:bg-[#e8dcc8]',
                 )}
               >
                 <Plus className="w-3.5 h-3.5 mr-1" />
@@ -319,7 +328,9 @@ export function AnnotationDialog({
 
             {remainingSuggestions.length > 0 && tags.length < 10 && (
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                <span className="text-[10px] text-gray-400 mr-0.5">Quick tags:</span>
+                <span className={cn('text-[10px] mr-0.5', isDarkMode ? 'text-[#9c8e7e]' : 'text-[#7d6852]')}>
+                  Quick tags:
+                </span>
                 {remainingSuggestions.map((tag) => (
                   <button
                     key={tag}
@@ -329,7 +340,7 @@ export function AnnotationDialog({
                       'text-[11px] px-1.5 py-0.5 rounded border transition-colors cursor-pointer',
                       isDarkMode
                         ? 'border-[#3a3128] text-[#bfb3a2] hover:border-amber-500/60 hover:text-amber-300'
-                        : 'border-[#ded2c2] text-[#6b5d4d] hover:border-amber-600 hover:text-amber-800',
+                        : 'border-[#d8cab4] bg-[#f5efe4] text-[#5c4936] hover:border-[#b87d32] hover:text-[#8a5214]',
                     )}
                   >
                     +{tag}
@@ -339,7 +350,12 @@ export function AnnotationDialog({
             )}
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#e8ded1] dark:border-[#2e2620]">
+          <div
+            className={cn(
+              'flex items-center justify-between gap-2 pt-3 border-t',
+              isDarkMode ? 'border-[#2e2620]' : 'border-[#dfd2be]',
+            )}
+          >
             <div>
               {onViewAll && (
                 <Button
@@ -350,7 +366,12 @@ export function AnnotationDialog({
                     onClose();
                     onViewAll();
                   }}
-                  className="text-xs px-2 h-8 text-stone-600 dark:text-stone-400 hover:text-[#241910] dark:hover:text-white cursor-pointer whitespace-nowrap"
+                  className={cn(
+                    'text-xs px-2 h-8 cursor-pointer whitespace-nowrap',
+                    isDarkMode
+                      ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
+                      : 'text-[#6d5943] hover:text-[#2a1f14] hover:bg-[#efe6d6]',
+                  )}
                 >
                   View All Saved
                 </Button>
@@ -363,7 +384,12 @@ export function AnnotationDialog({
                 size="sm"
                 onClick={onClose}
                 disabled={isSaving}
-                className="h-8 px-3 text-xs whitespace-nowrap cursor-pointer"
+                className={cn(
+                  'h-8 px-3 text-xs whitespace-nowrap cursor-pointer',
+                  isDarkMode
+                    ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
+                    : 'text-[#5c4936] hover:text-[#2a1f14] hover:bg-[#efe6d6]',
+                )}
               >
                 Cancel
               </Button>
@@ -371,7 +397,12 @@ export function AnnotationDialog({
                 type="submit"
                 size="sm"
                 disabled={isSaving}
-                className="h-8 px-4 text-xs font-semibold bg-[#2c241a] dark:bg-amber-600 text-white hover:bg-[#4a3e34] dark:hover:bg-amber-700 whitespace-nowrap cursor-pointer"
+                className={cn(
+                  'h-8 px-4 text-xs font-semibold whitespace-nowrap cursor-pointer',
+                  isDarkMode
+                    ? 'bg-amber-600 text-white hover:bg-amber-700'
+                    : 'bg-[#3b2817] text-[#faf6ee] hover:bg-[#523820]',
+                )}
               >
                 {isSaving ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />

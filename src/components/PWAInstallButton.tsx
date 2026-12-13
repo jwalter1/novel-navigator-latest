@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { MonitorDown, X, Check, Copy, Laptop, Smartphone } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { cn } from '@/lib/utils';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 interface PWAInstallButtonProps {
   variant?: 'hero' | 'compact' | 'settings';
@@ -156,19 +156,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       : 'text-[#3d2817] hover:text-[#241910] hover:bg-black/5',
                   )}
                 />
-                <button
-                  type="button"
+                <ModalCloseButton
                   onClick={() => setShowGuide(false)}
-                  aria-label="Close install instructions"
-                  className={cn(
-                    'h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors',
-                    isDarkMode
-                      ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                      : 'text-[#3d2817] hover:text-[#241910] hover:bg-black/5'
-                  )}
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                  isDarkMode={isDarkMode}
+                  ariaLabel="Close install instructions"
+                />
               </div>
             </div>
 

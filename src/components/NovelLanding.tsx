@@ -3265,7 +3265,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         if (b.timestamp !== a.timestamp) return b.timestamp - a.timestamp;
         return a.novel.title.localeCompare(b.novel.title);
       })
-      .slice(0, 5)
+      .slice(0, 50)
       .map(({ novel: itemNovel, timestamp, matchedHistory }) => {
         const activeEdition = novelActiveEdition[itemNovel.id];
         const defaultVersion: BookVersion =

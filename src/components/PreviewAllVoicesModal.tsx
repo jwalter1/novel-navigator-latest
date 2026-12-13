@@ -12,7 +12,7 @@ import {
 import { usePinnedElevenLabsVoices } from "../services/pinnedVoicesService";
 import { useElevenLabsVoiceTags } from "../services/voiceTagsService";
 import { VoiceTagsControl } from "./VoiceTagsControl";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 
 export interface ElevenLabsVoiceOption {
   voice_id: string;
@@ -440,22 +440,17 @@ export const PreviewAllVoicesModal: React.FC<PreviewAllVoicesModalProps> = ({
                     isDarkMode ? "hover:bg-white/10" : "hover:bg-[#bca076]",
                   )}
                 />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Close voice preview modal"
+                <ModalCloseButton
                   onClick={() => {
                     stopAllPreviews();
                     onClose();
                   }}
-                  className={cn(
-                    "rounded-none h-9 w-9",
-                    isDarkMode ? "hover:bg-white/10" : "hover:bg-[#bca076]",
-                  )}
-                >
-                  <X className="w-5 h-5" />
-                </Button>
+                  isDarkMode={isDarkMode}
+                  shape="square"
+                  className="sm:h-9 sm:w-9"
+                  iconClassName="sm:w-5 sm:h-5"
+                  ariaLabel="Close voice preview modal"
+                />
               </div>
             </div>
 

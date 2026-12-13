@@ -373,13 +373,13 @@ export function ImportPopularHighlightsPanel({
         'mb-2 rounded-lg border p-2.5 shrink-0 font-sans',
         isDarkMode
           ? 'bg-[#171310] border-[#3d342b] text-[#ece6dd]'
-          : 'bg-[#d4bc97] border-[#dfd3c2] text-[#21150c]',
+          : 'bg-[#f4ede0] border-[#dfd2be] text-[#2a1f14]',
       )}
     >
       {/* Panel Header */}
       <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Sparkles className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <Sparkles className="w-3.5 h-3.5 text-[#9a631f] dark:text-amber-400 shrink-0" />
           <span className="text-[12px] font-semibold tracking-tight truncate">
             Import Highlights with Gemini
           </span>
@@ -388,7 +388,7 @@ export function ImportPopularHighlightsPanel({
           type="button"
           onClick={onClose}
           aria-label="Close import highlights panel"
-          className="p-0.5 rounded text-[#8a7c6c] hover:text-[#1a140e] dark:hover:text-white cursor-pointer"
+          className="p-0.5 rounded text-[#7d6852] hover:text-[#24190e] dark:text-[#8a7c6c] dark:hover:text-white cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -397,7 +397,7 @@ export function ImportPopularHighlightsPanel({
       {/* Book & Count Row */}
       <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
         <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
-          <BookOpen className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0" />
+          <BookOpen className="w-3 h-3 text-[#9a631f] dark:text-amber-400 shrink-0" />
           <SearchableBookDropdown
             value={targetNovelId}
             onChange={handleSelectNovel}
@@ -422,7 +422,7 @@ export function ImportPopularHighlightsPanel({
               'h-7 px-2 text-[11px]',
               isDarkMode
                 ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
+                : 'bg-[#fcfaf5] border-[#d8cab4] text-[#2a1f14]',
             )}
           />
         </div>
@@ -435,7 +435,7 @@ export function ImportPopularHighlightsPanel({
             'h-7 rounded-md border px-2 text-[11px] font-sans cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600 shrink-0',
             isDarkMode
               ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-              : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
+              : 'bg-[#fcfaf5] border-[#d8cab4] text-[#2a1f14]',
           )}
         >
           <option value={5}>5 highlights</option>
@@ -446,7 +446,7 @@ export function ImportPopularHighlightsPanel({
       </div>
 
       {selectedNovel?.translatedBy && (
-        <p className="text-[10.5px] text-amber-800/90 dark:text-amber-300/90 mb-1.5">
+        <p className="text-[10.5px] text-[#8b5a1b] dark:text-amber-300/90 mb-1.5">
           Matching edition wording:{' '}
           <span className="font-medium">Translated by {selectedNovel.translatedBy}</span>
         </p>
@@ -472,7 +472,7 @@ export function ImportPopularHighlightsPanel({
             'flex-1 h-7 text-[11px] font-sans',
             isDarkMode
               ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] placeholder:text-[#7c7063]'
-              : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c] placeholder:text-gray-400',
+              : 'bg-[#fcfaf5] border-[#d8cab4] text-[#2a1f14] placeholder:text-[#8d765c]',
           )}
         />
         <Button
@@ -497,7 +497,7 @@ export function ImportPopularHighlightsPanel({
 
       {/* Preset Prompt Quick-Select Bar */}
       <div className="flex items-center gap-1 flex-wrap mb-1">
-        <span className="text-[10px] text-[#8a7c6c] dark:text-[#968877] mr-0.5">
+        <span className="text-[10px] text-[#7d6852] dark:text-[#968877] mr-0.5">
           Presets:
         </span>
         {PROMPT_PRESETS.map((preset) => {
@@ -513,7 +513,7 @@ export function ImportPopularHighlightsPanel({
                   ? 'bg-[#2c241a] dark:bg-[#d4c5b0] text-white dark:text-[#191613] border-transparent'
                   : isDarkMode
                     ? 'bg-[#211c18] border-[#383027] text-[#bfb3a2] hover:border-amber-500/60'
-                    : 'bg-[#decaa9] border-[#dfd3c3] text-[#3d2817] hover:border-amber-600/70',
+                    : 'bg-[#fcfaf5] border-[#d6c6ad] text-[#5c4936] hover:border-[#b87d32]',
               )}
             >
               {preset.label}
@@ -524,14 +524,14 @@ export function ImportPopularHighlightsPanel({
 
       {/* Error Message */}
       {error && (
-        <div className="mt-1.5 px-2 py-1.5 rounded border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-[11px] text-red-700 dark:text-red-300">
+        <div className="mt-1.5 px-2 py-1.5 rounded border border-[#e6c3bc] dark:border-red-900 bg-[#fbf0ee] dark:bg-red-950/40 text-[11px] text-[#9b352c] dark:text-red-300">
           {error}
         </div>
       )}
 
       {/* Import Confirmation Notice */}
       {importNotice && (
-        <div className="mt-1.5 px-2 py-1.5 rounded border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50 dark:bg-emerald-950/35 text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+        <div className="mt-1.5 px-2 py-1.5 rounded border border-[#bdd5be] dark:border-emerald-900/70 bg-[#edf4ec] dark:bg-emerald-950/35 text-[11px] text-[#285e3a] dark:text-emerald-300 flex items-center gap-1.5">
           <Check className="w-3.5 h-3.5 shrink-0" />
           <span>{importNotice}</span>
         </div>
@@ -539,9 +539,9 @@ export function ImportPopularHighlightsPanel({
 
       {/* Discovered Highlights Preview Checklist */}
       {candidates.length > 0 && (
-        <div className="mt-2 pt-2 border-t border-[#e5dac9] dark:border-[#2e261f]">
+        <div className="mt-2 pt-2 border-t border-[#dfd2be] dark:border-[#2e261f]">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[#7c6d5c] dark:text-[#a89b8b]">
+            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[#6d5943] dark:text-[#a89b8b]">
               <span
                 className="inline-flex items-center gap-1 font-medium tabular-nums"
                 title={
@@ -550,7 +550,7 @@ export function ImportPopularHighlightsPanel({
                     : 'Verified against canonical book'
                 }
               >
-                <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <ShieldCheck className="w-3 h-3 text-[#285e3a] dark:text-emerald-400 shrink-0" />
                 <span>
                   {candidates.length} verified
                   {isMatching
@@ -565,7 +565,7 @@ export function ImportPopularHighlightsPanel({
                   <button
                     type="button"
                     onClick={handleSelectAllNew}
-                    className="text-amber-700 dark:text-amber-400 hover:underline cursor-pointer font-medium"
+                    className="text-[#9a631f] dark:text-amber-400 hover:underline cursor-pointer font-medium"
                   >
                     Select new ({selectableCandidates.length})
                   </button>
@@ -573,7 +573,7 @@ export function ImportPopularHighlightsPanel({
                     <button
                       type="button"
                       onClick={handleClearSelection}
-                      className="text-[#8a7c6c] hover:underline cursor-pointer"
+                      className="text-[#7d6852] hover:underline cursor-pointer"
                     >
                       Clear
                     </button>
@@ -596,7 +596,7 @@ export function ImportPopularHighlightsPanel({
                   'inline-flex items-center gap-1 h-6 px-2 rounded text-[10.5px] font-medium border transition-colors cursor-pointer disabled:opacity-50',
                   isDarkMode
                     ? 'bg-[#211c18] border-[#3a3128] text-[#cbbca9] hover:border-amber-500/60 hover:text-white'
-                    : 'bg-[#decaa9] border-[#ddd0be] text-[#3d2817] hover:border-amber-600/70 hover:text-[#2d1f13]',
+                    : 'bg-[#fcfaf5] border-[#d6c6ad] text-[#3d2e1e] hover:border-[#b87d32] hover:text-[#24190e]',
                 )}
               >
                 <RefreshCw className={cn('w-2.5 h-2.5', isRegenerating && 'animate-spin')} />
@@ -657,23 +657,23 @@ export function ImportPopularHighlightsPanel({
                     alreadySaved
                       ? isDarkMode
                         ? 'bg-[#1b1713]/60 border-[#2d251e] opacity-65 cursor-default'
-                        : 'bg-[#c5ac85]/70 border-[#e5dac9] opacity-70 cursor-default'
+                        : 'bg-[#ede5d6] border-[#dfd2be] opacity-75 cursor-default'
                       : isChecked
                         ? isDarkMode
                           ? 'bg-[#231d17] border-amber-600/60 cursor-pointer'
-                          : 'bg-[#decaa9] border-amber-600/60 shadow-xs cursor-pointer'
+                          : 'bg-[#fcfaf5] border-[#b87d32] shadow-xs cursor-pointer'
                         : isDarkMode
                           ? 'bg-[#1c1713] border-[#312922] hover:border-[#4b3f34] cursor-pointer'
-                          : 'bg-[#decaa9]/75 border-[#e5dac9] hover:border-[#c8b69d] cursor-pointer',
+                          : 'bg-[#fcfaf5] border-[#e0d4c0] hover:border-[#cbb89b] cursor-pointer',
                   )}
                 >
-                  <div className="pt-0.5 shrink-0 text-amber-700 dark:text-amber-400">
+                  <div className="pt-0.5 shrink-0 text-[#9a631f] dark:text-amber-400">
                     {alreadySaved ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <Check className="w-3.5 h-3.5 text-[#285e3a] dark:text-emerald-400" />
                     ) : isChecked ? (
                       <CheckSquare className="w-3.5 h-3.5" />
                     ) : (
-                      <Square className="w-3.5 h-3.5 text-[#9a8c7c]" />
+                      <Square className="w-3.5 h-3.5 text-[#8d765c]" />
                     )}
                   </div>
 
@@ -684,10 +684,10 @@ export function ImportPopularHighlightsPanel({
                           className={cn(
                             'inline-flex items-center gap-1 font-medium',
                             loc?.matchConfidence === 'semantic'
-                              ? 'text-sky-700 dark:text-sky-400'
+                              ? 'text-[#2b5f87] dark:text-sky-400'
                               : loc?.matched
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-[#8a7c6c] dark:text-[#9c8e7d]',
+                                ? 'text-[#285e3a] dark:text-emerald-400'
+                                : 'text-[#7d6852] dark:text-[#9c8e7d]',
                           )}
                           title={
                             loc?.matchConfidence === 'semantic' && loc.matchedText
@@ -706,31 +706,31 @@ export function ImportPopularHighlightsPanel({
                         </span>
                         {candidate.speaker &&
                           candidate.speaker.toLowerCase() !== 'narrator' && (
-                            <span className="text-[#8a7c6c] dark:text-[#9c8e7d]">
+                            <span className="text-[#7d6852] dark:text-[#9c8e7d]">
                               · {candidate.speaker}
                             </span>
                           )}
                       </div>
 
                       {alreadySaved && (
-                        <span className="text-[9.5px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 shrink-0">
+                        <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#285e3a] dark:text-emerald-400 shrink-0">
                           Already saved
                         </span>
                       )}
                     </div>
 
-                    <p className="font-serif text-[12.5px] leading-snug text-[#1a140e] dark:text-[#f6f0e6]">
+                    <p className="font-serif text-[12.5px] leading-snug text-[#24190e] dark:text-[#f6f0e6]">
                       &ldquo;{candidate.quote}&rdquo;
                     </p>
 
                     {loc?.matchConfidence === 'semantic' && loc.matchedText && (
-                      <p className="text-[10px] leading-snug italic text-sky-800/85 dark:text-sky-300/80 line-clamp-2">
+                      <p className="text-[10px] leading-snug italic text-[#2b5f87] dark:text-sky-300/80 line-clamp-2">
                         In this edition: &ldquo;{loc.matchedText}&rdquo;
                       </p>
                     )}
 
                     {candidate.insight && (
-                      <p className="text-[10.5px] leading-snug text-[#6e5f4d] dark:text-[#b2a493]">
+                      <p className="text-[10.5px] leading-snug text-[#5c4936] dark:text-[#b2a493]">
                         {candidate.insight}
                       </p>
                     )}
@@ -744,7 +744,7 @@ export function ImportPopularHighlightsPanel({
                               'text-[9.5px] px-1.5 py-0.2 rounded border',
                               isDarkMode
                                 ? 'bg-[#171310] border-[#352c23] text-[#bfb3a2]'
-                                : 'bg-[#d9c3a0] border-[#dfd3c3] text-[#3d2817]',
+                                : 'bg-[#f3ece0] border-[#dfd2be] text-[#5c4936]',
                             )}
                           >
                             #{tag}
@@ -759,7 +759,7 @@ export function ImportPopularHighlightsPanel({
           </div>
 
           {groundingSources.length > 0 && (
-            <div className="mt-1.5 pt-1.5 border-t border-[#e5dac9]/70 dark:border-[#2e261f]/80 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-[#8a7c6c] dark:text-[#968877]">
+            <div className="mt-1.5 pt-1.5 border-t border-[#dfd2be] dark:border-[#2e261f]/80 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-[#7d6852] dark:text-[#968877]">
               <span className="font-medium shrink-0">Sources:</span>
               {groundingSources.slice(0, 5).map((src) => (
                 <a

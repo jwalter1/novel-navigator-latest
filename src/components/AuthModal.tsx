@@ -16,7 +16,7 @@ import {
 } from '../lib/nativeAuth';
 import { isNativeAndroid } from '../lib/platform';
 import { cn } from '@/lib/utils';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { CloudSyncStatusDashboard } from './CloudSyncStatusDashboard';
 import { clearCloudSyncStatus } from '../services/cloudSyncStatusService';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
@@ -337,20 +337,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : 'text-[#3d2817] hover:text-black hover:bg-black/5',
               )}
             />
-            <button
-              type="button"
-              disabled={Boolean(busyAction)}
+            <ModalCloseButton
               onClick={onClose}
-              aria-label="Close"
-              className={cn(
-                'h-8 w-8 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-40',
-                isDarkMode
-                  ? 'text-[#bfb3a2] hover:text-white hover:bg-white/10'
-                  : 'text-[#3d2817] hover:text-black hover:bg-black/5',
-              )}
-            >
-              <X className="w-4 h-4" />
-            </button>
+              isDarkMode={isDarkMode}
+              disabled={Boolean(busyAction)}
+              ariaLabel="Close"
+            />
           </div>
         </div>
 

@@ -111,8 +111,14 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
         triggerRef.current?.focus();
       }
     };
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: PointerEvent | MouseEvent) => {
       const target = e.target as Node | null;
+      if (
+        target instanceof Element &&
+        target.closest("[data-speed-backdrop='true']")
+      ) {
+        return;
+      }
       if (
         popoverRef.current?.contains(target) ||
         triggerRef.current?.contains(target)
@@ -125,13 +131,13 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
     window.addEventListener("resize", handleReposition);
     window.addEventListener("scroll", handleReposition, true);
     document.addEventListener("keydown", handleKeyDown);
-    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("pointerdown", handlePointerDown);
 
     return () => {
       window.removeEventListener("resize", handleReposition);
       window.removeEventListener("scroll", handleReposition, true);
       document.removeEventListener("keydown", handleKeyDown);
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
     };
   }, [isOpen, updatePopoverPosition]);
 
@@ -202,11 +208,24 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
         popoverCoords &&
         typeof document !== "undefined" &&
         createPortal(
-          <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label="Adjust Read One-by-One speed"
-            onClick={(e) => e.stopPropagation()}
+          <>
+            <div
+              data-speed-backdrop="true"
+              aria-hidden="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsOpen(false);
+              }}
+              className="sm:hidden fixed inset-0 z-[125] bg-black/30 backdrop-blur-[1px]"
+            />
+            <div
+              ref={popoverRef}
+              role="dialog"
+              aria-label="Adjust Read One-by-One speed"
+              onClick={(e) => e.stopPropagation()}
             style={{
               position: "fixed",
               top: `max(var(--modal-safe-pad-t), ${popoverCoords.top}px)`,
@@ -262,13 +281,13 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
                   aria-label="Close reading speed control"
                   onClick={() => setIsOpen(false)}
                   className={cn(
-                    "p-1 cursor-pointer transition-colors",
+                    "h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md border sm:border-0 touch-manipulation cursor-pointer transition-colors",
                     darkSurface
-                      ? "text-[#9c9080] hover:text-white"
-                      : "text-[#786b5c] hover:text-black",
+                      ? "border-[#383027] bg-[#241e18] sm:bg-transparent text-[#ece6dd] sm:text-[#9c9080] hover:text-white"
+                      : "border-[#9b7d53] bg-[#e6d5b9] sm:bg-transparent text-[#21150c] sm:text-[#786b5c] hover:text-black",
                   )}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 </button>
               </div>
             </div>
@@ -390,7 +409,8 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
                 <span className="font-mono">[ slower · ] faster</span>
               </div>
             </div>
-          </div>,
+          </div>
+          </>,
           document.body,
         )}
     </>

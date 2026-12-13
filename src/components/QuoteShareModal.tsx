@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { motion } from "motion/react";
 import {
   X,
@@ -15,7 +16,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 import {
   QUOTE_THEMES,
   QuoteCardRenderOptions,
@@ -368,17 +369,26 @@ export function QuoteShareModal({
   const subtleText = isDarkMode ? "text-[#a69884]" : "text-[#6f6253]";
   const labelText = isDarkMode ? "text-[#9a8b77]" : "text-[#7a6c5b]";
 
-  return (
+  const modalContent = (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.16 }}
-      onClick={onClose}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchEnd={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
       data-anchored-dropdown-ignore="true"
       className={cn(
-        "fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm",
-        isMaximized ? "p-0" : "p-3 sm:p-5",
+        "fixed inset-0 z-[320] flex items-center justify-center bg-black/75 backdrop-blur-sm modal-safe-backdrop",
+        isMaximized ? "modal-maximized-backdrop p-0" : "p-3 sm:p-5",
       )}
     >
       <motion.div
@@ -394,19 +404,19 @@ export function QuoteShareModal({
           "relative flex flex-col border shadow-2xl overflow-hidden transition-[width,height] duration-200",
           surfaceClass,
           isMaximized
-            ? "w-full h-full max-w-none max-h-none rounded-none"
+            ? "modal-maximized-panel w-full h-full max-w-none max-h-none rounded-none"
             : "w-full max-w-5xl max-h-[92vh] rounded-md",
         )}
       >
         {/* Header */}
         <div
           className={cn(
-            "flex items-center justify-between gap-4 px-5 py-3.5 border-b shrink-0",
+            "flex items-center justify-between gap-3 sm:gap-4 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b shrink-0",
             hairlineBorder,
           )}
         >
           <div className="min-w-0">
-            <h2 className="font-serif text-xl sm:text-2xl font-medium tracking-tight leading-none truncate">
+            <h2 className="font-serif text-lg sm:text-2xl font-medium tracking-tight leading-none truncate">
               Share Quote Card
             </h2>
             <p className={cn("text-xs mt-1 truncate", subtleText)}>
@@ -425,19 +435,11 @@ export function QuoteShareModal({
                   : "text-[#6c5e4e] hover:text-black hover:bg-black/5",
               )}
             />
-            <button
-              type="button"
+            <ModalCloseButton
               onClick={onClose}
-              aria-label="Close quote share dialog"
-              className={cn(
-                "h-8 w-8 inline-flex items-center justify-center rounded-sm transition-colors cursor-pointer",
-                isDarkMode
-                  ? "text-[#b6a996] hover:text-white hover:bg-white/10"
-                  : "text-[#6c5e4e] hover:text-black hover:bg-black/5",
-              )}
-            >
-              <X className="w-4 h-4" />
-            </button>
+              isDarkMode={isDarkMode}
+              ariaLabel="Close quote share dialog"
+            />
           </div>
         </div>
 
@@ -877,4 +879,9 @@ export function QuoteShareModal({
       </motion.div>
     </motion.div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

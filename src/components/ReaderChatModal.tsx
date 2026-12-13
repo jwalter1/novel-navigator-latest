@@ -29,7 +29,7 @@ import {
   saveBookChat,
   deleteBookChat,
 } from "../services/cacheService";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 
 export interface ReadingChatContext {
   novelId: string;
@@ -524,20 +524,13 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                   )}
                 />
 
-                <Button
-                  variant="ghost"
-                  size="icon"
+                <ModalCloseButton
                   onClick={onClose}
-                  className={cn(
-                    "h-8 w-8 rounded-full",
-                    isDarkMode
-                      ? "text-[#b8afa2] hover:text-white hover:bg-white/10"
-                      : "text-[#6d5c49] hover:text-black hover:bg-black/5",
-                  )}
+                  isDarkMode={isDarkMode}
+                  shape="pill"
+                  ariaLabel="Close chat"
                   title="Close chat"
-                >
-                  <X className="w-4 h-4" />
-                </Button>
+                />
               </div>
             </div>
 

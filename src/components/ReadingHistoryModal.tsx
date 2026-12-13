@@ -34,7 +34,7 @@ import {
   type RegisteredUserProfile,
 } from '../services/adminUsersService';
 import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 import { SearchableBookDropdown } from './SearchableBookDropdown';
 
@@ -1149,21 +1149,12 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                     iconClassName="w-3.5 h-3.5"
                   />
 
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
+                  <ModalCloseButton
                     onClick={onClose}
-                    aria-label="Close reading history"
-                    className={cn(
-                      'h-8 w-8 sm:h-7 sm:w-7 rounded-md shrink-0 cursor-pointer',
-                      isDarkMode
-                        ? 'text-slate-400 hover:text-white hover:bg-white/10'
-                        : 'text-slate-500 hover:text-slate-900 hover:bg-[#bca076]',
-                    )}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </Button>
+                    isDarkMode={isDarkMode}
+                    className="sm:h-7 sm:w-7"
+                    ariaLabel="Close reading history"
+                  />
                 </div>
               </div>
 

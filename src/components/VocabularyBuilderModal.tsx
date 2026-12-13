@@ -41,7 +41,7 @@ import {
   scanNextVocabBatch,
   UserVocabProgressRecord,
 } from '../services/vocabularyService';
-import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 
 interface VocabularyBuilderModalProps {
   isOpen: boolean;
@@ -884,49 +884,61 @@ export function VocabularyBuilderModal({
           {/* Editorial Lexicon Header */}
           <header
             className={cn(
-              'px-5 sm:px-7 py-4 border-b flex items-center justify-between gap-4 shrink-0',
+              'px-3.5 sm:px-7 py-3 sm:py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 shrink-0',
               isDarkMode
                 ? 'border-[#2c241c] bg-[#191613]'
                 : 'border-[#ae926a] bg-[#d0ba97]',
             )}
           >
-            <div className="min-w-0">
-              <div
-                className={cn(
-                  'flex flex-wrap items-center gap-x-2 gap-y-1 text-xs uppercase tracking-widest font-sans',
-                  isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
-                )}
-              >
-                <span>Vocabulary Builder</span>
-                {novelAuthor && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="truncate">{novelAuthor}</span>
-                  </>
-                )}
-                {novelYear && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{novelYear}</span>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">
-                  {counts.all} {counts.all === 1 ? 'Word' : 'Words'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{counts.mastered} Mastered</span>
+            <div className="flex items-start justify-between gap-2.5 min-w-0 flex-1">
+              <div className="min-w-0 flex-1">
+                <div
+                  className={cn(
+                    'flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs uppercase tracking-widest font-sans',
+                    isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
+                  )}
+                >
+                  <span>Vocabulary Builder</span>
+                  {novelAuthor && (
+                    <span className="hidden sm:inline-flex items-center gap-2">
+                      <span aria-hidden="true">·</span>
+                      <span className="truncate">{novelAuthor}</span>
+                    </span>
+                  )}
+                  {novelYear && (
+                    <span className="hidden sm:inline-flex items-center gap-2">
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{novelYear}</span>
+                    </span>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {counts.all} {counts.all === 1 ? 'Word' : 'Words'}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{counts.mastered} Mastered</span>
+                </div>
+                <h2 className="text-lg sm:text-2xl font-serif font-bold tracking-tight truncate mt-0.5">
+                  {novelTitle}
+                </h2>
               </div>
-              <h2 className="text-xl sm:text-2xl font-serif font-bold tracking-tight truncate mt-0.5">
-                {novelTitle}
-              </h2>
+
+              {/* Mobile-pinned Close button */}
+              <div className="sm:hidden shrink-0">
+                <ModalCloseButton
+                  onClick={onClose}
+                  isDarkMode={isDarkMode}
+                  shape="square"
+                  ariaLabel="Close Vocabulary Builder"
+                />
+              </div>
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
               {/* Interactive Catalog / Flashcards Mode Switcher */}
               <div
                 className={cn(
-                  'inline-flex p-1 border font-sans',
+                  'grid grid-cols-2 w-full sm:w-auto sm:inline-flex p-1 border font-sans',
                   isDarkMode
                     ? 'bg-[#120f0d] border-[#2c241c]'
                     : 'bg-[#ebe6dc] border-[#dcd3c4]',
@@ -936,7 +948,7 @@ export function VocabularyBuilderModal({
                   type="button"
                   onClick={() => setMode('catalog')}
                   className={cn(
-                    'h-8 px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
+                    'h-9 sm:h-8 px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer',
                     mode === 'catalog'
                       ? isDarkMode
                         ? 'bg-[#2a231d] text-[#ece6dd] shadow-xs'
@@ -957,7 +969,7 @@ export function VocabularyBuilderModal({
                   }}
                   disabled={entries.length === 0}
                   className={cn(
-                    'h-8 px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
+                    'h-9 sm:h-8 px-3 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed',
                     mode === 'flashcards'
                       ? isDarkMode
                         ? 'bg-[#2a231d] text-[#ece6dd] shadow-xs'
@@ -982,20 +994,16 @@ export function VocabularyBuilderModal({
                 )}
               />
 
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={onClose}
-                aria-label="Close Vocabulary Builder"
-                className={cn(
-                  'h-10 w-10 rounded-none transition-colors cursor-pointer',
-                  isDarkMode
-                    ? 'text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]'
-                    : 'text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]',
-                )}
-              >
-                <X className="w-5 h-5" />
-              </Button>
+              <div className="hidden sm:block shrink-0">
+                <ModalCloseButton
+                  onClick={onClose}
+                  isDarkMode={isDarkMode}
+                  shape="square"
+                  className="sm:h-10 sm:w-10"
+                  iconClassName="sm:w-5 sm:h-5"
+                  ariaLabel="Close Vocabulary Builder"
+                />
+              </div>
             </div>
           </header>
 

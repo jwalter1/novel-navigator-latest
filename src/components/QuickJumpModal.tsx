@@ -20,7 +20,7 @@ import {
   splitHighlightSegments,
 } from "../lib/quickJumpSearch";
 import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
-import { ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 
 function countSceneWords(dialogue?: Array<{ text?: string }>): number {
   if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
@@ -926,8 +926,11 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                               showBookmarkedOnly && "fill-current",
                             )}
                           />
-                          <span className="tabular-nums">
+                          <span className="tabular-nums hidden sm:inline">
                             Bookmarked ({totalBookmarkedCount})
+                          </span>
+                          <span className="tabular-nums sm:hidden">
+                            {totalBookmarkedCount}
                           </span>
                         </button>
                       )}
@@ -940,6 +943,12 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                           ? "text-[#b6a897] hover:bg-[#2a231c] hover:text-white"
                           : "text-[#3d2817] hover:bg-[#eae0d0] hover:text-[#14110e]",
                       )}
+                    />
+                    <ModalCloseButton
+                      onClick={onClose}
+                      isDarkMode={isDarkMode}
+                      shape="square"
+                      ariaLabel="Close Quick Jump"
                     />
                   </div>
                 </div>

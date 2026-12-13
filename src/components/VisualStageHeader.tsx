@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "motion/react";
 import {
   BookA,
@@ -142,19 +143,34 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
   // Close Chapter / Scene / Passage dropdown when clicking outside
   useEffect(() => {
     if (!openNavMenu) return;
-    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+    const handlePointerDown = (e: PointerEvent | MouseEvent) => {
       const target = e.target as Node | null;
+      if (
+        target instanceof Element &&
+        target.closest("[data-visual-nav-backdrop='true']")
+      ) {
+        return;
+      }
       if (navDropdownRef.current && target && !navDropdownRef.current.contains(target)) {
         onOutsideDismiss?.();
         setOpenNavMenu(null);
         setNavSearchQuery("");
       }
     };
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("touchstart", handlePointerDown, { passive: true });
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onOutsideDismiss?.();
+        setOpenNavMenu(null);
+        setNavSearchQuery("");
+      }
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("keydown", handleEscape, true);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("touchstart", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("keydown", handleEscape, true);
     };
   }, [openNavMenu, setOpenNavMenu, onOutsideDismiss]);
 
@@ -444,6 +460,27 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
             <Search className="w-3.5 h-3.5" />
           </Button>
 
+          {/* Mobile Tap-Away Backdrop for Chapter / Scene / Passage Dropdown */}
+          {openNavMenu &&
+            typeof document !== "undefined" &&
+            createPortal(
+              <div
+                data-visual-nav-backdrop="true"
+                aria-hidden="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onOutsideDismiss?.();
+                  setOpenNavMenu(null);
+                  setNavSearchQuery("");
+                }}
+                className="sm:hidden fixed inset-0 z-[65] bg-black/30 backdrop-blur-[1px]"
+              />,
+              document.body,
+            )}
+
           {/* Chapter / Scene / Passage Dropdown Popover */}
           <AnimatePresence>
             {openNavMenu && (
@@ -459,6 +496,42 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                     : "bg-[#decaa9] border-[#9b7d53] text-[#1b1109]",
                 )}
               >
+                {/* Mobile Header Bar with Prominent Close Button */}
+                <div
+                  className={cn(
+                    "sm:hidden flex items-center justify-between px-3 py-2 border-b",
+                    isDarkMode
+                      ? "bg-[#1e1a16] border-[#2f2720]"
+                      : "bg-[#d2ba95] border-[#ab8e65]",
+                  )}
+                >
+                  <span className="text-[11px] font-semibold uppercase tracking-widest opacity-85">
+                    {openNavMenu === "chapter"
+                      ? "Select Chapter"
+                      : openNavMenu === "scene"
+                        ? "Select Scene"
+                        : "Jump to Passage"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOpenNavMenu(null);
+                      setNavSearchQuery("");
+                    }}
+                    aria-label="Close dropdown"
+                    className={cn(
+                      "h-8 px-2.5 inline-flex items-center gap-1 text-xs font-semibold border touch-manipulation cursor-pointer transition-colors",
+                      isDarkMode
+                        ? "border-[#3a3128] bg-[#2a231c] text-[#ece6dd] active:bg-[#383027]"
+                        : "border-[#9b7d53] bg-[#e6d5b9] text-[#1b1109] active:bg-[#c8af89]",
+                    )}
+                  >
+                    <span>Close</span>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
                 <div
                   className={cn(
                     "p-2.5 border-b flex items-center gap-2",
