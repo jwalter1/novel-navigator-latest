@@ -51,23 +51,86 @@ import {
   type OriginalPageLengthSource,
 } from "./originalPageLengthLookup.ts";
 
+import {
+  AUDITED_GENRES_SET,
+  FORBIDDEN_GENERIC_SCENE_TITLES,
+  GENERIC_SCENE_PREFIX_RE,
+  NUMERAL_PATTERN,
+  OVERVIEW_BOILERPLATE_RE,
+  VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
+  VALIDATOR_MAX_DIALOGS_PER_SCENE,
+  VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+  VALID_ELEVENLABS_VOICE_ID_RE,
+  computeAbridgedChapterContextHash,
+  computeUnabridgedChapterContextHash,
+  computeValidCharacterIdsHash,
+  hashValidationPayload,
+  resolveChaptersNeedingRevalidation,
+  validateAbridgedChapterModule,
+  validateBookDraft,
+  validateBookDraftModular,
+  validateCharactersModule,
+  validateCrossChapterInvariantsModule,
+  validateMetadataModule,
+  validateUnabridgedChapterModule,
+  type CachedAbridgedChapterValidationResult,
+  type CachedChapterValidationResult,
+  type CachedModuleValidationResult,
+  type ImportErrorParamValue,
+  type ImportErrorParams,
+  type ImportValidationCache,
+  type ImportValidationModuleName,
+  type ImportValidationModuleStats,
+  type ImportValidationReport,
+  type ValidateBookDraftModularInput,
+  type ValidateBookDraftModularOutput,
+  type ValidationIssue,
+} from "./importValidationModules.ts";
+
 const execFileAsync = promisify(execFile);
 
 export const VOICE_REGISTRY_S3_KEY = "metadata/all_voice_assignments.json";
 export const SPRITE_BATCH_SIZE = 2;
-export const VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE = 100;
-export const VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE = 30;
-export const VALIDATOR_MAX_DIALOGS_PER_SCENE = VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE;
 export {
+  AUDITED_GENRES_SET,
+  FORBIDDEN_GENERIC_SCENE_TITLES,
   MAX_SPRITES_PER_BOOK,
+  NUMERAL_PATTERN,
+  VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
+  VALIDATOR_MAX_DIALOGS_PER_SCENE,
+  VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+  computeAbridgedChapterContextHash,
   computeAdaptationLengthPlan,
+  computeUnabridgedChapterContextHash,
+  computeValidCharacterIdsHash,
+  hashValidationPayload,
   isAdaptedBookMetadata,
   lookupOriginalPageLengthWithGrounding,
   lookupOriginalPageLengthsBatchWithGrounding,
   normalizeOriginalPageLength,
+  resolveChaptersNeedingRevalidation,
+  validateAbridgedChapterModule,
+  validateBookDraft,
+  validateBookDraftModular,
+  validateCharactersModule,
+  validateCrossChapterInvariantsModule,
+  validateMetadataModule,
+  validateUnabridgedChapterModule,
   type AdaptationLengthPlan,
+  type CachedAbridgedChapterValidationResult,
+  type CachedChapterValidationResult,
+  type CachedModuleValidationResult,
+  type ImportErrorParamValue,
+  type ImportErrorParams,
+  type ImportValidationCache,
+  type ImportValidationModuleName,
+  type ImportValidationModuleStats,
+  type ImportValidationReport,
   type OriginalPageLengthLookupResult,
   type OriginalPageLengthSource,
+  type ValidateBookDraftModularInput,
+  type ValidateBookDraftModularOutput,
+  type ValidationIssue,
 };
 
 export type HarnessPipelineStage =
@@ -149,52 +212,6 @@ export function resolveNextHarnessStage(
   return "publish";
 }
 
-export const NUMERAL_PATTERN =
-  /\d|\b(Chapter\s+(One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve)|I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)\b/;
-
-export const FORBIDDEN_GENERIC_SCENE_TITLES = new Set([
-  "Opening Passage",
-  "Closing Passages",
-  "Further Discourse on the Way",
-  "The Adventure Deepens",
-  "Parley & Rejoinder",
-  "Fresh Misfortune & Jest",
-  "Quiet Reflection",
-  "Turning of the Tide",
-  "Evening Counsel",
-  "The Whole Adventure",
-  "Continuation",
-]);
-
-export type ImportErrorParamValue =
-  | string
-  | number
-  | boolean
-  | null
-  | string[]
-  | number[];
-
-export type ImportErrorParams = Record<string, ImportErrorParamValue>;
-
-export interface ValidationIssue {
-  severity: "error" | "warning";
-  chapterId?: number;
-  sceneId?: string;
-  code: string;
-  message: string;
-  params?: ImportErrorParams;
-}
-
-export interface ImportValidationReport {
-  passed: boolean;
-  checkedAt: string;
-  totalErrors: number;
-  totalWarnings: number;
-  failingChapterIds: number[];
-  repairedChapterIds: number[];
-  repairRoundsUsed: number;
-  issues: ValidationIssue[];
-}
 
 export type ImportErrorKind =
   | "validation"
@@ -501,38 +518,6 @@ export interface LiveImportPrereqsResult {
   errors: string[];
 }
 
-export const AUDITED_GENRES_SET = new Set([
-  "Literary Fiction",
-  "Philosophical Fiction",
-  "Drama",
-  "Philosophy",
-  "Satire",
-  "Modernist",
-  "Tragedy",
-  "Romance",
-  "Coming-of-Age",
-  "Russian Literature",
-  "Adventure",
-  "Nonfiction",
-  "Epic",
-  "Psychological Fiction",
-  "Religious",
-  "Dystopian",
-  "Mystery",
-  "Fantasy",
-  "Historical Fiction",
-  "Science Fiction",
-  "Expressionist",
-  "Folklore",
-  "Political Science",
-  "Mythology",
-  "Gothic Fiction",
-]);
-
-const GENERIC_SCENE_PREFIX_RE = /^(Scene|Passage|Section|Part)\b/i;
-const OVERVIEW_BOILERPLATE_RE =
-  /\b(pulitzer|nobel|hugo|nebula|adaptation|gutenberg|verbatim|unabridged)\b/i;
-const VALID_ELEVENLABS_VOICE_ID_RE = /^[A-Za-z0-9]{15,}$/;
 
 /**
  * Live preflight gate matching skills/import_book/scripts/check_import_prereqs.ts.
@@ -1052,686 +1037,11 @@ export function sanitizeStagedChapterDeterministic(input: {
   };
 }
 
-export function validateBookDraft(input: {
-  bookMode: ImportBookMode;
-  characters: Record<string, Character>;
-  chapters: Chapter[];
-  abridgedChapters?: Chapter[];
-  rawChapters?: Array<{ index: number; wordCount: number }>;
-  shortOverview?: string;
-  genre?: string[];
-  greatestBooksScore?: number | null;
-  originalPageLength?: number | null;
-  requireAssignedVoices?: boolean;
-  previousRepairedChapterIds?: number[];
-  repairRoundsUsed?: number;
-}): ImportValidationReport {
-  const issues: ValidationIssue[] = [];
-  const failingChapters = new Set<number>();
-  const validCharIds = new Set(Object.keys(input.characters));
-  const seenSceneIds = new Set<string>();
-  const speakerCounts = new Map<string, number>();
-
-  if (!Array.isArray(input.chapters) || input.chapters.length === 0) {
-    issues.push({
-      severity: "error",
-      code: "NO_CHAPTERS",
-      message: "Book has zero chapters.",
-      params: {
-        chapterCount: Array.isArray(input.chapters) ? input.chapters.length : 0,
-        bookMode: input.bookMode,
-      },
-    });
-  }
-
-  // Character schema & vocal cue audit (parity with validate_book.ts & SKILL.md)
-  for (const [key, ch] of Object.entries(input.characters || {})) {
-    if (ch.gender && ch.gender !== "male" && ch.gender !== "female") {
-      issues.push({
-        severity: "error",
-        code: "INVALID_CHARACTER_GENDER",
-        message: `Character "${key}" has invalid gender "${String(ch.gender)}" (must be "male" or "female").`,
-        params: {
-          characterId: key,
-          characterName: ch.name || key,
-          actualGender: String(ch.gender),
-          allowedGenders: ["male", "female"],
-        },
-      });
-    }
-    const leadDesc = ((ch.description || "").split(/(?<=[.!?])\s+/)[0] || "");
-    if (/\b(?:\w+|\d+)-years?-old\b/i.test(leadDesc)) {
-      issues.push({
-        severity: "warning",
-        code: "HYPHENATED_AGE_DESCRIPTOR",
-        message: `Character "${key}" uses a hyphenated age phrase in description ("${leadDesc.slice(0, 80)}"); prefer "young", "teenage", or "elderly" for exact voice matching.`,
-        params: {
-          characterId: key,
-          characterName: ch.name || key,
-          leadDescription: leadDesc.slice(0, 120),
-        },
-      });
-    }
-    if (input.requireAssignedVoices) {
-      if (!ch.voiceId || !VALID_ELEVENLABS_VOICE_ID_RE.test(ch.voiceId)) {
-        issues.push({
-          severity: "error",
-          code: "MISSING_VOICE_ID",
-          message: `Character "${key}" is missing a valid ElevenLabs voiceId.`,
-          params: {
-            characterId: key,
-            characterName: ch.name || key,
-            actualVoiceId: ch.voiceId || null,
-          },
-        });
-      }
-      if (!ch.voiceName || !ch.voiceName.trim()) {
-        issues.push({
-          severity: "error",
-          code: "MISSING_VOICE_NAME",
-          message: `Character "${key}" is missing human-readable voiceName.`,
-          params: {
-            characterId: key,
-            characterName: ch.name || key,
-            voiceId: ch.voiceId || null,
-          },
-        });
-      }
-    }
-  }
-
-  // Metadata / Short Overview / Audited Genre validation (parity with validate_book.ts)
-  if (typeof input.shortOverview === "string" && input.shortOverview.trim()) {
-    const trimmedOverview = input.shortOverview.trim();
-    const overviewWords = countWordsSimple(trimmedOverview);
-    if (overviewWords < 7 || overviewWords > 22) {
-      issues.push({
-        severity: "warning",
-        code: "OVERVIEW_WORD_COUNT",
-        message: `Short overview has ${overviewWords} words (recommended 7–22 words): "${trimmedOverview}".`,
-        params: {
-          wordCount: overviewWords,
-          minWords: 7,
-          maxWords: 22,
-          shortOverview: trimmedOverview.slice(0, 140),
-        },
-      });
-    }
-    if (OVERVIEW_BOILERPLATE_RE.test(trimmedOverview)) {
-      issues.push({
-        severity: "warning",
-        code: "OVERVIEW_BOILERPLATE",
-        message: `Short overview contains award/edition boilerplate — write a pure high-concept premise.`,
-        params: {
-          shortOverview: trimmedOverview.slice(0, 140),
-        },
-      });
-    }
-  }
-  if (Array.isArray(input.genre) && input.genre.length > 0) {
-    for (const g of input.genre) {
-      if (!AUDITED_GENRES_SET.has(g)) {
-        issues.push({
-          severity: "error",
-          code: "UNAUDITED_GENRE",
-          message: `Genre "${g}" is not in the audited 25-genre taxonomy.`,
-          params: {
-            genre: g,
-            providedGenres: input.genre,
-          },
-        });
-      }
-    }
-  }
-
-  input.chapters.forEach((chapter, idx) => {
-    const expectedId = idx + 1;
-    if (chapter.id !== expectedId) {
-      issues.push({
-        severity: "error",
-        chapterId: chapter.id,
-        code: "NON_SEQUENTIAL_CHAPTER_ID",
-        message: `Chapter ${idx + 1} has id=${chapter.id} (expected ${expectedId}).`,
-        params: {
-          chapterIndex: idx + 1,
-          actualChapterId: chapter.id,
-          expectedChapterId: expectedId,
-          chapterTitle: chapter.title || "",
-        },
-      });
-      failingChapters.add(expectedId);
-    }
-
-    if (!chapter.title || chapter.title.trim().length < 2) {
-      issues.push({
-        severity: "error",
-        chapterId: expectedId,
-        code: "EMPTY_CHAPTER_TITLE",
-        message: `Chapter ${expectedId} has an empty title.`,
-        params: {
-          chapterId: expectedId,
-          actualTitle: chapter.title || "",
-        },
-      });
-      failingChapters.add(expectedId);
-    } else if (NUMERAL_PATTERN.test(chapter.title)) {
-      issues.push({
-        severity: "error",
-        chapterId: expectedId,
-        code: "NUMERAL_CHAPTER_TITLE",
-        message: `Chapter ${expectedId} title "${chapter.title}" contains numerals or "Chapter" prefix.`,
-        params: {
-          chapterId: expectedId,
-          chapterTitle: chapter.title,
-        },
-      });
-      failingChapters.add(expectedId);
-    }
-
-    const scenes = Array.isArray(chapter.scenes) ? chapter.scenes : [];
-    if (scenes.length === 0) {
-      issues.push({
-        severity: "error",
-        chapterId: expectedId,
-        code: "EMPTY_CHAPTER_SCENES",
-        message: `Chapter ${expectedId} ("${chapter.title}") has no scenes.`,
-        params: {
-          chapterId: expectedId,
-          chapterTitle: chapter.title || "",
-          sceneCount: 0,
-        },
-      });
-      failingChapters.add(expectedId);
-    }
-
-    let chapterWordCount = 0;
-    let missingModernCount = 0;
-    let totalDialogueLines = 0;
-
-    for (const scene of scenes) {
-      if (seenSceneIds.has(scene.id)) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          sceneId: scene.id,
-          code: "DUPLICATE_SCENE_ID",
-          message: `Duplicate scene id "${scene.id}".`,
-          params: {
-            chapterId: expectedId,
-            sceneId: scene.id,
-            sceneTitle: String(scene.title || ""),
-          },
-        });
-        failingChapters.add(expectedId);
-      }
-      seenSceneIds.add(scene.id);
-
-      const sceneTitle = String(scene.title || "").trim();
-      if (!sceneTitle) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          sceneId: scene.id,
-          code: "EMPTY_SCENE_TITLE",
-          message: `Scene ${scene.id} is missing a title.`,
-          params: {
-            chapterId: expectedId,
-            sceneId: scene.id,
-          },
-        });
-        failingChapters.add(expectedId);
-      } else {
-        if (NUMERAL_PATTERN.test(sceneTitle)) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "NUMERAL_SCENE_TITLE",
-            message: `Scene ${scene.id} title "${sceneTitle}" contains numerals.`,
-            params: {
-              chapterId: expectedId,
-              sceneId: scene.id,
-              sceneTitle,
-            },
-          });
-          failingChapters.add(expectedId);
-        }
-        if (FORBIDDEN_GENERIC_SCENE_TITLES.has(sceneTitle) || GENERIC_SCENE_PREFIX_RE.test(sceneTitle)) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "GENERIC_SCENE_TITLE",
-            message: `Scene ${scene.id} uses forbidden generic title "${sceneTitle}".`,
-            params: {
-              chapterId: expectedId,
-              sceneId: scene.id,
-              sceneTitle,
-            },
-          });
-          failingChapters.add(expectedId);
-        }
-      }
-
-      const dialogue = Array.isArray(scene.dialogue) ? scene.dialogue : [];
-      if (dialogue.length === 0) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          sceneId: scene.id,
-          code: "EMPTY_SCENE_DIALOGUE",
-          message: `Scene ${scene.id} has 0 dialogue entries.`,
-          params: {
-            chapterId: expectedId,
-            sceneId: scene.id,
-            dialogueCount: 0,
-          },
-        });
-        failingChapters.add(expectedId);
-      } else if (dialogue.length > VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          sceneId: scene.id,
-          code: "SCENE_EXCEEDS_MAX_DIALOGS",
-          message: `Scene ${scene.id} has ${dialogue.length} dialogs (max ${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE}).`,
-          params: {
-            chapterId: expectedId,
-            sceneId: scene.id,
-            dialogueCount: dialogue.length,
-            maxDialogs: VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
-          },
-        });
-        failingChapters.add(expectedId);
-      }
-
-      for (let lineIdx = 0; lineIdx < dialogue.length; lineIdx++) {
-        const line = dialogue[lineIdx];
-        totalDialogueLines += 1;
-        const text = String(line.text || "").trim();
-        chapterWordCount += countWordsSimple(text);
-        if (!text) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "EMPTY_DIALOGUE_TEXT",
-            message: `Scene ${scene.id} contains an empty dialogue line.`,
-            params: {
-              chapterId: expectedId,
-              sceneId: scene.id,
-              lineIndex: lineIdx,
-              characterId: line.characterId || "narrator",
-            },
-          });
-          failingChapters.add(expectedId);
-        }
-        const cid = line.characterId || "narrator";
-        speakerCounts.set(cid, (speakerCounts.get(cid) || 0) + 1);
-        if (!validCharIds.has(cid)) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "UNKNOWN_CHARACTER_ID",
-            message: `Scene ${scene.id} references unknown characterId "${cid}".`,
-            params: {
-              chapterId: expectedId,
-              sceneId: scene.id,
-              lineIndex: lineIdx,
-              characterId: cid,
-              validCharacterCount: validCharIds.size,
-            },
-          });
-          failingChapters.add(expectedId);
-        }
-        if (input.bookMode === "early_modern_verse") {
-          if (!line.modernText || !line.modernText.trim()) {
-            missingModernCount += 1;
-          }
-        }
-      }
-    }
-
-    if (input.bookMode === "early_modern_verse" && missingModernCount > 0) {
-      issues.push({
-        severity: "error",
-        chapterId: expectedId,
-        code: "MISSING_MODERN_TEXT",
-        message: `Chapter ${expectedId} is missing modernText on ${missingModernCount}/${totalDialogueLines} lines.`,
-        params: {
-          chapterId: expectedId,
-          missingModernCount,
-          totalDialogueLines,
-        },
-      });
-      failingChapters.add(expectedId);
-    }
-
-    // Verbatim prose word-retention check for non-adaptation modes
-    if (input.bookMode !== "editorial_adaptation" && input.rawChapters) {
-      const rawCh = input.rawChapters[idx];
-      if (rawCh && rawCh.wordCount >= 120) {
-        const ratio = chapterWordCount / rawCh.wordCount;
-        const retentionPercent = Math.round(ratio * 100);
-        if (ratio < 0.72) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            code: "LOW_PROSE_RETENTION",
-            message: `Chapter ${expectedId} retained only ${retentionPercent}% of source words (${chapterWordCount}/${rawCh.wordCount}).`,
-            params: {
-              chapterId: expectedId,
-              chapterWordCount,
-              rawWordCount: rawCh.wordCount,
-              retentionPercent,
-              minRetentionPercent: 72,
-            },
-          });
-          failingChapters.add(expectedId);
-        } else if (ratio < 0.85) {
-          issues.push({
-            severity: "warning",
-            chapterId: expectedId,
-            code: "MODERATE_PROSE_RETENTION",
-            message: `Chapter ${expectedId} retained ${retentionPercent}% of source words (${chapterWordCount}/${rawCh.wordCount}).`,
-            params: {
-              chapterId: expectedId,
-              chapterWordCount,
-              rawWordCount: rawCh.wordCount,
-              retentionPercent,
-              recommendedRetentionPercent: 85,
-            },
-          });
-        }
-      }
-    }
-
-    // Expanded Editorial Adaptation depth check (scaled to 50% of originalPageLength when known)
-    if (input.bookMode === "editorial_adaptation") {
-      const lengthPlan = computeAdaptationLengthPlan(
-        input.originalPageLength ?? null,
-        input.chapters.length,
-      );
-      const minScenes = Math.max(2, lengthPlan.minScenesPerChapter - 1);
-      const minLines = Math.max(16, minScenes * Math.max(6, lengthPlan.minDialogsPerScene - 2));
-      const minRecommendedWords = Math.max(650, Math.round(lengthPlan.targetWordsPerChapter * 0.52));
-      if (scenes.length < minScenes || totalDialogueLines < minLines) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          code: "ADAPTATION_UNDER_EXPANDED",
-          message: `Chapter ${expectedId} has only ${scenes.length} scenes / ${totalDialogueLines} lines (adaptation target: ${lengthPlan.minScenesPerChapter}–${lengthPlan.maxScenesPerChapter} scenes, >=${minLines} lines${lengthPlan.originalPageLength ? ` for 50% of ${lengthPlan.originalPageLength}-page original` : ""}).`,
-          params: {
-            chapterId: expectedId,
-            sceneCount: scenes.length,
-            minScenes,
-            totalDialogueLines,
-            minLines,
-            chapterWordCount,
-            targetWordsPerChapter: lengthPlan.targetWordsPerChapter,
-          },
-        });
-        failingChapters.add(expectedId);
-      } else if (chapterWordCount < minRecommendedWords) {
-        issues.push({
-          severity: "warning",
-          chapterId: expectedId,
-          code: "ADAPTATION_THIN_PROSE",
-          message: `Chapter ${expectedId} has ${chapterWordCount} words (target ~${lengthPlan.targetWordsPerChapter.toLocaleString()} words/chapter${lengthPlan.originalPageLength ? ` toward ~${lengthPlan.targetPages} adapted pages, 50% of ${lengthPlan.originalPageLength} pp. original` : ""}).`,
-          params: {
-            chapterId: expectedId,
-            chapterWordCount,
-            minRecommendedWords,
-            targetWordsPerChapter: lengthPlan.targetWordsPerChapter,
-          },
-        });
-      }
-    }
-  });
-
-  // Per-character speaker count audit (flags silent cast members)
-  const silentCast = Object.keys(input.characters || {}).filter(
-    (cid) => cid !== "narrator" && (speakerCounts.get(cid) || 0) === 0,
-  );
-  if (silentCast.length > 0) {
-    issues.push({
-      severity: "warning",
-      code: "SILENT_CAST_MEMBERS",
-      message: `${silentCast.length} cast character(s) have 0 attributed dialogue lines: ${silentCast.slice(0, 6).join(", ")}.`,
-      params: {
-        silentCount: silentCast.length,
-        silentCharacterIds: silentCast.slice(0, 12),
-      },
-    });
-  }
-
-  // Full abridged edition validation (parity with validate_book.ts)
-  if (Array.isArray(input.abridgedChapters) && input.abridgedChapters.length > 0) {
-    const seenAbridgedSceneIds = new Set<string>();
-    input.abridgedChapters.forEach((chapter, idx) => {
-      const expectedId = idx + 1;
-      if (chapter.id !== expectedId) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          code: "ABRIDGED_NON_SEQUENTIAL_CHAPTER_ID",
-          message: `Abridged Chapter ${idx + 1} has id=${chapter.id} (expected ${expectedId}).`,
-          params: {
-            edition: "abridged",
-            chapterIndex: idx + 1,
-            actualChapterId: chapter.id,
-            expectedChapterId: expectedId,
-          },
-        });
-      }
-      if (NUMERAL_PATTERN.test(String(chapter.title || ""))) {
-        issues.push({
-          severity: "error",
-          chapterId: expectedId,
-          code: "ABRIDGED_NUMERAL_CHAPTER_TITLE",
-          message: `Abridged Chapter ${expectedId} title "${chapter.title}" contains numerals.`,
-          params: {
-            edition: "abridged",
-            chapterId: expectedId,
-            chapterTitle: String(chapter.title || ""),
-          },
-        });
-      }
-      for (const scene of chapter.scenes || []) {
-        if (seenAbridgedSceneIds.has(scene.id)) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "ABRIDGED_DUPLICATE_SCENE_ID",
-            message: `Abridged duplicate scene id "${scene.id}".`,
-            params: {
-              edition: "abridged",
-              chapterId: expectedId,
-              sceneId: scene.id,
-            },
-          });
-        }
-        seenAbridgedSceneIds.add(scene.id);
-        const st = String(scene.title || "").trim();
-        if (NUMERAL_PATTERN.test(st)) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "ABRIDGED_NUMERAL_SCENE_TITLE",
-            message: `Abridged scene ${scene.id} title "${st}" contains numerals.`,
-            params: {
-              edition: "abridged",
-              chapterId: expectedId,
-              sceneId: scene.id,
-              sceneTitle: st,
-            },
-          });
-        }
-        if (FORBIDDEN_GENERIC_SCENE_TITLES.has(st) || GENERIC_SCENE_PREFIX_RE.test(st)) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "ABRIDGED_GENERIC_SCENE_TITLE",
-            message: `Abridged scene ${scene.id} uses generic title "${st}".`,
-            params: {
-              edition: "abridged",
-              chapterId: expectedId,
-              sceneId: scene.id,
-              sceneTitle: st,
-            },
-          });
-        }
-        const dlg = Array.isArray(scene.dialogue) ? scene.dialogue : [];
-        if (dlg.length === 0 || dlg.length > VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE) {
-          issues.push({
-            severity: "error",
-            chapterId: expectedId,
-            sceneId: scene.id,
-            code: "ABRIDGED_SCENE_DIALOG_BOUNDS",
-            message: `Abridged scene ${scene.id} has ${dlg.length} dialogs (must be 1..${VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE}).`,
-            params: {
-              edition: "abridged",
-              chapterId: expectedId,
-              sceneId: scene.id,
-              dialogueCount: dlg.length,
-              minDialogs: 1,
-              maxDialogs: VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
-            },
-          });
-        }
-        for (let lineIdx = 0; lineIdx < dlg.length; lineIdx++) {
-          const line = dlg[lineIdx];
-          const cid = line.characterId || "narrator";
-          if (!validCharIds.has(cid)) {
-            issues.push({
-              severity: "error",
-              chapterId: expectedId,
-              sceneId: scene.id,
-              code: "ABRIDGED_UNKNOWN_CHARACTER_ID",
-              message: `Abridged scene ${scene.id} references unknown characterId "${cid}".`,
-              params: {
-                edition: "abridged",
-                chapterId: expectedId,
-                sceneId: scene.id,
-                lineIndex: lineIdx,
-                characterId: cid,
-              },
-            });
-          }
-          if (input.bookMode === "early_modern_verse" && (!line.modernText || !line.modernText.trim())) {
-            issues.push({
-              severity: "error",
-              chapterId: expectedId,
-              sceneId: scene.id,
-              code: "ABRIDGED_MISSING_MODERN_TEXT",
-              message: `Abridged scene ${scene.id} is missing modernText on a verse line.`,
-              params: {
-                edition: "abridged",
-                chapterId: expectedId,
-                sceneId: scene.id,
-                lineIndex: lineIdx,
-                characterId: cid,
-              },
-            });
-          }
-        }
-      }
-    });
-  }
-
-  // Editorial adaptation disclosure & abridged distinctness checks
-  if (input.bookMode === "editorial_adaptation" && input.chapters.length > 0) {
-    const firstLine = input.chapters[0]?.scenes?.[0]?.dialogue?.[0]?.text || "";
-    if (!/Editorial Note:/i.test(firstLine)) {
-      issues.push({
-        severity: "error",
-        chapterId: 1,
-        code: "MISSING_EDITORIAL_NOTE",
-        message: 'Chapter 1, Scene 1, Line 1 must begin with an explicit "Editorial Note:" disclosure.',
-        params: {
-          edition: "unabridged",
-          chapterId: 1,
-          firstLinePreview: firstLine.slice(0, 80),
-        },
-      });
-      failingChapters.add(1);
-    }
-
-    if (Array.isArray(input.abridgedChapters) && input.abridgedChapters.length > 0) {
-      const abridgedFirstLine =
-        input.abridgedChapters[0]?.scenes?.[0]?.dialogue?.[0]?.text || "";
-      if (!/Editorial Note:/i.test(abridgedFirstLine)) {
-        issues.push({
-          severity: "error",
-          chapterId: 1,
-          code: "MISSING_ABRIDGED_EDITORIAL_NOTE",
-          message:
-            'Abridged Chapter 1, Scene 1, Line 1 must begin with an explicit "Editorial Note:" disclosure.',
-          params: {
-            edition: "abridged",
-            chapterId: 1,
-            firstLinePreview: abridgedFirstLine.slice(0, 80),
-          },
-        });
-      }
-      const unabLineCount = input.chapters.reduce(
-        (sum, c) => sum + (c.scenes || []).reduce((s, sc) => s + (sc.dialogue || []).length, 0),
-        0,
-      );
-      const abrLineCount = input.abridgedChapters.reduce(
-        (sum, c) => sum + (c.scenes || []).reduce((s, sc) => s + (sc.dialogue || []).length, 0),
-        0,
-      );
-      if (input.chapters.length > 1 && unabLineCount > 0 && abrLineCount >= unabLineCount) {
-        issues.push({
-          severity: "error",
-          chapterId: 1,
-          code: "ABRIDGED_NOT_CONDENSED",
-          message: `Abridged edition (${abrLineCount} lines) is not condensed relative to Unabridged (${unabLineCount} lines).`,
-          params: {
-            edition: "abridged",
-            abridgedLines: abrLineCount,
-            unabridgedLines: unabLineCount,
-            ratioPercent: Math.round((abrLineCount / unabLineCount) * 100),
-          },
-        });
-      } else if (unabLineCount > 0 && abrLineCount >= Math.round(unabLineCount * 0.85)) {
-        issues.push({
-          severity: "warning",
-          chapterId: 1,
-          code: "ABRIDGED_NOT_CONDENSED",
-          message: `Abridged edition (${abrLineCount} lines) is too close in length to Unabridged (${unabLineCount} lines).`,
-          params: {
-            edition: "abridged",
-            abridgedLines: abrLineCount,
-            unabridgedLines: unabLineCount,
-            ratioPercent: Math.round((abrLineCount / unabLineCount) * 100),
-          },
-        });
-      }
-    }
-  }
-
-  const totalErrors = issues.filter((i) => i.severity === "error").length;
-  const totalWarnings = issues.filter((i) => i.severity === "warning").length;
-
-  return {
-    passed: totalErrors === 0,
-    checkedAt: new Date().toISOString(),
-    totalErrors,
-    totalWarnings,
-    failingChapterIds: Array.from(failingChapters).sort((a, b) => a - b),
-    repairedChapterIds: Array.from(new Set(input.previousRepairedChapterIds || [])).sort(
-      (a, b) => a - b,
-    ),
-    repairRoundsUsed: input.repairRoundsUsed || 0,
-    issues: issues.slice(0, 250),
-  };
-}
+// `validateBookDraft` and per-module validators (`validateCharactersModule`,
+// `validateMetadataModule`, `validateUnabridgedChapterModule`,
+// `validateAbridgedChapterModule`, `validateCrossChapterInvariantsModule`,
+// `validateBookDraftModular`, `resolveChaptersNeedingRevalidation`) are defined in
+// `server/importValidationModules.ts` and re-exported above.
 
 // ============================================================================
 // Multimodal Gemini Vision Cover Critic + Real ImageMagick Optimization

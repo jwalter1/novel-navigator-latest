@@ -1,13 +1,20 @@
 import type { Express } from "express";
-import type { S3Client } from "@aws-sdk/client-s3";
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  type S3Client,
+} from "@aws-sdk/client-s3";
 import type { GoogleGenAI } from "@google/genai";
 import { requireAdminMiddleware } from "./authAndQuota.ts";
 import {
   loadImportedCatalogNovelsFromS3,
   loadImportedCatalogRecordsFromS3,
+  patchImportedCatalogManifestBasicMetadata,
   patchImportedCatalogManifestOriginalPageLengths,
   patchImportedCatalogManifestTranslators,
   patchImportedCatalogManifestWorkAuthorityIds,
+  type BookBasicMetadataPatch,
+  type ImportedCatalogManifestDeps,
 } from "./importedCatalogManifest.ts";
 import {
   bulkUpsertReimportQueueInS3,
@@ -18,6 +25,7 @@ import { backfillOriginalPageLengthsForCatalog } from "./originalPageLengthLooku
 import { resolveWorkAuthorityIdsForCatalog } from "./workAuthorityResolver.ts";
 import {
   loadCatalogBundleFromS3,
+  withCatalogBundleWriteLock,
   writeCatalogBundleToS3,
   type CatalogStoreDeps,
   type CoreCatalogBundlePayload,
@@ -27,13 +35,167 @@ import {
   normalizeWikidataId,
   type WorkAuthorityIds,
 } from "../src/lib/workAuthorityId.ts";
+import { readS3BodyBuffer } from "./s3JsonStore.ts";
 import type { NovelMetadata } from "../src/types.ts";
+
+const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{0,120}$/;
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+export interface ValidatedBasicBookMetadataPatch extends BookBasicMetadataPatch {
+  premiseProvided: boolean;
+}
+
+export function validateBasicBookMetadataPatch(rawBody: unknown):
+  | { ok: true; patch: ValidatedBasicBookMetadataPatch }
+  | { ok: false; error: string; message: string } {
+  if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+    return {
+      ok: false,
+      error: "INVALID_METADATA_PAYLOAD",
+      message: "Request body must be a JSON object.",
+    };
+  }
+
+  const body = rawBody as Record<string, unknown>;
+  const patch: ValidatedBasicBookMetadataPatch = { premiseProvided: false };
+  let fieldCount = 0;
+
+  const sanitizeSingleLine = (val: string): string =>
+    val.replace(CONTROL_CHARS_RE, "").replace(/\s+/g, " ").trim();
+
+  const sanitizeMultiLine = (val: string): string =>
+    val
+      .replace(/\r\n?/g, "\n")
+      .replace(CONTROL_CHARS_RE, "")
+      .trim();
+
+  if (body.title !== undefined) {
+    if (typeof body.title !== "string") {
+      return { ok: false, error: "INVALID_TITLE", message: "Title must be a string." };
+    }
+    const clean = sanitizeSingleLine(body.title);
+    if (!clean) {
+      return { ok: false, error: "INVALID_TITLE", message: "Title cannot be empty." };
+    }
+    if (clean.length > 240) {
+      return {
+        ok: false,
+        error: "INVALID_TITLE",
+        message: "Title must be 240 characters or fewer.",
+      };
+    }
+    patch.title = clean;
+    fieldCount += 1;
+  }
+
+  if (body.author !== undefined) {
+    if (typeof body.author !== "string") {
+      return { ok: false, error: "INVALID_AUTHOR", message: "Author must be a string." };
+    }
+    const clean = sanitizeSingleLine(body.author);
+    if (!clean) {
+      return { ok: false, error: "INVALID_AUTHOR", message: "Author cannot be empty." };
+    }
+    if (clean.length > 200) {
+      return {
+        ok: false,
+        error: "INVALID_AUTHOR",
+        message: "Author must be 200 characters or fewer.",
+      };
+    }
+    patch.author = clean;
+    fieldCount += 1;
+  }
+
+  if (body.year !== undefined || body.publicationDate !== undefined) {
+    const rawYear = body.year !== undefined ? body.year : body.publicationDate;
+    if (typeof rawYear !== "string" && typeof rawYear !== "number") {
+      return {
+        ok: false,
+        error: "INVALID_YEAR",
+        message: "Publication date must be a string or year number.",
+      };
+    }
+    const clean = sanitizeSingleLine(String(rawYear));
+    if (!clean) {
+      return {
+        ok: false,
+        error: "INVALID_YEAR",
+        message: "Publication date cannot be empty.",
+      };
+    }
+    if (clean.length > 60) {
+      return {
+        ok: false,
+        error: "INVALID_YEAR",
+        message: "Publication date must be 60 characters or fewer.",
+      };
+    }
+    patch.year = clean;
+    fieldCount += 1;
+  }
+
+  if (body.description !== undefined) {
+    if (typeof body.description !== "string") {
+      return {
+        ok: false,
+        error: "INVALID_DESCRIPTION",
+        message: "Description must be a string.",
+      };
+    }
+    const clean = sanitizeMultiLine(body.description);
+    if (clean.length > 2500) {
+      return {
+        ok: false,
+        error: "INVALID_DESCRIPTION",
+        message: "Description must be 2,500 characters or fewer.",
+      };
+    }
+    patch.description = clean;
+    fieldCount += 1;
+  }
+
+  const rawPremise =
+    body.premise !== undefined ? body.premise : body.shortOverview;
+  if (rawPremise !== undefined) {
+    if (rawPremise !== null && typeof rawPremise !== "string") {
+      return {
+        ok: false,
+        error: "INVALID_PREMISE",
+        message: "Premise must be a string.",
+      };
+    }
+    const clean = typeof rawPremise === "string" ? sanitizeSingleLine(rawPremise) : "";
+    if (clean.length > 400) {
+      return {
+        ok: false,
+        error: "INVALID_PREMISE",
+        message: "Premise must be 400 characters or fewer.",
+      };
+    }
+    patch.shortOverview = clean;
+    patch.premiseProvided = true;
+    fieldCount += 1;
+  }
+
+  if (fieldCount === 0) {
+    return {
+      ok: false,
+      error: "EMPTY_METADATA_PATCH",
+      message:
+        "Provide at least one field to update (title, author, year, description, or premise).",
+    };
+  }
+
+  return { ok: true, patch };
+}
 
 export interface CatalogMetadataRoutesDeps {
   getGenAI: () => GoogleGenAI | null;
   getS3Client: () => S3Client | null;
   getS3Bucket: () => string | undefined;
   staticCatalogDeps: CatalogStoreDeps;
+  neonStore?: ImportedCatalogManifestDeps["neonStore"];
 }
 
 export interface ShortAdaptationMatch {
@@ -130,7 +292,12 @@ export function registerCatalogMetadataRoutes(
   app: Express,
   deps: CatalogMetadataRoutesDeps,
 ) {
-  const { getGenAI, getS3Client, getS3Bucket, staticCatalogDeps } = deps;
+  const { getGenAI, getS3Client, getS3Bucket, staticCatalogDeps, neonStore } = deps;
+  const manifestDeps: ImportedCatalogManifestDeps = {
+    getS3Client,
+    getS3Bucket,
+    ...(neonStore ? { neonStore } : {}),
+  };
 
   const runCatalogTranslatorBackfill = async (options?: {
     dryRun?: boolean;
@@ -625,6 +792,243 @@ export function registerCatalogMetadataRoutes(
         res.status(500).json({
           error: "WORK_AUTHORITY_BACKFILL_FAILED",
           message: err?.message || "Failed to backfill work authority IDs.",
+        });
+      }
+    },
+  );
+
+  const syncPerNovelMetadataJsonIfPresent = async (
+    novelId: string,
+    patch: ValidatedBasicBookMetadataPatch,
+  ): Promise<boolean> => {
+    const s3 = getS3Client();
+    const bucket = getS3Bucket();
+    if (!s3 || !bucket) return false;
+    const key = `novels/${novelId}/metadata.json`;
+    try {
+      const existingResp = await s3.send(
+        new GetObjectCommand({ Bucket: bucket, Key: key }),
+      );
+      if (!existingResp.Body) return false;
+      const buf = await readS3BodyBuffer(existingResp.Body);
+      const parsed = JSON.parse(buf.toString("utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return false;
+      }
+      const nextObj = {
+        ...parsed,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.author !== undefined ? { author: patch.author } : {}),
+        ...(patch.year !== undefined ? { year: patch.year } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+      };
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: key,
+          Body: JSON.stringify(nextObj, null, 2),
+          ContentType: "application/json; charset=utf-8",
+        }),
+      );
+      return true;
+    } catch (err: any) {
+      if (
+        err?.name === "NoSuchKey" ||
+        err?.Code === "NoSuchKey" ||
+        err?.$metadata?.httpStatusCode === 404
+      ) {
+        return false;
+      }
+      console.warn(
+        `[Catalog] Non-fatal warning updating novels/${novelId}/metadata.json:`,
+        err?.message || err,
+      );
+      return false;
+    }
+  };
+
+  app.get(
+    "/api/admin/catalog/novels/:novelId/metadata",
+    requireAdminMiddleware,
+    async (req, res) => {
+      try {
+        const novelId = String(req.params.novelId || "").trim();
+        if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+          return res.status(400).json({
+            error: "INVALID_NOVEL_ID",
+            message: "Invalid book identifier.",
+          });
+        }
+
+        const [coreEntry, importedRecords] = await Promise.all([
+          loadCatalogBundleFromS3("core", staticCatalogDeps, false).catch(() => null),
+          loadImportedCatalogRecordsFromS3(manifestDeps, false).catch(() => []),
+        ]);
+
+        const coreMeta = coreEntry?.payload.novelsMetadata.find((n) => n.id === novelId);
+        const importedRec = importedRecords.find((r) => r.id === novelId);
+
+        if (!coreMeta && !importedRec) {
+          return res.status(404).json({
+            error: "NOVEL_NOT_FOUND",
+            message: `Book "${novelId}" was not found in the catalog.`,
+          });
+        }
+
+        const mergedMetadata: NovelMetadata = {
+          ...(coreMeta || ({} as NovelMetadata)),
+          ...(importedRec?.metadata || ({} as NovelMetadata)),
+          id: novelId,
+        };
+        const premise =
+          importedRec?.shortOverview?.trim() ||
+          coreEntry?.payload.novelShortOverviews?.[novelId]?.trim() ||
+          "";
+
+        return res.json({
+          novelId,
+          metadata: mergedMetadata,
+          premise,
+          sources: {
+            inCore: Boolean(coreMeta),
+            inImported: Boolean(importedRec),
+          },
+        });
+      } catch (err: any) {
+        console.error("[Catalog] Failed to fetch book metadata:", err);
+        return res.status(500).json({
+          error: "FETCH_BOOK_METADATA_FAILED",
+          message: err?.message || "Failed to load book metadata.",
+        });
+      }
+    },
+  );
+
+  app.patch(
+    "/api/admin/catalog/novels/:novelId/metadata",
+    requireAdminMiddleware,
+    async (req, res) => {
+      try {
+        const novelId = String(req.params.novelId || "").trim();
+        if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+          return res.status(400).json({
+            error: "INVALID_NOVEL_ID",
+            message: "Invalid book identifier.",
+          });
+        }
+
+        const validation = validateBasicBookMetadataPatch(req.body);
+        if (validation.ok === false) {
+          return res.status(400).json({
+            error: validation.error,
+            message: validation.message,
+          });
+        }
+
+        const { patch } = validation;
+        let updatedCore = false;
+        let coreUpdatedMeta: NovelMetadata | undefined;
+        let corePremise = "";
+
+        // 1. Update Imported Catalog Manifest (Neon / S3 manifest.json) if present
+        const importedResult = await patchImportedCatalogManifestBasicMetadata(
+          manifestDeps,
+          novelId,
+          patch,
+        );
+        const updatedImported = importedResult.updated;
+
+        // 2. Update Core Catalog Bundle (novelsMetadata + novelShortOverviews) under write lock
+        const s3 = getS3Client();
+        const bucket = getS3Bucket();
+        if (s3 && bucket) {
+          await withCatalogBundleWriteLock("core", async () => {
+            const coreEntry = await loadCatalogBundleFromS3(
+              "core",
+              staticCatalogDeps,
+              true,
+            ).catch(() => null);
+            if (!coreEntry) return;
+
+            let coreChanged = false;
+            const nextNovels = coreEntry.payload.novelsMetadata.map((item) => {
+              if (item.id !== novelId) return item;
+              coreChanged = true;
+              const nextItem: NovelMetadata = {
+                ...item,
+                ...(patch.title !== undefined ? { title: patch.title } : {}),
+                ...(patch.author !== undefined ? { author: patch.author } : {}),
+                ...(patch.year !== undefined ? { year: patch.year } : {}),
+                ...(patch.description !== undefined
+                  ? { description: patch.description }
+                  : {}),
+              };
+              coreUpdatedMeta = nextItem;
+              return nextItem;
+            });
+
+            const nextShortOverviews: Record<string, string> = {
+              ...(coreEntry.payload.novelShortOverviews || {}),
+            };
+            if (patch.premiseProvided && (coreChanged || updatedImported || Object.prototype.hasOwnProperty.call(nextShortOverviews, novelId))) {
+              if (patch.shortOverview && patch.shortOverview.trim()) {
+                nextShortOverviews[novelId] = patch.shortOverview.trim();
+              } else {
+                delete nextShortOverviews[novelId];
+              }
+              coreChanged = true;
+            }
+            corePremise = nextShortOverviews[novelId] || "";
+
+            if (coreChanged) {
+              const nextCore: CoreCatalogBundlePayload = {
+                ...coreEntry.payload,
+                version: new Date().toISOString(),
+                novelsMetadata: nextNovels,
+                novelShortOverviews: nextShortOverviews,
+              };
+              await writeCatalogBundleToS3("core", nextCore, staticCatalogDeps);
+              updatedCore = true;
+            }
+          });
+        }
+
+        if (!updatedCore && !updatedImported) {
+          return res.status(404).json({
+            error: "NOVEL_NOT_FOUND",
+            message: `Book "${novelId}" was not found in the catalog.`,
+          });
+        }
+
+        // 3. Best-effort sync of per-novel S3 metadata.json if it exists
+        const updatedNovelMetadataFile = await syncPerNovelMetadataJsonIfPresent(
+          novelId,
+          patch,
+        );
+
+        const mergedMetadata: NovelMetadata = {
+          ...(coreUpdatedMeta || ({} as NovelMetadata)),
+          ...(importedResult.record?.metadata || ({} as NovelMetadata)),
+          id: novelId,
+        };
+        const finalPremise = patch.premiseProvided
+          ? patch.shortOverview || ""
+          : importedResult.record?.shortOverview?.trim() || corePremise || "";
+
+        return res.json({
+          success: true,
+          novelId,
+          metadata: mergedMetadata,
+          premise: finalPremise,
+          updatedCore,
+          updatedImported,
+          updatedNovelMetadataFile,
+        });
+      } catch (err: any) {
+        console.error("[Catalog] Failed to update book metadata:", err);
+        return res.status(500).json({
+          error: "UPDATE_BOOK_METADATA_FAILED",
+          message: err?.message || "Failed to update book metadata.",
         });
       }
     },

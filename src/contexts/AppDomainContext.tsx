@@ -9,6 +9,7 @@ import type {
 import type { AvailableNovelsFilters } from "../services/settingsService";
 import type { RegisteredUserProfile } from "../services/adminUsersService";
 import type { SoundscapeSnapshot } from "../services/soundscapeService";
+import type { BookMetadataUpdatePayload } from "../components/admin/AdminBookMetadataTab";
 
 export interface AppDomainContextValue {
   user: User | null;
@@ -30,6 +31,7 @@ export interface AppDomainContextValue {
   handleBookArchiveChanged: (novelId: string, archived: boolean) => void;
   handleRefreshLibrary: (options?: { forceRefresh?: boolean }) => Promise<void>;
   handleCoverUpdated: (targetNovelId: string, rawCoverUrl: string) => void;
+  handleMetadataUpdated: (update: BookMetadataUpdatePayload) => void;
   coverRefreshVersion: number;
 
   bookmarks: Bookmark[];

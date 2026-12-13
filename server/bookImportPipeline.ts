@@ -63,9 +63,11 @@ import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
 import { isSqlConfigured } from "../src/db/index.ts";
 import { deleteBookFromSearchDb } from "../src/db/librarySearch.ts";
 import {
+  acquireDistributedLocksInNeon,
   archiveAssociatedQueueItemsForImportedBooksInNeon,
   deleteImportJobFromNeon,
   ensureImportNeonSchema,
+  getAnalysisSessionFromNeon,
   isImportNeonReady,
   listArchivedJobStatusesFromNeon,
   listImportJobPlansFromNeon,
@@ -74,6 +76,9 @@ import {
   markImportQueueMatchingBookInProgressInNeon,
   markImportQueueMatchingBookQueuedInNeon,
   markImportQueueMatchingBookReimportInNeon,
+  releaseDistributedLocksByOwnerInNeon,
+  renewDistributedLocksByOwnerInNeon,
+  saveAnalysisSessionInNeon,
   saveImportJobInNeon,
   upsertImportQueueItemInNeon,
 } from "../src/db/importStore.ts";
@@ -103,6 +108,7 @@ import {
   type ImportErrorQueueEntry,
   type ImportJobStatusRecord,
   type ImportStageRecord,
+  type ImportValidationCache,
   type ImportValidationReport,
   lookupOriginalPageLengthWithGrounding,
   lookupSuggestedCatalogScores,
@@ -110,12 +116,14 @@ import {
   MAX_SPRITES_PER_BOOK,
   normalizeOriginalPageLength,
   optimizeCoverWithImageMagick,
+  resolveChaptersNeedingRevalidation,
   resolvePreservedBookPremise,
   sanitizeStagedChapterDeterministic,
   screenBookContentSafety,
   selectSpriteTargetCharacterIds,
   SPRITE_BATCH_SIZE,
   validateBookDraft,
+  validateBookDraftModular,
   VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
   VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
   VOICE_REGISTRY_S3_KEY,
@@ -461,6 +469,8 @@ export interface ScratchPlanState {
 
   // Harness / Cover / Sprite / Voice QA telemetry
   validationReport: ImportValidationReport | null;
+  validationCache?: ImportValidationCache | null;
+  dirtyValidationChapterIds?: number[];
   repairedChapterIds: number[];
   repairRoundsUsed: number;
   pendingRepairQueue: number[];
@@ -3613,7 +3623,7 @@ ${summaryInput}`,
     }
 
     // ------------------------------------------------------------------
-    // STAGE 5: Validation Harness & Targeted Auto-Repair (up to 2 rounds)
+    // STAGE 5: Modular Validation Harness & Targeted Auto-Repair (up to 2 rounds)
     // ------------------------------------------------------------------
     if (plan.stage === "validate") {
       plan.stageLabel = "Validating chapter integrity & auto-repairing issues";
@@ -3625,47 +3635,71 @@ ${summaryInput}`,
       ]);
       if (!source || !characters) throw new Error("Missing scratch files for validation.");
 
-      const chapters: Chapter[] = [];
-      const abridgedChapters: Chapter[] = [];
-      const S3_CHAPTER_READ_BATCH = 10;
-      for (let start = 1; start <= plan.totalChapters; start += S3_CHAPTER_READ_BATCH) {
-        const end = Math.min(plan.totalChapters, start + S3_CHAPTER_READ_BATCH - 1);
-        const indices = Array.from({ length: end - start + 1 }, (_, offset) => start + offset);
-        const batchResults = await Promise.all(
-          indices.map(async (i) => {
-            const [ch, abCh] = await Promise.all([
-              s3ReadJson<Chapter>(s3Client, bucket, scratchKey(jobId, `chapters/${chapterFileName(i)}`)),
-              plan.options.includeAbridged
-                ? s3ReadJson<Chapter>(s3Client, bucket, scratchKey(jobId, `abridged/${chapterFileName(i)}`))
-                : Promise.resolve(null),
-            ]);
-            return { ch, abCh };
-          }),
-        );
-        for (const { ch, abCh } of batchResults) {
-          if (ch) chapters.push(ch);
-          if (abCh) abridgedChapters.push(abCh);
-        }
-      }
+      const rawChaptersSlice = source.chapters.slice(0, plan.totalChapters);
+      const validCharIds = new Set(Object.keys(characters));
+      const dirtyUnabSet = new Set<number>(
+        Array.isArray(plan.dirtyValidationChapterIds) ? plan.dirtyValidationChapterIds : [],
+      );
+      const loadedChaptersById: Record<number, Chapter> = {};
+      const loadedAbridgedById: Record<number, Chapter> = {};
 
-      // Deterministically pre-sanitize mechanical chapter issues (numeral/generic titles,
-      // sequential chapter/scene IDs, unknown character IDs, empty dialogue lines, and
-      // oversized scenes) at $0 before deciding whether any chapter needs LLM regeneration.
-      if (chapters.length > 0) {
-        const validCharIds = new Set(Object.keys(characters));
-        const sanitizedWrites: Array<{ idx: number; chapter: Chapter; fixes: string[] }> = [];
-        for (let idx = 0; idx < chapters.length; idx++) {
+      const loadChapterSubsetFromS3 = async (
+        unabIds: number[],
+        abrIds: number[],
+      ): Promise<void> => {
+        const S3_CHAPTER_READ_BATCH = 10;
+        const allIds = Array.from(new Set([...unabIds, ...abrIds])).sort((a, b) => a - b);
+        const unabWanted = new Set(unabIds);
+        const abrWanted = new Set(abrIds);
+        for (let offset = 0; offset < allIds.length; offset += S3_CHAPTER_READ_BATCH) {
+          const slice = allIds.slice(offset, offset + S3_CHAPTER_READ_BATCH);
+          const batchResults = await Promise.all(
+            slice.map(async (chapterId) => {
+              const [ch, abCh] = await Promise.all([
+                unabWanted.has(chapterId) && !loadedChaptersById[chapterId]
+                  ? s3ReadJson<Chapter>(
+                      s3Client,
+                      bucket,
+                      scratchKey(jobId, `chapters/${chapterFileName(chapterId)}`),
+                    )
+                  : Promise.resolve(null),
+                abrWanted.has(chapterId) && !loadedAbridgedById[chapterId]
+                  ? s3ReadJson<Chapter>(
+                      s3Client,
+                      bucket,
+                      scratchKey(jobId, `abridged/${chapterFileName(chapterId)}`),
+                    )
+                  : Promise.resolve(null),
+              ]);
+              return { chapterId, ch, abCh };
+            }),
+          );
+          for (const { chapterId, ch, abCh } of batchResults) {
+            if (ch) loadedChaptersById[chapterId] = ch;
+            if (abCh) loadedAbridgedById[chapterId] = abCh;
+          }
+        }
+      };
+
+      const sanitizeLoadedChaptersDeterministic = async (
+        chapterIdsToSanitize: number[],
+        abridgedIdsToSanitize: number[],
+      ): Promise<void> => {
+        const sanitizedWrites: Array<{ chapter: Chapter; fixes: string[] }> = [];
+        for (const chapterId of chapterIdsToSanitize) {
+          const existing = loadedChaptersById[chapterId];
+          if (!existing) continue;
           const result = sanitizeStagedChapterDeterministic({
-            chapter: chapters[idx],
-            expectedChapterId: idx + 1,
+            chapter: existing,
+            expectedChapterId: chapterId,
             validCharacterIds: validCharIds,
             maxDialogsPerScene: VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
           });
           if (result.changed) {
             const paginated = paginateChapters([result.chapter])[0];
-            chapters[idx] = paginated;
+            loadedChaptersById[chapterId] = paginated;
             plan.chapterTitles[paginated.id] = paginated.title;
-            sanitizedWrites.push({ idx, chapter: paginated, fixes: result.fixesApplied });
+            sanitizedWrites.push({ chapter: paginated, fixes: result.fixesApplied });
           }
         }
         if (sanitizedWrites.length > 0) {
@@ -3685,13 +3719,11 @@ ${summaryInput}`,
             `Deterministically auto-sanitized ${sanitizedWrites.length} chapter(s) at $0 before LLM repair (ch ${sanitizedWrites.map((w) => w.chapter.id).slice(0, 12).join(", ")}).`,
           );
         }
-      }
 
-      // Deterministically sanitize abridged chapters (Editorial Note on Ch 1 + <= VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE dialogue cap)
-      if (abridgedChapters.length > 0) {
         let abridgedSanitized = false;
-        for (let abIdx = 0; abIdx < abridgedChapters.length; abIdx++) {
-          const abCh = abridgedChapters[abIdx];
+        for (const chapterId of abridgedIdsToSanitize) {
+          const abCh = loadedAbridgedById[chapterId];
+          if (!abCh) continue;
           let changed = false;
           if (
             plan.options.bookMode === "editorial_adaptation" &&
@@ -3707,7 +3739,11 @@ ${summaryInput}`,
               changed = true;
             }
           }
-          if (abCh.scenes.some((sc) => (sc.dialogue?.length || 0) > VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE)) {
+          if (
+            abCh.scenes.some(
+              (sc) => (sc.dialogue?.length || 0) > VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE,
+            )
+          ) {
             abCh.scenes = enforceSceneSizeCap(
               abCh.scenes,
               abCh.id,
@@ -3716,27 +3752,30 @@ ${summaryInput}`,
             changed = true;
           }
           if (changed) {
-            abridgedChapters[abIdx] = paginateChapters([abCh])[0];
+            loadedAbridgedById[chapterId] = paginateChapters([abCh])[0];
             await s3WriteJson(
               s3Client,
               bucket,
               scratchKey(jobId, `abridged/${chapterFileName(abCh.id)}`),
-              abridgedChapters[abIdx],
+              loadedAbridgedById[chapterId],
               plan,
             );
             abridgedSanitized = true;
           }
         }
         if (abridgedSanitized) {
-          appendPlanLog(plan, "Auto-sanitized abridged chapters for Editorial Note and scene dialog cap.");
+          appendPlanLog(
+            plan,
+            "Auto-sanitized abridged chapters for Editorial Note and scene dialog cap.",
+          );
         }
-      }
+      };
 
       const validateStepInputBase: Record<string, unknown> = {
         ...currentStepInput,
         repairRound: plan.repairRoundsUsed,
-        chapterCount: chapters.length,
-        abridgedChapterCount: abridgedChapters.length,
+        chapterCount: plan.totalChapters,
+        abridgedChapterCount: plan.options.includeAbridged ? plan.totalChapters : 0,
         characterCount: Object.keys(characters).length,
         shortOverview: plan.shortOverview,
         genre: plan.genre,
@@ -3744,22 +3783,31 @@ ${summaryInput}`,
       };
       currentStepInput = validateStepInputBase;
 
-      // If we have queued repairs in the current round, repair up to REPAIR_BATCH_SIZE chapters now
+      // If we have queued repairs in the current round, repair ONLY those failing chapters
+      // using the existing cached validation report (no full-book S3 reload or full revalidation).
       if (plan.pendingRepairQueue.length > 0) {
         const batchChapterIds = plan.pendingRepairQueue.splice(0, REPAIR_BATCH_SIZE);
-        const currentReport = validateBookDraft({
-          bookMode: plan.options.bookMode,
-          characters,
-          chapters,
-          abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
-          rawChapters: source.chapters.slice(0, plan.totalChapters),
-          shortOverview: plan.shortOverview,
-          genre: plan.genre,
-          greatestBooksScore: plan.greatestBooksScore,
-          originalPageLength: plan.originalPageLength,
-          previousRepairedChapterIds: plan.repairedChapterIds,
-          repairRoundsUsed: plan.repairRoundsUsed,
-        });
+        let currentReport = plan.validationReport;
+        if (!currentReport) {
+          await loadChapterSubsetFromS3(batchChapterIds, []);
+          const fallbackModular = validateBookDraftModular({
+            bookMode: plan.options.bookMode,
+            characters,
+            chaptersById: loadedChaptersById,
+            totalChapters: plan.totalChapters,
+            rawChapters: rawChaptersSlice,
+            shortOverview: plan.shortOverview,
+            genre: plan.genre,
+            greatestBooksScore: plan.greatestBooksScore,
+            originalPageLength: plan.originalPageLength,
+            previousRepairedChapterIds: plan.repairedChapterIds,
+            repairRoundsUsed: plan.repairRoundsUsed,
+            previousCache: plan.validationCache,
+            dirtyChapterIds: batchChapterIds,
+          });
+          currentReport = fallbackModular.report;
+          plan.validationCache = fallbackModular.cache;
+        }
 
         currentStepInput = {
           ...validateStepInputBase,
@@ -3783,7 +3831,7 @@ ${summaryInput}`,
               .map((iss) => `- [${iss.code}] ${iss.message}`)
               .join("\n");
 
-            const repaired = await generateOneStructuredChapter({
+            const repairedRaw = await generateOneStructuredChapter({
               gAI,
               plan,
               characters,
@@ -3802,6 +3850,15 @@ ${summaryInput}`,
                     })()
                   : `Ensure 100% verbatim prose retention, numeral-free titles, <=${VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE} dialogs/scene, and valid characterIds.`),
             });
+            const sanitized = sanitizeStagedChapterDeterministic({
+              chapter: repairedRaw,
+              expectedChapterId: chapterId,
+              validCharacterIds: validCharIds,
+              maxDialogsPerScene: VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+            });
+            const repaired = sanitized.changed
+              ? paginateChapters([sanitized.chapter])[0]
+              : repairedRaw;
             await s3WriteJson(
               s3Client,
               bucket,
@@ -3809,7 +3866,8 @@ ${summaryInput}`,
               repaired,
               plan,
             );
-            chapters[idx] = repaired;
+            loadedChaptersById[chapterId] = repaired;
+            dirtyUnabSet.add(chapterId);
             plan.chapterTitles[chapterId] = repaired.title;
             if (!plan.repairedChapterIds.includes(chapterId)) {
               plan.repairedChapterIds.push(chapterId);
@@ -3817,6 +3875,8 @@ ${summaryInput}`,
             appendPlanLog(plan, `Auto-repaired chapter ${chapterId}: "${repaired.title}"`);
           }),
         );
+
+        plan.dirtyValidationChapterIds = Array.from(dirtyUnabSet).sort((a, b) => a - b);
 
         // If queue still has items in this round, return and continue next step
         if (plan.pendingRepairQueue.length > 0) {
@@ -3829,13 +3889,35 @@ ${summaryInput}`,
         }
       }
 
-      // Run full validation across all staged chapters
-      const rawChaptersSlice = source.chapters.slice(0, plan.totalChapters);
-      const report = validateBookDraft({
+      // Determine ONLY the dirty / uncached chapters that actually need S3 loading & revalidation
+      const revalPlan = resolveChaptersNeedingRevalidation({
+        totalChapters: plan.totalChapters,
+        includeAbridged: Boolean(plan.options.includeAbridged),
         bookMode: plan.options.bookMode,
         characters,
-        chapters,
-        abridgedChapters: abridgedChapters.length > 0 ? abridgedChapters : undefined,
+        rawChapters: rawChaptersSlice,
+        originalPageLength: plan.originalPageLength,
+        previousCache: plan.validationCache,
+        dirtyChapterIds: Array.from(dirtyUnabSet),
+      });
+
+      await loadChapterSubsetFromS3(
+        revalPlan.unabridgedChapterIdsToLoad,
+        revalPlan.abridgedChapterIdsToLoad,
+      );
+      await sanitizeLoadedChaptersDeterministic(
+        revalPlan.unabridgedChapterIdsToLoad,
+        revalPlan.abridgedChapterIdsToLoad,
+      );
+
+      // Run incremental modular validation (untouched modules & chapters reuse cached results)
+      const { report, cache } = validateBookDraftModular({
+        bookMode: plan.options.bookMode,
+        characters,
+        chaptersById: loadedChaptersById,
+        totalChapters: plan.totalChapters,
+        abridgedChaptersById: plan.options.includeAbridged ? loadedAbridgedById : undefined,
+        totalAbridgedChapters: plan.options.includeAbridged ? plan.totalChapters : 0,
         rawChapters: rawChaptersSlice,
         shortOverview: plan.shortOverview,
         genre: plan.genre,
@@ -3843,13 +3925,24 @@ ${summaryInput}`,
         originalPageLength: plan.originalPageLength,
         previousRepairedChapterIds: plan.repairedChapterIds,
         repairRoundsUsed: plan.repairRoundsUsed,
+        previousCache: plan.validationCache,
+        dirtyChapterIds: Array.from(dirtyUnabSet),
       });
       plan.validationReport = report;
+      plan.validationCache = cache;
+      plan.dirtyValidationChapterIds = [];
+
+      if (report.moduleStats && (report.moduleStats.chaptersReused.length > 0 || report.moduleStats.modulesReused.length > 0)) {
+        appendPlanLog(
+          plan,
+          `Incremental validation reused ${report.moduleStats.chaptersReused.length}/${plan.totalChapters} cached chapter(s) and module(s) [${report.moduleStats.modulesReused.join(", ") || "none"}]; revalidated ${report.moduleStats.chaptersValidated.length} chapter(s).`,
+        );
+      }
 
       await recordValidationReportErrors(s3Client, bucket, plan, report, {
         stepInput: validateStepInputBase,
-        chapters,
-        abridgedChapters,
+        chapters: Object.values(loadedChaptersById),
+        abridgedChapters: Object.values(loadedAbridgedById),
         rawChapters: rawChaptersSlice,
         characters,
       });
@@ -4509,7 +4602,7 @@ async function analyzeBookSourceInternalImpl(
   } else {
     const cachedReclean =
       typeof recleanToken === "string" && recleanToken.trim()
-        ? analysisCache.get(recleanToken.trim())
+        ? await loadCachedAnalysisEntry(recleanToken.trim())
         : undefined;
 
     if (cachedReclean && (cachedReclean.epubBuffer || cachedReclean.uncleanedRawText)) {
@@ -4849,6 +4942,7 @@ async function analyzeBookSourceInternalImpl(
     sourceParseReport,
   };
   analysisCache.set(analysisToken, entry);
+  await saveCachedAnalysisEntryToNeon(entry);
 
   return {
     analysisToken,
@@ -4912,7 +5006,7 @@ async function createBookImportJobInternal(
 
   const entry =
     entryOverride ??
-    (typeof analysisToken === "string" ? analysisCache.get(analysisToken) : undefined);
+    (typeof analysisToken === "string" ? await loadCachedAnalysisEntry(analysisToken) : undefined);
 
   if (!entry) {
     throw new PipelineHttpError(
@@ -5273,6 +5367,8 @@ async function createBookImportJobInternal(
     abridgedCompletedIndices: [],
     chapterTitles: {},
     validationReport: null,
+    validationCache: null,
+    dirtyValidationChapterIds: [],
     repairedChapterIds: [],
     repairRoundsUsed: 0,
     pendingRepairQueue: [],
@@ -5396,6 +5492,100 @@ async function createBookImportJobInternal(
   }
 }
 
+async function saveCachedAnalysisEntryToNeon(entry: CachedAnalysisEntry): Promise<void> {
+  if (!isImportNeonReady()) return;
+  try {
+    const { epubBuffer, ...serializable } = entry;
+    const epubBase64 =
+      epubBuffer && epubBuffer.byteLength > 0 && epubBuffer.byteLength <= 15 * 1024 * 1024
+        ? epubBuffer.toString("base64")
+        : null;
+    await saveAnalysisSessionInNeon({
+      token: entry.token,
+      payload: serializable as unknown as Record<string, unknown>,
+      epubBase64,
+      ttlMs: ANALYSIS_CACHE_TTL_MS,
+    });
+  } catch (err: any) {
+    console.warn("[BookImportPipeline] Failed to mirror analysis session to Neon:", err?.message || err);
+  }
+}
+
+async function loadCachedAnalysisEntry(token: string): Promise<CachedAnalysisEntry | undefined> {
+  const trimmed = token.trim();
+  if (!trimmed) return undefined;
+  const local = analysisCache.get(trimmed);
+  if (local) return local;
+  if (!isImportNeonReady()) return undefined;
+  try {
+    const remote = await getAnalysisSessionFromNeon<Omit<CachedAnalysisEntry, "epubBuffer">>(trimmed);
+    if (!remote || !remote.payload) return undefined;
+    const hydrated: CachedAnalysisEntry = {
+      ...remote.payload,
+      token: remote.token,
+      createdAt: remote.createdAt || Date.now(),
+      epubBuffer: remote.epubBase64 ? Buffer.from(remote.epubBase64, "base64") : undefined,
+    };
+    pruneAnalysisCache();
+    analysisCache.set(trimmed, hydrated);
+    return hydrated;
+  } catch (err: any) {
+    console.warn("[BookImportPipeline] Failed to load analysis session from Neon:", err?.message || err);
+    return undefined;
+  }
+}
+
+const PIPELINE_INSTANCE_ID = `pipe_${process.env.K_REVISION || "local"}_${process.pid}_${crypto.randomBytes(3).toString("hex")}`;
+const STEP_DISTRIBUTED_LOCK_TTL_MS = 120_000;
+
+async function withDistributedJobStepLock<T>(
+  jobId: string,
+  conflictMessage: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (activeStepLocks.has(jobId)) {
+    throw new PipelineHttpError(409, conflictMessage);
+  }
+  const ownerId = `step:${jobId}:${crypto.randomBytes(4).toString("hex")}`;
+  const distributed = isImportNeonReady();
+  if (distributed) {
+    const lockRes = await acquireDistributedLocksInNeon({
+      lockKeys: [`step:${jobId}`],
+      ownerInstanceId: PIPELINE_INSTANCE_ID,
+      ownerId,
+      jobId,
+      title: `step:${jobId}`,
+      leaseMs: STEP_DISTRIBUTED_LOCK_TTL_MS,
+    });
+    if (!lockRes.acquired) {
+      throw new PipelineHttpError(409, conflictMessage);
+    }
+  }
+  activeStepLocks.add(jobId);
+  const renewTimer = distributed
+    ? setInterval(() => {
+        void renewDistributedLocksByOwnerInNeon({
+          ownerInstanceId: PIPELINE_INSTANCE_ID,
+          ownerId,
+          leaseMs: STEP_DISTRIBUTED_LOCK_TTL_MS,
+        }).catch(() => {});
+      }, 30_000)
+    : null;
+  renewTimer?.unref?.();
+  try {
+    return await fn();
+  } finally {
+    if (renewTimer) clearInterval(renewTimer);
+    activeStepLocks.delete(jobId);
+    if (distributed) {
+      await releaseDistributedLocksByOwnerInNeon({
+        ownerInstanceId: PIPELINE_INSTANCE_ID,
+        ownerId,
+      }).catch(() => {});
+    }
+  }
+}
+
 async function stepBookImportJobInternal(
   deps: BookImportPipelineDeps,
   jobId: string,
@@ -5403,17 +5593,14 @@ async function stepBookImportJobInternal(
   if (!SAFE_JOB_ID_RE.test(jobId)) {
     throw new PipelineHttpError(400, "Invalid job ID");
   }
-  if (activeStepLocks.has(jobId)) {
-    throw new PipelineHttpError(409, "A step is already running for this import job.");
-  }
-  activeStepLocks.add(jobId);
-  try {
-    return await runWithImportContext({ jobId, source: "step" }, () =>
-      executeOneImportStep(deps, jobId),
-    );
-  } finally {
-    activeStepLocks.delete(jobId);
-  }
+  return withDistributedJobStepLock(
+    jobId,
+    "A step is already running for this import job.",
+    () =>
+      runWithImportContext({ jobId, source: "step" }, () =>
+        executeOneImportStep(deps, jobId),
+      ),
+  );
 }
 
 async function publishBookImportJobInternal(
@@ -5423,85 +5610,85 @@ async function publishBookImportJobInternal(
   if (!SAFE_JOB_ID_RE.test(jobId)) {
     throw new PipelineHttpError(400, "Invalid job ID");
   }
-  if (activeStepLocks.has(jobId)) {
-    throw new PipelineHttpError(409, "This import job is currently busy.");
-  }
-  activeStepLocks.add(jobId);
-  try {
-    return await runWithImportContext({ jobId, source: "publish" }, () =>
-      publishScratchJobAtomically(deps, jobId),
-    );
-  } catch (err: any) {
-    const isQuotaHalt =
-      isImportQuotaHaltError(err) ||
-      isCreditOrQuotaError(err) ||
-      isImportQuotaHalted();
-    const errMsg = err?.message || "Failed to publish book";
-    const s3Client = deps.getS3Client();
-    const bucket = deps.getS3Bucket();
-    if (s3Client && bucket) {
-      const failedPlan = await loadScratchPlan(s3Client, bucket, jobId).catch(() => null);
-      if (failedPlan) {
-        if (isQuotaHalt) {
-          const haltEvent = isImportQuotaHaltError(err)
-            ? err.event
-            : tripImportQuotaHalt({
-                provider: "API",
-                err,
+  return withDistributedJobStepLock(
+    jobId,
+    "This import job is currently busy.",
+    async () => {
+      try {
+        return await runWithImportContext({ jobId, source: "publish" }, () =>
+          publishScratchJobAtomically(deps, jobId),
+        );
+      } catch (err: any) {
+        const isQuotaHalt =
+          isImportQuotaHaltError(err) ||
+          isCreditOrQuotaError(err) ||
+          isImportQuotaHalted();
+        const errMsg = err?.message || "Failed to publish book";
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        if (s3Client && bucket) {
+          const failedPlan = await loadScratchPlan(s3Client, bucket, jobId).catch(() => null);
+          if (failedPlan) {
+            if (isQuotaHalt) {
+              const haltEvent = isImportQuotaHaltError(err)
+                ? err.event
+                : tripImportQuotaHalt({
+                    provider: "API",
+                    err,
+                    jobId: failedPlan.jobId,
+                    novelId: failedPlan.novelId,
+                    title: failedPlan.title,
+                  });
+              failedPlan.status = "cancelled";
+              failedPlan.lastResumableStage = "publishing";
+              failedPlan.error = null;
+              failedPlan.stageLabel =
+                "Auto-paused (credits/quota limit) during publish — draft preserved";
+              appendPlanLog(
+                failedPlan,
+                `Auto-paused during publish due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason} (S3 draft preserved for resume).`,
+              );
+              await saveScratchPlan(s3Client, bucket, failedPlan).catch(() => {});
+              throw new ImportQuotaHaltError(haltEvent);
+            }
+            failedPlan.status = "failed";
+            failedPlan.lastResumableStage = "publishing";
+            failedPlan.error = errMsg;
+            failedPlan.stageLabel = `Publish failed — S3 draft preserved for retry`;
+            recordStageTransition(failedPlan, "publishing", "failed", errMsg);
+            await recordPlanErrorAndEnqueue(s3Client, bucket, failedPlan, {
+              kind: "stage_error",
+              stage: "publishing",
+              severity: "error",
+              code: "PUBLISH_FAILED",
+              message: `Atomic publish failed: ${errMsg}`,
+              params: {
+                novelId: failedPlan.novelId,
+                isReimport: Boolean(failedPlan.isReimport),
+                totalChapters: failedPlan.totalChapters,
+                errorName: String(err?.name || "Error"),
+              },
+              stepInput: {
                 jobId: failedPlan.jobId,
                 novelId: failedPlan.novelId,
                 title: failedPlan.title,
-              });
-          failedPlan.status = "cancelled";
-          failedPlan.lastResumableStage = "publishing";
-          failedPlan.error = null;
-          failedPlan.stageLabel =
-            "Auto-paused (credits/quota limit) during publish — draft preserved";
-          appendPlanLog(
-            failedPlan,
-            `Auto-paused during publish due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason} (S3 draft preserved for resume).`,
-          );
-          await saveScratchPlan(s3Client, bucket, failedPlan).catch(() => {});
-          throw new ImportQuotaHaltError(haltEvent);
+                author: failedPlan.author,
+                isReimport: Boolean(failedPlan.isReimport),
+                totalChapters: failedPlan.totalChapters,
+                completedChapters: failedPlan.completedChapterIndices.length,
+                abridgedCompletedChapters: failedPlan.abridgedCompletedIndices.length,
+                hasCoverDraft: failedPlan.hasCoverDraft,
+                generatedSpriteCount: (failedPlan.generatedSpriteIds || []).length,
+                options: failedPlan.options,
+              },
+            });
+            await saveScratchPlan(s3Client, bucket, failedPlan).catch(() => {});
+          }
         }
-        failedPlan.status = "failed";
-        failedPlan.lastResumableStage = "publishing";
-        failedPlan.error = errMsg;
-        failedPlan.stageLabel = `Publish failed — S3 draft preserved for retry`;
-        recordStageTransition(failedPlan, "publishing", "failed", errMsg);
-        await recordPlanErrorAndEnqueue(s3Client, bucket, failedPlan, {
-          kind: "stage_error",
-          stage: "publishing",
-          severity: "error",
-          code: "PUBLISH_FAILED",
-          message: `Atomic publish failed: ${errMsg}`,
-          params: {
-            novelId: failedPlan.novelId,
-            isReimport: Boolean(failedPlan.isReimport),
-            totalChapters: failedPlan.totalChapters,
-            errorName: String(err?.name || "Error"),
-          },
-          stepInput: {
-            jobId: failedPlan.jobId,
-            novelId: failedPlan.novelId,
-            title: failedPlan.title,
-            author: failedPlan.author,
-            isReimport: Boolean(failedPlan.isReimport),
-            totalChapters: failedPlan.totalChapters,
-            completedChapters: failedPlan.completedChapterIndices.length,
-            abridgedCompletedChapters: failedPlan.abridgedCompletedIndices.length,
-            hasCoverDraft: failedPlan.hasCoverDraft,
-            generatedSpriteCount: (failedPlan.generatedSpriteIds || []).length,
-            options: failedPlan.options,
-          },
-        });
-        await saveScratchPlan(s3Client, bucket, failedPlan).catch(() => {});
+        throw err;
       }
-    }
-    throw err;
-  } finally {
-    activeStepLocks.delete(jobId);
-  }
+    },
+  );
 }
 
 async function cancelBookImportJobInternal(
@@ -7725,6 +7912,22 @@ export function registerBookImportRoutes(
         return res.status(500).json({
           success: false,
           error: err?.message || "Failed to fetch headless worker status",
+        });
+      }
+    },
+  );
+
+  app.post(
+    "/api/import/headless/warmup",
+    requireAdminMiddleware,
+    async (_req: Request, res: Response) => {
+      try {
+        const warmup = await headlessWorker.runWarmupCheck();
+        return res.json({ success: true, ...warmup });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to run headless worker warmup check",
         });
       }
     },

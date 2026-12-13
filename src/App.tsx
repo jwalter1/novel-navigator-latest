@@ -888,6 +888,7 @@ export default function App() {
     handleBookArchiveChanged,
     handleRefreshLibrary,
     handleCoverUpdated,
+    handleMetadataUpdated,
   } = useCatalogState({
     user,
     selectedNovelId,
@@ -9909,6 +9910,7 @@ Keep the response concise and formatted with markdown.`;
       handleBookArchiveChanged,
       handleRefreshLibrary,
       handleCoverUpdated,
+      handleMetadataUpdated,
       coverRefreshVersion,
       bookmarks,
       setBookmarks,
@@ -9948,6 +9950,7 @@ Keep the response concise and formatted with markdown.`;
       handleBookArchiveChanged,
       handleRefreshLibrary,
       handleCoverUpdated,
+      handleMetadataUpdated,
       coverRefreshVersion,
       bookmarks,
       highlights,
@@ -10011,8 +10014,11 @@ Keep the response concise and formatted with markdown.`;
             onLogout={handleLogout}
             onManageAccount={(anchorEl) => handleManageAccount("account", anchorEl ?? null)}
             onOpenAdmin={() => setIsAdminOpen(true)}
-            onOpenAdminForNovel={(id) => {
+            onOpenAdminForNovel={(id, tab) => {
               setAdminNovelId(id);
+              if (tab) {
+                setAdminActiveTab(tab);
+              }
               setIsAdminOpen(true);
             }}
             onOpenCostDashboard={() => {

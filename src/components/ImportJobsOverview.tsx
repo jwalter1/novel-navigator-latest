@@ -271,6 +271,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   const [lastRectifyRunId, setLastRectifyRunId] = useState<string | null>(null);
   const [isRollingBackRectify, setIsRollingBackRectify] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
+  const [isBatchNoticeExpanded, setIsBatchNoticeExpanded] = useState(false);
 
   const mountedRef = useRef(true);
   const syncedJobIdsRef = useRef<Set<string>>(new Set());
@@ -292,6 +293,11 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       setBatchConcurrencyInput(String(Math.max(1, Math.round(serverBatchConcurrency))));
     }
   }, [serverBatchConcurrency]);
+
+  const serverBatchNotice = overview?.headlessBatch?.state?.notice;
+  useEffect(() => {
+    setIsBatchNoticeExpanded(false);
+  }, [serverBatchNotice]);
 
   const reconcileCompletedBatchItems = useCallback(
     async (data: UnifiedImportOverviewResponseDto) => {
@@ -852,47 +858,43 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       {hasCurrentBatch && currentBatch && (
         <div
           className={cn(
-            "rounded-xl border px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3",
+            "rounded-xl border px-4 py-3 flex flex-col gap-2.5",
             borderTone,
             surfaceBg,
           )}
         >
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs flex-wrap">
-              {currentBatchRunning ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
-              ) : (
-                <Server className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-              )}
-              <span className="font-semibold">
-                Active Server Batch ({currentBatch.mode === "reimport" ? "Reimport" : "Import"})
-              </span>
-              <span className={mutedText} aria-hidden="true">
-                ·
-              </span>
-              <span className={cn("tabular-nums", mutedText)}>
-                {currentBatchCompleted}/{currentBatch.items.length} completed
-                {currentBatchRunning && (currentBatch.activeItemIds?.length || (currentBatch.activeItemId ? 1 : 0)) > 0
-                  ? ` · ${currentBatch.activeItemIds?.length || 1} running`
-                  : ""}
-                {currentBatchFailed > 0 ? ` · ${currentBatchFailed} failed` : ""}
-                {currentBatchRunnable > 0 ? ` · ${currentBatchRunnable} remaining` : ""}
-              </span>
-              <span className={mutedText} aria-hidden="true">
-                ·
-              </span>
-              <span className={cn("font-mono text-[11px]", mutedText)}>
-                {currentBatch.batchId}
-              </span>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 text-xs flex-wrap">
+                {currentBatchRunning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500 shrink-0" />
+                ) : (
+                  <Server className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+                <span className="font-semibold">
+                  Active Server Batch ({currentBatch.mode === "reimport" ? "Reimport" : "Import"})
+                </span>
+                <span className={mutedText} aria-hidden="true">
+                  ·
+                </span>
+                <span className={cn("tabular-nums", mutedText)}>
+                  {currentBatchCompleted}/{currentBatch.items.length} completed
+                  {currentBatchRunning && (currentBatch.activeItemIds?.length || (currentBatch.activeItemId ? 1 : 0)) > 0
+                    ? ` · ${currentBatch.activeItemIds?.length || 1} running`
+                    : ""}
+                  {currentBatchFailed > 0 ? ` · ${currentBatchFailed} failed` : ""}
+                  {currentBatchRunnable > 0 ? ` · ${currentBatchRunnable} remaining` : ""}
+                </span>
+                <span className={mutedText} aria-hidden="true">
+                  ·
+                </span>
+                <span className={cn("font-mono text-[11px]", mutedText)}>
+                  {currentBatch.batchId}
+                </span>
+              </div>
             </div>
-            {currentBatch.notice && (
-              <p className={cn("text-xs mt-1 leading-snug", mutedText)}>
-                {currentBatch.notice}
-              </p>
-            )}
-          </div>
 
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
             {(() => {
               const savedConcurrency = Math.max(
                 1,
@@ -1093,6 +1095,60 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
               </Button>
             )}
           </div>
+          </div>
+
+          {currentBatch.notice && (() => {
+            const noticeText = String(currentBatch.notice).trim();
+            if (!noticeText) return null;
+            const isLongNotice = noticeText.length > 140 || noticeText.includes("\n");
+            const isErrorNotice = /error|fail|exception|quota|timed?\s*out|abort|refused|\b[45]\d\d\b/i.test(
+              noticeText,
+            );
+            return (
+              <div
+                className={cn(
+                  "w-full min-w-0 rounded-lg border px-3 py-2 text-xs flex items-start justify-between gap-2.5",
+                  isErrorNotice
+                    ? isDarkMode
+                      ? "bg-rose-950/25 border-rose-800/45 text-rose-200/90"
+                      : "bg-rose-50/85 border-rose-200 text-rose-900"
+                    : isDarkMode
+                      ? "bg-[#191512] border-[#2e2720] text-[#b8afa2]"
+                      : "bg-[#f4eee3] border-[#ddd3c2] text-[#4a433a]",
+                )}
+              >
+                <div
+                  className={cn(
+                    "min-w-0 flex-1 leading-snug break-words [overflow-wrap:anywhere]",
+                    isBatchNoticeExpanded
+                      ? "max-h-36 overflow-y-auto pr-1 custom-scrollbar whitespace-pre-wrap font-mono text-[11px]"
+                      : "line-clamp-2",
+                  )}
+                  title={!isBatchNoticeExpanded && isLongNotice ? noticeText : undefined}
+                >
+                  {noticeText}
+                </div>
+                {isLongNotice && (
+                  <button
+                    type="button"
+                    onClick={() => setIsBatchNoticeExpanded((prev) => !prev)}
+                    className={cn(
+                      "text-[11px] font-medium whitespace-nowrap shrink-0 underline underline-offset-2 cursor-pointer transition-opacity opacity-85 hover:opacity-100",
+                      isErrorNotice
+                        ? isDarkMode
+                          ? "text-rose-300"
+                          : "text-rose-700"
+                        : isDarkMode
+                          ? "text-amber-400"
+                          : "text-[#7a5a2d]",
+                    )}
+                  >
+                    {isBatchNoticeExpanded ? "Collapse" : "Show full"}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1930,7 +1986,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                     {job.error && (
                       <div
                         className={cn(
-                          "rounded-lg px-3 py-2 text-xs font-mono break-words",
+                          "rounded-lg px-3 py-2 text-xs font-mono max-h-40 overflow-y-auto custom-scrollbar whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
                           isDarkMode
                             ? "bg-rose-950/30 text-rose-300"
                             : "bg-rose-50 text-rose-800",

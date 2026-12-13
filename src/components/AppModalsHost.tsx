@@ -736,6 +736,7 @@ export function AppModalsHost({
     handleBookArchiveChanged,
     handleRefreshLibrary,
     handleCoverUpdated,
+    handleMetadataUpdated,
     bookmarks,
     setBookmarks,
     highlights,
@@ -1842,6 +1843,7 @@ export function AppModalsHost({
                       assetVersion={assetVersion}
                       onUpdateAssetVersion={setAssetVersion}
                       onCoverUpdated={handleCoverUpdated}
+                      onMetadataUpdated={handleMetadataUpdated}
                       activeTab={adminActiveTab}
                       onActiveTabChange={setAdminActiveTab}
                       globalPageImageOverrides={

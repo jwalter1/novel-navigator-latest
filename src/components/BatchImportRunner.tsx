@@ -1173,13 +1173,15 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
         {batchNotice && (
           <div
             className={cn(
-              "text-xs px-3 py-2 rounded-lg border flex items-center justify-between gap-2",
+              "text-xs px-3 py-2 rounded-lg border flex items-start justify-between gap-2",
               isDarkMode
                 ? "bg-amber-950/25 border-amber-800/45 text-amber-200"
                 : "bg-[#d5bb90] border-amber-200 text-amber-900",
             )}
           >
-            <span>{batchNotice}</span>
+            <div className="min-w-0 flex-1 max-h-24 overflow-y-auto custom-scrollbar whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-snug">
+              {batchNotice}
+            </div>
             {localNotice && (
               <button
                 type="button"

@@ -1399,10 +1399,142 @@ export interface HeadlessWorkerStateDto {
   items: HeadlessBatchItemStateDto[];
 }
 
+export interface DistributedWorkerInstanceDto {
+  instanceId: string;
+  hostname: string;
+  activeSlots: number;
+  maxSlots: number;
+  activeBatchId: string | null;
+  status: "ready" | "busy" | "draining";
+  startedAt: number;
+  lastHeartbeatAt: number;
+}
+
+export interface HeadlessWarmupResponseDto {
+  instanceId: string;
+  ready: boolean;
+  distributedMode: boolean;
+  checks: {
+    neonReady: boolean;
+    s3Ready: boolean;
+    geminiReady: boolean;
+  };
+  activeSlots: number;
+  maxSlots: number;
+  activeBatchId: string | null;
+  liveWorkers: DistributedWorkerInstanceDto[];
+  liveWorkerCount: number;
+  checkedAt: number;
+}
+
+export interface HeadlessWarmupClusterSummaryDto {
+  ready: boolean;
+  distributedMode: boolean;
+  checks: {
+    neonReady: boolean;
+    s3Ready: boolean;
+    geminiReady: boolean;
+  };
+  liveWorkers: DistributedWorkerInstanceDto[];
+  liveWorkerCount: number;
+  probedInstances: string[];
+  checkedAt: number;
+}
+
 export interface HeadlessWorkerStatusResponseDto {
   state: HeadlessWorkerStateDto;
   activeLoopRunning: boolean;
   activeSingleJobIds: string[];
+  distributedMode?: boolean;
+  instanceId?: string;
+  liveWorkers?: DistributedWorkerInstanceDto[];
+  liveWorkerCount?: number;
+}
+
+function parseHeadlessStatusResponse(data: any): HeadlessWorkerStatusResponseDto {
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+    ...(typeof data.distributedMode === "boolean" ? { distributedMode: data.distributedMode } : {}),
+    ...(typeof data.instanceId === "string" ? { instanceId: data.instanceId } : {}),
+    ...(Array.isArray(data.liveWorkers)
+      ? {
+          liveWorkers: data.liveWorkers as DistributedWorkerInstanceDto[],
+          liveWorkerCount:
+            typeof data.liveWorkerCount === "number"
+              ? data.liveWorkerCount
+              : data.liveWorkers.length,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Runs a bounded fan-out pre-flight warmup check against `/api/import/headless/warmup`
+ * to verify Neon, S3, and Gemini readiness and wake/discover live Cloud Run worker instances
+ * before distributing a batch import.
+ */
+export async function warmupHeadlessImportWorkers(opts?: {
+  probeCount?: number;
+  timeoutMs?: number;
+}): Promise<HeadlessWarmupClusterSummaryDto> {
+  const probeCount = Math.max(1, Math.min(6, Math.round(opts?.probeCount ?? 3)));
+  const timeoutMs = Math.max(1500, Math.min(20_000, Math.round(opts?.timeoutMs ?? 8_000)));
+
+  const runSingleProbe = async (): Promise<HeadlessWarmupResponseDto | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch("/api/import/headless/warmup", {
+        method: "POST",
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        return null;
+      }
+      return data as HeadlessWarmupResponseDto;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const results = await Promise.all(Array.from({ length: probeCount }, () => runSingleProbe()));
+  const valid = results.filter((r): r is HeadlessWarmupResponseDto => Boolean(r));
+  const workerMap = new Map<string, DistributedWorkerInstanceDto>();
+  const probedInstances = new Set<string>();
+
+  for (const r of valid) {
+    if (r.instanceId) probedInstances.add(r.instanceId);
+    for (const w of r.liveWorkers || []) {
+      if (!w?.instanceId) continue;
+      const prev = workerMap.get(w.instanceId);
+      if (!prev || w.lastHeartbeatAt >= prev.lastHeartbeatAt) {
+        workerMap.set(w.instanceId, w);
+      }
+    }
+  }
+
+  const liveWorkers = Array.from(workerMap.values()).sort(
+    (a, b) => b.lastHeartbeatAt - a.lastHeartbeatAt,
+  );
+  const neonReady = valid.some((r) => Boolean(r.checks?.neonReady));
+  const s3Ready = valid.length === 0 ? true : valid.some((r) => Boolean(r.checks?.s3Ready));
+  const geminiReady = valid.length === 0 ? true : valid.some((r) => Boolean(r.checks?.geminiReady));
+  const ready = valid.length > 0 ? valid.some((r) => Boolean(r.ready)) : true;
+
+  return {
+    ready,
+    distributedMode: neonReady,
+    checks: { neonReady, s3Ready, geminiReady },
+    liveWorkers,
+    liveWorkerCount: liveWorkers.length,
+    probedInstances: Array.from(probedInstances),
+    checkedAt: Date.now(),
+  };
 }
 
 export async function fetchHeadlessImportStatus(): Promise<HeadlessWorkerStatusResponseDto> {
@@ -1411,11 +1543,7 @@ export async function fetchHeadlessImportStatus(): Promise<HeadlessWorkerStatusR
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to fetch headless worker status");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export async function startHeadlessImportBatch(payload: {
@@ -1423,21 +1551,42 @@ export async function startHeadlessImportBatch(payload: {
   items: BatchQueueItem[];
   settings: Partial<HeadlessBatchSettingsDto>;
   append?: boolean;
+  skipWarmup?: boolean;
 }): Promise<HeadlessWorkerStatusResponseDto> {
+  if (!payload.skipWarmup) {
+    const warmup = await warmupHeadlessImportWorkers({
+      probeCount: payload.items.length > 1 ? 3 : 1,
+      timeoutMs: 8_000,
+    }).catch(() => null);
+    if (warmup && warmup.probedInstances.length > 0 && !warmup.ready) {
+      const missing: string[] = [];
+      if (!warmup.checks.s3Ready) missing.push("S3 storage");
+      if (!warmup.checks.geminiReady) missing.push("Gemini API");
+      if (missing.length > 0) {
+        throw new Error(
+          `Pre-flight warmup check failed: ${missing.join(" and ")} not ready on server.`,
+        );
+      }
+    }
+  }
+
+  const { skipWarmup: _omitSkipWarmup, ...requestPayload } = payload;
   const res = await fetch("/api/import/headless/start", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(requestPayload),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to start headless server batch");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  const parsed = parseHeadlessStatusResponse(data);
+
+  // Nudge sibling warm containers to immediately discover and join a multi-book distributed batch
+  if (!payload.skipWarmup && parsed.distributedMode && payload.items.length > 1) {
+    void warmupHeadlessImportWorkers({ probeCount: 2, timeoutMs: 5_000 }).catch(() => {});
+  }
+  return parsed;
 }
 
 export async function pauseHeadlessImportBatch(): Promise<HeadlessWorkerStatusResponseDto> {
@@ -1448,16 +1597,30 @@ export async function pauseHeadlessImportBatch(): Promise<HeadlessWorkerStatusRe
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to pause headless batch");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export async function resumeHeadlessImportBatch(
   settings?: Partial<HeadlessBatchSettingsDto>,
+  opts?: { skipWarmup?: boolean },
 ): Promise<HeadlessWorkerStatusResponseDto> {
+  if (!opts?.skipWarmup) {
+    const warmup = await warmupHeadlessImportWorkers({
+      probeCount: 3,
+      timeoutMs: 8_000,
+    }).catch(() => null);
+    if (warmup && warmup.probedInstances.length > 0 && !warmup.ready) {
+      const missing: string[] = [];
+      if (!warmup.checks.s3Ready) missing.push("S3 storage");
+      if (!warmup.checks.geminiReady) missing.push("Gemini API");
+      if (missing.length > 0) {
+        throw new Error(
+          `Pre-flight warmup check failed: ${missing.join(" and ")} not ready on server.`,
+        );
+      }
+    }
+  }
+
   const res = await fetch("/api/import/headless/resume", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1467,11 +1630,12 @@ export async function resumeHeadlessImportBatch(
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to resume headless batch");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  const parsed = parseHeadlessStatusResponse(data);
+
+  if (!opts?.skipWarmup && parsed.distributedMode) {
+    void warmupHeadlessImportWorkers({ probeCount: 2, timeoutMs: 5_000 }).catch(() => {});
+  }
+  return parsed;
 }
 
 export async function updateHeadlessImportSettings(
@@ -1486,11 +1650,7 @@ export async function updateHeadlessImportSettings(
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to update headless batch settings");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export async function skipHeadlessImportItem(
@@ -1505,11 +1665,7 @@ export async function skipHeadlessImportItem(
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to skip item");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export async function retryFailedHeadlessImportItems(
@@ -1524,11 +1680,7 @@ export async function retryFailedHeadlessImportItems(
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to retry failed items");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export async function publishHeadlessReviewItem(
@@ -1543,11 +1695,7 @@ export async function publishHeadlessReviewItem(
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to publish reviewed book");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export async function markHeadlessItemFirestoreSynced(jobId: string): Promise<void> {

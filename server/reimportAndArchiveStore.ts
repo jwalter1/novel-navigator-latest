@@ -15,6 +15,7 @@ import {
   loadReimportQueueStateFromNeon,
   saveArchivedBooksStateInNeon,
   saveReimportQueueStateInNeon,
+  withPostgresDistributedLock,
   type NeonArchivedBooksState,
   type NeonReimportQueueState,
 } from "../src/db/importStore.ts";
@@ -133,12 +134,22 @@ export function resetReimportAndArchiveStateForTests(): void {
   archivedBooksLock.resetForTests();
 }
 
-export function withReimportQueueWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  return reimportQueueLock.withLock(fn);
+export function withReimportQueueWriteLock<T>(
+  fn: () => Promise<T>,
+  useDistributedLock = false,
+): Promise<T> {
+  return reimportQueueLock.withLock(() =>
+    useDistributedLock ? withPostgresDistributedLock("reimport_queue_write", fn) : fn(),
+  );
 }
 
-export function withArchivedBooksWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  return archivedBooksLock.withLock(fn);
+export function withArchivedBooksWriteLock<T>(
+  fn: () => Promise<T>,
+  useDistributedLock = false,
+): Promise<T> {
+  return archivedBooksLock.withLock(() =>
+    useDistributedLock ? withPostgresDistributedLock("archived_books_write", fn) : fn(),
+  );
 }
 
 function defaultReimportQueueState(): ReimportQueueState {
@@ -372,6 +383,7 @@ export async function archiveBookInS3(
   if (!SAFE_NOVEL_ID_RE.test(novelId)) {
     throw new Error("Invalid novelId.");
   }
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withArchivedBooksWriteLock(async () => {
     const state = await loadArchivedBooksStateFromS3(deps, true);
     const archivedIds = Array.from(new Set([...state.archivedIds, novelId]));
@@ -384,7 +396,7 @@ export async function archiveBookInS3(
       archivedIds,
       archivedAt,
     });
-  });
+  }, useDistLock);
 }
 
 export async function unarchiveBookInS3(
@@ -394,6 +406,7 @@ export async function unarchiveBookInS3(
   if (!SAFE_NOVEL_ID_RE.test(novelId)) {
     throw new Error("Invalid book ID");
   }
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withArchivedBooksWriteLock(async () => {
     const state = await loadArchivedBooksStateFromS3(deps, true);
     const archivedIds = state.archivedIds.filter((id) => id !== novelId);
@@ -404,7 +417,7 @@ export async function unarchiveBookInS3(
       archivedIds,
       archivedAt,
     });
-  });
+  }, useDistLock);
 }
 
 export async function markReimportCompletedInS3(
@@ -415,6 +428,7 @@ export async function markReimportCompletedInS3(
   if (!SAFE_NOVEL_ID_RE.test(novelId)) return;
   const targetQueueId = matchHints?.queueItemId?.trim() || "";
   const targetNormTitle = (matchHints?.title || "").trim().toLowerCase();
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withReimportQueueWriteLock(async () => {
     try {
       const state = await loadReimportQueueStateFromS3(deps, true);
@@ -443,7 +457,7 @@ export async function markReimportCompletedInS3(
     } catch (err: any) {
       console.warn(`[ReimportQueue] Failed to mark "${novelId}" as completed:`, err?.message || err);
     }
-  });
+  }, useDistLock);
 }
 
 export async function upsertSingleReimportQueueEntry(
@@ -470,6 +484,7 @@ export async function upsertSingleReimportQueueEntry(
     ? normalizeBookMode(input.recommendedBookMode)
     : undefined;
 
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withReimportQueueWriteLock(async () => {
     const state = await loadReimportQueueStateFromS3(deps, true);
     const nextDismissed = state.dismissedIds.filter((id) => id !== rawId);
@@ -498,7 +513,7 @@ export async function upsertSingleReimportQueueEntry(
       dismissedIds: nextDismissed,
       completedIds: nextCompleted,
     });
-  });
+  }, useDistLock);
 }
 
 export async function dismissReimportQueueEntry(
@@ -509,6 +524,7 @@ export async function dismissReimportQueueEntry(
   if (!SAFE_NOVEL_ID_RE.test(cleanId)) {
     throw new Error("Invalid book ID");
   }
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withReimportQueueWriteLock(async () => {
     const state = await loadReimportQueueStateFromS3(deps, true);
     const isSeeded = REIMPORT_CANDIDATE_SEEDS.some((s) => s.novelId === cleanId);
@@ -522,13 +538,14 @@ export async function dismissReimportQueueEntry(
       customItems: nextCustom,
       dismissedIds: nextDismissed,
     });
-  });
+  }, useDistLock);
 }
 
 export async function batchRemoveReimportQueueEntries(
   deps: ReimportAndArchiveDeps,
   novelIds: string[],
 ): Promise<ReimportQueueState> {
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withReimportQueueWriteLock(async () => {
     const state = await loadReimportQueueStateFromS3(deps, true);
     const removeSet = new Set(novelIds);
@@ -547,7 +564,7 @@ export async function batchRemoveReimportQueueEntries(
       customItems: nextCustom,
       dismissedIds: Array.from(dismissedSet),
     });
-  });
+  }, useDistLock);
 }
 
 export async function archiveMatchingReimportEntriesInS3(
@@ -624,6 +641,7 @@ export async function archiveMatchingReimportEntriesInS3(
     return false;
   };
 
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withReimportQueueWriteLock(async () => {
     let archivedReimportEntries = 0;
     const state = await loadReimportQueueStateFromS3(deps, true);
@@ -671,7 +689,7 @@ export async function archiveMatchingReimportEntriesInS3(
       });
     }
     return archivedReimportEntries;
-  });
+  }, useDistLock);
 }
 
 export async function bulkUpsertReimportQueueInS3(
@@ -680,6 +698,7 @@ export async function bulkUpsertReimportQueueInS3(
   options?: { preserveHigherSeverity?: boolean },
 ): Promise<ReimportQueueBulkUpsertResult> {
   const preserveHigherSeverity = options?.preserveHigherSeverity !== false;
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withReimportQueueWriteLock(async () => {
     const state = await loadReimportQueueStateFromS3(deps, true);
     const seedById = new Map(REIMPORT_CANDIDATE_SEEDS.map((s) => [s.novelId, s]));
@@ -832,5 +851,5 @@ export async function bulkUpsertReimportQueueInS3(
       totalPendingItems: finalPendingIds.size,
       updatedAt: nextState.updatedAt,
     };
-  });
+  }, useDistLock);
 }

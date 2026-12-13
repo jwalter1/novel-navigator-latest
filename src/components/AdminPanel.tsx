@@ -31,6 +31,7 @@ import {
   ChevronDown,
   Pin,
   BarChart3,
+  FilePenLine,
 } from "lucide-react";
 import {
   generateImage,
@@ -58,14 +59,22 @@ import {
   playAudio,
 } from "../services/ttsService";
 import { DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments";
-import { PreviewAllVoicesModal } from "./PreviewAllVoicesModal";
-import { SearchVoiceLibraryPanel, SearchVoiceCharacterInfo } from "./SearchVoiceLibraryPanel";
-import { usePinnedElevenLabsVoices } from "../services/pinnedVoicesService";
+import { type SearchVoiceCharacterInfo } from "./SearchVoiceLibraryPanel";
 import { assignBestElevenLabsVoicesForNovel } from "../lib/voiceMatcher";
 
 import { ThematicGalleryTab } from "./ThematicGalleryTab";
 import { ApiCostDashboard } from "./ApiCostDashboard";
-import { ModalMaximizeButton, useModalMaximizeMap } from "./ModalMaximizeButton";
+import { useModalMaximizeMap } from "./ModalMaximizeButton";
+import { appendCacheBuster, cleanS3AssetUrl } from "./admin/adminAssetUtils";
+import { AdminVoicesTab } from "./admin/AdminVoicesTab";
+import { AdminSpritesTab } from "./admin/AdminSpritesTab";
+import { AdminExportTab } from "./admin/AdminExportTab";
+import { AdminPromptsTab } from "./admin/AdminPromptsTab";
+import { AdminOverlayModals } from "./admin/AdminOverlayModals";
+import {
+  AdminBookMetadataTab,
+  type BookMetadataUpdatePayload,
+} from "./admin/AdminBookMetadataTab";
 import {
   deleteFromCache,
   saveToCache,
@@ -82,36 +91,6 @@ import {
   mergeAssignmentsForFilter,
   MergedAssignmentOverrides,
 } from "../lib/resolutionUtils";
-
-function appendCacheBuster(url: string | null | undefined, version: number | string): string {
-  if (!url) return "";
-  if (url.startsWith("data:") || url.startsWith("blob:")) return url;
-  const cleaned = url
-    .replace(/([?&])t=\d+(&?)/g, (_, p1, p2) => (p1 === "?" && p2 ? "?" : p2 ? p1 : ""))
-    .replace(/[?&]$/, "");
-  const separator = cleaned.includes("?") ? "&" : "?";
-  return `${cleaned}${separator}t=${version}`;
-}
-
-function cleanS3AssetUrl(url: string): string {
-  if (!url || url.startsWith("data:") || url.startsWith("blob:")) return url;
-  try {
-    const parsed = new URL(url, window.location.origin);
-    parsed.searchParams.delete("t");
-    parsed.searchParams.delete("v");
-    parsed.searchParams.delete("assetVersion");
-    if (url.startsWith("/")) {
-      return `${parsed.pathname}${parsed.search}`;
-    }
-    return parsed.toString();
-  } catch {
-    return url
-      .replace(/([?&])(t|v|assetVersion)=[^&]*(&?)/g, (_, p1, _k, p3) =>
-        p1 === "?" && p3 ? "?" : p3 ? p1 : "",
-      )
-      .replace(/[?&]$/, "");
-  }
-}
 import {
   distillVisualPromptWithAI,
   resolveAssetContextFromKey,
@@ -135,6 +114,7 @@ import {
 
 export type AdminTab =
   | "generate"
+  | "details"
   | "browse"
   | "preview"
   | "prompts"
@@ -152,6 +132,7 @@ interface AdminPanelProps {
   assetVersion: number;
   onUpdateAssetVersion: (v: number) => void;
   onCoverUpdated?: (novelId: string, coverUrl: string) => void;
+  onMetadataUpdated?: (update: BookMetadataUpdatePayload) => void;
   activeTab?: AdminTab;
   onActiveTabChange?: (tab: AdminTab) => void;
   // Synced states
@@ -185,292 +166,13 @@ interface AdminPanelProps {
   isDarkMode?: boolean;
 }
 
-interface VoicePickerProps {
-  value: string;
-  selectedVoiceName?: string;
-  onChange: (voiceId: string) => void;
-  availableVoices: any[];
-  placeholder?: string;
-  onPreview: (voiceId: string, voiceName: string) => Promise<void>;
-  onRefreshVoices?: () => Promise<void>;
-  isTesting?: boolean;
-}
-
-function VoicePicker({
-  value,
-  selectedVoiceName,
-  onChange,
-  availableVoices,
-  placeholder = "Select a voice...",
-  onPreview,
-  onRefreshVoices,
-  isTesting,
-}: VoicePickerProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [addingVoiceId] = useState<string | null>(null);
-  const { pinnedVoices, pinnedVoiceIdSet, togglePinVoice } =
-    usePinnedElevenLabsVoices();
-
-  const availableIdSet = useMemo(
-    () => new Set(availableVoices.map((v) => v.voice_id)),
-    [availableVoices],
-  );
-
-  const selectedVoice =
-    availableVoices.find((v) => v.voice_id === value) ||
-    pinnedVoices.find((v) => v.voice_id === value) ||
-    (value
-      ? {
-          voice_id: value,
-          name: selectedVoiceName || `Voice Library (${value.slice(0, 8)}…)`,
-          category: "voice library",
-        }
-      : undefined);
-
-  const groupedVoices = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const matchesQuery = (v: any) =>
-      !q ||
-      v.name?.toLowerCase().includes(q) ||
-      v.category?.toLowerCase().includes(q) ||
-      v.description?.toLowerCase().includes(q) ||
-      (v.labels &&
-        Object.values(v.labels).some(
-          (l) => typeof l === "string" && l.toLowerCase().includes(q),
-        ));
-
-    const availableMap = new Map(availableVoices.map((v) => [v.voice_id, v]));
-    const pinnedGroup = pinnedVoices
-      .map((pv) => {
-        const match = availableMap.get(pv.voice_id);
-        if (match) {
-          return {
-            ...match,
-            public_owner_id: pv.public_owner_id,
-            preview_url: match.preview_url || pv.preview_url,
-          };
-        }
-        const labels: Record<string, string> = {};
-        if (pv.gender) labels.gender = pv.gender;
-        if (pv.age) labels.age = pv.age.replace(/_/g, " ");
-        if (pv.accent) labels.accent = pv.accent;
-        return {
-          voice_id: pv.voice_id,
-          name: pv.name,
-          category: pv.category || "voice library",
-          description: pv.description,
-          preview_url: pv.preview_url,
-          public_owner_id: pv.public_owner_id,
-          labels: Object.keys(labels).length > 0 ? labels : undefined,
-        };
-      })
-      .filter(matchesQuery);
-
-    const filtered = availableVoices.filter(matchesQuery);
-    const groups = filtered.reduce((acc: Record<string, any[]>, voice: any) => {
-      const cat = voice.category || "Other";
-      if (!acc[cat]) acc[cat] = [];
-      acc[cat].push(voice);
-      return acc;
-    }, {});
-    const sorted = Object.entries(groups).sort();
-    if (pinnedGroup.length > 0) {
-      return [["Pinned Voices", pinnedGroup], ...sorted] as Array<[string, any[]]>;
-    }
-    return sorted;
-  }, [availableVoices, pinnedVoices, searchQuery]);
-
-  const handleSelectVoice = (voice: any) => {
-    // ElevenLabs Voice Library voices synthesize directly by voice_id without consuming custom voice slots
-    onChange(voice.voice_id);
-    setIsOpen(false);
-  };
-
-  return (
-    <div className="relative w-full">
-      <div
-        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-sm flex items-center justify-between cursor-pointer hover:border-[#8b7355] transition-colors"
-        onClick={() => setIsOpen(!isOpen)}
-      >
-        <div className="truncate flex-1">
-          {selectedVoice ? (
-            <div className="flex items-center gap-2">
-              <span className="font-medium">{selectedVoice.name}</span>
-              <span className="text-[10px] text-gray-400 dark:text-[#8c7f70] capitalize bg-[#d7c09c] dark:bg-[#211c18] px-1 rounded">
-                {selectedVoice.category}
-              </span>
-            </div>
-          ) : (
-            <span className="text-gray-400 dark:text-[#8c7f70]">{placeholder}</span>
-          )}
-        </div>
-        <ChevronDown
-          className={cn(
-            "w-4 h-4 text-gray-400 dark:text-[#8c7f70] transition-transform",
-            isOpen && "rotate-180",
-          )}
-        />
-      </div>
-
-      {isOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-40"
-            onClick={() => setIsOpen(false)}
-          />
-          <div className="absolute top-full left-0 right-0 z-50 mt-1 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] shadow-xl rounded overflow-hidden flex flex-col max-h-80">
-            <div className="p-2 border-b border-[#b39770] dark:border-[#2e261f] flex items-center gap-2 bg-[#d7c09c] dark:bg-[#211c18]">
-              <Search className="w-3.5 h-3.5 text-gray-400 dark:text-[#8c7f70]" />
-              <input
-                autoFocus={shouldAutoFocusDropdownInput()}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search voices..."
-                className="w-full bg-transparent text-sm outline-none placeholder:text-gray-400 dark:placeholder:text-[#786b59]"
-                onClick={(e) => e.stopPropagation()}
-              />
-            </div>
-
-            <div className="overflow-y-auto flex-1 custom-scrollbar min-h-0">
-              {groupedVoices.length === 0 ? (
-                <div className="p-4 text-center text-xs text-gray-400 dark:text-[#8c7f70]">
-                  No voices found
-                </div>
-              ) : (
-                groupedVoices.map(([category, voices]) => (
-                  <div key={category}>
-                    <div className="bg-[#c8af89] dark:bg-[#141210] px-2 py-1 sticky top-0 z-10 flex items-center justify-between">
-                      <span className="text-[9px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] inline-flex items-center gap-1">
-                        {category === "Pinned Voices" && (
-                          <Pin className="w-2.5 h-2.5 fill-amber-500 text-amber-500" />
-                        )}
-                        {category}
-                      </span>
-                    </div>
-                    <div className="divide-y divide-gray-50 dark:divide-[#26201a]">
-                      {(voices as any[]).map((voice: any) => {
-                        const isPinned = pinnedVoiceIdSet.has(voice.voice_id);
-                        const isAdding = addingVoiceId === voice.voice_id;
-                        return (
-                          <div
-                            key={`${category}:${voice.voice_id}`}
-                            className={cn(
-                              "p-2 hover:bg-[#fcfaf7] dark:hover:bg-[#26211c] cursor-pointer flex items-center justify-between group",
-                              value === voice.voice_id && "bg-[#fcfaf7] dark:bg-[#211c18]",
-                            )}
-                            onClick={() => void handleSelectVoice(voice)}
-                          >
-                            <div className="flex flex-col min-w-0">
-                              <span
-                                className={cn(
-                                  "text-sm transition-colors",
-                                  value === voice.voice_id
-                                    ? "text-[#8b7355] dark:text-[#d4b88c] font-bold"
-                                    : "text-[#21150c] dark:text-[#f5efe6]",
-                                )}
-                              >
-                                {voice.name}
-                              </span>
-                              <div className="flex items-center gap-1 mt-0.5 flex-wrap">
-                                {voice.labels &&
-                                  Object.entries(voice.labels).map(([k, v]) => (
-                                    <span
-                                      key={k}
-                                      className="text-[8px] px-1 bg-[#decaa9] dark:bg-[#191613] border border-[#b39770] dark:border-[#2e261f] text-gray-500 dark:text-[#a89b8b] rounded-sm font-mono whitespace-nowrap"
-                                    >
-                                      {v as string}
-                                    </span>
-                                  ))}
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-1 ml-2 shrink-0">
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className={cn(
-                                  "w-8 h-8 sm:w-7 sm:h-7 transition-opacity",
-                                  isPinned
-                                    ? "text-amber-500 hover:text-amber-400 opacity-100"
-                                    : "text-gray-400 hover:text-amber-600 dark:hover:text-amber-400 opacity-100 sm:opacity-0 sm:group-hover:opacity-100",
-                                )}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  togglePinVoice({
-                                    voice_id: voice.voice_id,
-                                    public_owner_id: voice.public_owner_id,
-                                    name: voice.name,
-                                    category: voice.category,
-                                    description: voice.description,
-                                    preview_url: voice.preview_url,
-                                    labels: voice.labels,
-                                    is_added_by_user: availableIdSet.has(voice.voice_id),
-                                  });
-                                }}
-                                title={
-                                  isPinned
-                                    ? `Unpin ${voice.name}`
-                                    : `Pin ${voice.name}`
-                                }
-                              >
-                                <Pin
-                                  className={cn(
-                                    "w-3.5 h-3.5",
-                                    isPinned && "fill-current",
-                                  )}
-                                />
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="w-8 h-8 sm:w-7 sm:h-7 hover:bg-[#ebe5d9] dark:hover:bg-[#2a231d] hover:text-[#8b7355] dark:hover:text-[#d4b88c] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
-                                onClick={async (e) => {
-                                  e.stopPropagation();
-                                  if (
-                                    voice.preview_url &&
-                                    !availableIdSet.has(voice.voice_id)
-                                  ) {
-                                    const audio = new Audio(voice.preview_url);
-                                    void audio.play().catch(console.warn);
-                                    return;
-                                  }
-                                  await onPreview(voice.voice_id, voice.name);
-                                }}
-                              >
-                                <Volume2 className="w-3.5 h-3.5" />
-                              </Button>
-                              {isAdding ? (
-                                <Loader2 className="w-4 h-4 animate-spin text-[#8b7355] dark:text-[#d4b88c]" />
-                              ) : (
-                                value === voice.voice_id && (
-                                  <Check className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
-                                )
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 export function AdminPanel({
   novels = NOVELS_METADATA,
   user,
   assetVersion,
   onUpdateAssetVersion,
   onCoverUpdated,
+  onMetadataUpdated,
   activeTab: controlledActiveTab,
   onActiveTabChange,
   globalPageImageOverrides = {},
@@ -4034,6 +3736,7 @@ export function AdminPanel({
       <div className="flex border-b border-[#96784e] dark:border-[#352c23] bg-[#c8af89] dark:bg-[#141210] overflow-x-auto custom-scrollbar">
         {[
           { id: "generate", label: "Assets", icon: Sparkles },
+          { id: "details", label: "Book Details", icon: FilePenLine },
           { id: "browse", label: "Backgrounds", icon: ImageIcon },
           { id: "preview", label: "Preview", icon: Eye },
           { id: "sprites", label: "Sprites", icon: Users },
@@ -4066,6 +3769,8 @@ export function AdminPanel({
             <h2 className="text-xl sm:text-2xl font-bold font-serif text-[#21150c] dark:text-[#f5efe6] flex items-center gap-2">
               {activeTab === "generate" ? (
                 <Sparkles className="w-6 h-6 text-amber-500" />
+              ) : activeTab === "details" ? (
+                <FilePenLine className="w-6 h-6 text-[#8b7355] dark:text-[#d4b88c]" />
               ) : activeTab === "browse" ? (
                 <ImageIcon className="w-6 h-6 text-blue-500" />
               ) : activeTab === "preview" ? (
@@ -4085,59 +3790,65 @@ export function AdminPanel({
               )}
               {activeTab === "generate"
                 ? "Asset Generation"
-                : activeTab === "browse"
-                  ? "Background Assets"
-                  : activeTab === "preview"
-                    ? "Story Preview"
-                    : activeTab === "sprites"
-                      ? "Character Sprites"
-                      : activeTab === "voices"
-                        ? "Voice assignments"
-                        : activeTab === "thematic"
-                          ? "Thematic Backgrounds"
-                          : activeTab === "export"
-                            ? "Export EPUB Book"
-                            : activeTab === "costs"
-                              ? "API Cost & Token Dashboard"
-                              : "AI Prompt Settings"}
+                : activeTab === "details"
+                  ? "Book Details"
+                  : activeTab === "browse"
+                    ? "Background Assets"
+                    : activeTab === "preview"
+                      ? "Story Preview"
+                      : activeTab === "sprites"
+                        ? "Character Sprites"
+                        : activeTab === "voices"
+                          ? "Voice assignments"
+                          : activeTab === "thematic"
+                            ? "Thematic Backgrounds"
+                            : activeTab === "export"
+                              ? "Export EPUB Book"
+                              : activeTab === "costs"
+                                ? "API Cost & Token Dashboard"
+                                : "AI Prompt Settings"}
             </h2>
             <p className="text-sm text-gray-500 dark:text-[#a89b8b] mt-1">
-              {activeTab === "thematic"
-                ? "Browse all thematic fallback backgrounds ordered by latest first"
-                : activeTab === "export"
-                  ? "Package chapters, artwork, and character dossiers into an EPUB e-book"
-                  : activeTab === "costs"
-                    ? "Track token usage, model spend, and highest-cost modules across Gemini & ElevenLabs"
-                    : `Configuring assets for novel`}
+              {activeTab === "details"
+                ? "Edit title, author, publication date, description, and catalog premise"
+                : activeTab === "thematic"
+                  ? "Browse all thematic fallback backgrounds ordered by latest first"
+                  : activeTab === "export"
+                    ? "Package chapters, artwork, and character dossiers into an EPUB e-book"
+                    : activeTab === "costs"
+                      ? "Track token usage, model spend, and highest-cost modules across Gemini & ElevenLabs"
+                      : `Configuring assets for novel`}
             </p>
           </div>
 
           {activeTab !== "costs" && (
           <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5 sm:gap-3">
-            <div className="flex bg-[#e8dec9] dark:bg-[#141210] p-0.5 rounded-sm shrink-0">
-              <button
-                onClick={() => setAssetFilter("abridged")}
-                className={cn(
-                  "px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-sm transition-colors whitespace-nowrap shrink-0",
-                  assetFilter === "abridged"
-                    ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
-                    : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
-                )}
-              >
-                Abridged
-              </button>
-              <button
-                onClick={() => setAssetFilter("unabridged")}
-                className={cn(
-                  "px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-sm transition-colors whitespace-nowrap shrink-0",
-                  assetFilter === "unabridged"
-                    ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
-                    : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
-                )}
-              >
-                Unabridged
-              </button>
-            </div>
+            {activeTab !== "details" && (
+              <div className="flex bg-[#e8dec9] dark:bg-[#141210] p-0.5 rounded-sm shrink-0">
+                <button
+                  onClick={() => setAssetFilter("abridged")}
+                  className={cn(
+                    "px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-sm transition-colors whitespace-nowrap shrink-0",
+                    assetFilter === "abridged"
+                      ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
+                      : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
+                  )}
+                >
+                  Abridged
+                </button>
+                <button
+                  onClick={() => setAssetFilter("unabridged")}
+                  className={cn(
+                    "px-3 py-2 sm:py-1.5 text-[10px] font-bold uppercase tracking-wider rounded-sm transition-colors whitespace-nowrap shrink-0",
+                    assetFilter === "unabridged"
+                      ? "bg-white dark:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] shadow-sm"
+                      : "text-[#5c4d3c] dark:text-[#cfc3b3] hover:bg-white/50 dark:hover:bg-white/10",
+                  )}
+                >
+                  Unabridged
+                </button>
+              </div>
+            )}
             <div ref={bookDropdownRef} className="relative flex-1 min-w-[180px] sm:flex-initial">
               <button
                 type="button"
@@ -5424,728 +5135,56 @@ export function AdminPanel({
             )}
           </div>
         ) : activeTab === "voices" ? (
-          <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
-            <div
-              className={`bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex-1 flex flex-col min-h-0`}
-            >
-              <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
-                <h3 className="text-lg font-serif font-bold">
-                  Character Voice Assignments
-                </h3>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleAutoMatchUnassignedVoices}
-                    disabled={!availableVoices || availableVoices.length === 0 || isFetchingVoices}
-                    className="h-8 px-3 border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] text-xs whitespace-nowrap gap-1.5"
-                    title="Assign the best-matching ElevenLabs library voice to any unassigned characters while preserving existing assignments"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-[#8b7355] dark:text-[#d4b88c]" />
-                    Auto-Match Unassigned
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setIsPreviewAllVoicesOpen(true)}
-                    className="h-8 px-3 border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] text-[#21150c] dark:text-[#f5efe6] text-xs whitespace-nowrap gap-1.5"
-                  >
-                    <Volume2 className="w-3.5 h-3.5 text-[#8b7355] dark:text-[#d4b88c]" />
-                    Preview All Voices
-                  </Button>
-                  <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase font-mono bg-[#c8af89] dark:bg-[#2a231d] px-2 py-1 rounded">
-                    Novel ID: {novelId}
-                  </p>
-                </div>
-              </div>
-
-              <div className="mb-4">
-                <input
-                  type="text"
-                  value={voiceSearchQuery}
-                  onChange={(e) => setVoiceSearchQuery(e.target.value)}
-                  placeholder="Search characters by name..."
-                  className="w-full p-2 pl-3 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-sm outline-none focus:ring-1 focus:ring-[#8b7355] placeholder:text-gray-400 dark:placeholder:text-[#786b59]"
-                />
-              </div>
-
-              <div
-                className="flex-1 overflow-y-auto pr-2 custom-scrollbar"
-                onScroll={() => {
-                  if (hoveredVoiceCharacter) setHoveredVoiceCharacter(null);
-                }}
-              >
-                {isFetchingVoices ? (
-                  <div className="flex items-center justify-center p-12">
-                    <Loader2 className="w-8 h-8 animate-spin text-[#8b7355] dark:text-[#d4b88c]" />
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 gap-4">
-                      {/* Narrator is special */}
-                      {(voiceSearchQuery.toLowerCase() === "" ||
-                        "narrator".includes(
-                          voiceSearchQuery.toLowerCase(),
-                        )) && (
-                        <div className="p-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded flex flex-col md:flex-row md:items-center gap-4">
-                          <div className="flex-1">
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                              <label className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-1">
-                                Narrator
-                              </label>
-                              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-8 sm:h-6 px-2 text-[10px] text-[#8b7355] dark:text-[#d4b88c] hover:text-[#6d5940] dark:hover:text-[#e6cfa8]"
-                                  onClick={() =>
-                                    handleOpenVoiceSearch(
-                                      {
-                                        id: "narrator",
-                                        name: "Narrator",
-                                        description:
-                                          "A clear, expressive literary narrator voice.",
-                                      },
-                                      "narrator",
-                                    )
-                                  }
-                                >
-                                  <Search className="w-3 h-3 mr-1" />
-                                  Search Voice
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-6 text-[10px] text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
-                                  onClick={() =>
-                                    handleTestVoice("narrator", "the Narrator")
-                                  }
-                                  disabled={isTestingVoice["narrator"]}
-                                >
-                                  {isTestingVoice["narrator"] ? (
-                                    <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                                  ) : (
-                                    <Mic className="w-3 h-3 mr-1" />
-                                  )}
-                                  Test Voice
-                                </Button>
-                              </div>
-                            </div>
-                            <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] mb-2">
-                              The default voice for non-dialogue text
-                            </p>
-                            <div className="flex flex-col sm:flex-row gap-2">
-                              <VoicePicker
-                                value={voiceMappings["narrator"] || ""}
-                                selectedVoiceName={voiceNameMappings["narrator"]}
-                                availableVoices={availableVoices}
-                                onChange={(voiceId) =>
-                                  setVoiceMappings((prev) => ({
-                                    ...prev,
-                                    narrator: voiceId,
-                                  }))
-                                }
-                                onPreview={handlePreviewVoice}
-                                onRefreshVoices={onRefreshVoices}
-                                placeholder="Choose narrator voice..."
-                              />
-                              <input
-                                type="text"
-                                value={voiceMappings["narrator"] || ""}
-                                onChange={(e) =>
-                                  setVoiceMappings((prev) => ({
-                                    ...prev,
-                                    narrator: e.target.value,
-                                  }))
-                                }
-                                placeholder="ID"
-                                className="w-full sm:w-24 p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] font-mono text-[10px] outline-none focus:ring-1 focus:ring-[#8b7355]"
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Character List */}
-                      {novelData &&
-                        Object.entries(novelData.characters)
-                          .filter(
-                            ([id, char]: [string, any]) =>
-                              char.name
-                                .toLowerCase()
-                                .includes(voiceSearchQuery.toLowerCase()) ||
-                              id
-                                .toLowerCase()
-                                .includes(voiceSearchQuery.toLowerCase()),
-                          )
-                          .map(([id, char]: [string, any]) => {
-                            const rawPortraitUrl = resolveCharacterAvatarUrl(id, char);
-                            const portraitSrc =
-                              rawPortraitUrl && !brokenAvatarKeys[id]
-                                ? appendCacheBuster(rawPortraitUrl, assetVersion)
-                                : null;
-                            const hasHoverInfo = Boolean(
-                              char.description ||
-                                char.visualDescription ||
-                                char.personality ||
-                                char.relationships ||
-                                char.significance ||
-                                char.tone,
-                            );
-
-                            const showCharHoverCard = (
-                              targetEl: HTMLElement | null,
-                            ) => {
-                              if (!hasHoverInfo || !targetEl) return;
-                              const rect = targetEl.getBoundingClientRect();
-                              setHoveredVoiceCharacter({
-                                id,
-                                char,
-                                portraitUrl: portraitSrc,
-                                rect: {
-                                  top: rect.top,
-                                  bottom: rect.bottom,
-                                  left: rect.left,
-                                  right: rect.right,
-                                  width: rect.width,
-                                },
-                              });
-                            };
-
-                            const hideCharHoverCard = () => {
-                              setHoveredVoiceCharacter((prev) =>
-                                prev?.id === id ? null : prev,
-                              );
-                            };
-
-                            return (
-                              <div
-                                key={id}
-                                className="p-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded flex flex-col md:flex-row md:items-center gap-4"
-                              >
-                                <div
-                                  tabIndex={hasHoverInfo ? 0 : undefined}
-                                  onMouseEnter={(e) =>
-                                    showCharHoverCard(e.currentTarget)
-                                  }
-                                  onMouseLeave={hideCharHoverCard}
-                                  onFocus={(e) =>
-                                    showCharHoverCard(e.currentTarget)
-                                  }
-                                  onBlur={hideCharHoverCard}
-                                  className={cn(
-                                    "w-12 h-12 rounded-full overflow-hidden bg-[#c8af89] dark:bg-[#2a231d] flex-shrink-0 border border-[#96784e] dark:border-[#352c23] transition-all outline-none",
-                                    hasHoverInfo &&
-                                      "cursor-help hover:border-[#8b7355] hover:ring-2 hover:ring-[#8b7355]/25 focus-visible:ring-2 focus-visible:ring-[#8b7355]",
-                                  )}
-                                >
-                                  {portraitSrc ? (
-                                    <CachedAsset
-                                      src={portraitSrc}
-                                      alt={char.name}
-                                      store="sprites"
-                                      refreshKey={assetVersion}
-                                      className="w-full h-full object-cover object-top"
-                                      onError={() =>
-                                        setBrokenAvatarKeys((prev) => ({
-                                          ...prev,
-                                          [id]: true,
-                                        }))
-                                      }
-                                    />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center text-xs font-bold text-gray-400 dark:text-[#8c7f70] capitalize bg-[#c8af89] dark:bg-[#141210]">
-                                      {char.name.charAt(0)}
-                                    </div>
-                                  )}
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
-                                    <label
-                                      tabIndex={hasHoverInfo ? 0 : undefined}
-                                      onMouseEnter={(e) =>
-                                        showCharHoverCard(e.currentTarget)
-                                      }
-                                      onMouseLeave={hideCharHoverCard}
-                                      onFocus={(e) =>
-                                        showCharHoverCard(e.currentTarget)
-                                      }
-                                      onBlur={hideCharHoverCard}
-                                      className={cn(
-                                        "text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] inline-flex items-center gap-1.5 w-fit rounded outline-none",
-                                        hasHoverInfo &&
-                                          "cursor-help underline decoration-dotted decoration-[#8b7355]/45 underline-offset-4 hover:decoration-[#8b7355]",
-                                      )}
-                                    >
-                                      {char.name}
-                                    </label>
-                                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-8 sm:h-6 px-2 text-[10px] text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300"
-                                        onClick={() =>
-                                          handleOpenVoiceDesign(char)
-                                        }
-                                      >
-                                        <Sparkles className="w-3 h-3 mr-1" />
-                                        Create Voice
-                                      </Button>
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-8 sm:h-6 px-2 text-[10px] text-[#8b7355] dark:text-[#d4b88c] hover:text-[#6d5940] dark:hover:text-[#e6cfa8]"
-                                        onClick={() =>
-                                          handleOpenVoiceSearch(char, id)
-                                        }
-                                      >
-                                        <Search className="w-3 h-3 mr-1" />
-                                        Search Voice
-                                      </Button>
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        className="h-8 sm:h-6 px-2 text-[10px] text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300"
-                                        onClick={() =>
-                                          handleTestVoice(
-                                            id,
-                                            char.name,
-                                            char.gender,
-                                          )
-                                        }
-                                        disabled={isTestingVoice[id]}
-                                      >
-                                        {isTestingVoice[id] ? (
-                                          <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                                        ) : (
-                                          <Mic className="w-3 h-3 mr-1" />
-                                        )}
-                                        Test Voice
-                                      </Button>
-                                      <span className="text-[9px] font-mono text-gray-400 dark:text-[#8c7f70] uppercase">
-                                        {id}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <div className="flex flex-col sm:flex-row gap-2">
-                                    <VoicePicker
-                                      value={voiceMappings[id] || ""}
-                                      selectedVoiceName={voiceNameMappings[id] || char.voiceName}
-                                      availableVoices={availableVoices}
-                                      onChange={(voiceId) =>
-                                        setVoiceMappings((prev) => ({
-                                          ...prev,
-                                          [id]: voiceId,
-                                        }))
-                                      }
-                                      onPreview={handlePreviewVoice}
-                                      onRefreshVoices={onRefreshVoices}
-                                      placeholder={`Choose voice for ${char.name}...`}
-                                    />
-                                    <input
-                                      type="text"
-                                      value={voiceMappings[id] || ""}
-                                      onChange={(e) =>
-                                        setVoiceMappings((prev) => ({
-                                          ...prev,
-                                          [id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="ID"
-                                      className="w-full sm:w-24 p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] font-mono text-[10px] outline-none focus:ring-1 focus:ring-[#8b7355]"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })}
-                    </div>
-                  </>
-                )}
-              </div>
-
-              {hoveredVoiceCharacter &&
-                typeof document !== "undefined" &&
-                createPortal(
-                  (() => {
-                    const { char, portraitUrl, rect } = hoveredVoiceCharacter;
-                    const cardWidth = 320;
-                    const margin = 12;
-                    const viewportW =
-                      typeof window !== "undefined" ? window.innerWidth : 1024;
-                    const viewportH =
-                      typeof window !== "undefined" ? window.innerHeight : 768;
-                    const left = Math.min(
-                      Math.max(margin, rect.left),
-                      Math.max(margin, viewportW - cardWidth - margin),
-                    );
-                    const spaceBelow = viewportH - rect.bottom;
-                    const openAbove = spaceBelow < 220 && rect.top > 220;
-
-                    return (
-                      <div
-                        role="tooltip"
-                        style={{
-                          position: "fixed",
-                          left,
-                          ...(openAbove
-                            ? { bottom: Math.max(margin, viewportH - rect.top + 8) }
-                            : { top: Math.min(viewportH - 120, rect.bottom + 8) }),
-                          width: Math.min(cardWidth, viewportW - margin * 2),
-                          zIndex: 450,
-                        }}
-                        className="pointer-events-none bg-[#decaa9] dark:bg-[#1b1713] text-[#21150c] dark:text-[#ece6dd] border border-[#96784e] dark:border-[#3d342b] shadow-2xl p-3.5 space-y-2.5"
-                      >
-                        <div className="flex items-start gap-3">
-                          {portraitUrl && (
-                            <div className="w-12 h-14 overflow-hidden border border-[#96784e] dark:border-[#3d342b] bg-[#c8af89] dark:bg-[#141210] shrink-0">
-                              <CachedAsset
-                                src={portraitUrl}
-                                alt={char.name}
-                                store="sprites"
-                                refreshKey={assetVersion}
-                                className="w-full h-full object-cover object-top"
-                              />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <h4 className="font-serif font-bold text-sm truncate">
-                                {char.name}
-                              </h4>
-                              {char.gender && (
-                                <span className="text-[9px] font-sans font-bold uppercase tracking-wider px-1.5 py-0.5 border border-[#96784e] dark:border-[#3d342b] text-[#8b7355] dark:text-[#d4b88c] shrink-0">
-                                  {char.gender}
-                                </span>
-                              )}
-                            </div>
-                            {(char.relationships || char.relationship) && (
-                              <p className="text-[11px] text-[#7a6345] dark:text-[#c4a77d] mt-0.5 line-clamp-2">
-                                {char.relationships || char.relationship}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        {(char.description || char.visualDescription) && (
-                          <p className="text-xs leading-relaxed text-[#3a3024] dark:text-[#d8cfc2]">
-                            {char.description || char.visualDescription}
-                          </p>
-                        )}
-
-                        {char.personality && (
-                          <div className="pt-1.5 border-t border-[#e8dfd1] dark:border-[#2e261f] text-[11px] text-[#5c5042] dark:text-[#b5aa99]">
-                            <span className="font-bold uppercase tracking-wider text-[9px] text-[#8b7355] dark:text-[#d4b88c] mr-1.5">
-                              Personality:
-                            </span>
-                            {char.personality}
-                          </div>
-                        )}
-
-                        {!char.personality && char.significance && (
-                          <div className="pt-1.5 border-t border-[#e8dfd1] dark:border-[#2e261f] text-[11px] text-[#5c5042] dark:text-[#b5aa99]">
-                            <span className="font-bold uppercase tracking-wider text-[9px] text-[#8b7355] dark:text-[#d4b88c] mr-1.5">
-                              Role:
-                            </span>
-                            {char.significance}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })(),
-                  document.body,
-                )}
-
-              <div className="pt-6 mt-6 border-t border-[#b39770] dark:border-[#2e261f] space-y-4">
-                {voiceMessage && (
-                  <div
-                    className={cn(
-                      "p-3 rounded text-sm text-center font-bold tracking-wider uppercase",
-                      voiceMessage.type === "success"
-                        ? "bg-green-100 dark:bg-emerald-950/60 text-green-700 dark:text-emerald-300"
-                        : "bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300",
-                    )}
-                  >
-                    {voiceMessage.text}
-                  </div>
-                )}
-                <Button
-                  onClick={handleSaveVoices}
-                  disabled={isSavingVoices || isFetchingVoices}
-                  className="w-full h-12 bg-[#8b7355] hover:bg-[#7a654a] text-white font-bold tracking-widest uppercase text-xs"
-                >
-                  {isSavingVoices ? (
-                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  ) : (
-                    <Save className="w-4 h-4 mr-2" />
-                  )}
-                  Save Voice Assignments
-                </Button>
-                <Button
-                  onClick={handlePreviewS3Assignments}
-                  disabled={
-                    isSavingVoices || isFetchingVoices || isFetchingPreview
-                  }
-                  variant="outline"
-                  className="w-full h-12 border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#f3e8d5] dark:hover:bg-[#26211c] font-bold tracking-widest uppercase text-xs"
-                >
-                  {isFetchingPreview ? (
-                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  ) : (
-                    <Eye className="w-4 h-4 mr-2" />
-                  )}
-                  Preview S3 Assignments
-                </Button>
-              </div>
-            </div>
-          </div>
+          <AdminVoicesTab
+            novelId={novelId}
+            novelData={novelData}
+            assetVersion={assetVersion}
+            availableVoices={availableVoices}
+            isFetchingVoices={isFetchingVoices}
+            voiceSearchQuery={voiceSearchQuery}
+            setVoiceSearchQuery={setVoiceSearchQuery}
+            voiceMappings={voiceMappings}
+            setVoiceMappings={setVoiceMappings}
+            voiceNameMappings={voiceNameMappings}
+            isTestingVoice={isTestingVoice}
+            brokenAvatarKeys={brokenAvatarKeys}
+            setBrokenAvatarKeys={setBrokenAvatarKeys}
+            hoveredVoiceCharacter={hoveredVoiceCharacter}
+            setHoveredVoiceCharacter={setHoveredVoiceCharacter}
+            voiceMessage={voiceMessage}
+            isSavingVoices={isSavingVoices}
+            isFetchingPreview={isFetchingPreview}
+            onRefreshVoices={onRefreshVoices}
+            setIsPreviewAllVoicesOpen={setIsPreviewAllVoicesOpen}
+            resolveCharacterAvatarUrl={resolveCharacterAvatarUrl}
+            handleAutoMatchUnassignedVoices={handleAutoMatchUnassignedVoices}
+            handleOpenVoiceSearch={handleOpenVoiceSearch}
+            handleOpenVoiceDesign={handleOpenVoiceDesign}
+            handleTestVoice={handleTestVoice}
+            handlePreviewVoice={handlePreviewVoice}
+            handleSaveVoices={handleSaveVoices}
+            handlePreviewS3Assignments={handlePreviewS3Assignments}
+          />
         ) : activeTab === "sprites" ? (
-          <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
-                <h3 className="text-lg font-serif font-bold mb-2">
-                  Automated Generation
-                </h3>
-                <p className="text-sm text-gray-600 dark:text-[#cfc3b3] mb-6 leading-relaxed">
-                  Generate missing character portraits using AI. This uses the
-                  book's global style prompt and character descriptions.
-                </p>
-                <div className="flex flex-col gap-2">
-                  {isGeneratingSprites ? (
-                    <Button
-                      onClick={handleCancelGeneration}
-                      variant="destructive"
-                      className="w-full h-10 font-bold tracking-widest uppercase text-xs"
-                    >
-                      Halt Sprite Generation
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        onClick={() => handlePrepareBatchGenerateSprites(false)}
-                        disabled={
-                          isGeneratingSprites ||
-                          isPreparingSpriteBatch ||
-                          !novelData
-                        }
-                        variant={
-                          confirmBatchData?.active &&
-                          confirmBatchData.type === "sprites"
-                            ? "destructive"
-                            : "default"
-                        }
-                        className={cn(
-                          "w-full h-10 font-bold tracking-widest uppercase text-xs transition-colors",
-                          confirmBatchData?.active &&
-                            confirmBatchData.type === "sprites"
-                            ? "bg-red-600 text-white hover:bg-red-700 border-red-600"
-                            : "bg-[#8b7355] hover:bg-[#7a654a] text-white",
-                        )}
-                      >
-                        {isPreparingSpriteBatch ? (
-                          <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                        ) : (
-                          <Sparkles className="w-4 h-4 mr-2" />
-                        )}
-                        {isPreparingSpriteBatch
-                          ? "Checking Portraits..."
-                          : confirmBatchData?.active &&
-                              confirmBatchData.type === "sprites"
-                            ? `Confirm (${confirmBatchData.count})`
-                            : "Generate Missing"}
-                      </Button>
-                      <Button
-                        onClick={() => handlePrepareBatchGenerateSprites(true)}
-                        disabled={
-                          isGeneratingSprites ||
-                          isPreparingSpriteBatch ||
-                          !novelData
-                        }
-                        variant="outline"
-                        className="w-full h-10 border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#e3d4bb] dark:hover:bg-[#2a231d] font-bold tracking-widest uppercase text-xs"
-                      >
-                        <RefreshCw className="w-4 h-4 mr-2" />
-                        Generate All (Overwrite)
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg">
-                <h3 className="text-lg font-serif font-bold mb-2">
-                  Manual Upload
-                </h3>
-                <p className="text-sm text-gray-500 dark:text-[#a89b8b] mb-6 italic">
-                  Add manual character portraits from files
-                </p>
-                <input
-                  type="file"
-                  id="sprite-upload"
-                  className="hidden"
-                  onChange={(e) => handleFileUpload(e, "sprite")}
-                  accept="image/jpeg,.jpg,.jpeg"
-                />
-                <label
-                  htmlFor="sprite-upload"
-                  className={cn(
-                    buttonVariants({ variant: "outline" }),
-                    "w-full border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#8b7355] hover:text-white rounded-none cursor-pointer h-10 px-6",
-                    isUploading && "opacity-50 pointer-events-none",
-                  )}
-                >
-                  {isUploading ? (
-                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  ) : (
-                    <Upload className="w-4 h-4 mr-2" />
-                  )}
-                  Upload Sprite
-                </label>
-              </div>
-            </div>
-
-            {spriteResults.length > 0 && (
-              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23]">
-                <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                  Sprite Generation Logs
-                </div>
-                <div className="p-4 space-y-1 max-h-[200px] overflow-y-auto font-mono text-[10px]">
-                  {spriteResults.map((res) => (
-                    <div
-                      key={res.key}
-                      className="flex items-center justify-between py-0.5 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
-                    >
-                      <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
-                        {res.key}
-                      </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {res.status === "pending" && (
-                          <span className="text-blue-500 animate-pulse">
-                            GENERATING...
-                          </span>
-                        )}
-                        {res.status === "success" && (
-                          <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
-                            <CheckCircle className="w-3 h-3" />{" "}
-                            {res.message || "SUCCESS"}
-                          </span>
-                        )}
-                        {res.status === "skipped" && (
-                          <span className="text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 opacity-60">
-                            EXISTS
-                          </span>
-                        )}
-                        {res.status === "error" && (
-                          <span className="text-red-500 dark:text-red-400">ERROR</span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex-1 bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] overflow-hidden flex flex-col min-h-0">
-              <div className="px-4 py-3 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23]">
-                <span className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                  Character Portfolios ({sprites.length})
-                </span>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-                {isFetchingSprites ? (
-                  <div className="h-full flex flex-col items-center justify-center text-gray-400 dark:text-[#8c7f70] gap-2">
-                    <Loader2 className="w-8 h-8 animate-spin" />
-                    <p className="text-sm italic">
-                      Scanning character vault...
-                    </p>
-                  </div>
-                ) : sprites.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-gray-400 dark:text-[#8c7f70] opacity-60">
-                    <Users className="w-12 h-12 mb-2" />
-                    <p className="text-sm italic">
-                      No character sprites found.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    {sprites.map((sprite) => {
-                      const charId =
-                        sprite.key.split("/").pop()?.replace(/\.jpg$/i, "") || "";
-                      const charName =
-                        novelData?.characters[charId]?.name ||
-                        charId.charAt(0).toUpperCase() + charId.slice(1);
-
-                      return (
-                        <div
-                          key={sprite.key}
-                          className="group relative aspect-[3/4] bg-[#c8af89] dark:bg-[#2a231d] border border-[#96784e] dark:border-[#352c23] overflow-hidden cursor-pointer"
-                          onClick={() =>
-                            setLightboxImage(appendCacheBuster(sprite.url, assetVersion))
-                          }
-                        >
-                          <CachedAsset
-                            src={appendCacheBuster(sprite.url, assetVersion)}
-                            alt={charName}
-                            className="w-full h-full object-contain p-2 hover:scale-105 transition-transform duration-500"
-                            refreshKey={assetVersion}
-                            store="sprites"
-                          />
-                          <div className="absolute inset-0 bg-black/20 sm:bg-black/40 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity flex flex-col items-end justify-start p-2 gap-2">
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRegenerateAsset(sprite.key);
-                              }}
-                              disabled={Boolean(regeneratingKeys[sprite.key])}
-                              className="bg-amber-600 text-white p-2 sm:p-1.5 hover:bg-amber-700 shadow-lg disabled:opacity-60"
-                              title="Regenerate 3:4 Portrait"
-                            >
-                              {regeneratingKeys[sprite.key] ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <RefreshCw className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleViewMetadata(sprite.key);
-                              }}
-                              className="bg-blue-500 text-white p-2 sm:p-1.5 hover:bg-blue-600 shadow-lg"
-                              title="View AI Prompt"
-                            >
-                              <Terminal className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteAsset(sprite.key);
-                              }}
-                              className="bg-red-600 text-white p-2 sm:p-1.5 hover:bg-red-700 shadow-lg"
-                              title="Delete Sprite"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                          <div className="absolute bottom-0 left-0 right-0 bg-black/60 text-white p-2">
-                            <p className="text-[10px] font-bold uppercase tracking-widest truncate">
-                              {charName}
-                            </p>
-                            <p className="text-[8px] opacity-60 font-mono truncate">
-                              {charId}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          <AdminSpritesTab
+            novelData={novelData}
+            isGeneratingSprites={isGeneratingSprites}
+            isPreparingSpriteBatch={isPreparingSpriteBatch}
+            isUploading={isUploading}
+            isFetchingSprites={isFetchingSprites}
+            confirmBatchData={confirmBatchData}
+            spriteResults={spriteResults}
+            sprites={sprites}
+            assetVersion={assetVersion}
+            regeneratingKeys={regeneratingKeys}
+            handleCancelGeneration={handleCancelGeneration}
+            handlePrepareBatchGenerateSprites={handlePrepareBatchGenerateSprites}
+            handleFileUpload={handleFileUpload}
+            setLightboxImage={setLightboxImage}
+            handleRegenerateAsset={handleRegenerateAsset}
+            handleViewMetadata={handleViewMetadata}
+            handleDeleteAsset={handleDeleteAsset}
+          />
         ) : activeTab === "thematic" ? (
           <ThematicGalleryTab
             novels={novels}
@@ -6156,1488 +5195,108 @@ export function AdminPanel({
               setActiveTab("browse");
             }}
           />
+        ) : activeTab === "details" ? (
+          <AdminBookMetadataTab
+            novels={novels}
+            novelId={novelId}
+            onMetadataUpdated={onMetadataUpdated}
+          />
         ) : activeTab === "costs" ? (
           <ApiCostDashboard
             isDarkMode={isDarkMode}
             novelTitleMap={novelTitleMap}
           />
         ) : activeTab === "export" ? (
-          <div className="flex-1 flex flex-col space-y-6">
-            {/* Book Summary Banner */}
-            {(() => {
-              const currentNovelMeta =
-                novels.find((n) => n.id === novelId) || novelData?.metadata;
-              const resolvedCover = currentNovelMeta
-                ? resolveCoverImage(currentNovelMeta, novelId)
-                : "";
-              const genreText = Array.isArray(currentNovelMeta?.genre)
-                ? currentNovelMeta?.genre.join(" · ")
-                : currentNovelMeta?.genre || "";
-
-              return (
-                <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col md:flex-row gap-4 sm:gap-6 shadow-sm">
-                  <div className="relative w-24 sm:w-28 aspect-[2/3] rounded overflow-hidden shadow-md border border-[#96784e] dark:border-[#352c23] bg-black/10 shrink-0 mx-auto md:mx-0">
-                    {resolvedCover ? (
-                      <CachedAsset
-                        src={resolvedCover}
-                        alt={currentNovelMeta?.title || novelId}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).src = `https://picsum.photos/seed/${novelId}/400/600?sepia`;
-                        }}
-                      />
-                    ) : (
-                      <div className="w-full h-full flex items-center justify-center text-xs text-gray-400 dark:text-[#8c7f70]">
-                        No Cover
-                      </div>
-                    )}
-                    <div className="absolute inset-y-0 left-0 w-2.5 bg-gradient-to-r from-black/35 via-white/15 to-transparent pointer-events-none" />
-                  </div>
-
-                  <div className="flex-1 min-w-0 flex flex-col justify-between">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2 mb-1">
-                        <span className="px-2 py-0.5 text-[10px] font-sans font-bold uppercase tracking-wider bg-[#e8dec9] dark:bg-[#141210] text-[#5c4d3c] dark:text-[#cfc3b3] rounded">
-                          {assetFilter === "unabridged"
-                            ? "Unabridged Edition"
-                            : "Abridged Edition"}
-                        </span>
-                        {currentNovelMeta?.year && (
-                          <span className="text-xs text-gray-500 dark:text-[#a89b8b] font-sans">
-                            {currentNovelMeta.year}
-                          </span>
-                        )}
-                        {genreText && (
-                          <span className="text-xs text-gray-500 dark:text-[#a89b8b] font-sans truncate">
-                            · {genreText}
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
-                        {currentNovelMeta?.title || novelId}
-                      </h3>
-                      {currentNovelMeta?.author && (
-                        <p className="text-sm text-[#6b5d4e] dark:text-[#b8aa99] italic font-serif mt-0.5">
-                          by {currentNovelMeta.author}
-                        </p>
-                      )}
-                      {currentNovelMeta?.description && (
-                        <p className="text-xs text-gray-600 dark:text-[#cfc3b3] mt-2.5 line-clamp-2 leading-relaxed">
-                          {currentNovelMeta.description}
-                        </p>
-                      )}
-                    </div>
-
-                    {novelData ? (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 pt-4 border-t border-[#ece5d8] dark:border-[#2e261f]">
-                        <div>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
-                            Chapters
-                          </div>
-                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
-                            {epubSummaryStats.chaptersCount}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
-                            Scenes
-                          </div>
-                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
-                            {epubSummaryStats.scenesCount}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
-                            Passages
-                          </div>
-                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
-                            {epubSummaryStats.passagesCount.toLocaleString()}
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
-                            Words
-                          </div>
-                          <div className="text-base font-serif font-bold text-[#21150c] dark:text-[#f5efe6]">
-                            ~{epubSummaryStats.wordCount.toLocaleString()}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="mt-4 pt-4 border-t border-[#ece5d8] dark:border-[#2e261f] flex items-center gap-2 text-xs text-gray-500 dark:text-[#a89b8b]">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8b7355] dark:text-[#d4b88c]" />
-                        Loading edition manuscript...
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* EPUB Configuration Options */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
-              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg space-y-4">
-                <h4 className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-2">
-                  <ImageIcon className="w-4 h-4" />
-                  Book Matter & Artwork
-                </h4>
-
-                <div className="space-y-3">
-                  <label className="flex items-start gap-3 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={epubOptions.includeCover}
-                      onChange={(e) =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          includeCover: e.target.checked,
-                        }))
-                      }
-                      disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
-                    />
-                    <div>
-                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
-                        Embed Cover Image
-                      </div>
-                      <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
-                        Include the novel cover art as EPUB cover metadata and opening page.
-                      </div>
-                    </div>
-                  </label>
-
-                  <label className="flex items-start gap-3 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={epubOptions.includeTitlePage}
-                      onChange={(e) =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          includeTitlePage: e.target.checked,
-                        }))
-                      }
-                      disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
-                    />
-                    <div>
-                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
-                        Include Title Page & Synopsis
-                      </div>
-                      <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
-                        Opening front-matter page with edition badge, author, and book summary.
-                      </div>
-                    </div>
-                  </label>
-
-                  <label className="flex items-start gap-3 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={epubOptions.includeDramatisPersonae}
-                      onChange={(e) =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          includeDramatisPersonae: e.target.checked,
-                        }))
-                      }
-                      disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
-                    />
-                    <div>
-                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
-                        Include Dramatis Personae ({epubSummaryStats.charactersCount} characters)
-                      </div>
-                      <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
-                        Dedicated cast chapter listing character descriptions, roles, and relationships.
-                      </div>
-                    </div>
-                  </label>
-
-                  <label
-                    className={cn(
-                      "flex items-start gap-3 pl-6 select-none",
-                      epubOptions.includeDramatisPersonae
-                        ? "cursor-pointer"
-                        : "opacity-50 cursor-not-allowed",
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={
-                        epubOptions.includeDramatisPersonae &&
-                        epubOptions.includeCharacterPortraits
-                      }
-                      onChange={(e) =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          includeCharacterPortraits: e.target.checked,
-                        }))
-                      }
-                      disabled={
-                        isExportingEpub || !epubOptions.includeDramatisPersonae
-                      }
-                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
-                    />
-                    <div>
-                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
-                        Embed Character Portraits
-                      </div>
-                      <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
-                        Attach generated character sprites next to each character entry.
-                      </div>
-                    </div>
-                  </label>
-
-                  <label className="flex items-start gap-3 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={epubOptions.includeSceneImages}
-                      onChange={(e) =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          includeSceneImages: e.target.checked,
-                        }))
-                      }
-                      disabled={isExportingEpub}
-                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
-                    />
-                    <div>
-                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
-                        Embed Scene Illustrations
-                      </div>
-                      <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
-                        Include resolved S3 and fallback artwork at the opening of each scene.
-                      </div>
-                    </div>
-                  </label>
-
-                  <label
-                    className={cn(
-                      "flex items-start gap-3 pl-6 select-none",
-                      epubOptions.includeSceneImages
-                        ? "cursor-pointer"
-                        : "opacity-50 cursor-not-allowed",
-                    )}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={
-                        epubOptions.includeSceneImages &&
-                        epubOptions.includePageImages
-                      }
-                      onChange={(e) =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          includePageImages: e.target.checked,
-                        }))
-                      }
-                      disabled={
-                        isExportingEpub || !epubOptions.includeSceneImages
-                      }
-                      className="mt-0.5 rounded border-[#96784e] dark:border-[#352c23] text-[#8b7355] dark:text-[#d4b88c] focus:ring-[#8b7355]"
-                    />
-                    <div>
-                      <div className="text-sm font-medium text-[#21150c] dark:text-[#f5efe6]">
-                        Include Per-Passage Illustrations
-                      </div>
-                      <div className="text-xs text-gray-500 dark:text-[#a89b8b]">
-                        Embed unique passage-level images where assigned (increases EPUB file size).
-                      </div>
-                    </div>
-                  </label>
-                </div>
-              </div>
-
-              <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex flex-col justify-between space-y-5">
-                <div className="space-y-4">
-                  <h4 className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-2">
-                    <Layers className="w-4 h-4" />
-                    Typography & Dialogue Style
-                  </h4>
-
-                  <div className="space-y-2.5">
-                    <button
-                      type="button"
-                      disabled={isExportingEpub}
-                      onClick={() =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          dialogueFormat: "editorial",
-                        }))
-                      }
-                      className={cn(
-                        "w-full p-3.5 text-left rounded border transition-colors",
-                        epubOptions.dialogueFormat === "editorial"
-                          ? "bg-[#decaa9] dark:bg-[#211c18] border-[#8b7355] dark:border-[#a88b67] ring-1 ring-[#8b7355]"
-                          : "bg-[#decaa9] dark:bg-[#191613] border-[#ae926a] dark:border-[#352c23] hover:bg-[#f0e4ce] dark:hover:bg-[#26211c]",
-                      )}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#21150c] dark:text-[#f5efe6]">
-                          Editorial Script Layout
-                        </span>
-                        {epubOptions.dialogueFormat === "editorial" && (
-                          <Check className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
-                        )}
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-[#a89b8b] mt-1 leading-relaxed">
-                        Center-aligns scenes, artwork, uppercase speaker headings, spoken lines, and italicized narrative blocks—ideal for dialogue-rich adaptations.
-                      </p>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isExportingEpub}
-                      onClick={() =>
-                        setEpubOptions((prev) => ({
-                          ...prev,
-                          dialogueFormat: "prose",
-                        }))
-                      }
-                      className={cn(
-                        "w-full p-3.5 text-left rounded border transition-colors",
-                        epubOptions.dialogueFormat === "prose"
-                          ? "bg-[#decaa9] dark:bg-[#211c18] border-[#8b7355] dark:border-[#a88b67] ring-1 ring-[#8b7355]"
-                          : "bg-[#decaa9] dark:bg-[#191613] border-[#ae926a] dark:border-[#352c23] hover:bg-[#f0e4ce] dark:hover:bg-[#26211c]",
-                      )}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-bold text-[#21150c] dark:text-[#f5efe6]">
-                          Classic Book Prose
-                        </span>
-                        {epubOptions.dialogueFormat === "prose" && (
-                          <Check className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
-                        )}
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-[#a89b8b] mt-1 leading-relaxed">
-                        Formats passages with traditional indented book paragraphs and inline speaker prefixes for Kindle & Apple Books flow.
-                      </p>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="pt-4 border-t border-[#ece5d8] dark:border-[#2e261f] space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-[#a89b8b]">
-                    <span>Loaded background assets: {assets.length}</span>
-                    <span>Character sprites: {sprites.length}</span>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <Button
-                      onClick={handleExportEpub}
-                      disabled={
-                        !novelData ||
-                        isExportingEpub ||
-                        epubSummaryStats.chaptersCount === 0
-                      }
-                      className="w-full sm:flex-1 bg-[#8b7355] hover:bg-[#7a654a] text-white font-bold tracking-widest uppercase text-xs h-11 flex items-center justify-center gap-2"
-                    >
-                      {isExportingEpub ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Building EPUB...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Download className="w-4 h-4" />
-                          <span>Export EPUB ({assetFilter})</span>
-                        </>
-                      )}
-                    </Button>
-
-                    {isExportingEpub && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={handleCancelEpubExport}
-                        className="w-full sm:w-auto h-11 px-4 border-red-300 dark:border-red-800/60 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 font-bold tracking-widest uppercase text-xs"
-                      >
-                        Cancel
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Export Progress Bar */}
-            {isExportingEpub && epubProgress && (
-              <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-5 rounded-lg space-y-2.5">
-                <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c]">
-                  <span>
-                    {epubProgress.phase}
-                    {epubProgress.detail ? ` — ${epubProgress.detail}` : ""}
-                  </span>
-                  <span>{epubProgress.percent}%</span>
-                </div>
-                <div className="w-full h-2 bg-[#ebe5d9] dark:bg-[#2a231d] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[#8b7355] transition-all duration-300"
-                    style={{ width: `${epubProgress.percent}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Export Error Banner */}
-            {epubError && (
-              <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/50 p-4 rounded-lg flex items-start gap-3 text-red-800 dark:text-red-300">
-                <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                <div className="text-sm">
-                  <div className="font-bold">EPUB Export Failed</div>
-                  <div className="text-xs text-red-700 dark:text-red-300 mt-0.5">{epubError}</div>
-                </div>
-              </div>
-            )}
-
-            {/* Export Success & Download Card */}
-            {lastEpubExport && !isExportingEpub && (
-              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/50 p-5 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-10 h-10 bg-emerald-100 dark:bg-emerald-950/60 rounded-full flex items-center justify-center text-emerald-700 dark:text-emerald-300 shrink-0">
-                    <CheckCircle className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="font-serif font-bold text-emerald-900 dark:text-emerald-200">
-                      EPUB Ready: {lastEpubExport.result.filename}
-                    </h4>
-                    <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-1">
-                      {(lastEpubExport.result.sizeBytes / (1024 * 1024)).toFixed(2)} MB ·{" "}
-                      {lastEpubExport.result.chaptersCount} chapters ·{" "}
-                      {lastEpubExport.result.scenesCount} scenes ·{" "}
-                      {lastEpubExport.result.passagesCount.toLocaleString()} passages ·{" "}
-                      {lastEpubExport.result.embeddedImagesCount} embedded images
-                      {lastEpubExport.result.skippedImagesCount > 0
-                        ? ` (${lastEpubExport.result.skippedImagesCount} unavailable images skipped)`
-                        : ""}
-                    </p>
-                  </div>
-                </div>
-
-                <Button
-                  type="button"
-                  onClick={() =>
-                    triggerEpubDownload(
-                      lastEpubExport.url,
-                      lastEpubExport.result.filename,
-                    )
-                  }
-                  className="w-full sm:w-auto bg-emerald-700 hover:bg-emerald-800 text-white font-bold tracking-widest uppercase text-xs h-10 px-5 shrink-0 flex items-center justify-center gap-2"
-                >
-                  <Download className="w-4 h-4" />
-                  Download Again
-                </Button>
-              </div>
-            )}
-          </div>
+          <AdminExportTab
+            novels={novels}
+            novelId={novelId}
+            novelData={novelData}
+            assetFilter={assetFilter}
+            assetsCount={assets.length}
+            spritesCount={sprites.length}
+            epubSummaryStats={epubSummaryStats}
+            epubOptions={epubOptions}
+            setEpubOptions={setEpubOptions}
+            isExportingEpub={isExportingEpub}
+            epubProgress={epubProgress}
+            epubError={epubError}
+            lastEpubExport={lastEpubExport}
+            handleExportEpub={handleExportEpub}
+            handleCancelEpubExport={handleCancelEpubExport}
+            triggerEpubDownload={triggerEpubDownload}
+          />
         ) : (
-          <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
-            {/* Prompt Scope Switch */}
-            <div className="flex border-b border-[#b39770] dark:border-[#2e261f] overflow-x-auto">
-              <button
-                onClick={() => setPromptScope("global")}
-                className={cn(
-                  "flex-1 sm:flex-initial px-3 sm:px-6 py-3 text-xs font-bold uppercase tracking-widest transition-colors whitespace-nowrap text-center",
-                  promptScope === "global"
-                    ? "bg-[#d5bb90] dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b-2 border-amber-800"
-                    : "text-gray-400 dark:text-[#8c7f70] hover:text-gray-600 dark:hover:text-[#cfc3b3]",
-                )}
-              >
-                Global Style (Novel-Wide)
-              </button>
-              <button
-                onClick={() => setPromptScope("scene")}
-                className={cn(
-                  "flex-1 sm:flex-initial px-3 sm:px-6 py-3 text-xs font-bold uppercase tracking-widest transition-colors whitespace-nowrap text-center",
-                  promptScope === "scene"
-                    ? "bg-[#d5bb90] dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b-2 border-amber-800"
-                    : "text-gray-400 dark:text-[#8c7f70] hover:text-gray-600 dark:hover:text-[#cfc3b3]",
-                )}
-              >
-                Scene Specific Overrides
-              </button>
-            </div>
-
-            <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-6 rounded-lg flex-1 flex flex-col">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                <h3 className="text-lg font-serif font-bold">
-                  {promptScope === "global"
-                    ? "Style Prompt Override"
-                    : "Scene Prompt Override"}
-                </h3>
-                {promptScope === "scene" && novelData && (
-                  <select
-                    value={selectedSceneId}
-                    onChange={(e) => setSelectedSceneId(e.target.value)}
-                    className="w-full sm:w-auto p-2 sm:p-1.5 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 sm:max-w-[200px]"
-                  >
-                    {novelData.chapters.map((ch) => (
-                      <optgroup key={ch.id} label={ch.title} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                        {ch.scenes.map((s) => (
-                          <option key={s.id} value={s.id} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                            {s.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                )}
-              </div>
-
-              <p className="text-sm text-gray-600 dark:text-[#cfc3b3] mb-6 leading-relaxed">
-                {promptScope === "global"
-                  ? "Define the global visual style for this novel. This prompt will be appended to every scene generation to maintain aesthetic consistency."
-                  : "Define a specific prompt override for this scene. If set, this will be used INSTEAD of the global style prompt for this specific scene."}
-              </p>
-
-              {promptScope === "scene" && selectedSceneData && (
-                <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-6 p-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded">
-                  <div className="space-y-4">
-                    <div
-                      className="aspect-video bg-[#c8af89] dark:bg-[#2a231d] border border-[#96784e] dark:border-[#352c23] overflow-hidden relative cursor-pointer group"
-                      onClick={() =>
-                        promptBackgroundUrl &&
-                        setLightboxImage(
-                          appendCacheBuster(promptBackgroundUrl, assetVersion),
-                        )
-                      }
-                    >
-                      {promptBackgroundUrl ? (
-                        <CachedAsset
-                          key={`${selectedSceneData.id}-${promptBackgroundUrl}-${assetVersion}`}
-                          src={appendCacheBuster(
-                            promptBackgroundUrl,
-                            assetVersion,
-                          )}
-                          alt="Current Background"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                          refreshKey={assetVersion}
-                          store="backgrounds"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-gray-400 dark:text-[#8c7f70]">
-                          <ImageIcon className="w-8 h-8" />
-                        </div>
-                      )}
-                      <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center">
-                        <Plus className="w-8 h-8 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                      </div>
-                      <div className="absolute top-2 left-2 px-2 py-1 bg-black/60 text-white text-[10px] font-bold uppercase tracking-widest">
-                        Current Background
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      <h4 className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                        Scene Context
-                      </h4>
-                      <p className="text-xs text-gray-600 dark:text-[#cfc3b3] italic line-clamp-3">
-                        "
-                        {selectedSceneData.dialogue[0]?.text ||
-                          "No dialogue description available."}
-                        "
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-4">
-                    <div className="space-y-2">
-                      <h4 className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-2">
-                        <AlertCircle className="w-3 h-3" />
-                        Prompt Precedence
-                      </h4>
-                      <div className="space-y-2 text-[11px] font-mono">
-                        <div
-                          className={cn(
-                            "flex items-center gap-2 p-1.5 rounded",
-                            currentPrompt
-                              ? "bg-green-50 dark:bg-emerald-950/40 text-green-800 dark:text-emerald-300 border border-green-100 dark:border-emerald-900/50"
-                              : "bg-[#d7c09c] dark:bg-[#211c18] text-gray-400 dark:text-[#8c7f70]",
-                          )}
-                        >
-                          <div
-                            className={cn(
-                              "w-2 h-2 rounded-full",
-                              currentPrompt ? "bg-green-500" : "bg-gray-300 dark:bg-[#3a3128]",
-                            )}
-                          />
-                          <span>
-                            Scene Specific Override{" "}
-                            {currentPrompt ? "(ACTIVE)" : "(EMPTY)"}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 p-1.5 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 border border-blue-100 dark:border-blue-900/50 rounded">
-                          <div className="w-2 h-2 rounded-full bg-blue-500" />
-                          <span>Global Style Prompt (FALLBACK)</span>
-                        </div>
-                        <div className="flex items-center gap-2 p-1.5 bg-[#d7c09c] dark:bg-[#211c18] text-gray-600 dark:text-[#cfc3b3] border border-[#b39770] dark:border-[#2e261f] rounded">
-                          <div className="w-2 h-2 rounded-full bg-gray-400 dark:bg-[#52463a]" />
-                          <span>Novel Default Metadata (LAST RESORT)</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-2 border-t border-[#b89d76] dark:border-[#26201a]">
-                      <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] leading-relaxed uppercase font-bold tracking-tighter">
-                        Location:{" "}
-                        {(selectedSceneData.background.includes("/api/s3/")
-                          ? selectedSceneData.background
-                              .split("%2F")
-                              .pop()
-                              ?.replace(/\.(jpg|jpeg)$/i, "")
-                          : selectedSceneData.background
-                        )?.replace(/_/g, " ")}
-                      </p>
-                      <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] leading-relaxed uppercase font-bold tracking-tighter">
-                        Chapter: {selectedSceneData.chapterTitle}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              <div className="flex-1 flex flex-col gap-4">
-                <div className="relative flex-1">
-                  {isFetchingPrompt && (
-                    <div className="absolute inset-0 bg-white/50 dark:bg-[#211c18]/70 z-10 flex items-center justify-center">
-                      <Loader2 className="w-6 h-6 animate-spin text-[#8b7355] dark:text-[#d4b88c]" />
-                    </div>
-                  )}
-                  <textarea
-                    value={currentPrompt}
-                    onChange={(e) => setCurrentPrompt(e.target.value)}
-                    placeholder="Enter style instructions (e.g. realistic, watercolor, cinematic lighting...)"
-                    className="w-full h-full min-h-[180px] sm:min-h-[220px] p-4 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] font-mono text-sm resize-none focus:ring-1 focus:ring-[#8b7355] outline-none transition-all"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-2">
-                  {promptMessage && (
-                    <div
-                      className={cn(
-                        "p-3 rounded text-sm text-center font-bold tracking-wider uppercase",
-                        promptMessage.type === "success"
-                          ? "bg-green-100 dark:bg-emerald-950/60 text-green-700 dark:text-emerald-300"
-                          : "bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300",
-                      )}
-                    >
-                      {promptMessage.text}
-                    </div>
-                  )}
-                  <Button
-                    onClick={handleSavePrompt}
-                    disabled={
-                      isSavingPrompt ||
-                      isFetchingPrompt ||
-                      (promptScope === "scene" && !selectedSceneId)
-                    }
-                    className="bg-[#8b7355] hover:bg-[#7a654a] text-white font-bold tracking-widest uppercase text-xs h-12"
-                  >
-                    {isSavingPrompt ? (
-                      <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                    ) : (
-                      <Save className="w-4 h-4 mr-2" />
-                    )}
-                    Save {promptScope === "global" ? "Global" : "Scene"} Prompt
-                  </Button>
-                </div>
-              </div>
-
-              <div className="mt-6 p-4 bg-[#d5bb90] dark:bg-amber-950/40 border border-amber-100 dark:border-amber-900/50 rounded text-xs text-amber-800 dark:text-amber-300 leading-relaxed italic">
-                <strong>Note:</strong>{" "}
-                {promptScope === "global"
-                  ? "Changes to the style prompt will affect all future 'Regenerate' and 'Batch Generation' actions for this novel."
-                  : "Scene overrides take high precedence. They are useful for scenes that require a drastically different visual mood than the rest of the book."}
-              </div>
-            </div>
-          </div>
+          <AdminPromptsTab
+            novelData={novelData}
+            promptScope={promptScope}
+            setPromptScope={setPromptScope}
+            selectedSceneId={selectedSceneId}
+            setSelectedSceneId={setSelectedSceneId}
+            selectedSceneData={selectedSceneData}
+            promptBackgroundUrl={promptBackgroundUrl}
+            assetVersion={assetVersion}
+            setLightboxImage={setLightboxImage}
+            isFetchingPrompt={isFetchingPrompt}
+            currentPrompt={currentPrompt}
+            setCurrentPrompt={setCurrentPrompt}
+            promptMessage={promptMessage}
+            isSavingPrompt={isSavingPrompt}
+            handleSavePrompt={handleSavePrompt}
+          />
         )}
       </div>
 
-      {/* Background Assignment Modal */}
-      <AnimatePresence>
-        {assigningTo && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className={cn(
-                "fixed inset-0 z-[300] flex items-center justify-center modal-safe-backdrop bg-black/80 backdrop-blur-sm",
-                maximizedSubModals.assignBg && "modal-maximized-backdrop",
-              )}
-            >
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className={cn(
-                  "bg-[#decaa9] dark:bg-[#191613] w-full max-w-4xl max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(85vh,var(--modal-safe-max-h))] flex flex-col shadow-2xl overflow-hidden rounded-lg border border-[#96784e] dark:border-[#352c23]",
-                  maximizedSubModals.assignBg && "modal-maximized-panel",
-                )}
-              >
-                <div className="p-3 sm:p-4 border-b border-[#96784e] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#decaa9] dark:bg-[#211c18]">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 bg-[#8b7355] text-white flex items-center justify-center rounded shrink-0">
-                      <ImageIcon className="w-6 h-6" />
-                    </div>
-                    <div className="min-w-0">
-                      <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
-                        Assign Background Asset
-                      </h2>
-                      <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold truncate">
-                        Target:{" "}
-                        {assigningTo.type === "page"
-                          ? `${assigningTo.scene?.title} / Page ${assigningTo.pIdx}`
-                          : assigningTo.type === "scene"
-                            ? `Scene: ${assigningTo.scene?.title}`
-                            : assigningTo.type === "chapter"
-                              ? `Chapter ${(assigningTo.chapterIdx || 0) + 1} Default`
-                              : assigningTo.type === "category"
-                                ? `Category: ${assigningTo.category}`
-                                : "General"}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <ModalMaximizeButton
-                      isMaximized={Boolean(maximizedSubModals.assignBg)}
-                      onToggle={() => toggleSubModalMaximize("assignBg")}
-                      className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
-                    />
-                    <button
-                      onClick={() => setAssigningTo(null)}
-                      className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
-                    >
-                      <X className="w-6 h-6 text-gray-400 dark:text-[#8c7f70]" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-3 sm:p-6 custom-scrollbar bg-[#d6bf9b] dark:bg-[#211c18]">
-                  {assets.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center p-12 sm:p-24 text-gray-400 dark:text-[#8c7f70] text-center">
-                      <ImageIcon className="w-16 h-16 mb-4 opacity-20" />
-                      <p className="italic text-sm">
-                        No custom assets found. Upload or generate some in the
-                        "Backgrounds" tab first.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-6">
-                      {assets.map((asset) => (
-                        <div
-                          key={asset.key}
-                          className="group relative aspect-video bg-[#c8af89] dark:bg-[#2a231d] border-2 border-transparent hover:border-[#8b7355] overflow-hidden cursor-pointer transition-all shadow-md hover:shadow-xl"
-                          onClick={() => handleAssignBackground(asset.url)}
-                        >
-                          <img
-                            src={appendCacheBuster(asset.url, assetVersion)}
-                            alt={asset.key}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                            referrerPolicy="no-referrer"
-                          />
-                          <div className="absolute inset-0 bg-[#8b7355]/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <div className="bg-[#decaa9] dark:bg-[#191613] text-[#8b7355] dark:text-[#d4b88c] px-4 py-2 text-[10px] font-bold uppercase tracking-widest shadow-2xl transform translate-y-2 group-hover:translate-y-0 transition-transform">
-                              Select This Asset
-                            </div>
-                          </div>
-                          <div className="absolute bottom-0 left-0 right-0 bg-black/60 backdrop-blur-sm p-2 group-hover:bg-black/80 transition-colors">
-                            <p
-                              className="text-[10px] text-white truncate font-mono tracking-tighter"
-                              title={decodeURIComponent(
-                                asset.key.split("/").pop() || "",
-                              )}
-                            >
-                              {decodeURIComponent(
-                                asset.key.split("/").pop() || "",
-                              ).replace(/\.(png|jpg|jpeg|webp)$/i, "")}
-                            </p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-3 sm:p-4 border-t border-[#96784e] dark:border-[#352c23] flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-2.5 bg-[#decaa9] dark:bg-[#191613]">
-                  <span className="text-[11px] text-gray-500 dark:text-[#a89b8b] italic">
-                    Showing {assets.length} available assets for this novel.
-                  </span>
-                  <Button
-                    onClick={() => setAssigningTo(null)}
-                    variant="outline"
-                    className="w-full sm:w-auto border-[#96784e] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px] h-10 px-8"
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </motion.div>
-            </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Batch Portrait Generation Confirmation Modal */}
-      <AnimatePresence>
-        {spriteBatchConfirm && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => setSpriteBatchConfirm(null)}
-            className="fixed inset-0 z-[400] bg-black/60 backdrop-blur-sm flex items-center justify-center modal-safe-backdrop"
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-[#decaa9] dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-5 sm:p-8"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div
-                className={cn(
-                  "w-12 h-12 rounded-full flex items-center justify-center mb-6",
-                  spriteBatchConfirm.overwrite
-                    ? "bg-[#d5bb90] dark:bg-amber-950/40 text-amber-600 dark:text-amber-400"
-                    : spriteBatchConfirm.count === 0
-                      ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400"
-                      : "bg-[#c8af89] dark:bg-[#141210] text-[#8b7355] dark:text-[#d4b88c]",
-                )}
-              >
-                {spriteBatchConfirm.count === 0 ? (
-                  <CheckCircle className="w-6 h-6" />
-                ) : spriteBatchConfirm.overwrite ? (
-                  <AlertCircle className="w-6 h-6" />
-                ) : (
-                  <Sparkles className="w-6 h-6" />
-                )}
-              </div>
-
-              <h3 className="text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] mb-2">
-                {spriteBatchConfirm.overwrite
-                  ? "Regenerate All Portraits"
-                  : spriteBatchConfirm.count === 0
-                    ? "All Portraits Exist"
-                    : "Confirm Portrait Generation"}
-              </h3>
-
-              <p className="text-base font-semibold text-[#21150c] dark:text-[#f5efe6] mb-3 tabular-nums">
-                {spriteBatchConfirm.count === 0
-                  ? `0 portraits will be generated.`
-                  : `${spriteBatchConfirm.count} ${spriteBatchConfirm.count === 1 ? "portrait" : "portraits"} will be generated${spriteBatchConfirm.total > 0 ? ` (${spriteBatchConfirm.total} total characters)` : ""}.`}
-              </p>
-
-              <p className="text-sm text-gray-600 dark:text-[#cfc3b3] mb-4 leading-relaxed">
-                {spriteBatchConfirm.overwrite
-                  ? "All existing character portraits for this novel will be regenerated and overwritten using your current style prompt. This cannot be undone."
-                  : spriteBatchConfirm.count === 0
-                    ? `All ${spriteBatchConfirm.total} character portraits for this novel are already generated.`
-                    : "Only missing character portraits will be generated using your current style prompt."}
-              </p>
-
-              {spriteBatchConfirm.targetNames.length > 0 && (
-                <div className="mb-6 bg-[#decaa9] dark:bg-[#211c18] border border-[#ae926a] dark:border-[#352c23] p-3 text-xs text-[#5c4d3c] dark:text-[#cfc3b3] leading-relaxed">
-                  <span className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
-                    Characters:{" "}
-                  </span>
-                  {spriteBatchConfirm.targetNames.slice(0, 8).join(", ")}
-                  {spriteBatchConfirm.targetNames.length > 8 &&
-                    `, and ${spriteBatchConfirm.targetNames.length - 8} more`}
-                </div>
-              )}
-
-              <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3">
-                <Button
-                  onClick={() => setSpriteBatchConfirm(null)}
-                  variant="outline"
-                  className="w-full sm:flex-1 h-11 sm:h-12 border-[#96784e] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px]"
-                >
-                  {spriteBatchConfirm.count === 0 ? "Close" : "Cancel"}
-                </Button>
-                {spriteBatchConfirm.count > 0 && (
-                  <Button
-                    onClick={() => {
-                      const shouldOverwrite = spriteBatchConfirm.overwrite;
-                      setSpriteBatchConfirm(null);
-                      handleBatchGenerateSprites(shouldOverwrite);
-                    }}
-                    className="w-full sm:flex-1 h-11 sm:h-12 bg-[#8b7355] hover:bg-[#7a654a] text-white font-bold uppercase tracking-widest text-[10px] tabular-nums"
-                  >
-                    {spriteBatchConfirm.overwrite
-                      ? `Confirm & Overwrite (${spriteBatchConfirm.count})`
-                      : `Start Generation (${spriteBatchConfirm.count})`}
-                  </Button>
-                )}
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Metadata Detail Overlay */}
-      <AnimatePresence>
-        {metadataViewKey && (
-          <motion.div
-            initial={{ opacity: 0, y: 100 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 100 }}
-            className="fixed bottom-0 left-0 right-0 z-[200] bg-[#decaa9] dark:bg-[#191613] border-t border-[#96784e] dark:border-[#352c23] shadow-[0_-10px_30px_rgba(0,0,0,0.1)] p-4 sm:p-6 max-h-[85dvh] overflow-y-auto"
-          >
-            <div className="max-w-4xl mx-auto flex flex-col gap-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 rounded flex items-center justify-center shrink-0">
-                    <Terminal className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className="text-sm font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                      AI Generation Metadata
-                    </h4>
-                    <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] font-mono break-all sm:truncate sm:max-w-[400px]">
-                      {metadataViewKey}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => {
-                    setMetadataViewKey(null);
-                    setSelectedAssetMetadata(null);
-                  }}
-                  className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 rounded min-h-[100px] relative">
-                {isFetchingMetadata ? (
-                  <div className="absolute inset-0 flex items-center justify-center bg-white/60 dark:bg-[#191613]/75">
-                    <Loader2 className="w-6 h-6 animate-spin text-[#8b7355] dark:text-[#d4b88c]" />
-                  </div>
-                ) : selectedAssetMetadata ? (
-                  <div className="space-y-4">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase text-gray-400 dark:text-[#8c7f70] block mb-1">
-                        AI Prompt
-                      </span>
-                      <p className="text-sm font-serif leading-relaxed text-[#4a3f35] dark:text-[#dfd5c6] italic">
-                        "{selectedAssetMetadata.prompt}"
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-4 sm:gap-10">
-                      <div>
-                        <span className="text-[10px] font-bold uppercase text-gray-400 dark:text-[#8c7f70] block mb-1">
-                          Generated At
-                        </span>
-                        <span className="text-xs font-mono">
-                          {new Date(
-                            selectedAssetMetadata.generatedAt,
-                          ).toLocaleString()}
-                        </span>
-                      </div>
-                      {selectedAssetMetadata.charId && (
-                        <div>
-                          <span className="text-[10px] font-bold uppercase text-gray-400 dark:text-[#8c7f70] block mb-1">
-                            Character ID
-                          </span>
-                          <span className="text-xs font-mono">
-                            {selectedAssetMetadata.charId}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-center justify-center py-4 text-gray-400 dark:text-[#8c7f70] italic">
-                    <AlertCircle className="w-8 h-8 mb-2 opacity-20" />
-                    <p className="text-sm">
-                      No recorded metadata found for this asset.
-                    </p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Image Lightbox */}
-      <AnimatePresence>
-        {lightboxImage && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[300] bg-black/95 flex items-center justify-center modal-safe-backdrop cursor-zoom-out"
-            onClick={() => setLightboxImage(null)}
-          >
-            <motion.button
-              initial={{ scale: 0.8, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              className="absolute top-[max(0.75rem,calc(env(safe-area-inset-top)+0.5rem))] right-[max(0.75rem,calc(env(safe-area-inset-right)+0.5rem))] sm:top-[max(1.5rem,calc(env(safe-area-inset-top)+0.5rem))] sm:right-[max(1.5rem,calc(env(safe-area-inset-right)+0.5rem))] z-10 text-white bg-white/10 hover:bg-white/20 p-2 rounded-full transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
-              onClick={() => setLightboxImage(null)}
-            >
-              <X className="w-6 h-6" />
-            </motion.button>
-            <CachedAsset
-              src={lightboxImage}
-              alt="Full Preview"
-              className="max-w-full max-h-full object-contain shadow-2xl"
-              refreshKey={assetVersion}
-              onClick={(e) => e.stopPropagation()}
-              store={
-                lightboxImage?.includes("/sprites/") ? "sprites" : "backgrounds"
-              }
-            />
-          </motion.div>
-        )}
-
-        {isS3PreviewOpen && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className={cn(
-              "fixed inset-0 z-[400] bg-black/60 flex items-center justify-center modal-safe-backdrop",
-              maximizedSubModals.s3Preview && "modal-maximized-backdrop",
-            )}
-            onClick={() => setIsS3PreviewOpen(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              className={cn(
-                "bg-[#decaa9] dark:bg-[#191613] rounded-lg shadow-2xl w-full max-w-4xl max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(80vh,var(--modal-safe-max-h))] flex flex-col overflow-hidden",
-                maximizedSubModals.s3Preview && "modal-maximized-panel",
-              )}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="p-3 sm:p-4 border-b flex items-center justify-between bg-[#d7c09c] dark:bg-[#211c18]">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Terminal className="w-5 h-5 text-[#8b7355] dark:text-[#d4b88c] shrink-0" />
-                  <h3 className="font-bold text-[#8b7355] dark:text-[#d4b88c] uppercase tracking-wider text-xs sm:text-sm truncate">
-                    S3 Voice Assignments JSON
-                  </h3>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <ModalMaximizeButton
-                    isMaximized={Boolean(maximizedSubModals.s3Preview)}
-                    onToggle={() => toggleSubModalMaximize("s3Preview")}
-                    className="rounded-full min-h-[44px] min-w-[44px] hover:bg-[#af9165]/70 dark:hover:bg-white/10 text-gray-600 dark:text-[#bfb3a2]"
-                  />
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setIsS3PreviewOpen(false)}
-                    className="rounded-full min-h-[44px] min-w-[44px]"
-                  >
-                    <X className="w-5 h-5" />
-                  </Button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-auto p-3 sm:p-6 bg-slate-900">
-                <pre className="text-emerald-400 font-mono text-xs whitespace-pre-wrap break-words">
-                  {s3PreviewContent}
-                </pre>
-              </div>
-              <div className="p-3 sm:p-4 border-t bg-[#d7c09c] dark:bg-[#211c18] flex flex-col sm:flex-row sm:justify-end gap-2 sm:gap-3">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const blob = new Blob([s3PreviewContent], {
-                      type: "application/json",
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = url;
-                    a.download = "voice_assignments.json";
-                    a.click();
-                    URL.revokeObjectURL(url);
-                  }}
-                  className="w-full sm:w-auto h-10 sm:h-9 text-xs font-bold uppercase tracking-widest border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c]"
-                >
-                  <Download className="w-4 h-4 mr-2" />
-                  Download JSON
-                </Button>
-                <Button
-                  size="sm"
-                  onClick={() => setIsS3PreviewOpen(false)}
-                  className="w-full sm:w-auto h-10 sm:h-9 bg-[#8b7355] hover:bg-[#725e46] text-xs font-bold uppercase tracking-widest"
-                >
-                  Close
-                </Button>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-
-        {/* Voice Design Modal */}
-        {isVoiceDesignOpen && voiceDesignChar && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className={cn(
-              "fixed inset-0 z-[500] bg-black/60 backdrop-blur-sm flex items-center justify-center modal-safe-backdrop",
-              maximizedSubModals.voiceDesign && "modal-maximized-backdrop",
-            )}
-            onClick={() => setIsVoiceDesignOpen(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0, y: 20 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.95, opacity: 0, y: 20 }}
-              className={cn(
-                "bg-[#decaa9] dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-2xl w-full flex flex-col max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] overflow-hidden",
-                maximizedSubModals.voiceDesign && "modal-maximized-panel",
-              )}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="p-3 sm:p-4 border-b border-[#96784e] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#decaa9] dark:bg-[#211c18]">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 bg-purple-600 text-white flex items-center justify-center rounded shrink-0">
-                    <Sparkles className="w-6 h-6" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
-                      Create Voice for {voiceDesignChar.name}
-                    </h2>
-                    <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold">
-                      ElevenLabs Voice Design
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <ModalMaximizeButton
-                    isMaximized={Boolean(maximizedSubModals.voiceDesign)}
-                    onToggle={() => toggleSubModalMaximize("voiceDesign")}
-                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
-                  />
-                  <button
-                    onClick={() => setIsVoiceDesignOpen(false)}
-                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
-                  >
-                    <X className="w-6 h-6 text-gray-400 dark:text-[#8c7f70]" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6 custom-scrollbar bg-[#decaa9] dark:bg-[#191613]">
-                {userSubscription && (
-                  <div
-                    className={cn(
-                      "p-3 text-xs border rounded space-y-1.5",
-                      isDarkMode
-                        ? "bg-[#2b2215] border-[#594423] text-[#f0d095]"
-                        : "bg-[#d5bb90] border-amber-200 text-amber-900",
-                    )}
-                  >
-                    <div className="flex items-center justify-between font-semibold">
-                      <span>ElevenLabs Plan: {userSubscription.tier?.toUpperCase()}</span>
-                      <span>
-                        {userSubscription.character_count?.toLocaleString()} / {userSubscription.character_limit?.toLocaleString()} chars used
-                        {" "}(<strong className="underline">{Math.max(0, (userSubscription.character_limit || 0) - (userSubscription.character_count || 0)).toLocaleString()} remaining</strong>)
-                      </span>
-                    </div>
-                    {userSubscription.next_character_count_reset_unix && (
-                      <div className="text-[11px] opacity-85">
-                        Quota resets on: {new Date(userSubscription.next_character_count_reset_unix * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
-                      </div>
-                    )}
-                  </div>
-                )}
-                <div className="space-y-4">
-                  <div>
-                    <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-2">
-                      Voice Description
-                    </label>
-                    <textarea
-                      value={voiceDesignParams.description}
-                      onChange={(e) =>
-                        setVoiceDesignParams((prev) => ({
-                          ...prev,
-                          description: e.target.value,
-                        }))
-                      }
-                      placeholder="Describe how the voice should sound... (e.g. A deep, dramatic narrator with a gravelly British accent. At least 20 characters.)"
-                      className="w-full h-32 p-3 text-sm border border-[#96784e] dark:border-[#352c23] rounded focus:ring-1 focus:ring-[#8b7355] outline-none"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-2">
-                        Gender
-                      </label>
-                      <select
-                        value={voiceDesignParams.gender}
-                        onChange={(e) =>
-                          setVoiceDesignParams((prev) => ({
-                            ...prev,
-                            gender: e.target.value as any,
-                          }))
-                        }
-                        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded text-sm outline-none bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
-                      >
-                        <option value="male" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Male</option>
-                        <option value="female" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Female</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-2">
-                        Age
-                      </label>
-                      <select
-                        value={voiceDesignParams.age}
-                        onChange={(e) =>
-                          setVoiceDesignParams((prev) => ({
-                            ...prev,
-                            age: e.target.value as any,
-                          }))
-                        }
-                        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded text-sm outline-none bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
-                      >
-                        <option value="young" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Young</option>
-                        <option value="middle_aged" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Middle Aged</option>
-                        <option value="old" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Old</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div>
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-2">
-                        Accent
-                      </label>
-                      <select
-                        value={voiceDesignParams.accent}
-                        onChange={(e) =>
-                          setVoiceDesignParams((prev) => ({
-                            ...prev,
-                            accent: e.target.value,
-                          }))
-                        }
-                        className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded text-sm outline-none bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark]"
-                      >
-                        <option value="american" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">American</option>
-                        <option value="british" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">British</option>
-                        <option value="african" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">African</option>
-                        <option value="australian" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Australian</option>
-                        <option value="indian" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Indian</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block mb-2">
-                        Accent Strength (
-                        {voiceDesignParams.accentStrength.toFixed(1)})
-                      </label>
-                      <input
-                        type="range"
-                        min="0.3"
-                        max="2.0"
-                        step="0.1"
-                        value={voiceDesignParams.accentStrength}
-                        onChange={(e) =>
-                          setVoiceDesignParams((prev) => ({
-                            ...prev,
-                            accentStrength: parseFloat(e.target.value),
-                          }))
-                        }
-                        className="w-full accent-[#8b7355]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {voiceDesignError && (
-                  <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/50 rounded-lg text-xs text-red-700 dark:text-red-300 font-medium">
-                    {voiceDesignError}
-                  </div>
-                )}
-
-                {voicePreviewUrl && (
-                  <div className="p-4 bg-purple-50 dark:bg-purple-950/40 border border-purple-100 dark:border-purple-900/50 rounded-lg space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className="w-8 h-8 bg-purple-600 text-white rounded-full flex items-center justify-center">
-                          <Volume2 className="w-4 h-4" />
-                        </div>
-                        <span className="text-xs font-bold text-purple-700 dark:text-purple-300 uppercase tracking-wider">
-                          Preview Ready
-                        </span>
-                      </div>
-                      <Button
-                        onClick={() => playAudio(voicePreviewUrl)}
-                        variant="ghost"
-                        size="sm"
-                        className="text-purple-600 dark:text-purple-400 hover:bg-purple-100 dark:hover:bg-purple-950/60"
-                      >
-                        Play Again
-                      </Button>
-                    </div>
-                    {voicePreviewOptions.length > 1 && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {voicePreviewOptions.map((opt, idx) => {
-                          const isSelected = lastPreviewId === opt.previewId;
-                          return (
-                            <Button
-                              key={opt.previewId}
-                              type="button"
-                              size="sm"
-                              variant={isSelected ? "default" : "outline"}
-                              onClick={() => {
-                                setLastPreviewId(opt.previewId);
-                                setVoicePreviewUrl(opt.base64Data);
-                                void playAudio(opt.base64Data);
-                              }}
-                              className={
-                                isSelected
-                                  ? "h-7 px-2.5 text-xs bg-purple-600 hover:bg-purple-700 text-white"
-                                  : "h-7 px-2.5 text-xs border-purple-200 dark:border-purple-800/50 text-purple-700 dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-950/60"
-                              }
-                            >
-                              Option {idx + 1}
-                            </Button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="p-4 sm:p-6 border-t border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#211c18] flex flex-col gap-3">
-                <Button
-                  onClick={handleGenerateVoiceDesignPreview}
-                  disabled={
-                    isGeneratingVoicePreview ||
-                    isCreatingVoice ||
-                    !voiceDesignParams.description
-                  }
-                  className="w-full h-12 bg-purple-600 hover:bg-purple-700 text-white font-bold tracking-widest uppercase text-xs"
-                >
-                  {isGeneratingVoicePreview ? (
-                    <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  ) : (
-                    <Sparkles className="w-4 h-4 mr-2" />
-                  )}
-                  {voicePreviewUrl ? "Regenerate Preview" : "Generate Preview"}
-                </Button>
-
-                <div className="flex gap-3">
-                  <Button
-                    onClick={() => setIsVoiceDesignOpen(false)}
-                    variant="outline"
-                    className="flex-1 h-12 border-[#96784e] dark:border-[#352c23] text-gray-600 dark:text-[#cfc3b3] font-bold uppercase tracking-widest text-[10px]"
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    onClick={handleSaveVoiceDesign}
-                    disabled={!lastPreviewId || isCreatingVoice}
-                    className="flex-1 h-12 bg-[#8b7355] hover:bg-[#7a654a] text-white font-bold uppercase tracking-widest text-[10px]"
-                  >
-                    {isCreatingVoice ? (
-                      <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                    ) : (
-                      <CheckCircle className="w-4 h-4 mr-2" />
-                    )}
-                    Use This Voice
-                  </Button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-
-        {/* Search ElevenLabs Voice Library Modal */}
-        {isSearchVoiceOpen && searchVoiceChar && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className={cn(
-              "fixed inset-0 z-[500] bg-black/60 backdrop-blur-sm flex items-center justify-center modal-safe-backdrop",
-              maximizedSubModals.searchVoice && "modal-maximized-backdrop",
-            )}
-            onClick={() => setIsSearchVoiceOpen(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0, y: 20 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.95, opacity: 0, y: 20 }}
-              className={cn(
-                "bg-[#decaa9] dark:bg-[#191613] border-2 border-[#8b7355] dark:border-[#a88b67] shadow-2xl max-w-2xl w-full flex flex-col max-h-[min(92dvh,var(--modal-safe-max-h))] sm:max-h-[min(90vh,var(--modal-safe-max-h))] overflow-hidden",
-                maximizedSubModals.searchVoice && "modal-maximized-panel",
-              )}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="p-3 sm:p-4 border-b border-[#96784e] dark:border-[#352c23] flex items-center justify-between gap-3 bg-[#decaa9] dark:bg-[#211c18]">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 bg-[#8b7355] text-white flex items-center justify-center rounded shrink-0">
-                    <Search className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
-                      Search Voice for {searchVoiceChar.name}
-                    </h2>
-                    <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold">
-                      ElevenLabs Voice Library
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <ModalMaximizeButton
-                    isMaximized={Boolean(maximizedSubModals.searchVoice)}
-                    onToggle={() => toggleSubModalMaximize("searchVoice")}
-                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full min-h-[44px] min-w-[44px] text-gray-500 dark:text-[#a89b8b]"
-                  />
-                  <button
-                    onClick={() => setIsSearchVoiceOpen(false)}
-                    className="p-2 hover:bg-[#bca076] dark:hover:bg-[#2e2620] rounded-full transition-colors cursor-pointer shrink-0 min-h-[44px] min-w-[44px] flex items-center justify-center"
-                  >
-                    <X className="w-6 h-6 text-gray-400 dark:text-[#8c7f70]" />
-                  </button>
-                </div>
-              </div>
-
-              <SearchVoiceLibraryPanel
-                character={searchVoiceChar}
-                currentVoiceId={voiceMappings[searchVoiceChar.id] || ""}
-                existingVoiceIds={
-                  new Set(availableVoices.map((v: any) => v.voice_id))
-                }
-                isDarkMode={isDarkMode}
-                onRefreshVoices={onRefreshVoices}
-                onAssignVoice={(newVoiceId, voiceName) => {
-                  setVoiceMappings((prev) => ({
-                    ...prev,
-                    [searchVoiceChar.id]: newVoiceId,
-                  }));
-                  setVoiceNameMappings((prev) => ({
-                    ...prev,
-                    [searchVoiceChar.id]: voiceName,
-                  }));
-                  setVoiceMessage({
-                    type: "success",
-                    text: `Assigned "${voiceName}" from Voice Library to ${searchVoiceChar.name}!`,
-                  });
-                  setIsSearchVoiceOpen(false);
-                }}
-                onCancel={() => setIsSearchVoiceOpen(false)}
-              />
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <PreviewAllVoicesModal
-        isOpen={isPreviewAllVoicesOpen}
-        onClose={() => setIsPreviewAllVoicesOpen(false)}
+      <AdminOverlayModals
+        isDarkMode={isDarkMode}
         assetFilter={assetFilter}
-        elevenLabsVoices={availableVoices}
+        assetVersion={assetVersion}
+        assets={assets}
+        availableVoices={availableVoices}
         isFetchingVoices={isFetchingVoices}
         onRefreshVoices={onRefreshVoices}
-        isDarkMode={isDarkMode}
+        maximizedSubModals={maximizedSubModals}
+        toggleSubModalMaximize={toggleSubModalMaximize}
+        assigningTo={assigningTo}
+        setAssigningTo={setAssigningTo}
+        handleAssignBackground={handleAssignBackground}
+        spriteBatchConfirm={spriteBatchConfirm}
+        setSpriteBatchConfirm={setSpriteBatchConfirm}
+        handleBatchGenerateSprites={handleBatchGenerateSprites}
+        metadataViewKey={metadataViewKey}
+        setMetadataViewKey={setMetadataViewKey}
+        selectedAssetMetadata={selectedAssetMetadata}
+        setSelectedAssetMetadata={setSelectedAssetMetadata}
+        isFetchingMetadata={isFetchingMetadata}
+        lightboxImage={lightboxImage}
+        setLightboxImage={setLightboxImage}
+        isS3PreviewOpen={isS3PreviewOpen}
+        setIsS3PreviewOpen={setIsS3PreviewOpen}
+        s3PreviewContent={s3PreviewContent}
+        isVoiceDesignOpen={isVoiceDesignOpen}
+        setIsVoiceDesignOpen={setIsVoiceDesignOpen}
+        voiceDesignChar={voiceDesignChar}
+        userSubscription={userSubscription}
+        voiceDesignParams={voiceDesignParams}
+        setVoiceDesignParams={setVoiceDesignParams}
+        voiceDesignError={voiceDesignError}
+        voicePreviewUrl={voicePreviewUrl}
+        setVoicePreviewUrl={setVoicePreviewUrl}
+        voicePreviewOptions={voicePreviewOptions}
+        lastPreviewId={lastPreviewId}
+        setLastPreviewId={setLastPreviewId}
+        isGeneratingVoicePreview={isGeneratingVoicePreview}
+        isCreatingVoice={isCreatingVoice}
+        handleGenerateVoiceDesignPreview={handleGenerateVoiceDesignPreview}
+        handleSaveVoiceDesign={handleSaveVoiceDesign}
+        isSearchVoiceOpen={isSearchVoiceOpen}
+        setIsSearchVoiceOpen={setIsSearchVoiceOpen}
+        searchVoiceChar={searchVoiceChar}
+        voiceMappings={voiceMappings}
+        setVoiceMappings={setVoiceMappings}
+        setVoiceNameMappings={setVoiceNameMappings}
+        setVoiceMessage={setVoiceMessage}
+        isPreviewAllVoicesOpen={isPreviewAllVoicesOpen}
+        setIsPreviewAllVoicesOpen={setIsPreviewAllVoicesOpen}
       />
     </Card>
   );

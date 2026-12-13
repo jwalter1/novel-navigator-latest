@@ -13,6 +13,7 @@ import {
   listImportedNovelsFromNeon,
   markImportQueueMatchingBookImportedInNeon,
   upsertImportedNovelInNeon,
+  withPostgresDistributedLock,
 } from "../src/db/importStore.ts";
 import type { NovelMetadata } from "../src/types.ts";
 import {
@@ -182,14 +183,20 @@ export async function loadCatalogManifestFromS3(
   return catalogManifestCache;
 }
 
-export function withCatalogManifestWriteLock<T>(fn: () => Promise<T>): Promise<T> {
-  return catalogManifestLock.withLock(fn);
+export function withCatalogManifestWriteLock<T>(
+  fn: () => Promise<T>,
+  useDistributedLock = false,
+): Promise<T> {
+  return catalogManifestLock.withLock(() =>
+    useDistributedLock ? withPostgresDistributedLock("catalog_manifest_write", fn) : fn(),
+  );
 }
 
 export async function upsertCatalogManifestRecord(
   deps: ImportedCatalogManifestDeps,
   record: ImportedCatalogRecord,
 ): Promise<boolean> {
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withCatalogManifestWriteLock(async () => {
     const neon = deps.neonStore || DEFAULT_NEON_STORE;
     if (neon.isImportNeonReady()) {
@@ -225,13 +232,14 @@ export async function upsertCatalogManifestRecord(
       nextPayload.updatedAt,
     );
     return true;
-  });
+  }, useDistLock);
 }
 
 export async function removeCatalogManifestRecord(
   deps: ImportedCatalogManifestDeps,
   novelId: string,
 ): Promise<boolean> {
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withCatalogManifestWriteLock(async () => {
     const neon = deps.neonStore || DEFAULT_NEON_STORE;
     if (neon.isImportNeonReady()) {
@@ -260,7 +268,7 @@ export async function removeCatalogManifestRecord(
       nextPayload.updatedAt,
     );
     return true;
-  });
+  }, useDistLock);
 }
 
 export async function loadImportedCatalogNovelsFromS3(
@@ -318,6 +326,7 @@ export async function patchImportedCatalogManifestTranslators(
 ): Promise<number> {
   if (translatorsByNovelId.size === 0) return 0;
 
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withCatalogManifestWriteLock(async () => {
     const current = await loadCatalogManifestFromS3(deps, true);
     const changed: ImportedCatalogRecord[] = [];
@@ -341,7 +350,7 @@ export async function patchImportedCatalogManifestTranslators(
     if (changed.length === 0) return 0;
     await persistPatchedCatalogRecords(deps, current, nextRecords, changed);
     return changed.length;
-  });
+  }, useDistLock);
 }
 
 export async function patchImportedCatalogManifestOriginalPageLengths(
@@ -350,6 +359,7 @@ export async function patchImportedCatalogManifestOriginalPageLengths(
 ): Promise<number> {
   if (pageLengthsByNovelId.size === 0) return 0;
 
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withCatalogManifestWriteLock(async () => {
     const current = await loadCatalogManifestFromS3(deps, true);
     const changed: ImportedCatalogRecord[] = [];
@@ -373,7 +383,7 @@ export async function patchImportedCatalogManifestOriginalPageLengths(
     if (changed.length === 0) return 0;
     await persistPatchedCatalogRecords(deps, current, nextRecords, changed);
     return changed.length;
-  });
+  }, useDistLock);
 }
 
 export async function patchImportedCatalogManifestWorkAuthorityIds(
@@ -382,6 +392,7 @@ export async function patchImportedCatalogManifestWorkAuthorityIds(
 ): Promise<number> {
   if (authorityIdsByNovelId.size === 0) return 0;
 
+  const useDistLock = !deps.neonStore && isImportNeonReady();
   return withCatalogManifestWriteLock(async () => {
     const current = await loadCatalogManifestFromS3(deps, true);
     const changed: ImportedCatalogRecord[] = [];
@@ -425,5 +436,62 @@ export async function patchImportedCatalogManifestWorkAuthorityIds(
     if (changed.length === 0) return 0;
     await persistPatchedCatalogRecords(deps, current, nextRecords, changed);
     return changed.length;
-  });
+  }, useDistLock);
 }
+
+export interface BookBasicMetadataPatch {
+  title?: string;
+  author?: string;
+  year?: string;
+  description?: string;
+  shortOverview?: string | null;
+}
+
+export async function patchImportedCatalogManifestBasicMetadata(
+  deps: ImportedCatalogManifestDeps,
+  novelId: string,
+  patch: BookBasicMetadataPatch,
+): Promise<{ updated: boolean; record?: ImportedCatalogRecord }> {
+  const useDistLock = !deps.neonStore && isImportNeonReady();
+  return withCatalogManifestWriteLock(async () => {
+    const current = await loadCatalogManifestFromS3(deps, true);
+    let updatedRecord: ImportedCatalogRecord | undefined;
+
+    const nextRecords = current.payload.records.map((record) => {
+      if (record.id !== novelId) return record;
+
+      const nextMetadata: NovelMetadata = {
+        ...record.metadata,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.author !== undefined ? { author: patch.author } : {}),
+        ...(patch.year !== undefined ? { year: patch.year } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+      };
+
+      const nextRecord: ImportedCatalogRecord = {
+        ...record,
+        metadata: nextMetadata,
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (patch.shortOverview !== undefined) {
+        if (patch.shortOverview && patch.shortOverview.trim()) {
+          nextRecord.shortOverview = patch.shortOverview.trim();
+        } else {
+          delete nextRecord.shortOverview;
+        }
+      }
+
+      updatedRecord = nextRecord;
+      return nextRecord;
+    });
+
+    if (!updatedRecord) {
+      return { updated: false };
+    }
+
+    await persistPatchedCatalogRecords(deps, current, nextRecords, [updatedRecord]);
+    return { updated: true, record: updatedRecord };
+  }, useDistLock);
+}
+

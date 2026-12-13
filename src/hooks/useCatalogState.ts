@@ -3,6 +3,12 @@ import type { Dispatch, MutableRefObject, SetStateAction } from "react";
 import type { User } from "../firebase";
 import type { Novel, NovelMetadata } from "../types";
 import { getCachedNovelData, NOVELS_METADATA } from "../data/bookData";
+import { NOVEL_SHORT_OVERVIEWS } from "../data/novelShortOverviews";
+import {
+  getDynamicCatalogRecord,
+  registerDynamicCatalogRecord,
+} from "../lib/dynamicCatalog";
+import type { BookMetadataUpdatePayload } from "../components/admin/AdminBookMetadataTab";
 import {
   ensureAuxiliaryCatalogLoaded,
   ensureCoreCatalogLoaded,
@@ -438,6 +444,62 @@ export function useCatalogState({
     [setNovel, setAssetVersion],
   );
 
+  const handleMetadataUpdated = useCallback(
+    (update: BookMetadataUpdatePayload) => {
+      const targetNovelId = update?.novelId;
+      if (!targetNovelId || !update?.metadata) return;
+
+      const updatedFields = update.metadata;
+      const normalizedPremise = typeof update.premise === "string" ? update.premise.trim() : "";
+
+      if (normalizedPremise) {
+        NOVEL_SHORT_OVERVIEWS[targetNovelId] = normalizedPremise;
+      } else {
+        delete NOVEL_SHORT_OVERVIEWS[targetNovelId];
+      }
+
+      const staticIdx = NOVELS_METADATA.findIndex((m) => m.id === targetNovelId);
+      if (staticIdx !== -1) {
+        NOVELS_METADATA[staticIdx] = {
+          ...NOVELS_METADATA[staticIdx],
+          ...updatedFields,
+        };
+      }
+
+      const existingDynamic = getDynamicCatalogRecord(targetNovelId);
+      if (existingDynamic) {
+        registerDynamicCatalogRecord({
+          ...existingDynamic,
+          metadata: {
+            ...existingDynamic.metadata,
+            ...updatedFields,
+          },
+          shortOverview: normalizedPremise || undefined,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      setAllMetadata((prev) =>
+        prev.map((item) =>
+          item.id === targetNovelId ? { ...item, ...updatedFields } : item,
+        ),
+      );
+      setNovel((prev) => {
+        if (!prev || prev.metadata.id !== targetNovelId) return prev;
+        return {
+          ...prev,
+          metadata: {
+            ...prev.metadata,
+            ...updatedFields,
+          },
+        };
+      });
+
+      void handleRefreshLibrary({ forceRefresh: true });
+    },
+    [setNovel, handleRefreshLibrary],
+  );
+
   return {
     allMetadata,
     setAllMetadata,
@@ -458,5 +520,6 @@ export function useCatalogState({
     handleBookArchiveChanged,
     handleRefreshLibrary,
     handleCoverUpdated,
+    handleMetadataUpdated,
   };
 }

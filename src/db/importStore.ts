@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import {
   isSqlConfigured,
   queryWithRetry,
@@ -187,6 +188,55 @@ const IMPORT_STORE_DDL_STATEMENTS: string[] = [
     entry_json JSONB NOT NULL
   )`,
   `CREATE INDEX IF NOT EXISTS headless_batch_history_started_idx ON headless_batch_history (started_at DESC)`,
+
+  `CREATE TABLE IF NOT EXISTS import_worker_instances (
+    instance_id TEXT PRIMARY KEY,
+    hostname TEXT NOT NULL DEFAULT '',
+    active_slots INTEGER NOT NULL DEFAULT 0,
+    max_slots INTEGER NOT NULL DEFAULT 3,
+    active_batch_id TEXT,
+    status TEXT NOT NULL DEFAULT 'ready',
+    started_at BIGINT NOT NULL,
+    last_heartbeat_at BIGINT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS import_worker_instances_heartbeat_idx ON import_worker_instances (last_heartbeat_at DESC)`,
+
+  `CREATE TABLE IF NOT EXISTS headless_batch_items (
+    batch_id TEXT NOT NULL,
+    item_id TEXT NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    owner_instance_id TEXT,
+    lease_expires_at BIGINT,
+    job_id TEXT,
+    book_lock_keys JSONB NOT NULL DEFAULT '[]'::jsonb,
+    entry_json JSONB NOT NULL,
+    updated_at BIGINT NOT NULL,
+    PRIMARY KEY (batch_id, item_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS headless_batch_items_claim_idx ON headless_batch_items (batch_id, status, position ASC)`,
+  `CREATE INDEX IF NOT EXISTS headless_batch_items_lease_idx ON headless_batch_items (batch_id, lease_expires_at)`,
+
+  `CREATE TABLE IF NOT EXISTS import_distributed_locks (
+    lock_key TEXT PRIMARY KEY,
+    owner_instance_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    job_id TEXT,
+    title TEXT,
+    lease_expires_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS import_distributed_locks_owner_idx ON import_distributed_locks (owner_instance_id, owner_id)`,
+  `CREATE INDEX IF NOT EXISTS import_distributed_locks_expiry_idx ON import_distributed_locks (lease_expires_at)`,
+
+  `CREATE TABLE IF NOT EXISTS import_analysis_sessions (
+    token TEXT PRIMARY KEY,
+    payload_json JSONB NOT NULL,
+    epub_base64 TEXT,
+    created_at BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS import_analysis_sessions_expires_idx ON import_analysis_sessions (expires_at)`,
 ];
 
 const IMPORT_STORE_DDL_ENTRIES: Array<{ relation: string; sql: string }> =
@@ -1692,3 +1742,1059 @@ export async function replaceHeadlessBatchHistoryInNeon<
     }
   });
 }
+
+// ============================================================================
+// Multi-Container Distributed Import Coordination (Neon PostgreSQL)
+// ============================================================================
+
+export interface NeonWorkerInstanceRow {
+  instanceId: string;
+  hostname: string;
+  activeSlots: number;
+  maxSlots: number;
+  activeBatchId: string | null;
+  status: 'ready' | 'busy' | 'draining';
+  startedAt: number;
+  lastHeartbeatAt: number;
+}
+
+export interface NeonDistributedLockConflict {
+  lockKey: string;
+  ownerInstanceId: string;
+  ownerId: string;
+  jobId: string | null;
+  title: string | null;
+  leaseExpiresAt: number;
+}
+
+export interface NeonDistributedLockAcquireResult {
+  acquired: boolean;
+  conflict?: NeonDistributedLockConflict;
+}
+
+export interface NeonHeadlessBatchItemRecord<T = any> {
+  batchId: string;
+  itemId: string;
+  position: number;
+  status: string;
+  ownerInstanceId: string | null;
+  leaseExpiresAt: number | null;
+  jobId: string | null;
+  bookLockKeys: string[];
+  entry: T;
+  updatedAt: number;
+}
+
+export interface NeonAnalysisSessionRecord<T = any> {
+  token: string;
+  payload: T;
+  epubBase64: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+/**
+ * Exposes the list of DDL relation names for verification and invariant testing.
+ */
+export function getImportStoreRequiredRelations(): string[] {
+  return [...IMPORT_STORE_REQUIRED_RELATIONS];
+}
+
+/**
+ * Deterministic 2x32-bit FNV-1a hash helper for PostgreSQL lock namespaces.
+ */
+export function hashDistributedLockKey(lockName: string): [number, number] {
+  const input = String(lockName || '');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (ch + i * 31) & 0xff;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return [h1 | 0, h2 | 0];
+}
+
+// ---------------------------------------------------------------------------
+// 1. Worker Instance Heartbeat Registry (`import_worker_instances`)
+// ---------------------------------------------------------------------------
+
+export async function upsertWorkerInstanceHeartbeatInNeon(
+  row: NeonWorkerInstanceRow,
+): Promise<void> {
+  if (!(await ensureImportNeonSchema())) return;
+  const now = Number(row.lastHeartbeatAt || Date.now());
+  await queryWithRetry(
+    `INSERT INTO import_worker_instances (
+       instance_id, hostname, active_slots, max_slots, active_batch_id,
+       status, started_at, last_heartbeat_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (instance_id) DO UPDATE SET
+       hostname = EXCLUDED.hostname,
+       active_slots = EXCLUDED.active_slots,
+       max_slots = EXCLUDED.max_slots,
+       active_batch_id = EXCLUDED.active_batch_id,
+       status = EXCLUDED.status,
+       last_heartbeat_at = EXCLUDED.last_heartbeat_at`,
+    [
+      row.instanceId,
+      String(row.hostname || '').slice(0, 200),
+      Math.max(0, Math.round(Number(row.activeSlots || 0))),
+      Math.max(1, Math.round(Number(row.maxSlots || 1))),
+      row.activeBatchId || null,
+      row.status || 'ready',
+      Number(row.startedAt || now),
+      now,
+    ],
+  );
+}
+
+export async function listLiveWorkerInstancesFromNeon(
+  staleThresholdMs = 45_000,
+): Promise<NeonWorkerInstanceRow[]> {
+  if (!(await ensureImportNeonSchema())) return [];
+  const cutoff = Date.now() - Math.max(5_000, staleThresholdMs);
+  const res = await queryWithRetry<{
+    instance_id: string;
+    hostname: string;
+    active_slots: number;
+    max_slots: number;
+    active_batch_id: string | null;
+    status: string;
+    started_at: string | number;
+    last_heartbeat_at: string | number;
+  }>(
+    `SELECT instance_id, hostname, active_slots, max_slots, active_batch_id,
+            status, started_at, last_heartbeat_at
+     FROM import_worker_instances
+     WHERE last_heartbeat_at >= $1
+       AND status <> 'draining'
+     ORDER BY last_heartbeat_at DESC, instance_id ASC`,
+    [cutoff],
+  );
+  return res.rows.map((r) => ({
+    instanceId: r.instance_id,
+    hostname: r.hostname || '',
+    activeSlots: Number(r.active_slots || 0),
+    maxSlots: Math.max(1, Number(r.max_slots || 1)),
+    activeBatchId: r.active_batch_id || null,
+    status:
+      r.status === 'busy' || r.status === 'draining' ? r.status : 'ready',
+    startedAt: Number(r.started_at || 0),
+    lastHeartbeatAt: Number(r.last_heartbeat_at || 0),
+  }));
+}
+
+export async function markWorkerInstanceDrainingInNeon(
+  instanceId: string,
+): Promise<void> {
+  if (!(await ensureImportNeonSchema())) return;
+  await queryWithRetry(
+    `UPDATE import_worker_instances
+     SET status = 'draining', active_slots = 0, last_heartbeat_at = $2
+     WHERE instance_id = $1`,
+    [instanceId, Date.now()],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. PgBouncer-Safe Distributed Locks & Mutexes (`import_distributed_locks`)
+// ---------------------------------------------------------------------------
+
+export async function acquireDistributedLocksInNeon(params: {
+  lockKeys: string[];
+  ownerInstanceId: string;
+  ownerId: string;
+  jobId?: string | null;
+  title?: string | null;
+  leaseMs?: number;
+}): Promise<NeonDistributedLockAcquireResult> {
+  const uniqueKeys = Array.from(
+    new Set(params.lockKeys.map((k) => String(k || '').trim()).filter(Boolean)),
+  ).sort();
+  if (uniqueKeys.length === 0) return { acquired: true };
+  if (!(await ensureImportNeonSchema())) return { acquired: true };
+
+  const now = Date.now();
+  const leaseExpiresAt = now + Math.max(5_000, params.leaseMs ?? 120_000);
+
+  return withSinglePooledClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      for (const lockKey of uniqueKeys) {
+        const res = await client.query<{ lock_key: string }>(
+          `INSERT INTO import_distributed_locks (
+             lock_key, owner_instance_id, owner_id, job_id, title,
+             lease_expires_at, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (lock_key) DO UPDATE SET
+             owner_instance_id = EXCLUDED.owner_instance_id,
+             owner_id = EXCLUDED.owner_id,
+             job_id = EXCLUDED.job_id,
+             title = EXCLUDED.title,
+             lease_expires_at = EXCLUDED.lease_expires_at,
+             updated_at = EXCLUDED.updated_at
+           WHERE import_distributed_locks.lease_expires_at <= $7
+              OR (
+                import_distributed_locks.owner_instance_id = $2
+                AND import_distributed_locks.owner_id = $3
+              )
+           RETURNING lock_key`,
+          [
+            lockKey,
+            params.ownerInstanceId,
+            params.ownerId,
+            params.jobId ?? null,
+            params.title ?? null,
+            leaseExpiresAt,
+            now,
+          ],
+        );
+
+        if (res.rowCount === 0) {
+          const conflictRes = await client.query<{
+            lock_key: string;
+            owner_instance_id: string;
+            owner_id: string;
+            job_id: string | null;
+            title: string | null;
+            lease_expires_at: string | number;
+          }>(
+            `SELECT lock_key, owner_instance_id, owner_id, job_id, title, lease_expires_at
+             FROM import_distributed_locks
+             WHERE lock_key = $1`,
+            [lockKey],
+          );
+          await client.query('ROLLBACK');
+          const c = conflictRes.rows[0];
+          return {
+            acquired: false,
+            conflict: c
+              ? {
+                  lockKey: c.lock_key,
+                  ownerInstanceId: c.owner_instance_id,
+                  ownerId: c.owner_id,
+                  jobId: c.job_id || null,
+                  title: c.title || null,
+                  leaseExpiresAt: Number(c.lease_expires_at || 0),
+                }
+              : {
+                  lockKey,
+                  ownerInstanceId: 'unknown',
+                  ownerId: 'unknown',
+                  jobId: null,
+                  title: null,
+                  leaseExpiresAt: now + 30_000,
+                },
+          };
+        }
+      }
+      await client.query('COMMIT');
+      return { acquired: true };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+}
+
+export async function renewDistributedLocksByOwnerInNeon(params: {
+  ownerInstanceId: string;
+  ownerId: string;
+  leaseMs?: number;
+}): Promise<number> {
+  if (!(await ensureImportNeonSchema())) return 0;
+  const now = Date.now();
+  const leaseExpiresAt = now + Math.max(5_000, params.leaseMs ?? 120_000);
+  const res = await queryWithRetry(
+    `UPDATE import_distributed_locks
+     SET lease_expires_at = $3, updated_at = $4
+     WHERE owner_instance_id = $1 AND owner_id = $2`,
+    [params.ownerInstanceId, params.ownerId, leaseExpiresAt, now],
+  );
+  return res.rowCount || 0;
+}
+
+export async function releaseDistributedLocksByOwnerInNeon(params: {
+  ownerInstanceId: string;
+  ownerId: string;
+}): Promise<void> {
+  if (!(await ensureImportNeonSchema())) return;
+  await queryWithRetry(
+    `DELETE FROM import_distributed_locks
+     WHERE owner_instance_id = $1 AND owner_id = $2`,
+    [params.ownerInstanceId, params.ownerId],
+  );
+}
+
+export async function releaseDistributedLockKeyInNeon(
+  lockKey: string,
+  ownerId?: string,
+): Promise<void> {
+  if (!(await ensureImportNeonSchema())) return;
+  if (ownerId) {
+    await queryWithRetry(
+      `DELETE FROM import_distributed_locks WHERE lock_key = $1 AND owner_id = $2`,
+      [lockKey, ownerId],
+    );
+  } else {
+    await queryWithRetry(
+      `DELETE FROM import_distributed_locks WHERE lock_key = $1`,
+      [lockKey],
+    );
+  }
+}
+
+export async function requestDistributedJobCancelInNeon(
+  jobId: string,
+  ownerInstanceId = 'admin',
+  ttlMs = 30 * 60_000,
+): Promise<void> {
+  if (!jobId || !(await ensureImportNeonSchema())) return;
+  const now = Date.now();
+  const lockKey = `cancel:${jobId}`;
+  await queryWithRetry(
+    `INSERT INTO import_distributed_locks (
+       lock_key, owner_instance_id, owner_id, job_id, title, lease_expires_at, updated_at
+     ) VALUES ($1, $2, 'cancel', $3, 'cancel_requested', $4, $5)
+     ON CONFLICT (lock_key) DO UPDATE SET
+       owner_instance_id = EXCLUDED.owner_instance_id,
+       lease_expires_at = EXCLUDED.lease_expires_at,
+       updated_at = EXCLUDED.updated_at`,
+    [lockKey, ownerInstanceId, jobId, now + Math.max(60_000, ttlMs), now],
+  );
+}
+
+export async function isDistributedJobCancelRequestedInNeon(
+  jobId: string,
+  sinceMs?: number,
+): Promise<boolean> {
+  if (!jobId || !(await ensureImportNeonSchema())) return false;
+  const now = Date.now();
+  const res = await queryWithRetry<{ updated_at: string | number }>(
+    `SELECT updated_at
+     FROM import_distributed_locks
+     WHERE lock_key = $1 AND lease_expires_at > $2`,
+    [`cancel:${jobId}`, now],
+  );
+  const row = res.rows[0];
+  if (!row) return false;
+  if (typeof sinceMs === 'number' && Number(row.updated_at || 0) < sinceMs) {
+    return false;
+  }
+  return true;
+}
+
+export async function clearDistributedJobCancelInNeon(
+  jobId: string,
+): Promise<void> {
+  if (!jobId || !(await ensureImportNeonSchema())) return;
+  await queryWithRetry(
+    `DELETE FROM import_distributed_locks WHERE lock_key = $1`,
+    [`cancel:${jobId}`],
+  );
+}
+
+/**
+ * Executes `fn` inside a crash-safe, Neon PgBouncer-compatible distributed mutex
+ * backed by `import_distributed_locks`. Falls back cleanly to running `fn()`
+ * directly when Neon is not configured.
+ */
+export async function withPostgresDistributedLock<T>(
+  lockName: string,
+  fn: () => Promise<T>,
+  opts?: {
+    ownerInstanceId?: string;
+    leaseMs?: number;
+    waitTimeoutMs?: number;
+    pollMs?: number;
+  },
+): Promise<T> {
+  if (!(await ensureImportNeonSchema())) {
+    return fn();
+  }
+  const ownerInstanceId = opts?.ownerInstanceId || `proc_${process.pid}`;
+  const ownerId = `mutex:${crypto.randomUUID()}`;
+  const lockKey = `mutex:${lockName}`;
+  const leaseMs = Math.max(10_000, opts?.leaseMs ?? 45_000);
+  const waitTimeoutMs = Math.max(1_000, opts?.waitTimeoutMs ?? 25_000);
+  const pollMs = Math.max(25, opts?.pollMs ?? 80);
+  const deadline = Date.now() + waitTimeoutMs;
+
+  let acquired = false;
+  while (Date.now() < deadline) {
+    const res = await acquireDistributedLocksInNeon({
+      lockKeys: [lockKey],
+      ownerInstanceId,
+      ownerId,
+      title: lockName,
+      leaseMs,
+    });
+    if (res.acquired) {
+      acquired = true;
+      break;
+    }
+    const jitter = Math.floor(Math.random() * 40);
+    await new Promise((resolve) => setTimeout(resolve, pollMs + jitter));
+  }
+
+  if (!acquired) {
+    throw new Error(`Timed out waiting for distributed lock "${lockName}".`);
+  }
+
+  const renewInterval = setInterval(() => {
+    void renewDistributedLocksByOwnerInNeon({
+      ownerInstanceId,
+      ownerId,
+      leaseMs,
+    }).catch(() => {});
+  }, Math.max(4_000, Math.floor(leaseMs / 2)));
+  renewInterval.unref?.();
+
+  try {
+    return await fn();
+  } finally {
+    clearInterval(renewInterval);
+    await releaseDistributedLocksByOwnerInNeon({
+      ownerInstanceId,
+      ownerId,
+    }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Distributed Batch Work Queue (`headless_batch_items`)
+// ---------------------------------------------------------------------------
+
+export async function seedHeadlessBatchItemsInNeon<
+  T extends {
+    item: { id: string; novelId?: string; title: string; author: string };
+    status: string;
+    jobId?: string;
+    ownerInstanceId?: string | null;
+    updatedAt?: number;
+  },
+>(params: {
+  batchId: string;
+  items: Array<{ entry: T; bookLockKeys: string[]; position: number }>;
+  replaceOtherBatches?: boolean;
+}): Promise<void> {
+  if (!params.batchId || !(await ensureImportNeonSchema())) return;
+  const now = Date.now();
+  await withSinglePooledClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      if (params.replaceOtherBatches !== false) {
+        await client.query(
+          `DELETE FROM headless_batch_items WHERE batch_id <> $1`,
+          [params.batchId],
+        );
+      }
+      await client.query(
+        `DELETE FROM headless_batch_items WHERE batch_id = $1`,
+        [params.batchId],
+      );
+      for (const row of params.items) {
+        await client.query(
+          `INSERT INTO headless_batch_items (
+             batch_id, item_id, position, status, owner_instance_id,
+             lease_expires_at, job_id, book_lock_keys, entry_json, updated_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)`,
+          [
+            params.batchId,
+            row.entry.item.id,
+            Math.max(0, Math.round(row.position)),
+            row.entry.status || 'pending',
+            row.entry.ownerInstanceId ?? null,
+            null,
+            row.entry.jobId ?? null,
+            JSON.stringify(row.bookLockKeys || []),
+            JSON.stringify(row.entry),
+            Number(row.entry.updatedAt || now),
+          ],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+}
+
+export async function upsertHeadlessBatchItemsInNeon<
+  T extends {
+    item: { id: string };
+    status: string;
+    jobId?: string;
+    ownerInstanceId?: string | null;
+    updatedAt?: number;
+  },
+>(params: {
+  batchId: string;
+  items: Array<{ entry: T; bookLockKeys: string[]; position: number }>;
+  onlyWhenUnleased?: boolean;
+}): Promise<void> {
+  if (!params.batchId || params.items.length === 0 || !(await ensureImportNeonSchema())) {
+    return;
+  }
+  const now = Date.now();
+  await withSinglePooledClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      for (const row of params.items) {
+        if (params.onlyWhenUnleased) {
+          await client.query(
+            `INSERT INTO headless_batch_items (
+               batch_id, item_id, position, status, owner_instance_id,
+               lease_expires_at, job_id, book_lock_keys, entry_json, updated_at
+             ) VALUES ($1, $2, $3, $4, NULL, NULL, $5, $6::jsonb, $7::jsonb, $8)
+             ON CONFLICT (batch_id, item_id) DO UPDATE SET
+               position = EXCLUDED.position,
+               status = EXCLUDED.status,
+               job_id = COALESCE(EXCLUDED.job_id, headless_batch_items.job_id),
+               book_lock_keys = EXCLUDED.book_lock_keys,
+               entry_json = EXCLUDED.entry_json,
+               updated_at = EXCLUDED.updated_at
+             WHERE headless_batch_items.owner_instance_id IS NULL
+                OR headless_batch_items.lease_expires_at IS NULL
+                OR headless_batch_items.lease_expires_at <= $8`,
+            [
+              params.batchId,
+              row.entry.item.id,
+              Math.max(0, Math.round(row.position)),
+              row.entry.status || 'pending',
+              row.entry.jobId ?? null,
+              JSON.stringify(row.bookLockKeys || []),
+              JSON.stringify(row.entry),
+              Number(row.entry.updatedAt || now),
+            ],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO headless_batch_items (
+               batch_id, item_id, position, status, owner_instance_id,
+               lease_expires_at, job_id, book_lock_keys, entry_json, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, NULL, $6, $7::jsonb, $8::jsonb, $9)
+             ON CONFLICT (batch_id, item_id) DO UPDATE SET
+               position = EXCLUDED.position,
+               status = EXCLUDED.status,
+               owner_instance_id = EXCLUDED.owner_instance_id,
+               lease_expires_at = NULL,
+               job_id = EXCLUDED.job_id,
+               book_lock_keys = EXCLUDED.book_lock_keys,
+               entry_json = EXCLUDED.entry_json,
+               updated_at = EXCLUDED.updated_at`,
+            [
+              params.batchId,
+              row.entry.item.id,
+              Math.max(0, Math.round(row.position)),
+              row.entry.status || 'pending',
+              row.entry.ownerInstanceId ?? null,
+              row.entry.jobId ?? null,
+              JSON.stringify(row.bookLockKeys || []),
+              JSON.stringify(row.entry),
+              Number(row.entry.updatedAt || now),
+            ],
+          );
+        }
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+}
+
+export async function reclaimStaleHeadlessBatchItemsInNeon(
+  batchId: string,
+  nowMs?: number,
+): Promise<number> {
+  if (!batchId || !(await ensureImportNeonSchema())) return 0;
+  const now = Number(nowMs || Date.now());
+  const res = await queryWithRetry(
+    `UPDATE headless_batch_items
+     SET status = CASE WHEN job_id IS NOT NULL THEN 'paused' ELSE 'pending' END,
+         owner_instance_id = NULL,
+         lease_expires_at = NULL,
+         entry_json = jsonb_set(
+           jsonb_set(
+             jsonb_set(
+               entry_json,
+               '{status}',
+               to_jsonb(CASE WHEN job_id IS NOT NULL THEN 'paused'::text ELSE 'pending'::text END),
+               true
+             ),
+             '{ownerInstanceId}',
+             'null'::jsonb,
+             true
+           ),
+           '{statusMessage}',
+           to_jsonb('Recovered after worker lease expired — queued for reassignment'::text),
+           true
+         ),
+         updated_at = $2
+     WHERE batch_id = $1
+       AND status IN ('running', 'resolving')
+       AND lease_expires_at IS NOT NULL
+       AND lease_expires_at <= $2`,
+    [batchId, now],
+  );
+  return res.rowCount || 0;
+}
+
+/**
+ * Atomically claims the next available pending/paused item in a running batch
+ * using PostgreSQL `FOR UPDATE SKIP LOCKED` and acquires its book-level locks
+ * in `import_distributed_locks` inside the same transaction.
+ */
+export async function claimNextHeadlessBatchItemInNeon<T = any>(params: {
+  batchId: string;
+  ownerInstanceId: string;
+  leaseMs: number;
+  excludeItemIds?: string[];
+}): Promise<NeonHeadlessBatchItemRecord<T> | null> {
+  if (!params.batchId || !(await ensureImportNeonSchema())) return null;
+  const now = Date.now();
+  const leaseExpiresAt = now + Math.max(15_000, params.leaseMs || 90_000);
+  const excludeIds = Array.from(
+    new Set((params.excludeItemIds || []).filter(Boolean)),
+  );
+
+  return withSinglePooledClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      // 1. Reclaim any items whose container died and let its lease expire
+      await client.query(
+        `UPDATE headless_batch_items
+         SET status = CASE WHEN job_id IS NOT NULL THEN 'paused' ELSE 'pending' END,
+             owner_instance_id = NULL,
+             lease_expires_at = NULL,
+             entry_json = jsonb_set(
+               jsonb_set(
+                 jsonb_set(
+                   entry_json,
+                   '{status}',
+                   to_jsonb(CASE WHEN job_id IS NOT NULL THEN 'paused'::text ELSE 'pending'::text END),
+                   true
+                 ),
+                 '{ownerInstanceId}',
+                 'null'::jsonb,
+                 true
+               ),
+               '{statusMessage}',
+               to_jsonb('Recovered after worker lease expired — queued for reassignment'::text),
+               true
+             ),
+             updated_at = $2
+         WHERE batch_id = $1
+           AND status IN ('running', 'resolving')
+           AND lease_expires_at IS NOT NULL
+           AND lease_expires_at <= $2`,
+        [params.batchId, now],
+      );
+
+      // 2. Lock a small window of claimable candidates without blocking other containers
+      const candidates = await client.query<{
+        batch_id: string;
+        item_id: string;
+        position: number;
+        status: string;
+        job_id: string | null;
+        book_lock_keys: string[] | null;
+        entry_json: T;
+      }>(
+        `SELECT batch_id, item_id, position, status, job_id, book_lock_keys, entry_json
+         FROM headless_batch_items
+         WHERE batch_id = $1
+           AND status IN ('pending', 'paused')
+           AND (array_length($2::text[], 1) IS NULL OR NOT (item_id = ANY($2::text[])))
+         ORDER BY CASE WHEN status = 'paused' THEN 0 ELSE 1 END, position ASC
+         LIMIT 12
+         FOR UPDATE SKIP LOCKED`,
+        [params.batchId, excludeIds],
+      );
+
+      for (const row of candidates.rows) {
+        const lockKeys = Array.from(
+          new Set(
+            (Array.isArray(row.book_lock_keys) ? row.book_lock_keys : [])
+              .map((k) => String(k || '').trim())
+              .filter(Boolean),
+          ),
+        ).sort();
+        const ownerId = `batch:${row.item_id}`;
+        const entryObj = (row.entry_json || {}) as any;
+        const title = String(entryObj?.item?.title || '');
+
+        // Attempt to acquire all book-level distributed locks for this candidate
+        // using a savepoint so a lock conflict cleanly skips to the next candidate.
+        await client.query('SAVEPOINT claim_book_locks');
+        let locksAcquired = true;
+        for (const lockKey of lockKeys) {
+          const lockRes = await client.query<{ lock_key: string }>(
+            `INSERT INTO import_distributed_locks (
+               lock_key, owner_instance_id, owner_id, job_id, title,
+               lease_expires_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (lock_key) DO UPDATE SET
+               owner_instance_id = EXCLUDED.owner_instance_id,
+               owner_id = EXCLUDED.owner_id,
+               job_id = EXCLUDED.job_id,
+               title = EXCLUDED.title,
+               lease_expires_at = EXCLUDED.lease_expires_at,
+               updated_at = EXCLUDED.updated_at
+             WHERE import_distributed_locks.lease_expires_at <= $7
+                OR (
+                  import_distributed_locks.owner_instance_id = $2
+                  AND import_distributed_locks.owner_id = $3
+                )
+             RETURNING lock_key`,
+            [
+              lockKey,
+              params.ownerInstanceId,
+              ownerId,
+              row.job_id ?? null,
+              title,
+              leaseExpiresAt,
+              now,
+            ],
+          );
+          if (lockRes.rowCount === 0) {
+            locksAcquired = false;
+            break;
+          }
+        }
+
+        if (!locksAcquired) {
+          await client.query('ROLLBACK TO SAVEPOINT claim_book_locks');
+          await client.query('RELEASE SAVEPOINT claim_book_locks');
+          continue;
+        }
+        await client.query('RELEASE SAVEPOINT claim_book_locks');
+
+        const nextStatus = row.job_id ? 'running' : 'resolving';
+        const updatedEntry = {
+          ...entryObj,
+          status: nextStatus,
+          ownerInstanceId: params.ownerInstanceId,
+          updatedAt: now,
+        } as T;
+
+        await client.query(
+          `UPDATE headless_batch_items
+           SET status = $3,
+               owner_instance_id = $4,
+               lease_expires_at = $5,
+               entry_json = $6::jsonb,
+               updated_at = $7
+           WHERE batch_id = $1 AND item_id = $2`,
+          [
+            params.batchId,
+            row.item_id,
+            nextStatus,
+            params.ownerInstanceId,
+            leaseExpiresAt,
+            JSON.stringify(updatedEntry),
+            now,
+          ],
+        );
+
+        await client.query('COMMIT');
+        return {
+          batchId: row.batch_id,
+          itemId: row.item_id,
+          position: Number(row.position || 0),
+          status: nextStatus,
+          ownerInstanceId: params.ownerInstanceId,
+          leaseExpiresAt,
+          jobId: row.job_id || null,
+          bookLockKeys: lockKeys,
+          entry: updatedEntry,
+          updatedAt: now,
+        };
+      }
+
+      await client.query('COMMIT');
+      return null;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+}
+
+/**
+ * Fenced heartbeat + progress update for an actively claimed batch item.
+ * Returns false if another container took over the item after lease expiration.
+ */
+export async function renewHeadlessBatchItemLeaseInNeon<
+  T extends { status: string; jobId?: string; updatedAt?: number },
+>(params: {
+  batchId: string;
+  itemId: string;
+  ownerInstanceId: string;
+  leaseMs: number;
+  entry: T;
+  bookLockKeys?: string[];
+}): Promise<boolean> {
+  if (!params.batchId || !params.itemId || !(await ensureImportNeonSchema())) {
+    return true;
+  }
+  const now = Date.now();
+  const leaseExpiresAt = now + Math.max(15_000, params.leaseMs || 90_000);
+  const fencedEntry = {
+    ...params.entry,
+    ownerInstanceId: params.ownerInstanceId,
+    updatedAt: now,
+  };
+
+  return withSinglePooledClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      const res = await client.query(
+        `UPDATE headless_batch_items
+         SET status = $4,
+             lease_expires_at = $5,
+             job_id = COALESCE($6, job_id),
+             book_lock_keys = COALESCE($7::jsonb, book_lock_keys),
+             entry_json = $8::jsonb,
+             updated_at = $9
+         WHERE batch_id = $1
+           AND item_id = $2
+           AND owner_instance_id = $3`,
+        [
+          params.batchId,
+          params.itemId,
+          params.ownerInstanceId,
+          params.entry.status || 'running',
+          leaseExpiresAt,
+          params.entry.jobId ?? null,
+          params.bookLockKeys ? JSON.stringify(params.bookLockKeys) : null,
+          JSON.stringify(fencedEntry),
+          now,
+        ],
+      );
+      if ((res.rowCount || 0) === 0) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+
+      await client.query(
+        `UPDATE import_distributed_locks
+         SET lease_expires_at = $3,
+             job_id = COALESCE($4, job_id),
+             updated_at = $5
+         WHERE owner_instance_id = $1 AND owner_id = $2`,
+        [
+          params.ownerInstanceId,
+          `batch:${params.itemId}`,
+          leaseExpiresAt,
+          params.entry.jobId ?? null,
+          now,
+        ],
+      );
+
+      await client.query('COMMIT');
+      return true;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+}
+
+/**
+ * Releases an item's lease and writes its terminal or paused state atomically,
+ * clearing its book locks in `import_distributed_locks`.
+ */
+export async function releaseHeadlessBatchItemInNeon<
+  T extends { status: string; jobId?: string; updatedAt?: number },
+>(params: {
+  batchId: string;
+  itemId: string;
+  ownerInstanceId: string;
+  entry: T;
+}): Promise<void> {
+  if (!params.batchId || !params.itemId || !(await ensureImportNeonSchema())) {
+    return;
+  }
+  const now = Date.now();
+  const releasedEntry = {
+    ...params.entry,
+    ownerInstanceId: null,
+    updatedAt: now,
+  };
+
+  await withSinglePooledClient(async (client) => {
+    await client.query('BEGIN');
+    try {
+      await client.query(
+        `UPDATE headless_batch_items
+         SET status = $4,
+             owner_instance_id = NULL,
+             lease_expires_at = NULL,
+             job_id = COALESCE($5, job_id),
+             entry_json = $6::jsonb,
+             updated_at = $7
+         WHERE batch_id = $1
+           AND item_id = $2
+           AND (owner_instance_id = $3 OR owner_instance_id IS NULL)`,
+        [
+          params.batchId,
+          params.itemId,
+          params.ownerInstanceId,
+          params.entry.status || 'paused',
+          params.entry.jobId ?? null,
+          JSON.stringify(releasedEntry),
+          now,
+        ],
+      );
+      await client.query(
+        `DELETE FROM import_distributed_locks
+         WHERE owner_instance_id = $1 AND owner_id = $2`,
+        [params.ownerInstanceId, `batch:${params.itemId}`],
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  });
+}
+
+export async function listHeadlessBatchItemsFromNeon<T = any>(
+  batchId: string,
+): Promise<NeonHeadlessBatchItemRecord<T>[]> {
+  if (!batchId || !(await ensureImportNeonSchema())) return [];
+  const res = await queryWithRetry<{
+    batch_id: string;
+    item_id: string;
+    position: number;
+    status: string;
+    owner_instance_id: string | null;
+    lease_expires_at: string | number | null;
+    job_id: string | null;
+    book_lock_keys: string[] | null;
+    entry_json: T;
+    updated_at: string | number;
+  }>(
+    `SELECT batch_id, item_id, position, status, owner_instance_id,
+            lease_expires_at, job_id, book_lock_keys, entry_json, updated_at
+     FROM headless_batch_items
+     WHERE batch_id = $1
+     ORDER BY position ASC, item_id ASC`,
+    [batchId],
+  );
+  return res.rows.map((r) => ({
+    batchId: r.batch_id,
+    itemId: r.item_id,
+    position: Number(r.position || 0),
+    status: r.status,
+    ownerInstanceId: r.owner_instance_id || null,
+    leaseExpiresAt: r.lease_expires_at != null ? Number(r.lease_expires_at) : null,
+    jobId: r.job_id || null,
+    bookLockKeys: Array.isArray(r.book_lock_keys) ? r.book_lock_keys : [],
+    entry: r.entry_json,
+    updatedAt: Number(r.updated_at || 0),
+  }));
+}
+
+export async function deleteHeadlessBatchItemsInNeon(
+  batchId?: string | null,
+  itemIds?: string[],
+): Promise<void> {
+  if (!(await ensureImportNeonSchema())) return;
+  if (batchId && Array.isArray(itemIds) && itemIds.length > 0) {
+    await queryWithRetry(
+      `DELETE FROM headless_batch_items
+       WHERE batch_id = $1 AND item_id = ANY($2::text[])`,
+      [batchId, itemIds],
+    );
+  } else if (batchId) {
+    await queryWithRetry(
+      `DELETE FROM headless_batch_items WHERE batch_id = $1`,
+      [batchId],
+    );
+  } else {
+    await queryWithRetry(`DELETE FROM headless_batch_items`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 4. Cross-Container Analysis Session Cache (`import_analysis_sessions`)
+// ---------------------------------------------------------------------------
+
+export async function saveAnalysisSessionInNeon(params: {
+  token: string;
+  payload: Record<string, unknown>;
+  epubBase64?: string | null;
+  ttlMs?: number;
+}): Promise<void> {
+  if (!params.token || !(await ensureImportNeonSchema())) return;
+  const now = Date.now();
+  const expiresAt = now + Math.max(60_000, params.ttlMs ?? 30 * 60_000);
+  await queryWithRetry(
+    `INSERT INTO import_analysis_sessions (
+       token, payload_json, epub_base64, created_at, expires_at
+     ) VALUES ($1, $2::jsonb, $3, $4, $5)
+     ON CONFLICT (token) DO UPDATE SET
+       payload_json = EXCLUDED.payload_json,
+       epub_base64 = EXCLUDED.epub_base64,
+       expires_at = EXCLUDED.expires_at`,
+    [
+      params.token,
+      JSON.stringify(params.payload || {}),
+      params.epubBase64 ?? null,
+      now,
+      expiresAt,
+    ],
+  );
+  // Opportunistic expired-row cleanup (non-blocking)
+  void queryWithRetry(
+    `DELETE FROM import_analysis_sessions WHERE expires_at <= $1`,
+    [now],
+  ).catch(() => {});
+}
+
+export async function getAnalysisSessionFromNeon<T = Record<string, unknown>>(
+  token: string,
+): Promise<NeonAnalysisSessionRecord<T> | null> {
+  if (!token || !(await ensureImportNeonSchema())) return null;
+  const now = Date.now();
+  const res = await queryWithRetry<{
+    token: string;
+    payload_json: T;
+    epub_base64: string | null;
+    created_at: string | number;
+    expires_at: string | number;
+  }>(
+    `SELECT token, payload_json, epub_base64, created_at, expires_at
+     FROM import_analysis_sessions
+     WHERE token = $1 AND expires_at > $2`,
+    [token, now],
+  );
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    token: row.token,
+    payload: row.payload_json,
+    epubBase64: row.epub_base64 ?? null,
+    createdAt: Number(row.created_at || 0),
+    expiresAt: Number(row.expires_at || 0),
+  };
+}
+
+export async function deleteAnalysisSessionFromNeon(
+  token: string,
+): Promise<void> {
+  if (!token || !(await ensureImportNeonSchema())) return;
+  await queryWithRetry(
+    `DELETE FROM import_analysis_sessions WHERE token = $1`,
+    [token],
+  );
+}
+

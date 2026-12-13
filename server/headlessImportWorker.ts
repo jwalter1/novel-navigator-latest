@@ -43,14 +43,17 @@ import {
   markImportQueueMatchingBookImportedInNeon,
   markImportQueueMatchingBookInProgressInNeon,
   markImportQueueMatchingBookQueuedInNeon,
-  readHeadlessBatchStateFromNeon,
-  writeHeadlessBatchStateInNeon,
-  readHeadlessBatchControlFromNeon,
-  writeHeadlessBatchControlInNeon,
   readHeadlessBatchHistoryFromNeon,
   upsertHeadlessBatchHistoryInNeon,
   replaceHeadlessBatchHistoryInNeon,
 } from "../src/db/importStore.ts";
+import {
+  createNeonDistributedStoreAdapter,
+  getWorkerHostname,
+  type DistributedImportStoreAdapter,
+  type DistributedWorkerInstanceInfo,
+  type HeadlessWarmupResponse,
+} from "./distributedImportCoordinator.ts";
 import {
   clearImportQuotaHalt,
   getImportQuotaHaltEvent,
@@ -62,6 +65,8 @@ import {
   tripImportQuotaHalt,
   type ImportQuotaHaltEvent,
 } from "./importQuotaGuard.ts";
+
+export type { DistributedWorkerInstanceInfo, HeadlessWarmupResponse };
 
 export const HEADLESS_WORKER_STATE_S3_KEY = "import-scratch/headless-worker/state.json";
 export const HEADLESS_WORKER_CONTROL_S3_KEY = "import-scratch/headless-worker/control.json";
@@ -179,6 +184,7 @@ export interface HeadlessBatchItemState {
   publishedCatalogRecord?: ImportedCatalogRecord;
   firestoreSynced?: boolean;
   hasScratchCheckpoint?: boolean;
+  ownerInstanceId?: string | null;
   logs: string[];
   updatedAt: number;
 }
@@ -248,6 +254,10 @@ export interface HeadlessWorkerStatusResponse {
   state: HeadlessWorkerState;
   activeLoopRunning: boolean;
   activeSingleJobIds: string[];
+  distributedMode?: boolean;
+  instanceId?: string;
+  liveWorkers?: DistributedWorkerInstanceInfo[];
+  liveWorkerCount?: number;
 }
 
 export interface HeadlessAnalyzeBookResult {
@@ -373,6 +383,10 @@ export interface HeadlessImportWorkerDeps {
     excludeJobIds?: Set<string>,
   ) => Promise<Map<string, HeadlessJobSnapshotLike>>;
   listLibraryCatalogBooks?: (forceRefresh?: boolean) => Promise<LibraryCatalogLookupEntry[]>;
+  distributedStore?: DistributedImportStoreAdapter;
+  workerInstanceId?: string;
+  distributedDiscoveryIntervalMs?: number;
+  distributedPeerWaitMs?: number;
 }
 
 export interface LibraryCatalogLookupEntry {
@@ -805,7 +819,12 @@ async function sleepWithInterrupt(
 
 export class HeadlessImportWorker {
   private readonly deps: HeadlessImportWorkerDeps;
-  private readonly workerInstanceId = `worker_${process.env.K_REVISION || "local"}_${process.pid}_${crypto.randomBytes(4).toString("hex")}`;
+  private readonly distributedStore: DistributedImportStoreAdapter;
+  private readonly usingCustomDistributedStore: boolean;
+  private readonly workerInstanceId: string;
+  private readonly workerStartedAt = Date.now();
+  private readonly distributedDiscoveryIntervalMs: number;
+  private readonly distributedPeerWaitMs: number;
   private state: HeadlessWorkerState = createEmptyWorkerState();
   private stateLoadedFromS3 = false;
   private lastStateLoadedAt = 0;
@@ -826,6 +845,9 @@ export class HeadlessImportWorker {
   private quotaAutoPauseNotice: string | null = null;
   private leaseLost = false;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private discoveryTimer: ReturnType<typeof setInterval> | null = null;
+  private localOwnedItemIds = new Set<string>();
+  private lostItemLeases = new Set<string>();
 
   // Per-book mutual exclusion locks spanning both batch slots and single-job background loops
   private activeBookLocks = new Map<string, { ownerId: string; jobId?: string; title: string }>();
@@ -841,9 +863,231 @@ export class HeadlessImportWorker {
 
   constructor(deps: HeadlessImportWorkerDeps) {
     this.deps = deps;
+    this.usingCustomDistributedStore = Boolean(deps.distributedStore);
+    this.distributedStore = deps.distributedStore || createNeonDistributedStoreAdapter();
+    this.workerInstanceId =
+      deps.workerInstanceId ||
+      `worker_${process.env.K_REVISION || "local"}_${process.pid}_${crypto.randomBytes(4).toString("hex")}`;
+    this.distributedDiscoveryIntervalMs = Math.max(
+      200,
+      deps.distributedDiscoveryIntervalMs ?? 15_000,
+    );
+    this.distributedPeerWaitMs = Math.max(50, deps.distributedPeerWaitMs ?? 2_000);
     onImportQuotaHalt((event) => {
       this.handleImportQuotaHalt(event);
     });
+  }
+
+  public getInstanceId(): string {
+    return this.workerInstanceId;
+  }
+
+  private isDistributedModeEnabled(): boolean {
+    return this.distributedStore.isReady();
+  }
+
+  private canCallDirectNeonAuxTables(): boolean {
+    return !this.usingCustomDistributedStore && isImportNeonReady();
+  }
+
+  private buildDistributedSeedPayload(
+    items: HeadlessBatchItemState[],
+  ): Array<{ entry: HeadlessBatchItemState; bookLockKeys: string[]; position: number }> {
+    return items.map((entry, idx) => ({
+      entry,
+      bookLockKeys: buildBookLockKeys({
+        novelId: entry.publishedNovelId || entry.item.novelId,
+        title: entry.item.title,
+        author: entry.item.author,
+        jobId: entry.jobId,
+      }),
+      position: idx,
+    }));
+  }
+
+  private async mergeDistributedItemsIntoState(
+    targetState: HeadlessWorkerState,
+    reclaimStale = false,
+  ): Promise<boolean> {
+    if (!this.isDistributedModeEnabled() || !targetState.batchId) return false;
+    try {
+      if (reclaimStale) {
+        await this.distributedStore
+          .reclaimStaleHeadlessBatchItems(targetState.batchId)
+          .catch(() => 0);
+      }
+      const rows = await this.distributedStore.listHeadlessBatchItems<HeadlessBatchItemState>(
+        targetState.batchId,
+      );
+      if (rows.length === 0) return false;
+      const mergedItems: HeadlessBatchItemState[] = rows.map((row) => ({
+        ...row.entry,
+        status: row.status as HeadlessBatchItemStatus,
+        jobId: row.jobId || row.entry?.jobId,
+        ownerInstanceId: row.ownerInstanceId ?? null,
+        updatedAt: Math.max(Number(row.updatedAt || 0), Number(row.entry?.updatedAt || 0)),
+      }));
+      targetState.items = mergedItems;
+      const activeIds = mergedItems
+        .filter((e) => e.status === "running" || e.status === "resolving")
+        .map((e) => e.item.id);
+      targetState.activeItemIds = activeIds;
+      targetState.activeItemId = activeIds[0] ?? null;
+      return true;
+    } catch (err: any) {
+      console.warn(
+        "[HeadlessImportWorker] Failed to merge distributed batch items:",
+        err?.message || err,
+      );
+      return false;
+    }
+  }
+
+  private async publishWorkerHeartbeat(): Promise<void> {
+    if (!this.isDistributedModeEnabled()) return;
+    const activeSlots = this.localOwnedItemIds.size + this.singleJobLoops.size;
+    const maxSlots = clampBatchConcurrency(this.state.settings.concurrency, 1);
+    const activeBatchId =
+      this.activeLoopPromise && this.state.batchId ? this.state.batchId : null;
+    try {
+      await this.distributedStore.upsertWorkerInstanceHeartbeat({
+        instanceId: this.workerInstanceId,
+        hostname: getWorkerHostname(),
+        activeSlots,
+        maxSlots,
+        activeBatchId,
+        status: activeSlots > 0 ? "busy" : "ready",
+        startedAt: this.workerStartedAt,
+        lastHeartbeatAt: Date.now(),
+      });
+    } catch (err: any) {
+      console.warn(
+        "[HeadlessImportWorker] Failed to publish worker heartbeat:",
+        err?.message || err,
+      );
+    }
+  }
+
+  private async checkAndJoinDistributedBatch(): Promise<boolean> {
+    if (!this.isDistributedModeEnabled()) return false;
+    if (this.activeLoopPromise || this.pauseRequested || isImportQuotaHalted()) return false;
+    try {
+      const [remote, control] = await Promise.all([
+        this.readStateFromS3(),
+        this.readControlSignalFromS3(),
+      ]);
+      if (!remote || !remote.batchId || remote.status !== "running") return false;
+      if (this.isControlSignalPausing(control, remote.batchId)) return false;
+
+      await this.mergeDistributedItemsIntoState(remote, true);
+      const hasClaimable = remote.items.some(
+        (e) =>
+          !e.supersededByBatchId &&
+          (e.status === "pending" || e.status === "paused"),
+      );
+      if (!hasClaimable) return false;
+
+      this.state = remote;
+      this.stateLoadedFromS3 = true;
+      this.lastStateLoadedAt = Date.now();
+      this.pauseRequested = false;
+      this.leaseLost = false;
+      console.log(
+        `[HeadlessImportWorker] Container ${this.workerInstanceId} joining active distributed batch ${remote.batchId}.`,
+      );
+      this.ensureWorkerLoopRunning();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public startInstanceHeartbeatAndDiscovery(): void {
+    if (this.discoveryTimer) return;
+    void this.publishWorkerHeartbeat();
+    this.discoveryTimer = setInterval(() => {
+      void (async () => {
+        await this.publishWorkerHeartbeat();
+        await this.checkAndJoinDistributedBatch();
+      })();
+    }, this.distributedDiscoveryIntervalMs);
+    this.discoveryTimer.unref?.();
+  }
+
+  public async stopBackgroundTimers(): Promise<void> {
+    if (this.discoveryTimer) {
+      clearInterval(this.discoveryTimer);
+      this.discoveryTimer = null;
+    }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.isDistributedModeEnabled()) {
+      await this.distributedStore
+        .markWorkerInstanceDraining(this.workerInstanceId)
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Pre-flight warmup check used before starting or resuming a distributed batch.
+   * Verifies Neon, S3, and Gemini readiness, registers this container's live heartbeat,
+   * auto-joins any already-running distributed batch, and returns active cluster workers.
+   */
+  public async runWarmupCheck(): Promise<HeadlessWarmupResponse> {
+    const neonReady = await this.distributedStore.ensureReady().catch(() => false);
+    const s3Ready = Boolean(this.deps.getS3Client() && this.deps.getS3Bucket());
+    const geminiReady = Boolean(this.deps.getGenAI());
+
+    this.startInstanceHeartbeatAndDiscovery();
+    if (neonReady) {
+      await this.publishWorkerHeartbeat();
+      await this.checkAndJoinDistributedBatch().catch(() => false);
+    }
+
+    const activeSlots = this.localOwnedItemIds.size + this.singleJobLoops.size;
+    const maxSlots = clampBatchConcurrency(this.state.settings.concurrency, 1);
+    const now = Date.now();
+
+    let liveWorkers: DistributedWorkerInstanceInfo[] = [];
+    if (neonReady) {
+      liveWorkers = await this.distributedStore
+        .listLiveWorkerInstances(Math.max(45_000, this.distributedDiscoveryIntervalMs * 3))
+        .catch(() => []);
+    }
+    if (!liveWorkers.some((w) => w.instanceId === this.workerInstanceId)) {
+      liveWorkers.unshift({
+        instanceId: this.workerInstanceId,
+        hostname: getWorkerHostname(),
+        activeSlots,
+        maxSlots,
+        activeBatchId: this.activeLoopPromise && this.state.batchId ? this.state.batchId : null,
+        status: activeSlots > 0 ? "busy" : "ready",
+        startedAt: this.workerStartedAt,
+        lastHeartbeatAt: now,
+      });
+    }
+
+    return {
+      instanceId: this.workerInstanceId,
+      ready: s3Ready && geminiReady,
+      distributedMode: neonReady,
+      checks: {
+        neonReady,
+        s3Ready,
+        geminiReady,
+      },
+      activeSlots,
+      maxSlots,
+      activeBatchId:
+        this.state.status === "running" || this.state.status === "pausing"
+          ? this.state.batchId
+          : null,
+      liveWorkers,
+      liveWorkerCount: liveWorkers.length,
+      checkedAt: now,
+    };
   }
 
   private handleImportQuotaHalt(event: ImportQuotaHaltEvent): void {
@@ -996,9 +1240,9 @@ export class HeadlessImportWorker {
   }
 
   private async readStateFromS3(): Promise<HeadlessWorkerState | null> {
-    if (isImportNeonReady()) {
+    if (this.isDistributedModeEnabled()) {
       try {
-        const neonState = await readHeadlessBatchStateFromNeon<any>();
+        const neonState = await this.distributedStore.readBatchState<any>();
         const normalized = this.normalizeLoadedWorkerState(neonState);
         if (normalized) {
           this.neonStateBackfilledFromS3 = true;
@@ -1008,7 +1252,7 @@ export class HeadlessImportWorker {
           this.neonStateBackfilledFromS3 = true;
           const legacy = await this.readStateFromLegacyS3();
           if (legacy) {
-            await writeHeadlessBatchStateInNeon(legacy).catch(() => {});
+            await this.distributedStore.writeBatchState(legacy).catch(() => {});
             console.log(
               `[HeadlessImportWorker] Backfilled batch state (${legacy.batchId || "idle"}) from S3 into Neon.`,
             );
@@ -1049,9 +1293,9 @@ export class HeadlessImportWorker {
   }
 
   private async readControlSignalFromS3(): Promise<HeadlessWorkerControlSignal | null> {
-    if (isImportNeonReady()) {
+    if (this.isDistributedModeEnabled()) {
       try {
-        const neonControl = await readHeadlessBatchControlFromNeon();
+        const neonControl = await this.distributedStore.readBatchControl();
         const normalized = this.normalizeLoadedControlSignal(neonControl);
         if (normalized) {
           this.neonControlBackfilledFromS3 = true;
@@ -1061,7 +1305,7 @@ export class HeadlessImportWorker {
           this.neonControlBackfilledFromS3 = true;
           const legacy = await this.readControlSignalFromLegacyS3();
           if (legacy) {
-            await writeHeadlessBatchControlInNeon(legacy).catch(() => {});
+            await this.distributedStore.writeBatchControl(legacy).catch(() => {});
             return legacy;
           }
         }
@@ -1077,9 +1321,9 @@ export class HeadlessImportWorker {
   }
 
   private async writeControlSignalToS3(signal: HeadlessWorkerControlSignal): Promise<void> {
-    if (isImportNeonReady()) {
+    if (this.isDistributedModeEnabled()) {
       try {
-        await writeHeadlessBatchControlInNeon(signal);
+        await this.distributedStore.writeBatchControl(signal);
         this.neonControlBackfilledFromS3 = true;
         return;
       } catch (err: any) {
@@ -1153,6 +1397,9 @@ export class HeadlessImportWorker {
       try {
         const loaded = await this.readStateFromS3();
         if (loaded) {
+          if (this.isDistributedModeEnabled() && loaded.batchId) {
+            await this.mergeDistributedItemsIntoState(loaded, false);
+          }
           this.state = loaded;
         }
         this.stateLoadedFromS3 = true;
@@ -1363,9 +1610,10 @@ export class HeadlessImportWorker {
 
         if (!remote) return;
 
-        // If another live instance took ownership of S3 state (or started a newer batch),
-        // yield immediately and never overwrite its state.json.
+        // In single-leader S3 mode, yield if another live instance owns the batch lease.
+        // In distributed Neon mode, multiple containers intentionally share the same running batch!
         if (
+          !this.isDistributedModeEnabled() &&
           remote.ownerInstanceId &&
           remote.ownerInstanceId !== this.workerInstanceId &&
           Date.now() - Math.max(remote.ownerHeartbeatAt || 0, remote.updatedAt || 0) <
@@ -1447,7 +1695,10 @@ export class HeadlessImportWorker {
     await syncPromise;
   }
 
-  private persistState(opts?: { forceClaimLease?: boolean }): Promise<void> {
+  private persistState(opts?: {
+    forceClaimLease?: boolean;
+    batchLevelWrite?: boolean;
+  }): Promise<void> {
     if (this.leaseLost && !opts?.forceClaimLease) {
       return this.saveChain;
     }
@@ -1461,7 +1712,15 @@ export class HeadlessImportWorker {
       this.state.ownerInstanceId = this.workerInstanceId;
       this.state.ownerHeartbeatAt = now;
     }
-    if (this.persistQueued) {
+
+    const distributedItemOnlyWrite =
+      this.isDistributedModeEnabled() &&
+      Boolean(this.state.batchId) &&
+      Boolean(this.activeLoopPromise) &&
+      !opts?.forceClaimLease &&
+      !opts?.batchLevelWrite;
+
+    if (this.persistQueued && !opts?.batchLevelWrite && !opts?.forceClaimLease) {
       return this.saveChain;
     }
     this.persistQueued = true;
@@ -1470,9 +1729,49 @@ export class HeadlessImportWorker {
       .then(async () => {
         this.persistQueued = false;
         if (this.leaseLost && !opts?.forceClaimLease) return;
-        if (isImportNeonReady()) {
+
+        if (this.isDistributedModeEnabled()) {
+          // Always flush fenced per-item updates for books owned by this container
+          if (this.state.batchId && this.localOwnedItemIds.size > 0) {
+            const ownedIds = Array.from(this.localOwnedItemIds);
+            for (const itemId of ownedIds) {
+              if (this.lostItemLeases.has(itemId)) continue;
+              const entry = this.state.items.find((e) => e.item.id === itemId);
+              if (!entry) continue;
+              try {
+                const renewed = await this.distributedStore.renewHeadlessBatchItemLease({
+                  batchId: this.state.batchId,
+                  itemId,
+                  ownerInstanceId: this.workerInstanceId,
+                  leaseMs: WORKER_LEASE_TTL_MS,
+                  entry,
+                  bookLockKeys: buildBookLockKeys({
+                    novelId: entry.publishedNovelId || entry.item.novelId,
+                    title: entry.item.title,
+                    author: entry.item.author,
+                    jobId: entry.jobId,
+                  }),
+                });
+                if (!renewed) {
+                  this.lostItemLeases.add(itemId);
+                }
+              } catch (err: any) {
+                console.warn(
+                  `[HeadlessImportWorker] Failed to renew item lease for ${itemId}:`,
+                  err?.message || err,
+                );
+              }
+            }
+          }
+
+          // During an active distributed worker loop, do NOT clobber headless_batch_state
+          // with stale snapshots of items owned by sibling containers.
+          if (distributedItemOnlyWrite) {
+            return;
+          }
+
           try {
-            await writeHeadlessBatchStateInNeon(this.state);
+            await this.distributedStore.writeBatchState(this.state);
             this.neonStateBackfilledFromS3 = true;
             return;
           } catch (err: any) {
@@ -1613,7 +1912,10 @@ export class HeadlessImportWorker {
 
     this.batchHistoryInFlight = (async () => {
       try {
-        if (isImportNeonReady()) {
+        if (this.usingCustomDistributedStore) {
+          return this.batchHistoryCache?.batches || [];
+        }
+        if (this.canCallDirectNeonAuxTables()) {
           let batches = await readHeadlessBatchHistoryFromNeon<HeadlessBatchHistoryEntry>(
             MAX_BATCH_HISTORY_ENTRIES,
           );
@@ -1658,7 +1960,14 @@ export class HeadlessImportWorker {
     const trimmed = [...batches]
       .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
       .slice(0, MAX_BATCH_HISTORY_ENTRIES);
-    if (isImportNeonReady()) {
+    if (this.usingCustomDistributedStore) {
+      this.batchHistoryCache = {
+        expiresAt: Date.now() + 15_000,
+        batches: trimmed,
+      };
+      return;
+    }
+    if (this.canCallDirectNeonAuxTables()) {
       await replaceHeadlessBatchHistoryInNeon(trimmed);
       this.neonHistoryBackfilledFromS3 = true;
       this.batchHistoryCache = {
@@ -1688,7 +1997,18 @@ export class HeadlessImportWorker {
     const entry = this.buildBatchHistoryEntry(stateToRecord);
     if (!entry) return;
     try {
-      if (isImportNeonReady()) {
+      if (this.usingCustomDistributedStore) {
+        const cached = this.batchHistoryCache?.batches || [];
+        const next = [entry, ...cached.filter((b) => b.batchId !== entry.batchId)]
+          .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
+          .slice(0, MAX_BATCH_HISTORY_ENTRIES);
+        this.batchHistoryCache = {
+          expiresAt: Date.now() + 15_000,
+          batches: next,
+        };
+        return;
+      }
+      if (this.canCallDirectNeonAuxTables()) {
         await upsertHeadlessBatchHistoryInNeon(entry, MAX_BATCH_HISTORY_ENTRIES);
         this.neonHistoryBackfilledFromS3 = true;
         const cached = this.batchHistoryCache?.batches || [];
@@ -1726,26 +2046,77 @@ export class HeadlessImportWorker {
   public async getStatus(): Promise<HeadlessWorkerStatusResponse> {
     await this.ensureStateLoaded(true);
     let effectiveState = this.state;
-    if (this.state.status === "running") {
+    const distributedMode = this.isDistributedModeEnabled();
+    let liveWorkers: DistributedWorkerInstanceInfo[] | undefined;
+
+    if (distributedMode) {
+      // Read fresh authoritative cluster batch state (another container may have finalized/paused it)
+      const remoteBatchRaw = await this.distributedStore
+        .readBatchState<any>()
+        .catch(() => null);
+      const baseState = remoteBatchRaw
+        ? this.normalizeLoadedWorkerState(remoteBatchRaw)
+        : this.state;
+      // Refresh authoritative per-item states across all containers (and reclaim stale leases)
+      const clonedState: HeadlessWorkerState = {
+        ...baseState,
+        items: baseState.items.map((e) => ({ ...e })),
+      };
+      if (clonedState.batchId) {
+        await this.mergeDistributedItemsIntoState(clonedState, true);
+      }
+      if (
+        remoteBatchRaw &&
+        clonedState.batchId === this.state.batchId &&
+        clonedState.status !== "running" &&
+        clonedState.status !== "pausing" &&
+        !this.activeLoopPromise
+      ) {
+        this.state = {
+          ...clonedState,
+          items: clonedState.items.map((e) => ({ ...e })),
+        };
+      }
+      effectiveState = clonedState;
+      liveWorkers = await this.distributedStore
+        .listLiveWorkerInstances(Math.max(45_000, this.distributedDiscoveryIntervalMs * 3))
+        .catch(() => []);
+    }
+
+    if (effectiveState.status === "running") {
       if (this.pauseRequested) {
-        this.state.status = "pausing";
+        effectiveState = { ...effectiveState, status: "pausing" };
       } else if (!this.activeLoopPromise) {
         const control = await this.readControlSignalFromS3().catch(() => null);
-        if (this.isControlSignalPausing(control, this.state.batchId)) {
+        if (this.isControlSignalPausing(control, effectiveState.batchId)) {
           effectiveState = {
-            ...this.state,
+            ...effectiveState,
             status: "pausing",
             notice:
-              this.state.notice ||
+              effectiveState.notice ||
               "Pause requested — stopping active books cleanly at next checkpoint…",
           };
         }
       }
     }
+
+    const hasDistributedActiveItems =
+      distributedMode &&
+      (effectiveState.status === "running" || effectiveState.status === "pausing") &&
+      effectiveState.items.some((e) => e.status === "running" || e.status === "resolving");
+
     return {
       state: effectiveState,
-      activeLoopRunning: this.isRemotelyActive(),
+      activeLoopRunning: this.isRemotelyActive() || hasDistributedActiveItems,
       activeSingleJobIds: Array.from(this.singleJobLoops.keys()),
+      distributedMode,
+      instanceId: this.workerInstanceId,
+      ...(liveWorkers
+        ? {
+            liveWorkers,
+            liveWorkerCount: liveWorkers.length,
+          }
+        : {}),
     };
   }
 
@@ -2292,11 +2663,79 @@ export class HeadlessImportWorker {
    */
   public async bootstrapAutoResume(): Promise<void> {
     try {
+      this.startInstanceHeartbeatAndDiscovery();
+
       const state = await this.ensureStateLoaded(true);
       if (state.status !== "running" && state.status !== "pausing") return;
 
-      // CRITICAL: Never hijack a batch that is actively owned by another live server instance
-      // (e.g., autoscaled Cloud Run replica or production vs dev sharing the same S3 bucket).
+      // In distributed Neon mode, multiple containers safely share the same running batch!
+      if (this.isDistributedModeEnabled() && state.batchId) {
+        await this.distributedStore.reclaimStaleHeadlessBatchItems(state.batchId).catch(() => 0);
+        const existingRows = await this.distributedStore
+          .listHeadlessBatchItems<HeadlessBatchItemState>(state.batchId)
+          .catch(() => []);
+        // Backfill headless_batch_items if an older batch predated the distributed queue table
+        if (existingRows.length === 0 && state.items.length > 0) {
+          for (const entry of state.items) {
+            if (entry.status === "resolving") {
+              entry.status = "pending";
+            } else if (entry.status === "running") {
+              entry.status = entry.jobId && entry.hasScratchCheckpoint !== false ? "paused" : "pending";
+            }
+          }
+          await this.distributedStore
+            .seedHeadlessBatchItems({
+              batchId: state.batchId,
+              items: this.buildDistributedSeedPayload(state.items),
+              replaceOtherBatches: true,
+            })
+            .catch(() => {});
+        } else if (existingRows.length > 0) {
+          await this.mergeDistributedItemsIntoState(state, false);
+        }
+
+        const control = await this.readControlSignalFromS3().catch(() => null);
+        if (state.status === "pausing" || this.isControlSignalPausing(control, state.batchId)) {
+          const anyActive = state.items.some(
+            (e) => e.status === "running" || e.status === "resolving",
+          );
+          if (!anyActive) {
+            state.status = "paused";
+            state.ownerInstanceId = null;
+            state.ownerHeartbeatAt = null;
+            this.setActiveItemIds([]);
+            this.setSkipRequestedItemIds([]);
+            state.notice = "Paused cleanly before server restart.";
+            await this.persistState({ batchLevelWrite: true });
+          }
+          return;
+        }
+
+        const hasRunnable = state.items.some(
+          (e) => !e.supersededByBatchId && (e.status === "pending" || e.status === "paused"),
+        );
+        const hasActiveElsewhere = state.items.some(
+          (e) => !e.supersededByBatchId && (e.status === "running" || e.status === "resolving"),
+        );
+        if (!hasRunnable && !hasActiveElsewhere) {
+          this.finalizeBatchStatus();
+          state.ownerInstanceId = null;
+          state.ownerHeartbeatAt = null;
+          await this.persistState({ batchLevelWrite: true });
+          return;
+        }
+        if (hasRunnable) {
+          this.pauseRequested = false;
+          this.leaseLost = false;
+          console.log(
+            `[HeadlessImportWorker] Joining distributed batch ${state.batchId} (${state.items.length} items, concurrency=${state.settings.concurrency}) on ${this.workerInstanceId}.`,
+          );
+          this.ensureWorkerLoopRunning();
+        }
+        return;
+      }
+
+      // Single-leader S3 fallback: never hijack a batch actively owned by another live instance
       if (this.isOwnedByAnotherLiveInstance(state)) {
         console.log(
           `[HeadlessImportWorker] Skipping auto-resume on boot: batch ${state.batchId} is actively running on ${state.ownerInstanceId || "another live instance"}.`,
@@ -2313,7 +2752,7 @@ export class HeadlessImportWorker {
         this.setActiveItemIds([]);
         this.setSkipRequestedItemIds([]);
         state.notice = "Paused cleanly before server restart.";
-        await this.persistState({ forceClaimLease: false });
+        await this.persistState({ forceClaimLease: false, batchLevelWrite: true });
         return;
       }
 
@@ -2353,7 +2792,7 @@ export class HeadlessImportWorker {
         this.finalizeBatchStatus();
         state.ownerInstanceId = null;
         state.ownerHeartbeatAt = null;
-        await this.persistState();
+        await this.persistState({ batchLevelWrite: true });
         return;
       }
 
@@ -2363,7 +2802,7 @@ export class HeadlessImportWorker {
         recoveredCount > 0
           ? "Resumed automatically after server restart from S3 checkpoints."
           : "Resumed headless batch worker from S3 state.";
-      await this.persistState({ forceClaimLease: true });
+      await this.persistState({ forceClaimLease: true, batchLevelWrite: true });
       console.log(
         `[HeadlessImportWorker] Auto-resuming batch ${state.batchId} (${state.items.length} items, concurrency=${state.settings.concurrency}) on ${this.workerInstanceId}.`,
       );
@@ -2566,6 +3005,15 @@ export class HeadlessImportWorker {
       if (params.settings) {
         this.state.settings = normalizeHeadlessSettings(params.settings, this.state.settings);
       }
+      if (this.isDistributedModeEnabled() && this.state.batchId) {
+        await this.distributedStore
+          .upsertHeadlessBatchItems({
+            batchId: this.state.batchId,
+            items: this.buildDistributedSeedPayload(this.state.items),
+            onlyWhenUnleased: true,
+          })
+          .catch(() => {});
+      }
       if (!this.activeLoopPromise && !this.isRemotelyActive() && this.state.status !== "running") {
         clearImportQuotaHalt();
         this.quotaAutoPauseNotice = null;
@@ -2581,11 +3029,14 @@ export class HeadlessImportWorker {
           pauseAllSingleJobsAt: null,
           updatedAt: Date.now(),
         });
-        await this.persistState({ forceClaimLease: true });
+        await this.persistState({ forceClaimLease: true, batchLevelWrite: true });
         this.ensureWorkerLoopRunning();
       } else {
         this.state.notice = `Appended ${totalQueued} book${totalQueued === 1 ? "" : "s"} to running server batch.`;
-        await this.persistState();
+        await this.persistState({ batchLevelWrite: true });
+        if (this.isDistributedModeEnabled() && !this.activeLoopPromise && this.state.status === "running") {
+          this.ensureWorkerLoopRunning();
+        }
         this.wakeBatchLoop();
       }
       return this.getStatus();
@@ -2629,6 +3080,14 @@ export class HeadlessImportWorker {
       items: initialItems,
     };
 
+    if (this.isDistributedModeEnabled() && this.state.batchId) {
+      await this.distributedStore.seedHeadlessBatchItems({
+        batchId: this.state.batchId,
+        items: this.buildDistributedSeedPayload(initialItems),
+        replaceOtherBatches: true,
+      });
+    }
+
     await this.writeControlSignalToS3({
       batchId: this.state.batchId,
       pauseRequestedAt: null,
@@ -2636,7 +3095,7 @@ export class HeadlessImportWorker {
       pauseAllSingleJobsAt: null,
       updatedAt: now,
     });
-    await this.persistState({ forceClaimLease: true });
+    await this.persistState({ forceClaimLease: true, batchLevelWrite: true });
     this.ensureWorkerLoopRunning();
     return this.getStatus();
   }
@@ -2658,12 +3117,12 @@ export class HeadlessImportWorker {
     // 2. Also stop any individual single-book background loops running on this container.
     this.stopAllLocalSingleJobLoops();
 
-    if (this.activeLoopPromise || this.isRemotelyActive()) {
+      if (this.activeLoopPromise || this.isRemotelyActive()) {
       this.pauseRequested = true;
       this.state.status = "pausing";
       this.state.notice =
         "Pause requested — stopping active books cleanly at their next checkpoint (S3 checkpoints preserved)…";
-      await this.persistState();
+      await this.persistState({ batchLevelWrite: true });
       this.wakeBatchLoop();
     } else {
       // No live worker loop owns the lease (either idle, crashed container, or stale lease):
@@ -2685,6 +3144,15 @@ export class HeadlessImportWorker {
             .catch(() => {});
         }
       }
+      if (this.isDistributedModeEnabled() && this.state.batchId && stuckRunningEntries.length > 0) {
+        await this.distributedStore
+          .upsertHeadlessBatchItems({
+            batchId: this.state.batchId,
+            items: this.buildDistributedSeedPayload(this.state.items),
+            onlyWhenUnleased: false,
+          })
+          .catch(() => {});
+      }
       if (
         this.state.status === "running" ||
         this.state.status === "pausing" ||
@@ -2696,7 +3164,7 @@ export class HeadlessImportWorker {
         this.setActiveItemIds([]);
         this.setSkipRequestedItemIds([]);
         this.state.notice = "Batch paused (S3 checkpoints preserved).";
-        await this.persistState();
+        await this.persistState({ batchLevelWrite: true });
         void this.upsertBatchHistory(this.state);
       }
     }
@@ -2711,14 +3179,16 @@ export class HeadlessImportWorker {
       this.state.settings = normalizeHeadlessSettings(settingsPatch, this.state.settings);
     }
 
-    // If another live server instance is already running this batch (and NOT pausing), do NOT spawn a 2nd loop
+    // In single-leader S3 mode, never spawn a 2nd loop if another live server instance is running.
+    // In distributed Neon mode, this container can join the running batch to claim remaining items!
     if (
+      !this.isDistributedModeEnabled() &&
       !this.activeLoopPromise &&
       this.isOwnedByAnotherLiveInstance(this.state) &&
       this.state.status === "running"
     ) {
       if (settingsPatch) {
-        await this.persistState();
+        await this.persistState({ batchLevelWrite: true });
       }
       return this.getStatus();
     }
@@ -2748,6 +3218,15 @@ export class HeadlessImportWorker {
     this.state.status = "running";
     this.state.finishedAt = null;
     this.state.notice = null;
+    if (this.isDistributedModeEnabled() && this.state.batchId) {
+      await this.distributedStore
+        .upsertHeadlessBatchItems({
+          batchId: this.state.batchId,
+          items: this.buildDistributedSeedPayload(this.state.items),
+          onlyWhenUnleased: true,
+        })
+        .catch(() => {});
+    }
     await this.writeControlSignalToS3({
       batchId: this.state.batchId,
       pauseRequestedAt: null,
@@ -2755,7 +3234,7 @@ export class HeadlessImportWorker {
       pauseAllSingleJobsAt: null,
       updatedAt: now,
     });
-    await this.persistState({ forceClaimLease: true });
+    await this.persistState({ forceClaimLease: true, batchLevelWrite: true });
     this.ensureWorkerLoopRunning();
     return this.getStatus();
   }
@@ -2766,7 +3245,7 @@ export class HeadlessImportWorker {
     await this.ensureStateLoaded(true);
     const prevConcurrency = this.state.settings.concurrency;
     this.state.settings = normalizeHeadlessSettings(settingsPatch, this.state.settings);
-    await this.persistState();
+    await this.persistState({ batchLevelWrite: true });
     if (this.activeLoopPromise && this.state.settings.concurrency > prevConcurrency) {
       this.wakeBatchLoop();
     }
@@ -2799,20 +3278,29 @@ export class HeadlessImportWorker {
       const nextSkips = Array.from(new Set([...(this.state.skipRequestedItemIds || []), targetId]));
       this.setSkipRequestedItemIds(nextSkips);
       this.state.notice = `Skipping "${entry.item.title}" after the current step finishes…`;
-      await this.persistState();
+      await this.persistState({ batchLevelWrite: true });
     } else if (entry.status === "pending" || entry.status === "paused" || entry.status === "failed") {
       entry.status = "skipped";
       entry.statusMessage = "Skipped by admin";
       entry.updatedAt = Date.now();
       this.appendItemLog(entry, "Skipped by admin.");
-      if (this.state.mode !== "reimport" && !entry.jobId) {
+      if (this.canCallDirectNeonAuxTables() && this.state.mode !== "reimport" && !entry.jobId) {
         void markImportQueueMatchingBookQueuedInNeon({
           queueItemId: entry.item.queueItemId,
           title: entry.item.title,
           author: entry.item.author,
         }).catch(() => {});
       }
-      await this.persistState();
+      if (this.isDistributedModeEnabled() && this.state.batchId) {
+        await this.distributedStore
+          .upsertHeadlessBatchItems({
+            batchId: this.state.batchId,
+            items: this.buildDistributedSeedPayload([entry]),
+            onlyWhenUnleased: true,
+          })
+          .catch(() => {});
+      }
+      await this.persistState({ batchLevelWrite: true });
       void this.upsertBatchHistory(this.state);
     }
     return this.getStatus();
@@ -2821,6 +3309,7 @@ export class HeadlessImportWorker {
   public async retryFailed(itemId?: string): Promise<HeadlessWorkerStatusResponse> {
     await this.ensureStateLoaded(true);
     let resetCount = 0;
+    const resetEntries: HeadlessBatchItemState[] = [];
     for (const entry of this.state.items) {
       const matchesTarget = itemId
         ? entry.item.id === itemId
@@ -2848,6 +3337,7 @@ export class HeadlessImportWorker {
           : "Queued for retry";
       entry.updatedAt = Date.now();
       this.appendItemLog(entry, "Queued for retry by admin.");
+      resetEntries.push(entry);
       resetCount++;
     }
 
@@ -2857,10 +3347,24 @@ export class HeadlessImportWorker {
       throw err;
     }
 
-    // If another live instance owns the running batch, save the item reset without hijacking the lease
-    if (!this.activeLoopPromise && this.isOwnedByAnotherLiveInstance(this.state)) {
+    if (this.isDistributedModeEnabled() && this.state.batchId && resetEntries.length > 0) {
+      await this.distributedStore
+        .upsertHeadlessBatchItems({
+          batchId: this.state.batchId,
+          items: this.buildDistributedSeedPayload(resetEntries),
+          onlyWhenUnleased: true,
+        })
+        .catch(() => {});
+    }
+
+    // In single-leader S3 mode, save reset without hijacking a live remote leader
+    if (
+      !this.isDistributedModeEnabled() &&
+      !this.activeLoopPromise &&
+      this.isOwnedByAnotherLiveInstance(this.state)
+    ) {
       this.state.notice = `Queued ${resetCount} book${resetCount === 1 ? "" : "s"} for retry on active server worker…`;
-      await this.persistState();
+      await this.persistState({ batchLevelWrite: true });
       return this.getStatus();
     }
 
@@ -2879,7 +3383,7 @@ export class HeadlessImportWorker {
       pauseAllSingleJobsAt: null,
       updatedAt: now,
     });
-    await this.persistState({ forceClaimLease: true });
+    await this.persistState({ forceClaimLease: true, batchLevelWrite: true });
     this.ensureWorkerLoopRunning();
     return this.getStatus();
   }
@@ -2969,7 +3473,7 @@ export class HeadlessImportWorker {
       await this.upsertBatchHistory(this.state);
       if (this.state.mode !== "reimport") {
         for (const entry of this.state.items) {
-          if (entry.status !== "completed" && !entry.jobId) {
+          if (this.canCallDirectNeonAuxTables() && entry.status !== "completed" && !entry.jobId) {
             void markImportQueueMatchingBookQueuedInNeon({
               queueItemId: entry.item.queueItemId,
               title: entry.item.title,
@@ -2979,8 +3483,12 @@ export class HeadlessImportWorker {
         }
       }
     }
+    const clearedBatchId = this.state.batchId;
     this.pauseRequested = false;
     this.state = createEmptyWorkerState();
+    if (this.isDistributedModeEnabled()) {
+      await this.distributedStore.deleteHeadlessBatchItems(clearedBatchId).catch(() => {});
+    }
     await this.writeControlSignalToS3({
       batchId: null,
       pauseRequestedAt: null,
@@ -2988,7 +3496,7 @@ export class HeadlessImportWorker {
       pauseAllSingleJobsAt: null,
       updatedAt: Date.now(),
     });
-    await this.persistState();
+    await this.persistState({ batchLevelWrite: true });
     return this.getStatus();
   }
 
@@ -3448,7 +3956,7 @@ export class HeadlessImportWorker {
         });
       }
 
-      if (qItem.mode !== "reimport") {
+      if (this.canCallDirectNeonAuxTables() && qItem.mode !== "reimport") {
         void markImportQueueMatchingBookInProgressInNeon({
           queueItemId: qItem.queueItemId,
           title: qItem.title,
@@ -3821,15 +4329,23 @@ export class HeadlessImportWorker {
 
   private async runBatchLoop(myGeneration = this.batchGeneration): Promise<void> {
     if (myGeneration !== this.batchGeneration) return;
-    if (this.state.ownerInstanceId !== this.workerInstanceId) {
-      const acquired = await this.tryAcquireBatchLease();
-      if (!acquired) return;
+    const distributed = this.isDistributedModeEnabled();
+    const activeBatchId = this.state.batchId;
+
+    if (!distributed) {
+      if (this.state.ownerInstanceId !== this.workerInstanceId) {
+        const acquired = await this.tryAcquireBatchLease();
+        if (!acquired) return;
+      } else {
+        this.leaseLost = false;
+      }
+      this.state.status = this.pauseRequested ? "pausing" : "running";
+      await this.persistState({ forceClaimLease: true, batchLevelWrite: true });
     } else {
       this.leaseLost = false;
+      this.startInstanceHeartbeatAndDiscovery();
+      await this.publishWorkerHeartbeat();
     }
-
-    this.state.status = this.pauseRequested ? "pausing" : "running";
-    await this.persistState({ forceClaimLease: true });
 
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
@@ -3839,16 +4355,25 @@ export class HeadlessImportWorker {
       void (async () => {
         await this.syncExternalControlSignalsFromS3(true).catch(() => {});
         if (this.leaseLost || !this.activeLoopPromise) return;
-        this.state.ownerInstanceId = this.workerInstanceId;
-        this.state.ownerHeartbeatAt = Date.now();
-        await this.persistState();
+        if (distributed) {
+          await this.publishWorkerHeartbeat();
+          await this.persistState();
+        } else {
+          this.state.ownerInstanceId = this.workerInstanceId;
+          this.state.ownerHeartbeatAt = Date.now();
+          await this.persistState();
+        }
       })();
     }, WORKER_HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
 
     const runningTasks = new Map<string, Promise<void>>();
     let stopSchedulingAfterError = false;
 
-    const launchEntry = (entry: HeadlessBatchItemState) => {
+    const launchEntry = (
+      entry: HeadlessBatchItemState,
+      alreadyClaimedInDistributedQueue = false,
+    ) => {
       const itemId = entry.item.id;
       const lockOwnerId = `batch:${itemId}`;
       const initialLockKeys = buildBookLockKeys({
@@ -3858,14 +4383,30 @@ export class HeadlessImportWorker {
         jobId: entry.jobId,
       });
       if (!this.acquireBookLock(initialLockKeys, lockOwnerId, entry.item.title, entry.jobId)) {
+        if (alreadyClaimedInDistributedQueue && activeBatchId) {
+          void this.distributedStore
+            .releaseHeadlessBatchItem({
+              batchId: activeBatchId,
+              itemId,
+              ownerInstanceId: this.workerInstanceId,
+              entry: {
+                ...entry,
+                status: entry.jobId && entry.hasScratchCheckpoint !== false ? "paused" : "pending",
+              },
+            })
+            .catch(() => {});
+        }
         return;
       }
 
       const wasPausedWithCheckpoint = Boolean(
-        entry.status === "paused" && entry.jobId && entry.hasScratchCheckpoint !== false,
+        entry.jobId &&
+          entry.hasScratchCheckpoint !== false &&
+          (entry.status === "paused" || alreadyClaimedInDistributedQueue),
       );
       // Claim synchronously before any await so no two parallel slots pick the same book
       entry.status = wasPausedWithCheckpoint ? "running" : "resolving";
+      entry.ownerInstanceId = this.workerInstanceId;
       entry.error = null;
       entry.statusMessage = wasPausedWithCheckpoint
         ? "Resuming from S3 checkpoint…"
@@ -3874,9 +4415,15 @@ export class HeadlessImportWorker {
           : "Resolving book source…";
       entry.updatedAt = Date.now();
 
+      if (alreadyClaimedInDistributedQueue) {
+        this.localOwnedItemIds.add(itemId);
+        this.lostItemLeases.delete(itemId);
+        void this.publishWorkerHeartbeat();
+      }
+
       this.setActiveItemIds([...runningTasks.keys(), itemId]);
       void this.persistState();
-      if (this.state.mode !== "reimport" && entry.item.mode !== "reimport") {
+      if (this.canCallDirectNeonAuxTables() && this.state.mode !== "reimport" && entry.item.mode !== "reimport") {
         void markImportQueueMatchingBookInProgressInNeon({
           queueItemId: entry.item.queueItemId,
           title: entry.item.title,
@@ -3892,7 +4439,7 @@ export class HeadlessImportWorker {
           }
         })
         .catch((err: any) => {
-          if (this.leaseLost) return;
+          if (this.leaseLost || this.lostItemLeases.has(itemId)) return;
           if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err) || isImportQuotaHalted()) {
             const haltEvent = isImportQuotaHaltError(err)
               ? err.event
@@ -3923,10 +4470,34 @@ export class HeadlessImportWorker {
             this.state.notice = `Stopped scheduling after "${entry.item.title}" failed (Continue on error is off).`;
           }
         })
-        .finally(() => {
+        .finally(async () => {
+          const itemLeaseWasLost = this.lostItemLeases.has(itemId);
           runningTasks.delete(itemId);
+          this.localOwnedItemIds.delete(itemId);
+          this.lostItemLeases.delete(itemId);
           this.releaseBookLock(lockOwnerId);
           this.pauseItemIds.delete(itemId);
+
+          if (alreadyClaimedInDistributedQueue && activeBatchId && !itemLeaseWasLost) {
+            if (entry.status === "running" || entry.status === "resolving") {
+              entry.status = "paused";
+              entry.statusMessage = this.quotaAutoPauseNotice
+                ? "Auto-paused (credits/quota limit) — S3 checkpoint preserved"
+                : `Paused at ${entry.stageLabel || "checkpoint"} (resumable)`;
+            }
+            entry.ownerInstanceId = null;
+            entry.updatedAt = Date.now();
+            await this.distributedStore
+              .releaseHeadlessBatchItem({
+                batchId: activeBatchId,
+                itemId,
+                ownerInstanceId: this.workerInstanceId,
+                entry,
+              })
+              .catch(() => {});
+            void this.publishWorkerHeartbeat();
+          }
+
           if (myGeneration !== this.batchGeneration) {
             this.wakeBatchLoop();
             return;
@@ -3937,7 +4508,7 @@ export class HeadlessImportWorker {
               (this.state.skipRequestedItemIds || []).filter((id) => id !== itemId),
             );
           }
-          if (!this.leaseLost) {
+          if (!this.leaseLost && !alreadyClaimedInDistributedQueue) {
             void this.persistState();
             void this.upsertBatchHistory(this.state);
           }
@@ -3961,25 +4532,93 @@ export class HeadlessImportWorker {
           !stopSchedulingAfterError &&
           runningTasks.size < targetConcurrency
         ) {
-          const nextEntry = this.state.items.find((e) => {
-            if (e.supersededByBatchId) return false;
-            if (this.pauseItemIds.has(e.item.id)) return false;
-            if (e.status !== "pending" && e.status !== "paused") return false;
-            if (runningTasks.has(e.item.id)) return false;
-            const keys = buildBookLockKeys({
-              novelId: e.publishedNovelId || e.item.novelId,
-              title: e.item.title,
-              author: e.item.author,
-              jobId: e.jobId,
+          if (distributed && activeBatchId) {
+            const claimed = await this.distributedStore
+              .claimNextHeadlessBatchItem<HeadlessBatchItemState>({
+                batchId: activeBatchId,
+                ownerInstanceId: this.workerInstanceId,
+                leaseMs: WORKER_LEASE_TTL_MS,
+                excludeItemIds: [
+                  ...runningTasks.keys(),
+                  ...Array.from(this.pauseItemIds),
+                ],
+              })
+              .catch(() => null);
+            if (!claimed) break;
+
+            let localRef = this.state.items.find((e) => e.item.id === claimed.itemId);
+            if (localRef) {
+              Object.assign(localRef, claimed.entry, {
+                ownerInstanceId: this.workerInstanceId,
+              });
+            } else {
+              localRef = {
+                ...claimed.entry,
+                ownerInstanceId: this.workerInstanceId,
+              };
+              this.state.items.push(localRef);
+            }
+            launchEntry(localRef, true);
+          } else {
+            const nextEntry = this.state.items.find((e) => {
+              if (e.supersededByBatchId) return false;
+              if (this.pauseItemIds.has(e.item.id)) return false;
+              if (e.status !== "pending" && e.status !== "paused") return false;
+              if (runningTasks.has(e.item.id)) return false;
+              const keys = buildBookLockKeys({
+                novelId: e.publishedNovelId || e.item.novelId,
+                title: e.item.title,
+                author: e.item.author,
+                jobId: e.jobId,
+              });
+              return !this.isBookLockedByOther(keys, `batch:${e.item.id}`);
             });
-            return !this.isBookLockedByOther(keys, `batch:${e.item.id}`);
-          });
-          if (!nextEntry) break;
-          launchEntry(nextEntry);
+            if (!nextEntry) break;
+            launchEntry(nextEntry, false);
+          }
         }
 
         if (runningTasks.size === 0) {
-          // If runnable items are only blocked by an active single-job background loop, wait for it
+          if (distributed && activeBatchId) {
+            // Check whether sibling containers still have live items or whether we should finalize
+            await this.distributedStore
+              .reclaimStaleHeadlessBatchItems(activeBatchId)
+              .catch(() => 0);
+            const clusterItems = await this.distributedStore
+              .listHeadlessBatchItems<HeadlessBatchItemState>(activeBatchId)
+              .catch(() => []);
+            const anyClaimableNow =
+              !this.pauseRequested &&
+              !isImportQuotaHalted() &&
+              !this.leaseLost &&
+              !stopSchedulingAfterError &&
+              clusterItems.some(
+                (r) =>
+                  !r.entry?.supersededByBatchId &&
+                  (r.status === "pending" || r.status === "paused"),
+              );
+            if (anyClaimableNow) {
+              continue;
+            }
+            const anyRunningOnPeers =
+              !this.pauseRequested &&
+              !this.leaseLost &&
+              !stopSchedulingAfterError &&
+              clusterItems.some((r) => r.status === "running" || r.status === "resolving");
+            if (anyRunningOnPeers) {
+              const wakePromise = new Promise<void>((resolve) => {
+                this.loopWakeResolvers.push(resolve);
+              });
+              await Promise.race([
+                wakePromise,
+                new Promise<void>((resolve) => setTimeout(resolve, this.distributedPeerWaitMs)),
+              ]);
+              continue;
+            }
+            break;
+          }
+
+          // Single-leader S3 mode: wait if runnable items are only blocked by an active single-job loop
           const hasBlockedRunnable =
             !this.pauseRequested &&
             !this.leaseLost &&
@@ -4007,12 +4646,69 @@ export class HeadlessImportWorker {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
       }
+      if (distributed) {
+        void this.publishWorkerHeartbeat();
+      }
     }
 
     if (this.leaseLost || myGeneration !== this.batchGeneration) {
       if (myGeneration === this.batchGeneration) {
         this.pauseRequested = false;
       }
+      return;
+    }
+
+    if (distributed && activeBatchId) {
+      let finalizedStateForHistory: HeadlessWorkerState | null = null;
+      // Coordinate batch finalization cleanly across all containers with a distributed lock
+      await this.distributedStore
+        .withDistributedLock(
+          `headless_batch_finalize:${activeBatchId}`,
+          async () => {
+            await this.distributedStore
+              .reclaimStaleHeadlessBatchItems(activeBatchId)
+              .catch(() => 0);
+            const remote = await this.readStateFromS3();
+            if (!remote || remote.batchId !== activeBatchId) return;
+            await this.mergeDistributedItemsIntoState(remote, false);
+            const stillRunning = remote.items.some(
+              (e) => e.status === "running" || e.status === "resolving",
+            );
+            const stillClaimable = remote.items.some(
+              (e) =>
+                !e.supersededByBatchId && (e.status === "pending" || e.status === "paused"),
+            );
+            // If another container is still actively working on books, leave status alone
+            if (stillRunning) {
+              return;
+            }
+            if (!this.pauseRequested && !stopSchedulingAfterError && stillClaimable) {
+              return;
+            }
+            this.state = remote;
+            this.setActiveItemIds([]);
+            this.setSkipRequestedItemIds([]);
+            this.finalizeBatchStatus();
+            this.state.ownerInstanceId = null;
+            this.state.ownerHeartbeatAt = null;
+            await this.persistState({ batchLevelWrite: true });
+            finalizedStateForHistory = {
+              ...this.state,
+              items: this.state.items.map((e) => ({ ...e })),
+            };
+          },
+          { ownerInstanceId: this.workerInstanceId, leaseMs: 30_000, waitTimeoutMs: 15_000 },
+        )
+        .catch((err: any) => {
+          console.warn(
+            "[HeadlessImportWorker] Distributed batch finalization warning:",
+            err?.message || err,
+          );
+        });
+      if (finalizedStateForHistory) {
+        void this.upsertBatchHistory(finalizedStateForHistory);
+      }
+      this.pauseRequested = false;
       return;
     }
 
@@ -4034,7 +4730,7 @@ export class HeadlessImportWorker {
     this.state.ownerInstanceId = null;
     this.state.ownerHeartbeatAt = null;
     this.pauseRequested = false;
-    await this.persistState();
+    await this.persistState({ batchLevelWrite: true });
   }
 
   private async processSingleBatchItem(
@@ -4065,6 +4761,7 @@ export class HeadlessImportWorker {
     const isPaused = () =>
       this.pauseRequested ||
       this.leaseLost ||
+      this.lostItemLeases.has(item.id) ||
       isImportQuotaHalted() ||
       this.pauseItemIds.has(item.id);
 
@@ -4941,7 +5638,7 @@ export class HeadlessImportWorker {
             ? "Reimported & published to S3"
             : "Imported & published to S3";
           entry.actualCostUsd = job.actualCostUsd || 0;
-          if (!isReimport) {
+          if (this.canCallDirectNeonAuxTables() && !isReimport) {
             void markImportQueueMatchingBookImportedInNeon({
               queueItemId: item.queueItemId,
               novelId: job.novelId,
@@ -5043,7 +5740,7 @@ export class HeadlessImportWorker {
               ? "Auto-approved · Reimported & published to S3"
               : "Auto-approved · Imported & published to S3";
             this.mergeJobLogs(entry, published.logs);
-            if (!isReimport) {
+            if (this.canCallDirectNeonAuxTables() && !isReimport) {
               void markImportQueueMatchingBookImportedInNeon({
                 queueItemId: item.queueItemId,
                 novelId: published.novelId,
@@ -5079,7 +5776,7 @@ export class HeadlessImportWorker {
       if (isSkipped()) {
         entry.status = "skipped";
         entry.statusMessage = "Skipped by admin";
-        if (!isReimport && !entry.jobId) {
+        if (this.canCallDirectNeonAuxTables() && !isReimport && !entry.jobId) {
           void markImportQueueMatchingBookQueuedInNeon({
             queueItemId: item.queueItemId,
             title: item.title,
@@ -5220,6 +5917,28 @@ export class HeadlessImportWorker {
       throw err;
     }
 
+    const distributed = this.isDistributedModeEnabled();
+    if (distributed) {
+      const distLockRes = await this.distributedStore.acquireDistributedLocks({
+        lockKeys: [...lockKeys, ownerId],
+        ownerInstanceId: this.workerInstanceId,
+        ownerId,
+        jobId,
+        title: existingJob.title,
+        leaseMs: WORKER_LEASE_TTL_MS,
+      });
+      if (!distLockRes.acquired) {
+        this.releaseBookLock(ownerId);
+        const err: any = new Error(
+          `Another import for "${existingJob.title}"${distLockRes.conflict?.jobId ? ` (${distLockRes.conflict.jobId})` : ""} is already running on another worker instance.`,
+        );
+        err.status = 409;
+        err.code = "DUPLICATE_BOOK_ACTIVE";
+        throw err;
+      }
+      await this.distributedStore.clearDistributedJobCancel(jobId).catch(() => {});
+    }
+
     clearImportQuotaHalt();
     this.quotaAutoPauseNotice = null;
     this.singleJobStopRequested.delete(jobId);
@@ -5231,6 +5950,15 @@ export class HeadlessImportWorker {
     const singleLoopStartedAt = Date.now();
     const shouldStopSingleJob = async (): Promise<boolean> => {
       if (this.singleJobStopRequested.has(jobId) || isImportQuotaHalted()) return true;
+      if (distributed) {
+        const remoteCancelled = await this.distributedStore
+          .isDistributedJobCancelRequested(jobId, singleLoopStartedAt)
+          .catch(() => false);
+        if (remoteCancelled) {
+          this.singleJobStopRequested.add(jobId);
+          return true;
+        }
+      }
       const control = await this.readControlSignalFromS3().catch(() => null);
       if (control?.pauseAllSingleJobsAt && control.pauseAllSingleJobsAt >= singleLoopStartedAt) {
         this.singleJobStopRequested.add(jobId);
@@ -5238,6 +5966,19 @@ export class HeadlessImportWorker {
       }
       return false;
     };
+
+    const singleLeaseRenewTimer = distributed
+      ? setInterval(() => {
+          void this.distributedStore
+            .renewDistributedLocksByOwner({
+              ownerInstanceId: this.workerInstanceId,
+              ownerId,
+              leaseMs: WORKER_LEASE_TTL_MS,
+            })
+            .catch(() => {});
+        }, WORKER_HEARTBEAT_INTERVAL_MS)
+      : null;
+    singleLeaseRenewTimer?.unref?.();
 
     const loopPromise = runWithImportContext(
       {
@@ -5338,20 +6079,40 @@ export class HeadlessImportWorker {
             );
           }
         } finally {
+          if (singleLeaseRenewTimer) {
+            clearInterval(singleLeaseRenewTimer);
+          }
           this.singleJobLoops.delete(jobId);
           this.singleJobStopRequested.delete(jobId);
           this.releaseBookLock(ownerId);
+          if (distributed) {
+            await this.distributedStore
+              .releaseDistributedLocksByOwner({
+                ownerInstanceId: this.workerInstanceId,
+                ownerId,
+              })
+              .catch(() => {});
+            void this.publishWorkerHeartbeat();
+          }
           this.wakeBatchLoop();
         }
       },
     );
 
     this.singleJobLoops.set(jobId, loopPromise);
+    if (distributed) {
+      void this.publishWorkerHeartbeat();
+    }
     return { job: existingJob, backgroundRunning: true };
   }
 
   public stopSingleJobBackground(jobId: string): void {
     this.singleJobStopRequested.add(jobId);
+    if (this.isDistributedModeEnabled()) {
+      void this.distributedStore
+        .requestDistributedJobCancel(jobId, this.workerInstanceId)
+        .catch(() => {});
+    }
     for (const entry of this.state.items) {
       if (
         entry.jobId === jobId &&
