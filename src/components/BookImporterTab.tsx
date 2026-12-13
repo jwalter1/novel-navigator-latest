@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Cloud,
   DollarSign,
   ExternalLink,
   Eye,
@@ -40,20 +39,15 @@ import {
   analyzeBookForImport,
   type AnalyzeBookResponse,
   cancelBookImportJob,
-  clearImportErrorQueue,
   type ClientImportJobSnapshot,
   DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
   discardBookImportJob,
   type DiscoveredBookSource,
   type DiscoverySourceArchive,
   fetchImportCoverPreviewBlobUrl,
-  fetchImportErrorQueue,
   fetchImportSpritePreviewBlobUrl,
   fetchReimportSnapshot,
-  getBookImportJob,
   getBookImportJobWithMeta,
-  type ImportErrorQueueEntry,
-  type ImportErrorQueueResponse,
   listBookImportJobs,
   publishBookImportJob,
   regenerateImportCover,
@@ -65,14 +59,9 @@ import {
   searchMultiArchiveBookSources,
   type SourceCleaningOptions,
   startBookImportJob,
-  updateImportErrorQueueStatus,
   updateImportReview,
 } from "../services/importService";
-import {
-  deleteImportedNovel,
-  listImportedNovels,
-  saveImportedCatalogRecord,
-} from "../services/novelService";
+import { saveImportedCatalogRecord } from "../services/novelService";
 import { invalidateClientNovelCache } from "../data/bookData";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
 import {
@@ -84,7 +73,33 @@ import {
   type ImportBookMode,
   type ImportPipelineOptions,
 } from "../lib/importCostEstimator";
-import { updateImportQueueItem } from "../services/importQueueService";
+import {
+  findDuplicateQueueItem,
+  getImportQueueItems,
+  syncImportQueueFromCloud,
+  updateImportQueueItem,
+} from "../services/importQueueService";
+
+const PLACEHOLDER_IMPORT_AUTHORS = new Set([
+  "",
+  "unknown",
+  "unknown author",
+  "anonymous",
+  "public domain",
+  "wikisource",
+  "wikisource public domain",
+  "project gutenberg",
+  "internet archive",
+  "standard ebooks",
+]);
+
+function isPlaceholderImportAuthor(author?: string | null): boolean {
+  const norm = String(author || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+  return PLACEHOLDER_IMPORT_AUTHORS.has(norm);
+}
 
 export interface BookImportDraft {
   jobId?: string;
@@ -106,6 +121,7 @@ export interface BookImportDraft {
   shortOverview?: string;
   greatestBooksScore?: number | null;
   greatestAuthorScore?: number | null;
+  autoEnableWebSearch?: boolean;
 }
 
 interface BookImporterTabProps {
@@ -114,6 +130,9 @@ interface BookImporterTabProps {
   onBookImported?: (record: ImportedCatalogRecord) => Promise<void> | void;
   onBookDeleted?: (novelId: string) => Promise<void> | void;
   onOpenNovel?: (novelId: string) => void;
+  onFocusedBookChange?: (
+    info: { title?: string; author?: string; isReimport?: boolean } | null,
+  ) => void;
 }
 
 const CULTURE_OPTIONS = [
@@ -186,8 +205,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   initialDraft,
   onClearInitialDraft,
   onBookImported,
-  onBookDeleted,
   onOpenNovel,
+  onFocusedBookChange,
 }) => {
   const [sourceMode, setSourceMode] = useState<SourceMode>("search");
   const [searchQuery, setSearchQuery] = useState("");
@@ -274,11 +293,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     maxChapters: null,
   });
 
-  // Resumable Job & Step Runner State
+  // Resumable Job & Step Runner State (single book)
   const [activeJob, setActiveJob] = useState<ClientImportJobSnapshot | null>(null);
   const [scratchDrafts, setScratchDrafts] = useState<ClientImportJobSnapshot[]>([]);
-  const [completedScratchJobs, setCompletedScratchJobs] = useState<ClientImportJobSnapshot[]>([]);
-  const [showCompletedScratch, setShowCompletedScratch] = useState(false);
   const [isStepping, setIsStepping] = useState(false);
   const [isStartingJob, setIsStartingJob] = useState(false);
   const [isPausingJob, setIsPausingJob] = useState(false);
@@ -316,12 +333,6 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
   const [discardingJobId, setDiscardingJobId] = useState<string | null>(null);
 
-  // Cloud-Imported Library Catalog
-  const [cloudBooks, setCloudBooks] = useState<ImportedCatalogRecord[]>([]);
-  const [isLoadingCloudBooks, setIsLoadingCloudBooks] = useState(false);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletingBookId, setDeletingBookId] = useState<string | null>(null);
-
   const savedCompletedJobIdsRef = useRef<Set<string>>(new Set());
   const isSteppingRef = useRef(false);
   const pauseRequestedRef = useRef(false);
@@ -336,46 +347,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   }, []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [errorQueue, setErrorQueue] = useState<ImportErrorQueueResponse | null>(null);
-  const [isLoadingErrorQueue, setIsLoadingErrorQueue] = useState(false);
-  const [showErrorQueue, setShowErrorQueue] = useState(false);
-  const [errorQueueFilter, setErrorQueueFilter] = useState<"open" | "validation" | "stage" | "all">("open");
   const [expandedErrorInputIds, setExpandedErrorInputIds] = useState<Record<string, boolean>>({});
-  const [updatingErrorId, setUpdatingErrorId] = useState<string | null>(null);
-
-  const refreshErrorQueue = useCallback(async (forceRefresh = false) => {
-    setIsLoadingErrorQueue(true);
-    try {
-      const data = await fetchImportErrorQueue({
-        status: "all",
-        limit: 250,
-        refresh: forceRefresh,
-      });
-      setErrorQueue(data);
-    } catch {
-      // Non-fatal if S3 not configured
-    } finally {
-      setIsLoadingErrorQueue(false);
-    }
-  }, []);
-
-  const refreshCloudBooks = useCallback(async (forceRefresh = false) => {
-    setIsLoadingCloudBooks(true);
-    try {
-      const records = await listImportedNovels({ forceRefresh });
-      setCloudBooks(records);
-    } finally {
-      setIsLoadingCloudBooks(false);
-    }
-  }, []);
 
   const refreshScratchJobs = useCallback(async () => {
     const jobs = await listBookImportJobs();
     setScratchDrafts(jobs.filter((j) => j.hasScratchCheckpoint && j.status !== "completed"));
-    setCompletedScratchJobs(jobs.filter((j) => j.hasScratchCheckpoint && j.status === "completed"));
-    void refreshErrorQueue(false);
     return jobs;
-  }, [refreshErrorQueue]);
+  }, []);
 
   const hydrateReviewFields = useCallback((job: ClientImportJobSnapshot) => {
     const draft = job.reviewDraft;
@@ -417,15 +395,25 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       try {
         invalidateClientNovelCache(completedJob.novelId);
         await saveImportedCatalogRecord(completedJob.result.record);
-        if (linkedQueueItemId) {
-          void updateImportQueueItem(linkedQueueItemId, {
-            status: "imported",
-            importedNovelId: completedJob.novelId,
-          }).catch(() => {});
+        if (!completedJob.isReimport && !isReimportMode) {
+          const matchedQueueId =
+            completedJob.queueItemId ||
+            linkedQueueItemId ||
+            findDuplicateQueueItem(
+              completedJob.title,
+              completedJob.author,
+              getImportQueueItems(),
+            )?.id ||
+            null;
+          if (matchedQueueId) {
+            await updateImportQueueItem(matchedQueueId, {
+              status: "imported",
+              importedNovelId: completedJob.novelId,
+            }).catch(() => {});
+          }
         }
         setFirestoreSaveStatus("saved");
         await onBookImported?.(completedJob.result.record);
-        await refreshCloudBooks(true);
         await refreshScratchJobs();
       } catch (err: any) {
         setFirestoreSaveStatus("error");
@@ -434,21 +422,113 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         );
       }
     },
-    [linkedQueueItemId, onBookImported, refreshCloudBooks, refreshScratchJobs],
+    [isReimportMode, linkedQueueItemId, onBookImported, refreshScratchJobs],
   );
 
-  // Load cloud books & discover any resumable S3 scratch drafts on mount
-  useEffect(() => {
-    void refreshCloudBooks(false);
-    void refreshScratchJobs().then((jobs) => {
-      if (initialDraft?.jobId) return;
-      const reviewReady = jobs.find((j) => j.status === "awaiting_review");
-      if (reviewReady) {
-        setActiveJob((prev) => prev ?? reviewReady);
-        hydrateReviewFields(reviewReady);
+  // Headless Server Background Runner + Live Polling (survives closing tab/modal & restarts)
+  const driveJobSteps = useCallback(
+    async (jobId: string, alreadyRunningOnServer = false) => {
+      if (isSteppingRef.current) return;
+      isSteppingRef.current = true;
+      pauseRequestedRef.current = false;
+      setIsStepping(true);
+      setErrorMessage(null);
+      setRetryNotice(null);
+
+      try {
+        if (!alreadyRunningOnServer) {
+          const started = await runBookImportJobInBackground(jobId);
+          if (mountedRef.current) {
+            setActiveJob(started.job);
+          }
+        }
+
+        while (mountedRef.current && !pauseRequestedRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 2200));
+          if (!mountedRef.current || pauseRequestedRef.current) break;
+
+          const { job, backgroundRunning } = await getBookImportJobWithMeta(jobId);
+          if (!mountedRef.current) break;
+
+          setRetryNotice(null);
+          setActiveJob(job);
+
+          if (job.status === "awaiting_review") {
+            hydrateReviewFields(job);
+            await refreshScratchJobs();
+            break;
+          }
+
+          if (job.status === "completed") {
+            await persistPublishedJobToFirestore(job);
+            break;
+          }
+
+          if (job.status === "failed" || job.status === "cancelled" || !backgroundRunning) {
+            await refreshScratchJobs();
+            break;
+          }
+        }
+      } catch (err: any) {
+        if (mountedRef.current) {
+          setRetryNotice(null);
+          setErrorMessage(
+            err?.message || "Lost connection while polling background job. S3 checkpoints are saved — click Resume.",
+          );
+          await refreshScratchJobs();
+        }
+      } finally {
+        isSteppingRef.current = false;
+        if (mountedRef.current) {
+          setRetryNotice(null);
+          setIsStepping(false);
+          setIsPausingJob(false);
+        }
       }
-    });
-  }, [refreshCloudBooks, refreshScratchJobs, hydrateReviewFields]);
+    },
+    [hydrateReviewFields, persistPublishedJobToFirestore, refreshScratchJobs],
+  );
+
+  // Discover any resumable S3 scratch draft on mount so a matching single-book draft can be resumed
+  useEffect(() => {
+    void refreshScratchJobs().catch(() => {});
+  }, [refreshScratchJobs]);
+
+  // Keep the modal header synced with the single book currently focused
+  useEffect(() => {
+    if (!onFocusedBookChange) return;
+    const focusedTitle = (
+      activeJob?.title ||
+      analysis?.metrics?.title ||
+      titleHint ||
+      ""
+    ).trim();
+    const focusedAuthor = (
+      activeJob?.author ||
+      analysis?.metrics?.author ||
+      authorHint ||
+      ""
+    ).trim();
+    if (focusedTitle || focusedAuthor || isReimportMode) {
+      onFocusedBookChange({
+        title: focusedTitle || undefined,
+        author: focusedAuthor || undefined,
+        isReimport: isReimportMode || Boolean(activeJob?.isReimport),
+      });
+    } else {
+      onFocusedBookChange(null);
+    }
+  }, [
+    onFocusedBookChange,
+    activeJob?.title,
+    activeJob?.author,
+    activeJob?.isReimport,
+    analysis?.metrics?.title,
+    analysis?.metrics?.author,
+    titleHint,
+    authorHint,
+    isReimportMode,
+  ]);
 
   // Fetch authenticated cover preview blob when activeJob has a cover draft
   useEffect(() => {
@@ -535,6 +615,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       setSourceUrl(initialDraft.sourceUrl);
     }
 
+    if (initialDraft.autoEnableWebSearch) {
+      setIncludeWebSearch(true);
+    }
+
     if (initialDraft.recommendedBookMode === "editorial_adaptation") {
       setSourceMode("adaptation");
     } else if (hasStandardEbooksSourceUrl) {
@@ -554,26 +638,42 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         : initialDraft.title;
       setSearchQuery(q);
       setIsSearching(true);
-      void searchMultiArchiveBookSources(q, false)
-        .then((res) => {
+      const startWithWebSearch = Boolean(initialDraft.autoEnableWebSearch);
+      void (async () => {
+        try {
+          let res = await searchMultiArchiveBookSources(q, startWithWebSearch);
+          if (!startWithWebSearch && res.results.length === 0) {
+            // Source not found in primary archives: automatically enable Google Search grounding & retry once
+            setIncludeWebSearch(true);
+            res = await searchMultiArchiveBookSources(q, true);
+          }
           setSearchResults(res.results);
           setArchiveCounts(res.archiveCounts);
-        })
-        .catch(() => {})
-        .finally(() => setIsSearching(false));
+        } catch {
+          // Non-fatal; user can retry manually
+        } finally {
+          setIsSearching(false);
+        }
+      })();
     } else if (initialDraft.sourceUrl) {
       setSourceMode("url");
     }
     if (initialDraft.jobId) {
-      void getBookImportJob(initialDraft.jobId)
-        .then((job) => {
+      void getBookImportJobWithMeta(initialDraft.jobId)
+        .then(({ job, backgroundRunning }) => {
           setActiveJob(job);
-          hydrateReviewFields(job);
+          if (job.status === "awaiting_review") {
+            hydrateReviewFields(job);
+          } else if (job.status === "completed") {
+            void persistPublishedJobToFirestore(job);
+          } else if (backgroundRunning) {
+            void driveJobSteps(job.jobId, true);
+          }
         })
         .catch(() => {});
     }
     onClearInitialDraft?.();
-  }, [initialDraft, onClearInitialDraft, hydrateReviewFields]);
+  }, [initialDraft, onClearInitialDraft, hydrateReviewFields, persistPublishedJobToFirestore, driveJobSteps]);
 
   // Fetch read-only S3 Reimport Preservation Snapshot whenever Reimport Harness mode activates
   useEffect(() => {
@@ -696,70 +796,6 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     adaptationResearch?.originalPageLength,
   ]);
 
-  // Headless Server Background Runner + Live Polling (survives closing tab/modal & restarts)
-  const driveJobSteps = useCallback(
-    async (jobId: string, alreadyRunningOnServer = false) => {
-      if (isSteppingRef.current) return;
-      isSteppingRef.current = true;
-      pauseRequestedRef.current = false;
-      setIsStepping(true);
-      setErrorMessage(null);
-      setRetryNotice(null);
-
-      try {
-        if (!alreadyRunningOnServer) {
-          const started = await runBookImportJobInBackground(jobId);
-          if (mountedRef.current) {
-            setActiveJob(started.job);
-          }
-        }
-
-        while (mountedRef.current && !pauseRequestedRef.current) {
-          await new Promise((resolve) => setTimeout(resolve, 2200));
-          if (!mountedRef.current || pauseRequestedRef.current) break;
-
-          const { job, backgroundRunning } = await getBookImportJobWithMeta(jobId);
-          if (!mountedRef.current) break;
-
-          setRetryNotice(null);
-          setActiveJob(job);
-
-          if (job.status === "awaiting_review") {
-            hydrateReviewFields(job);
-            await refreshScratchJobs();
-            break;
-          }
-
-          if (job.status === "completed") {
-            await persistPublishedJobToFirestore(job);
-            break;
-          }
-
-          if (job.status === "failed" || job.status === "cancelled" || !backgroundRunning) {
-            await refreshScratchJobs();
-            break;
-          }
-        }
-      } catch (err: any) {
-        if (mountedRef.current) {
-          setRetryNotice(null);
-          setErrorMessage(
-            err?.message || "Lost connection while polling background job. S3 checkpoints are saved — click Resume.",
-          );
-          await refreshScratchJobs();
-        }
-      } finally {
-        isSteppingRef.current = false;
-        if (mountedRef.current) {
-          setRetryNotice(null);
-          setIsStepping(false);
-          setIsPausingJob(false);
-        }
-      }
-    },
-    [hydrateReviewFields, persistPublishedJobToFirestore, refreshScratchJobs],
-  );
-
   const handlePauseJob = async () => {
     if (!activeJob) return;
     pauseRequestedRef.current = true;
@@ -791,27 +827,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     }
   };
 
-  const handleInspectCompletedScratch = async (completedJob: ClientImportJobSnapshot) => {
-    setErrorMessage(null);
-    setFirestoreSaveStatus("idle");
-    try {
-      const fullJob = await getBookImportJob(completedJob.jobId);
-      setActiveJob(fullJob);
-      setShowJobLogs(true);
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Failed to load completed import scratch & logs.");
-    }
-  };
-
   const handleDiscardDraft = async (jobId: string) => {
     setDiscardingJobId(jobId);
     setErrorMessage(null);
     try {
       pauseRequestedRef.current = true;
       await discardBookImportJob(jobId);
+      const discardedQueueItemId =
+        activeJob?.jobId === jobId ? activeJob.queueItemId || linkedQueueItemId : undefined;
       if (activeJob?.jobId === jobId) {
         setActiveJob(null);
       }
+      if (discardedQueueItemId && !isReimportMode) {
+        void updateImportQueueItem(discardedQueueItemId, { status: "queued" }).catch(() => {});
+      }
+      void syncImportQueueFromCloud({ force: true });
       setConfirmDiscardJobId(null);
       await refreshScratchJobs();
     } catch (err: any) {
@@ -828,12 +858,19 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     setErrorMessage(null);
     setIsSearching(true);
     try {
-      const res = await searchMultiArchiveBookSources(q, includeWebSearch);
+      let usedWebSearch = includeWebSearch;
+      let res = await searchMultiArchiveBookSources(q, usedWebSearch);
+      if (!usedWebSearch && res.results.length === 0) {
+        // Automatically enable Google Search grounding and retry once when primary archives find nothing
+        usedWebSearch = true;
+        setIncludeWebSearch(true);
+        res = await searchMultiArchiveBookSources(q, true);
+      }
       setSearchResults(res.results);
       setArchiveCounts(res.archiveCounts);
       if (res.results.length === 0) {
         setErrorMessage(
-          "No matching public-domain editions found across Standard Ebooks, Gutenberg, Wikisource, or Internet Archive. Try enabling Web Search, pasting a URL, or using Post-1930 Adaptation.",
+          "No matching public-domain editions found across Standard Ebooks, Gutenberg, Wikisource, Internet Archive, or Google Search grounding. Try pasting a direct URL, uploading an EPUB/TXT, or using Editorial Adaptation.",
         );
       }
     } catch (err: any) {
@@ -954,7 +991,16 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             : res.metrics.suggestedId || prev,
         );
         setTitleHint((prev) => (isReimportMode && prev.trim() ? prev : res.metrics.title));
-        setAuthorHint((prev) => (isReimportMode && prev.trim() ? prev : res.metrics.author));
+        setAuthorHint((prev) => {
+          const prevClean = prev.trim();
+          const nextClean = (res.metrics.author || "").trim();
+          if (prevClean && !isPlaceholderImportAuthor(prevClean)) {
+            if (isReimportMode || isPlaceholderImportAuthor(nextClean)) {
+              return prev;
+            }
+          }
+          return nextClean || prev;
+        });
         if (res.metrics.year && !isReimportMode) setYearHint(res.metrics.year);
         setGreatestBooksScoreInput((prev) =>
           prev ||
@@ -1000,9 +1046,15 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   };
 
   const handleSelectSearchResult = (book: DiscoveredBookSource) => {
+    const resolvedAuthor =
+      isPlaceholderImportAuthor(book.author) &&
+      authorHint.trim() &&
+      !isPlaceholderImportAuthor(authorHint)
+        ? authorHint.trim()
+        : book.author;
     setSourceUrl(book.textUrl);
     setTitleHint(book.title);
-    setAuthorHint(book.author);
+    setAuthorHint(resolvedAuthor);
     if (book.year) setYearHint(book.year);
     const defaultCleaning: SourceCleaningOptions = {
       stripFrontBackMatter: true,
@@ -1014,7 +1066,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     void runAnalyze({
       sourceUrl: book.textUrl,
       titleHint: book.title,
-      authorHint: book.author,
+      authorHint: resolvedAuthor,
       yearHint: book.year || yearHint,
       customCleaningOptions: defaultCleaning,
     });
@@ -1096,9 +1148,15 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         shortOverview: shortOverviewHint.trim() || undefined,
         isReimport: isReimportMode,
         reimportOptions: isReimportMode ? reimportOptions : undefined,
+        queueItemId: !isReimportMode ? linkedQueueItemId || undefined : undefined,
         options,
       });
       setActiveJob(job);
+      if (linkedQueueItemId && !isReimportMode) {
+        void updateImportQueueItem(linkedQueueItemId, { status: "in_progress" }).catch(() => {});
+      } else if (!isReimportMode) {
+        void syncImportQueueFromCloud({ force: true });
+      }
       await refreshScratchJobs();
       void driveJobSteps(job.jobId);
     } catch (err: any) {
@@ -1203,76 +1261,23 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     }
   };
 
-  const handleDeleteCloudBook = async (novelId: string) => {
-    setDeletingBookId(novelId);
-    setErrorMessage(null);
-    try {
-      invalidateClientNovelCache(novelId);
-      await deleteImportedNovel(novelId, { deleteS3Assets: true });
-      setConfirmDeleteId(null);
-      await refreshCloudBooks(true);
-      await onBookDeleted?.(novelId);
-    } catch (err: any) {
-      setErrorMessage(err?.message || "Failed to delete book.");
-    } finally {
-      setDeletingBookId(null);
-    }
-  };
-
-  const otherResumableDrafts = scratchDrafts.filter((d) => d.jobId !== activeJob?.jobId);
+  // Only surface an existing resumable draft if it belongs to THIS focused book
+  const matchingBookDraft = useMemo(() => {
+    if (activeJob) return null;
+    const targetSlug = (reimportTargetNovelId || novelIdInput || "").trim().toLowerCase();
+    const targetTitle = (analysis?.metrics?.title || titleHint || "").trim().toLowerCase();
+    if (!targetSlug && !targetTitle) return null;
+    return (
+      scratchDrafts.find((d) => {
+        if (targetSlug && d.novelId?.toLowerCase() === targetSlug) return true;
+        if (targetTitle && d.title?.trim().toLowerCase() === targetTitle) return true;
+        return false;
+      }) || null
+    );
+  }, [activeJob, scratchDrafts, reimportTargetNovelId, novelIdInput, analysis?.metrics?.title, titleHint]);
 
   return (
-    <div className="flex-1 flex flex-col space-y-6">
-      {/* Architecture Banner */}
-      <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Cloud className="w-4 h-4 text-[#8b7355] dark:text-[#d4b88c]" />
-            <h3 className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6]">
-              Direct Cloud Book Importer (S3 Scratch + Validation Harness + Review Gate)
-            </h3>
-          </div>
-          <p className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
-            Checkpoints every chapter in durable S3 scratch space, runs automated validation &amp;
-            auto-repair, vision-audits &amp; optimizes covers with ImageMagick, syncs ElevenLabs
-            voices, and publishes atomically to S3 + Firebase with instant LRU pre-warming.
-          </p>
-        </div>
-        {analysis && (
-          <div className="flex flex-wrap gap-1.5 shrink-0">
-            <span
-              className={cn(
-                "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border",
-                analysis.capabilities.s3Ready
-                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                  : "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30",
-              )}
-            >
-              S3 {analysis.capabilities.s3Ready ? "Ready" : "Off"}
-            </span>
-            <span
-              className={cn(
-                "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border",
-                analysis.capabilities.geminiReady
-                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                  : "bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/30",
-              )}
-            >
-              Gemini {analysis.capabilities.geminiReady ? "Ready" : "Off"}
-            </span>
-            <span
-              className={cn(
-                "px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded border",
-                analysis.capabilities.sqlReady
-                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
-                  : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30",
-              )}
-            >
-              Search DB {analysis.capabilities.sqlReady ? "Ready" : "Off"}
-            </span>
-          </div>
-        )}
-      </div>
+    <div className="flex-1 flex flex-col space-y-5">
 
       {isReimportMode && reimportTargetNovelId && (
         <div className="p-4 rounded-lg bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-300/80 dark:border-emerald-800/60 text-emerald-950 dark:text-emerald-100 text-xs space-y-3">
@@ -1517,438 +1522,80 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         </div>
       )}
 
-      {/* Resumable S3 Scratch Drafts Shelf (Survives Restarts & Browser Refreshes) */}
-      {otherResumableDrafts.length > 0 && (
-        <div className="bg-[#d5bb90]/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/50 rounded-lg p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
-              <RefreshCw className="w-3.5 h-3.5" />
-              Resumable S3 Scratch Drafts ({otherResumableDrafts.length})
+      {/* Focused single-book resumable draft notice (only shown if a draft exists for THIS book) */}
+      {matchingBookDraft && (
+        <div className="bg-[#d5bb90]/70 dark:bg-amber-950/20 border border-amber-300/70 dark:border-amber-800/50 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <RefreshCw className="w-3.5 h-3.5 text-amber-800 dark:text-amber-300 shrink-0" />
+              <span className="text-xs font-semibold text-amber-950 dark:text-amber-200">
+                Unfinished draft found for this book
+              </span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#4a3f32] dark:text-[#d5c8b6]">
+                {matchingBookDraft.progressPercent}% ·{" "}
+                {matchingBookDraft.lastResumableStage || matchingBookDraft.stage}
+              </span>
             </div>
-            <span className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
-              Full S3 status records survive server restarts &amp; page reloads
-            </span>
+            <div className="text-[11px] text-[#5e5143] dark:text-[#b3a594]">
+              {matchingBookDraft.completedChapters}/{matchingBookDraft.totalChapters} chapters saved
+              {" · "}
+              {formatUsd(matchingBookDraft.actualCostUsd)} spent
+              {matchingBookDraft.error
+                ? ` · Last error: ${matchingBookDraft.error.slice(0, 100)}`
+                : ""}
+            </div>
           </div>
-          <div className="divide-y divide-amber-200/70 dark:divide-amber-900/40 bg-[#decaa9]/80 dark:bg-[#191613] rounded border border-amber-200/70 dark:border-amber-900/40">
-            {otherResumableDrafts.map((draft) => (
-              <div
-                key={draft.jobId}
-                className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6] truncate">
-                      {draft.title}
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
-                      {draft.progressPercent}% · {draft.lastResumableStage || draft.stage}
-                    </span>
-                    {(draft.errorCount || 0) > 0 && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300">
-                        {draft.errorCount} error{draft.errorCount === 1 ? "" : "s"}
-                      </span>
-                    )}
-                    {(draft.resumeCount || 0) > 0 && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300">
-                        resume #{draft.resumeCount}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
-                    {draft.author} · {draft.completedChapters}/{draft.totalChapters} chapters saved ·{" "}
-                    {formatUsd(draft.actualCostUsd)} spent
-                    {draft.error ? ` · Last error: ${draft.error.slice(0, 100)}` : ""}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button
-                    size="sm"
-                    onClick={() => void handleOpenOrResumeDraft(draft)}
-                    className="h-7 text-xs bg-[#8b7355] hover:bg-[#735e44] text-white"
-                  >
-                    {draft.status === "awaiting_review" ? (
-                      <>
-                        <Eye className="w-3 h-3 mr-1" />
-                        Review &amp; Publish
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-3 h-3 mr-1" />
-                        Resume
-                      </>
-                    )}
-                  </Button>
-                  {confirmDiscardJobId === draft.jobId ? (
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="sm"
-                        disabled={discardingJobId === draft.jobId}
-                        onClick={() => void handleDiscardDraft(draft.jobId)}
-                        className="h-7 text-[11px] bg-red-600 hover:bg-red-700 text-white"
-                      >
-                        {discardingJobId === draft.jobId ? "Deleting..." : "Confirm"}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setConfirmDiscardJobId(null)}
-                        className="h-7 text-[11px]"
-                      >
-                        Keep
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setConfirmDiscardJobId(draft.jobId)}
-                      className="h-7 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50"
-                    >
-                      <Trash2 className="w-3 h-3 mr-1" />
-                      Discard
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Completed Imports with Preserved S3 Scratch & Logs (for post-import debugging) */}
-      {completedScratchJobs.length > 0 && (
-        <div className="bg-emerald-50/50 dark:bg-emerald-950/15 border border-emerald-200/80 dark:border-emerald-900/40 rounded-lg p-3.5 space-y-2.5">
-          <button
-            type="button"
-            onClick={() => setShowCompletedScratch((v) => !v)}
-            className="w-full flex items-center justify-between gap-2 text-left"
-          >
-            <span className="flex items-center gap-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              Completed Imports — Preserved Scratch &amp; Logs ({completedScratchJobs.length})
-            </span>
-            <span className="flex items-center gap-1.5 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
-              <span>{showCompletedScratch ? "Hide" : "Inspect / Clean"}</span>
-              {showCompletedScratch ? (
-                <ChevronUp className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              size="sm"
+              onClick={() => void handleOpenOrResumeDraft(matchingBookDraft)}
+              className="h-7 text-xs bg-[#8b7355] hover:bg-[#735e44] text-white"
+            >
+              {matchingBookDraft.status === "awaiting_review" ? (
+                <>
+                  <Eye className="w-3 h-3 mr-1" />
+                  Review &amp; Publish
+                </>
               ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
+                <>
+                  <Play className="w-3 h-3 mr-1" />
+                  Resume Draft
+                </>
               )}
-            </span>
-          </button>
-          {showCompletedScratch && (
-            <div className="divide-y divide-emerald-200/70 dark:divide-emerald-900/40 bg-[#decaa9]/80 dark:bg-[#191613] rounded border border-emerald-200/70 dark:border-emerald-900/40">
-              {completedScratchJobs.map((job) => (
-                <div
-                  key={job.jobId}
-                  className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            </Button>
+            {confirmDiscardJobId === matchingBookDraft.jobId ? (
+              <div className="flex items-center gap-1">
+                <Button
+                  size="sm"
+                  disabled={discardingJobId === matchingBookDraft.jobId}
+                  onClick={() => void handleDiscardDraft(matchingBookDraft.jobId)}
+                  className="h-7 text-[11px] bg-red-600 hover:bg-red-700 text-white"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6] truncate">
-                        {job.title}
-                      </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
-                        import-scratch/{job.jobId}/
-                      </span>
-                      {(job.logs?.length || 0) > 0 && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
-                          {job.logs.length} log lines
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
-                      {job.author} · {job.completedChapters}/{job.totalChapters} chapters ·{" "}
-                      {formatUsd(job.actualCostUsd)} spent
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void handleInspectCompletedScratch(job)}
-                      className="h-7 text-xs"
-                    >
-                      <Eye className="w-3 h-3 mr-1" />
-                      Inspect Logs
-                    </Button>
-                    {confirmDiscardJobId === job.jobId ? (
-                      <div className="flex items-center gap-1">
-                        <Button
-                          size="sm"
-                          disabled={discardingJobId === job.jobId}
-                          onClick={() => void handleDiscardDraft(job.jobId)}
-                          className="h-7 text-[11px] bg-red-600 hover:bg-red-700 text-white"
-                        >
-                          {discardingJobId === job.jobId ? "Deleting..." : "Confirm"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setConfirmDiscardJobId(null)}
-                          className="h-7 text-[11px]"
-                        >
-                          Keep
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setConfirmDiscardJobId(job.jobId)}
-                        className="h-7 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50"
-                      >
-                        <Trash2 className="w-3 h-3 mr-1" />
-                        Delete Scratch
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Persistent S3 Import Error Queue (Validation Errors + Stage Errors + Parameters + Step Input) */}
-      {errorQueue && (errorQueue.counts.total > 0 || showErrorQueue) && (() => {
-        const filteredEntries = errorQueue.entries.filter((entry) => {
-          if (errorQueueFilter === "open") return entry.status === "open";
-          if (errorQueueFilter === "validation") return entry.kind === "validation" && entry.status === "open";
-          if (errorQueueFilter === "stage") return entry.kind !== "validation" && entry.status === "open";
-          return true;
-        });
-        return (
-          <div className="bg-red-50/60 dark:bg-red-950/15 border border-red-200/80 dark:border-red-900/50 rounded-lg p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setShowErrorQueue((v) => !v)}
-                className="flex items-center gap-2 text-xs font-semibold text-red-900 dark:text-red-200 text-left"
-              >
-                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-                <span>
-                  Import Error Queue ({errorQueue.counts.open} open
-                  {errorQueue.counts.validationOpen > 0
-                    ? ` · ${errorQueue.counts.validationOpen} validation`
-                    : ""}
-                  {errorQueue.counts.stageOpen > 0
-                    ? ` · ${errorQueue.counts.stageOpen} stage/runtime`
-                    : ""}
-                  )
-                </span>
-                {showErrorQueue ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] font-mono text-red-800/75 dark:text-red-300/75">
-                  S3: {errorQueue.s3Key}
-                </span>
+                  {discardingJobId === matchingBookDraft.jobId ? "Deleting..." : "Confirm"}
+                </Button>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={isLoadingErrorQueue}
-                  onClick={() => void refreshErrorQueue(true)}
+                  onClick={() => setConfirmDiscardJobId(null)}
                   className="h-7 text-[11px]"
                 >
-                  <RefreshCw className={cn("w-3 h-3 mr-1", isLoadingErrorQueue && "animate-spin")} />
-                  Refresh
+                  Keep
                 </Button>
-                {(errorQueue.counts.resolved > 0 || errorQueue.counts.dismissed > 0) && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await clearImportErrorQueue("resolved");
-                      await refreshErrorQueue(true);
-                    }}
-                    className="h-7 text-[11px]"
-                  >
-                    Clear Resolved
-                  </Button>
-                )}
               </div>
-            </div>
-
-            {showErrorQueue && (
-              <div className="space-y-2.5">
-                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                  {(
-                    [
-                      { id: "open", label: `Open (${errorQueue.counts.open})` },
-                      { id: "validation", label: `Validation (${errorQueue.counts.validationOpen})` },
-                      { id: "stage", label: `Stage / Runtime (${errorQueue.counts.stageOpen})` },
-                      { id: "all", label: `All (${errorQueue.counts.total})` },
-                    ] as const
-                  ).map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setErrorQueueFilter(tab.id)}
-                      className={cn(
-                        "px-2.5 py-1 rounded border text-[11px] font-medium transition-colors",
-                        errorQueueFilter === tab.id
-                          ? "bg-red-700 text-white border-red-700"
-                          : "bg-[#decaa9]/80 dark:bg-[#191613] text-[#4e4336] dark:text-[#c9beaf] border-red-200/80 dark:border-red-900/50 hover:bg-red-100/60 dark:hover:bg-red-950/30",
-                      )}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-
-                {filteredEntries.length === 0 ? (
-                  <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b] py-3 text-center bg-[#decaa9]/70 dark:bg-[#191613] rounded border border-red-200/60 dark:border-red-900/40">
-                    No error queue entries in this view.
-                  </div>
-                ) : (
-                  <div className="max-h-80 overflow-y-auto divide-y divide-red-200/70 dark:divide-red-900/40 bg-[#decaa9]/85 dark:bg-[#191613] rounded border border-red-200/70 dark:border-red-900/40 custom-scrollbar">
-                    {filteredEntries.slice(0, 60).map((entry: ImportErrorQueueEntry) => {
-                      const matchingDraft = scratchDrafts.find((d) => d.jobId === entry.jobId);
-                      const paramEntries = Object.entries(entry.params || {}).filter(
-                        ([, v]) => v !== undefined && v !== null && v !== "",
-                      );
-                      const isInputOpen = Boolean(expandedErrorInputIds[entry.id]);
-                      return (
-                        <div key={entry.id} className="p-3 space-y-1.5 text-xs">
-                          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                            <div className="space-y-1 min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span
-                                  className={cn(
-                                    "text-[10px] font-mono uppercase px-1.5 py-0.5 rounded font-semibold",
-                                    entry.severity === "error"
-                                      ? "bg-red-100 dark:bg-red-950/70 text-red-800 dark:text-red-300"
-                                      : "bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300",
-                                  )}
-                                >
-                                  {entry.severity}
-                                </span>
-                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#4a3f32] dark:text-[#d5c8b6]">
-                                  {entry.code}
-                                </span>
-                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300">
-                                  stage:{entry.stage}
-                                </span>
-                                {entry.status !== "open" && (
-                                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
-                                    {entry.status}
-                                  </span>
-                                )}
-                                <span className="font-serif font-semibold text-[#21150c] dark:text-[#f5efe6] truncate">
-                                  {entry.title}
-                                </span>
-                                <span className="text-[10px] font-mono text-[#7c6f60] dark:text-[#9c8f7f]">
-                                  ({entry.novelId} · {entry.jobId})
-                                </span>
-                              </div>
-                              <p className="text-xs text-[#21150c] dark:text-[#efe7dc] break-words">
-                                {entry.message}
-                              </p>
-                              {paramEntries.length > 0 && (
-                                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                                  {paramEntries.map(([k, v]) => (
-                                    <span
-                                      key={k}
-                                      className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f5efe5] dark:bg-[#251f19] border border-[#e3d7c6] dark:border-[#382f26] text-[#594b3b] dark:text-[#cbbda9]"
-                                    >
-                                      {k}={Array.isArray(v) ? `[${v.join(",")}]` : String(v)}
-                                    </span>
-                                  ))}
-                                </div>
-                              )}
-                              {entry.stepInput && Object.keys(entry.stepInput).length > 0 && (
-                                <div className="pt-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedErrorInputIds((prev) => ({
-                                        ...prev,
-                                        [entry.id]: !prev[entry.id],
-                                      }))
-                                    }
-                                    className="text-[10px] font-mono text-[#8b7355] dark:text-[#d4b88c] hover:underline inline-flex items-center gap-1"
-                                  >
-                                    {isInputOpen ? (
-                                      <ChevronUp className="w-3 h-3" />
-                                    ) : (
-                                      <ChevronDown className="w-3 h-3" />
-                                    )}
-                                    {isInputOpen ? "Hide Step Input Data" : "Show Step Input Data"}
-                                  </button>
-                                  {isInputOpen && (
-                                    <pre className="mt-1 p-2 rounded bg-[#181411] text-[#d9cfc1] font-mono text-[10px] overflow-x-auto max-h-44 custom-scrollbar whitespace-pre-wrap break-words">
-                                      {JSON.stringify(entry.stepInput, null, 2)}
-                                    </pre>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {matchingDraft && (
-                                <Button
-                                  size="sm"
-                                  onClick={() => void handleOpenOrResumeDraft(matchingDraft)}
-                                  className="h-6 text-[10px] px-2 bg-[#8b7355] hover:bg-[#735e44] text-white"
-                                >
-                                  <Play className="w-2.5 h-2.5 mr-1" />
-                                  Resume
-                                </Button>
-                              )}
-                              {entry.status === "open" && (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={updatingErrorId === entry.id}
-                                    onClick={async () => {
-                                      setUpdatingErrorId(entry.id);
-                                      try {
-                                        await updateImportErrorQueueStatus(entry.id, "resolved");
-                                        await refreshErrorQueue(true);
-                                      } finally {
-                                        setUpdatingErrorId(null);
-                                      }
-                                    }}
-                                    className="h-6 text-[10px] px-2"
-                                  >
-                                    Resolve
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={updatingErrorId === entry.id}
-                                    onClick={async () => {
-                                      setUpdatingErrorId(entry.id);
-                                      try {
-                                        await updateImportErrorQueueStatus(entry.id, "dismissed");
-                                        await refreshErrorQueue(true);
-                                      } finally {
-                                        setUpdatingErrorId(null);
-                                      }
-                                    }}
-                                    className="h-6 text-[10px] px-2"
-                                  >
-                                    Dismiss
-                                  </Button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setConfirmDiscardJobId(matchingBookDraft.jobId)}
+                className="h-7 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50"
+              >
+                <Trash2 className="w-3 h-3 mr-1" />
+                Discard
+              </Button>
             )}
           </div>
-        );
-      })()}
+        </div>
+      )}
 
       {/* Active Import Progress, Resumable Controls & Pre-Publish Review Gate */}
       {activeJob && (
@@ -2023,10 +1670,26 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() => setActiveJob(null)}
+                  onClick={() => {
+                    setActiveJob(null);
+                    if (activeJob.status === "completed") {
+                      setAnalysis(null);
+                      setAdaptationResearch(null);
+                      setTitleHint("");
+                      setAuthorHint("");
+                      setYearHint("");
+                      setNovelIdInput("");
+                      setSearchQuery("");
+                      setSearchResults([]);
+                      setIsReimportMode(false);
+                      setReimportTargetNovelId(null);
+                      setReimportReason(null);
+                      setLinkedQueueItemId(null);
+                    }
+                  }}
                   className="h-8 text-xs"
                 >
-                  Close Panel
+                  {activeJob.status === "completed" ? "Import Another Book" : "Back to Source"}
                 </Button>
               )}
             </div>
@@ -2851,7 +2514,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         </div>
       )}
 
-      {/* Step 1: Choose Source */}
+      {/* Step 1: Choose Source (hidden while a single-book job is active so focus stays on that book) */}
+      {!activeJob && (
       <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -2948,11 +2612,11 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
             {searchResults.length > 0 && (
               <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-[#decaa9] dark:bg-[#191613] max-h-72 overflow-y-auto custom-scrollbar">
-                {searchResults.map((book) => {
+                {searchResults.map((book, idx) => {
                   const badge = ARCHIVE_BADGE_STYLES[book.source];
                   return (
                     <div
-                      key={`${book.source}-${book.id}`}
+                      key={`${book.source}-${book.id}-${idx}`}
                       className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#f0e4ce] dark:hover:bg-[#221d18] transition-colors"
                     >
                       <div className="min-w-0 space-y-1">
@@ -3297,9 +2961,10 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Step 2: Configure Import, Mode & Interactive Cost Estimator */}
-      {analysis && liveEstimate && (
+      {!activeJob && analysis && liveEstimate && (
         <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -4112,121 +3777,6 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           </div>
         </div>
       )}
-
-      {/* Cloud-Imported Books Catalog */}
-      <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6] flex items-center gap-2">
-              <Cloud className="w-4 h-4 text-[#8b7355]" />
-              Cloud-Imported Books ({cloudBooks.length})
-            </h3>
-            <p className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b]">
-              Backed by AWS S3 + Firebase catalog metadata with versioned LRU cache freshness.
-            </p>
-          </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={isLoadingCloudBooks}
-            onClick={() => {
-              void refreshCloudBooks(true);
-              void refreshScratchJobs();
-            }}
-            className="h-8 text-xs"
-          >
-            <RefreshCw className={cn("w-3.5 h-3.5 mr-1.5", isLoadingCloudBooks && "animate-spin")} />
-            Refresh
-          </Button>
-        </div>
-
-        {cloudBooks.length === 0 ? (
-          <div className="p-6 text-center rounded border border-dashed border-[#96784e] dark:border-[#352c23] text-xs text-[#7a6b5a] dark:text-[#9c8f7f]">
-            No cloud-imported books yet. Search Project Gutenberg, paste a URL, upload a file, or
-            launch an Editorial Adaptation above.
-          </div>
-        ) : (
-          <div className="divide-y divide-[#e8dec9] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded-md bg-[#decaa9] dark:bg-[#191613]">
-            {cloudBooks.map((book) => (
-              <div
-                key={book.id}
-                className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-serif font-bold text-sm text-[#21150c] dark:text-[#f5efe6]">
-                      {book.metadata.title}
-                    </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#bc9f75] dark:bg-[#2d251d] text-[#6b5d4d] dark:text-[#b8aa98]">
-                      {book.id}
-                    </span>
-                    {book.greatestBooksScore != null && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 flex items-center gap-1">
-                        <Award className="w-2.5 h-2.5" />
-                        GB {book.greatestBooksScore}
-                      </span>
-                    )}
-                    {book.metadata.hasModernEnglish && (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
-                        Modern English
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-xs text-[#6b5d4d] dark:text-[#a89b8b]">
-                    {book.metadata.author} · {book.chapterCount} ch · {book.characterCount} chars ·{" "}
-                    {book.wordCount.toLocaleString()} words
-                    {book.dataVersion ? ` · v${book.dataVersion}` : ""}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {onOpenNovel && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => onOpenNovel(book.id)}
-                      className="h-8 text-xs"
-                    >
-                      <BookOpen className="w-3.5 h-3.5 mr-1.5" />
-                      Open
-                    </Button>
-                  )}
-                  {confirmDeleteId === book.id ? (
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        size="sm"
-                        disabled={deletingBookId === book.id}
-                        onClick={() => void handleDeleteCloudBook(book.id)}
-                        className="h-8 text-xs bg-red-600 hover:bg-red-700 text-white"
-                      >
-                        {deletingBookId === book.id ? "Deleting..." : "Confirm Delete"}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="h-8 text-xs"
-                      >
-                        Cancel
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setConfirmDeleteId(book.id)}
-                      className="h-8 text-xs text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/50 hover:bg-red-50 dark:hover:bg-red-950/30"
-                    >
-                      <Trash2 className="w-3.5 h-3.5 mr-1" />
-                      Delete
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
     </div>
   );
 };

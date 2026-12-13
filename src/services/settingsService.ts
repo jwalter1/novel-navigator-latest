@@ -1,6 +1,13 @@
-import { db, doc, setDoc, getDoc, collection, getDocs, handleFirestoreError, OperationType, isFirestoreQuotaExceeded } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 import type { PinnedElevenLabsVoice } from './pinnedVoicesService';
 import type { VoiceTagsMap } from './voiceTagsService';
+import {
+  ALL_NOVEL_SOURCE_KEYS,
+  VALID_NOVEL_SOURCE_KEYS,
+  type NovelSourceKey,
+} from '../lib/novelSource';
+
+export type { NovelSourceKey };
 
 export interface UserSettings {
   novelId: string;
@@ -32,6 +39,8 @@ export type NovelStatusFilterOption =
 export type NovelSortOption =
   | 'default'
   | 'greatest-books'
+  | 'progress-desc'
+  | 'progress-asc'
   | 'pub-newest'
   | 'pub-oldest'
   | 'genre'
@@ -42,6 +51,8 @@ export type NovelSortOption =
 export type NovelGroupOption =
   | 'none'
   | 'publication-date'
+  | 'import-date'
+  | 'source'
   | 'genre'
   | 'author'
   | 'status'
@@ -51,6 +62,7 @@ export interface AvailableNovelsFilters {
   statusFilter: NovelStatusFilterOption;
   selectedGenre: string | null;
   selectedAuthor: string | null;
+  selectedSources: NovelSourceKey[];
   groupBy: NovelGroupOption;
   sortBy: NovelSortOption;
 }
@@ -59,6 +71,7 @@ export const DEFAULT_AVAILABLE_NOVELS_FILTERS: AvailableNovelsFilters = {
   statusFilter: 'all',
   selectedGenre: null,
   selectedAuthor: null,
+  selectedSources: [],
   groupBy: 'genre',
   sortBy: 'greatest-books',
 };
@@ -75,6 +88,8 @@ const VALID_STATUS_FILTERS = new Set<string>([
 const VALID_GROUP_OPTIONS = new Set<string>([
   'none',
   'publication-date',
+  'import-date',
+  'source',
   'genre',
   'author',
   'status',
@@ -84,6 +99,8 @@ const VALID_GROUP_OPTIONS = new Set<string>([
 const VALID_SORT_OPTIONS = new Set<string>([
   'default',
   'greatest-books',
+  'progress-desc',
+  'progress-asc',
   'pub-newest',
   'pub-oldest',
   'genre',
@@ -118,6 +135,19 @@ export function sanitizeAvailableNovelsFilters(raw: unknown): AvailableNovelsFil
     }
   }
 
+  let selectedSources: NovelSourceKey[] = [];
+  if (Array.isArray(obj.selectedSources)) {
+    const unique = new Set<NovelSourceKey>();
+    for (const item of obj.selectedSources) {
+      if (typeof item === 'string' && VALID_NOVEL_SOURCE_KEYS.has(item)) {
+        unique.add(item as NovelSourceKey);
+      }
+    }
+    if (unique.size > 0 && unique.size < ALL_NOVEL_SOURCE_KEYS.length) {
+      selectedSources = ALL_NOVEL_SOURCE_KEYS.filter((k) => unique.has(k));
+    }
+  }
+
   const groupBy: NovelGroupOption =
     typeof obj.groupBy === 'string' && VALID_GROUP_OPTIONS.has(obj.groupBy)
       ? (obj.groupBy as NovelGroupOption)
@@ -132,6 +162,7 @@ export function sanitizeAvailableNovelsFilters(raw: unknown): AvailableNovelsFil
     statusFilter,
     selectedGenre,
     selectedAuthor,
+    selectedSources,
     groupBy,
     sortBy,
   };
@@ -180,121 +211,89 @@ export interface GlobalSettings {
   updatedAt?: string;
 }
 
+function sanitizeOverrideStrings(
+  data: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!data) return undefined;
+  const sanitized: Record<string, string> = {};
+  Object.entries(data).forEach(([key, value]) => {
+    if (value && !value.startsWith('data:') && value.length < 2000) {
+      sanitized[key] = value;
+    }
+  });
+  return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
 
-export async function syncSettingsToCloud(uid: string, novelId: string, settings: UserSettings) {
-  if (isFirestoreQuotaExceeded) return;
-  const basePath = `users/${uid}/settings/${novelId}`;
-  
-  // 1. Separate large override maps from basic settings
-  const { 
-    voiceOverrides, 
-    voiceIdOverrides, 
-    ...basicSettings 
-  } = settings as any; // Cast as any temporarily to grab old ones if they are somehow passed
+/**
+ * Saves per-novel user settings to S3 (`users/${uid}/settings/novels/${novelId}.json`).
+ */
+export async function syncSettingsToCloud(
+  uid: string,
+  novelId: string,
+  settings: UserSettings,
+): Promise<void> {
+  if (!uid || !novelId) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
-  // 2. Save basic settings to the main document (without overrides to keep it small)
-  // We use merge: false to ensure any legacy large fields are removed from the root document
+  const { voiceOverrides, voiceIdOverrides, ...basicSettings } = settings;
+  const payload: UserSettings = {
+    ...basicSettings,
+    uid,
+    novelId,
+    voiceOverrides: sanitizeOverrideStrings(voiceOverrides) || {},
+    ...(sanitizeOverrideStrings(voiceIdOverrides)
+      ? { voiceIdOverrides: sanitizeOverrideStrings(voiceIdOverrides) }
+      : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
   try {
-    await setDoc(doc(db, basePath), {
-      ...basicSettings,
-      uid,
-      novelId,
-      updatedAt: new Date().toISOString()
+    await apiFetch(`/api/user/settings/novel/${encodeURIComponent(novelId)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     });
-
-    // Helper to sanitize data - strictly forbid base64 in Firestore
-    const sanitize = (data: Record<string, string> | undefined) => {
-      if (!data) return undefined;
-      const sanitized: Record<string, string> = {};
-      Object.entries(data).forEach(([key, value]) => {
-        // Only keep small strings (URLs). Discard anything that looks like base64 or is too large.
-        if (value && !value.startsWith('data:') && value.length < 2000) {
-          sanitized[key] = value;
-        }
-      });
-      return Object.keys(sanitized).length > 0 ? sanitized : undefined;
-    };
-
-    // 3. Save each override map entry to its own document in a sub-collection
-    const sanitizedOverrides: Record<string, Record<string, string> | undefined> = {
-      voiceOverrides: sanitize(voiceOverrides),
-      voiceIdOverrides: sanitize(voiceIdOverrides)
-    };
-
-    const overridePromises = Object.entries(sanitizedOverrides).map(async ([type, data]) => {
-      if (data && Object.keys(data).length > 0) {
-        // Save all entries for this type into a single document to minimize write operations
-        await setDoc(doc(db, `${basePath}/overrides/${type}`), {
-          type,
-          data,
-          updatedAt: new Date().toISOString()
-        });
-
-        // We could potentially delete the old 'entries' sub-collection here if we wanted to be perfectly clean,
-        // but that requires listing and deleting all docs which is even MORE writes.
-        // The loader already handles falling back if needed.
-      }
-    });
-
-    await Promise.all(overridePromises);
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, basePath);
+    console.warn('[SettingsService] Failed to sync novel settings to S3:', error);
   }
 }
 
-export async function loadSettingsFromCloud(uid: string, novelId: string): Promise<UserSettings | null> {
-  if (isFirestoreQuotaExceeded) return null;
-  const basePath = `users/${uid}/settings/${novelId}`;
+/**
+ * Loads per-novel user settings from S3 (`users/${uid}/settings/novels/${novelId}.json`).
+ */
+export async function loadSettingsFromCloud(
+  uid: string,
+  novelId: string,
+): Promise<UserSettings | null> {
+  if (!uid || !novelId) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
   try {
-    const mainDocSnap = await getDoc(doc(db, basePath));
-    if (!mainDocSnap.exists()) return null;
-
-    const data = mainDocSnap.data() as any;
-    const settings: UserSettings = { ...data };
-
-    // Load overrides from sub-documents/collections
-    const overrideTypes = [
-      'voiceOverrides', 
-      'voiceIdOverrides'
-    ];
-
-    const overrideResults = await Promise.all(
-      overrideTypes.map(async (type) => {
-        // 1. Try new collection structure first
-        const entriesRef = collection(db, `${basePath}/overrides/${type}/entries`);
-        const entriesSnap = await getDocs(entriesRef);
-        
-        if (!entriesSnap.empty) {
-          const map: Record<string, string> = {};
-          entriesSnap.forEach(d => {
-            const entry = d.data();
-            map[entry.id || d.id] = entry.value;
-          });
-          return { type, data: map };
-        }
-
-        // 2. Fallback to old aggregate document structure
-        const snap = await getDoc(doc(db, `${basePath}/overrides/${type}`));
-        return { type, data: snap.exists() ? snap.data().data : null };
-      })
+    const res = await apiFetch(
+      `/api/user/settings/novel/${encodeURIComponent(novelId)}`,
     );
-
-    overrideResults.forEach(({ type, data }) => {
-      if (data) {
-        (settings as any)[type] = data;
-      }
-    });
-
-    return settings;
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data?.settings && typeof data.settings === 'object') {
+      return data.settings as UserSettings;
+    }
+    return null;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, basePath);
+    console.warn('[SettingsService] Failed to load novel settings from S3:', error);
+    return null;
   }
-  return null;
 }
 
-export async function syncGlobalSettingsToCloud(uid: string, settings: GlobalSettings) {
-  if (isFirestoreQuotaExceeded) return;
-  const path = `users/${uid}/settings/global`;
+/**
+ * Saves global user settings to S3 (`users/${uid}/settings/global.json`).
+ */
+export async function syncGlobalSettingsToCloud(
+  uid: string,
+  settings: GlobalSettings,
+): Promise<void> {
+  if (!uid) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
   try {
     const sanitizedAdminSeenUserIds = Array.isArray(settings.adminSeenUserIds)
       ? Array.from(
@@ -321,23 +320,36 @@ export async function syncGlobalSettingsToCloud(uid: string, settings: GlobalSet
         : {}),
       updatedAt: new Date().toISOString(),
     };
-    await setDoc(doc(db, path), payload, { merge: true });
+
+    await apiFetch('/api/user/settings/global', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.warn('[SettingsService] Failed to sync global settings to S3:', error);
   }
 }
 
-export async function loadGlobalSettingsFromCloud(uid: string): Promise<GlobalSettings | null> {
-  if (isFirestoreQuotaExceeded) return null;
-  const path = `users/${uid}/settings/global`;
+/**
+ * Loads global user settings from S3 (`users/${uid}/settings/global.json`).
+ */
+export async function loadGlobalSettingsFromCloud(
+  uid: string,
+): Promise<GlobalSettings | null> {
+  if (!uid) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+
   try {
-    const docRef = doc(db, path);
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      return docSnap.data() as GlobalSettings;
+    const res = await apiFetch('/api/user/settings/global');
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data?.settings && typeof data.settings === 'object') {
+      return data.settings as GlobalSettings;
     }
+    return null;
   } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+    console.warn('[SettingsService] Failed to load global settings from S3:', error);
+    return null;
   }
-  return null;
 }

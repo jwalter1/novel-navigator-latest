@@ -19,7 +19,12 @@ let cachedThematicClient: GoogleGenAI | null = null;
 let cachedThematicKey = '';
 
 function getThematicGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+  const apiKey = (
+    process.env.CUSTOM_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.API_KEY ||
+    ''
+  ).trim();
   if (!apiKey) return null;
   if (!cachedThematicClient || cachedThematicKey !== apiKey) {
     cachedThematicKey = apiKey;

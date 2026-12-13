@@ -19,6 +19,8 @@ import {
   MessageSquare,
   Clock,
   Play,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BookVersion, NovelMetadata } from '../types';
@@ -27,6 +29,7 @@ import { resolveCoverThumbnail, sanitizeS3Url } from '../lib/resolutionUtils';
 import { getCachedNovelAssetMetadata } from '../lib/currentlyReadingPreloader';
 import { CachedAsset } from './CachedAsset';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 import {
   getBookChats,
   getBookmarks,
@@ -429,7 +432,8 @@ const EMPTY_TAB_DESCRIPTIONS: Record<UnifiedSearchTab, string> = {
   companion: 'No recent AI Companion chats yet — ask the Companion while reading to see them here',
 };
 
-const MAX_RECENT_PER_TAB = 5;
+const INITIAL_VISIBLE_RECENT_ROWS = 3;
+const MAX_RECENT_PER_TAB = 10;
 const NON_CHARACTER_SPEAKER_RE = /^(narrator|narration|system|unknown|none|stage|direction|epigraph|title|heading)$/i;
 
 class NonJsonSearchResponseError extends Error {
@@ -949,6 +953,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [showAllRecents, setShowAllRecents] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -2187,14 +2192,36 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       .sort((a, b) => b.sortTs - a.sortTs)
       .slice(0, MAX_RECENT_PER_TAB);
 
-    // Chapters: recent chapter search picks + most recently read chapters
+    const pickMostRecentDistinctBooks = (
+      entries: BlendedRecentEntry[],
+      limit: number,
+    ): BlendedRecentEntry[] => {
+      const sorted = [...entries].sort((a, b) => b.sortTs - a.sortTs);
+      if (selectedNovelId) {
+        return sorted.slice(0, limit);
+      }
+      const seenNovelIds = new Set<string>();
+      const distinct: BlendedRecentEntry[] = [];
+      for (const entry of sorted) {
+        const novelId =
+          entry.kind === 'book-reading' ? entry.book.novel.id : entry.selection.novelId;
+        if (novelId && seenNovelIds.has(novelId)) continue;
+        if (novelId) seenNovelIds.add(novelId);
+        distinct.push(entry);
+        if (distinct.length >= limit) break;
+      }
+      return distinct;
+    };
+
+    // Chapters: recent chapter search picks + most recently read chapters (one per book)
     const chapterMap = new Map<string, BlendedRecentEntry>();
     for (const sel of filteredRecentSearchItems) {
       if (sel.kind !== 'chapter') continue;
       const dedupeKey = sel.jumpTarget
         ? `${sel.novelId}:${sel.jumpTarget.version}:${sel.jumpTarget.chapterIndex}`
         : `sel:${sel.id}`;
-      if (!chapterMap.has(dedupeKey)) {
+      const existing = chapterMap.get(dedupeKey);
+      if (!existing || sel.selectedAt > existing.sortTs) {
         chapterMap.set(dedupeKey, {
           kind: 'search-selection',
           key: `recent-ch:${sel.id}`,
@@ -2206,7 +2233,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     for (const h of filteredReadingHistory) {
       const dedupeKey = `${h.novelId}:${h.version}:${h.chapterIndex}`;
-      if (chapterMap.has(dedupeKey)) continue;
+      const existing = chapterMap.get(dedupeKey);
+      if (existing && existing.sortTs >= h.readAt) continue;
       const meta = novelById.get(h.novelId);
       if (!meta) continue;
       const chTitle = h.chapterTitle?.trim() || `Chapter ${h.chapterIndex + 1}`;
@@ -2238,18 +2266,20 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         },
       });
     }
-    const chaptersTab = Array.from(chapterMap.values())
-      .sort((a, b) => b.sortTs - a.sortTs)
-      .slice(0, MAX_RECENT_PER_TAB);
+    const chaptersTab = pickMostRecentDistinctBooks(
+      Array.from(chapterMap.values()),
+      MAX_RECENT_PER_TAB,
+    );
 
-    // Scenes: recent scene search picks + most recently read scenes
+    // Scenes: recent scene search picks + most recently read scenes (one per book)
     const sceneMap = new Map<string, BlendedRecentEntry>();
     for (const sel of filteredRecentSearchItems) {
       if (sel.kind !== 'scene') continue;
       const dedupeKey = sel.jumpTarget
         ? `${sel.novelId}:${sel.jumpTarget.version}:${sel.jumpTarget.chapterIndex}:${sel.jumpTarget.sceneIndex}`
         : `sel:${sel.id}`;
-      if (!sceneMap.has(dedupeKey)) {
+      const existing = sceneMap.get(dedupeKey);
+      if (!existing || sel.selectedAt > existing.sortTs) {
         sceneMap.set(dedupeKey, {
           kind: 'search-selection',
           key: `recent-sc:${sel.id}`,
@@ -2261,7 +2291,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     for (const h of filteredReadingHistory) {
       const dedupeKey = `${h.novelId}:${h.version}:${h.chapterIndex}:${h.sceneIndex}`;
-      if (sceneMap.has(dedupeKey)) continue;
+      const existing = sceneMap.get(dedupeKey);
+      if (existing && existing.sortTs >= h.readAt) continue;
       const meta = novelById.get(h.novelId);
       if (!meta) continue;
       const sceneLabel = h.sceneTitle?.trim() || `Scene ${h.sceneIndex + 1}`;
@@ -2292,18 +2323,20 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         },
       });
     }
-    const scenesTab = Array.from(sceneMap.values())
-      .sort((a, b) => b.sortTs - a.sortTs)
-      .slice(0, MAX_RECENT_PER_TAB);
+    const scenesTab = pickMostRecentDistinctBooks(
+      Array.from(sceneMap.values()),
+      MAX_RECENT_PER_TAB,
+    );
 
-    // Full Text / Passages: recent passage search picks + most recently read passages
+    // Full Text / Passages: recent passage search picks + most recently read passages (one per book)
     const passageMap = new Map<string, BlendedRecentEntry>();
     for (const sel of filteredRecentSearchItems) {
       if (sel.kind !== 'passage') continue;
       const dedupeKey = sel.jumpTarget
         ? `${sel.novelId}:${sel.jumpTarget.version}:${sel.jumpTarget.chapterIndex}:${sel.jumpTarget.sceneIndex}:${sel.jumpTarget.dialogueIndex}`
         : `sel:${sel.id}`;
-      if (!passageMap.has(dedupeKey)) {
+      const existing = passageMap.get(dedupeKey);
+      if (!existing || sel.selectedAt > existing.sortTs) {
         passageMap.set(dedupeKey, {
           kind: 'search-selection',
           key: `recent-txt:${sel.id}`,
@@ -2317,7 +2350,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       const text = (h.text || '').trim();
       if (!text) continue;
       const dedupeKey = `${h.novelId}:${h.version}:${h.chapterIndex}:${h.sceneIndex}:${h.dialogueIndex}`;
-      if (passageMap.has(dedupeKey)) continue;
+      const existing = passageMap.get(dedupeKey);
+      if (existing && existing.sortTs >= h.readAt) continue;
       const meta = novelById.get(h.novelId);
       if (!meta) continue;
       passageMap.set(dedupeKey, {
@@ -2354,9 +2388,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         },
       });
     }
-    const textTab = Array.from(passageMap.values())
-      .sort((a, b) => b.sortTs - a.sortTs)
-      .slice(0, MAX_RECENT_PER_TAB);
+    const textTab = pickMostRecentDistinctBooks(
+      Array.from(passageMap.values()),
+      MAX_RECENT_PER_TAB,
+    );
 
     // Saved: most recent highlights & bookmarks (merged with recent search picks)
     const savedMap = new Map<string, BlendedRecentEntry>();
@@ -2530,10 +2565,25 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   ]);
 
   const activeEmptyRecentItems = recentItemsByTab[activeTab];
+  const visibleEmptyRecentItems = useMemo(
+    () =>
+      showAllRecents
+        ? activeEmptyRecentItems
+        : activeEmptyRecentItems.slice(0, INITIAL_VISIBLE_RECENT_ROWS),
+    [activeEmptyRecentItems, showAllRecents],
+  );
+  const hiddenRecentCount = Math.max(
+    0,
+    activeEmptyRecentItems.length - visibleEmptyRecentItems.length,
+  );
+
+  useEffect(() => {
+    setShowAllRecents(false);
+  }, [isOpen, activeTab, selectedAuthor, selectedNovelId]);
 
   const flatItems = useMemo<FlatNavItem[]>(() => {
     if (query.trim().length < 2) {
-      return activeEmptyRecentItems.map((entry) =>
+      return visibleEmptyRecentItems.map((entry) =>
         entry.kind === 'book-reading'
           ? { type: 'recent' as const, key: entry.key, item: entry.book }
           : { type: 'recentSearch' as const, key: entry.key, item: entry.selection },
@@ -2583,7 +2633,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return list;
   }, [
     query,
-    activeEmptyRecentItems,
+    visibleEmptyRecentItems,
     topMatchItems,
     unifiedRanking.categoryOrder,
     sectionBooks,
@@ -3129,10 +3179,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       className={cn(
         'flex flex-col w-full overflow-hidden shadow-2xl border',
         isInline
-          ? 'max-h-[min(74vh,680px)] rounded-xl'
+          ? 'max-h-[calc(100vh-5.25rem)] rounded-xl'
           : isMaximized
             ? 'h-full max-w-none rounded-none sm:rounded-xl'
-            : 'max-w-3xl max-h-[86vh] rounded-xl',
+            : 'max-w-3xl max-h-[90vh] rounded-xl',
         isDarkMode
           ? 'bg-[#15120f] border-[#2e2822] text-[#ece6dd]'
           : 'bg-[#dcc7a5] border-[#ad9168] text-[#1c1814]',
@@ -3432,7 +3482,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               </select>
             </label>
 
-            <label className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1">
               <span
                 className={cn(
                   'text-[11px] font-sans uppercase tracking-wider',
@@ -3441,26 +3491,25 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               >
                 Book
               </span>
-              <select
+              <SearchableBookDropdown
                 value={selectedNovelId}
-                onChange={(e) => setSelectedNovelId(e.target.value)}
-                className={cn(
-                  'h-8 px-2.5 rounded-md text-xs font-sans border outline-none cursor-pointer',
-                  isDarkMode
-                    ? 'bg-[#120f0c] border-[#332c25] text-[#ece6dd]'
-                    : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814]',
-                )}
-              >
-                <option value="">
-                  All books ({filteredBooksForSelect.length})
-                </option>
-                {filteredBooksForSelect.map((book) => (
-                  <option key={book.id} value={book.id}>
-                    {book.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+                onChange={setSelectedNovelId}
+                isDarkMode={isDarkMode}
+                ariaLabel="Filter search by book"
+                placeholder="Search books…"
+                allOption={{
+                  value: '',
+                  label: 'All books',
+                  count: filteredBooksForSelect.length,
+                }}
+                options={filteredBooksForSelect.map((book) => ({
+                  value: book.id,
+                  label: book.title,
+                  subtitle: book.author || undefined,
+                }))}
+                className="w-full"
+              />
+            </div>
 
             {activeFilterCount > 0 && (
               <div className="sm:col-span-2 flex justify-end">
@@ -3581,7 +3630,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       </div>
 
                       <div className="space-y-1.5">
-                        {activeEmptyRecentItems.map((entry) => {
+                        {visibleEmptyRecentItems.map((entry) => {
                           const idx = indexByKey.get(entry.key) ?? -1;
                           const isActive = idx === activeIndex;
 
@@ -4021,6 +4070,31 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                           );
                         })}
                       </div>
+
+                      {activeEmptyRecentItems.length > INITIAL_VISIBLE_RECENT_ROWS && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllRecents((prev) => !prev)}
+                          className={cn(
+                            'w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border text-[12px] font-sans font-medium transition-colors cursor-pointer',
+                            isDarkMode
+                              ? 'border-[#2d261e] bg-[#1a1612]/70 text-[#bfb5a7] hover:bg-[#231d17] hover:text-[#f0e8dc] hover:border-[#3d342a]'
+                              : 'border-[#e6dfd4] bg-[#f8f5ef] text-[#5e5448] hover:bg-[#efe9de] hover:text-[#231e19] hover:border-[#d6ccbe]',
+                          )}
+                        >
+                          {showAllRecents ? (
+                            <>
+                              <span>Show less</span>
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </>
+                          ) : (
+                            <>
+                              <span>Show more ({hiddenRecentCount})</span>
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </>
+                          )}
+                        </button>
+                      )}
                     </section>
 
                     <div

@@ -6,6 +6,7 @@ export interface CloudSyncDomainStatus {
   domain: CloudSyncDomain;
   status: CloudSyncState;
   lastSyncedAt: number | null;
+  lastLatencyMs: number | null;
   direction: CloudSyncDirection | null;
   errorMessage: string | null;
 }
@@ -13,13 +14,14 @@ export interface CloudSyncDomainStatus {
 export type CloudSyncSnapshot = Record<CloudSyncDomain, CloudSyncDomainStatus>;
 
 export interface CloudSyncOperationHandle {
-  succeed: (direction: CloudSyncDirection, timestamp?: number) => void;
+  succeed: (direction: CloudSyncDirection, timestamp?: number, latencyMs?: number) => void;
   fail: (message?: string) => void;
   cancel: () => void;
 }
 
 interface PersistedDomainRecord {
   lastSyncedAt: number | null;
+  lastLatencyMs?: number | null;
   direction: CloudSyncDirection | null;
 }
 
@@ -30,6 +32,7 @@ interface LiveDomainRecord {
   settledStatus: Exclude<CloudSyncState, 'syncing'> | null;
   errorMessage: string | null;
   hadSuccessInWave: boolean;
+  waveStartedAt: number | null;
 }
 
 const STORAGE_KEY_PREFIX = 'visual_library_cloud_sync_status_v1_';
@@ -71,6 +74,13 @@ function emitChange(uid: string): void {
   syncEvents.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: { uid } }));
 }
 
+function getNowPerfMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
 function getOrCreateLiveRecord(uid: string, domain: CloudSyncDomain): LiveDomainRecord {
   let userMap = liveStatusByUser.get(uid);
   if (!userMap) {
@@ -84,6 +94,7 @@ function getOrCreateLiveRecord(uid: string, domain: CloudSyncDomain): LiveDomain
       settledStatus: null,
       errorMessage: null,
       hadSuccessInWave: false,
+      waveStartedAt: null,
     };
     userMap[domain] = entry;
   }
@@ -100,6 +111,12 @@ export function getCloudSyncSnapshot(uid: string | null | undefined): CloudSyncS
     const lastSyncedAt =
       typeof saved?.lastSyncedAt === 'number' && Number.isFinite(saved.lastSyncedAt)
         ? saved.lastSyncedAt
+        : null;
+    const lastLatencyMs =
+      typeof saved?.lastLatencyMs === 'number' &&
+      Number.isFinite(saved.lastLatencyMs) &&
+      saved.lastLatencyMs >= 0
+        ? Math.round(saved.lastLatencyMs)
         : null;
     const direction: CloudSyncDirection | null =
       saved?.direction === 'push' || saved?.direction === 'pull' ? saved.direction : null;
@@ -120,6 +137,7 @@ export function getCloudSyncSnapshot(uid: string | null | undefined): CloudSyncS
       domain,
       status,
       lastSyncedAt,
+      lastLatencyMs,
       direction,
       errorMessage: status === 'error' ? (liveEntry?.errorMessage ?? 'Sync failed') : null,
     };
@@ -146,38 +164,55 @@ export function beginCloudSyncOperation(
   if (!uid) return NOOP_HANDLE;
 
   const entry = getOrCreateLiveRecord(uid, domain);
+  const opStartedAt = getNowPerfMs();
   const wasActive = entry.activeOps > 0;
   entry.activeOps += 1;
   if (!wasActive) {
     entry.hadSuccessInWave = false;
     entry.errorMessage = null;
+    entry.waveStartedAt = opStartedAt;
     emitChange(uid);
   }
 
   let settled = false;
 
-  const persistSuccess = (direction: CloudSyncDirection, timestamp: number) => {
+  const persistSuccess = (
+    direction: CloudSyncDirection,
+    timestamp: number,
+    latencyMs: number,
+  ) => {
     const persisted = readPersisted(uid);
     const previousTs = persisted[domain]?.lastSyncedAt ?? 0;
     const effectiveTs = Math.max(timestamp, previousTs);
     persisted[domain] = {
       lastSyncedAt: effectiveTs,
+      lastLatencyMs: Math.max(1, Math.round(latencyMs)),
       direction,
     };
     writePersisted(uid, persisted);
   };
 
   return {
-    succeed(direction: CloudSyncDirection, timestamp: number = Date.now()) {
+    succeed(
+      direction: CloudSyncDirection,
+      timestamp: number = Date.now(),
+      latencyMs?: number,
+    ) {
       if (settled) return;
       settled = true;
 
-      persistSuccess(direction, timestamp);
+      const measuredLatency =
+        typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
+          ? latencyMs
+          : Math.max(1, getNowPerfMs() - opStartedAt);
+
+      persistSuccess(direction, timestamp, measuredLatency);
       entry.hadSuccessInWave = true;
       entry.errorMessage = null;
       entry.activeOps = Math.max(0, entry.activeOps - 1);
 
       if (entry.activeOps === 0) {
+        entry.waveStartedAt = null;
         entry.settledStatus = 'synced';
         emitChange(uid);
       }
@@ -193,6 +228,7 @@ export function beginCloudSyncOperation(
       }
 
       if (entry.activeOps === 0) {
+        entry.waveStartedAt = null;
         entry.settledStatus = entry.hadSuccessInWave ? 'synced' : 'error';
         emitChange(uid);
       }
@@ -204,6 +240,7 @@ export function beginCloudSyncOperation(
 
       entry.activeOps = Math.max(0, entry.activeOps - 1);
       if (entry.activeOps === 0) {
+        entry.waveStartedAt = null;
         if (entry.hadSuccessInWave) {
           entry.settledStatus = 'synced';
           entry.errorMessage = null;
@@ -229,6 +266,7 @@ export function recordCloudSyncStart(uid: string | null | undefined, domain: Clo
     entry.activeOps = 1;
     entry.hadSuccessInWave = false;
     entry.errorMessage = null;
+    entry.waveStartedAt = getNowPerfMs();
     emitChange(uid);
   }
 }
@@ -238,23 +276,33 @@ export function recordCloudSyncSuccess(
   domain: CloudSyncDomain,
   direction: CloudSyncDirection,
   timestamp: number = Date.now(),
+  latencyMs?: number,
 ): void {
   if (!uid) return;
+  const entry = getOrCreateLiveRecord(uid, domain);
+  const measuredLatency =
+    typeof latencyMs === 'number' && Number.isFinite(latencyMs) && latencyMs >= 0
+      ? Math.max(1, Math.round(latencyMs))
+      : entry.waveStartedAt !== null
+        ? Math.max(1, Math.round(getNowPerfMs() - entry.waveStartedAt))
+        : null;
+
   const persisted = readPersisted(uid);
   const previousTs = persisted[domain]?.lastSyncedAt ?? 0;
   const effectiveTs = Math.max(timestamp, previousTs);
 
   persisted[domain] = {
     lastSyncedAt: effectiveTs,
+    lastLatencyMs: measuredLatency ?? persisted[domain]?.lastLatencyMs ?? null,
     direction,
   };
   writePersisted(uid, persisted);
 
-  const entry = getOrCreateLiveRecord(uid, domain);
   entry.hadSuccessInWave = true;
   entry.errorMessage = null;
   entry.activeOps = Math.max(0, entry.activeOps - 1);
   if (entry.activeOps === 0) {
+    entry.waveStartedAt = null;
     entry.settledStatus = 'synced';
     emitChange(uid);
   }
@@ -329,6 +377,35 @@ export function getLatestSyncTimestamp(snapshot: CloudSyncSnapshot): number | nu
     }
   }
   return latest;
+}
+
+export function getLatestSyncLatency(snapshot: CloudSyncSnapshot): number | null {
+  let latestTs: number | null = null;
+  let latency: number | null = null;
+  for (const domain of DOMAINS) {
+    const { lastSyncedAt, lastLatencyMs } = snapshot[domain];
+    if (
+      lastSyncedAt !== null &&
+      lastLatencyMs !== null &&
+      (latestTs === null || lastSyncedAt > latestTs)
+    ) {
+      latestTs = lastSyncedAt;
+      latency = lastLatencyMs;
+    }
+  }
+  return latency;
+}
+
+export function formatSyncLatency(latencyMs: number | null | undefined): string | null {
+  if (typeof latencyMs !== 'number' || !Number.isFinite(latencyMs) || latencyMs < 0) {
+    return null;
+  }
+  const rounded = Math.round(latencyMs);
+  if (rounded < 1000) {
+    return `${rounded} ms`;
+  }
+  const seconds = rounded / 1000;
+  return seconds < 10 ? `${seconds.toFixed(2)} s` : `${seconds.toFixed(1)} s`;
 }
 
 export function formatSyncTimestamp(

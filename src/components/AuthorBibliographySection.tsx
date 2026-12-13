@@ -23,6 +23,7 @@ import {
 import {
   ImportQueueItem,
   addImportQueueItem,
+  addImportQueueItemsBatch,
   findDuplicateQueueItem,
   getImportQueueItems,
   subscribeToImportQueue,
@@ -121,6 +122,8 @@ export const AuthorBibliographySection: React.FC<
 
   const [addingWorkKeys, setAddingWorkKeys] = useState<Record<string, boolean>>({});
   const [justAddedWorkKeys, setJustAddedWorkKeys] = useState<Record<string, boolean>>({});
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [isAddingSelected, setIsAddingSelected] = useState(false);
   const [queueFeedback, setQueueFeedback] = useState<{
     type: "info" | "error";
     message: string;
@@ -134,6 +137,7 @@ export const AuthorBibliographySection: React.FC<
     setStatusFilter("all");
     setSortMode("acclaim");
     setIsExpanded(false);
+    setSelectedKeys(new Set());
     setQueueFeedback(null);
     setJustAddedWorkKeys({});
   }, [currentMetadata.id]);
@@ -160,6 +164,7 @@ export const AuthorBibliographySection: React.FC<
     setFetchError(null);
     setIsRefreshing(false);
     setIsExpanded(false);
+    setSelectedKeys(new Set());
 
     if (!activeAuthor) {
       setBibliography(null);
@@ -300,6 +305,122 @@ export const AuthorBibliographySection: React.FC<
     return list;
   }, [unified, statusFilter, sortMode]);
 
+  const selectableWorks = useMemo(
+    () =>
+      filteredAndSortedWorks.filter(
+        (work) =>
+          !work.matchedNovel &&
+          work.status !== "queued" &&
+          !justAddedWorkKeys[work.key] &&
+          !findDuplicateQueueItem(work.title, work.author, queueItems),
+      ),
+    [filteredAndSortedWorks, justAddedWorkKeys, queueItems],
+  );
+
+  const top5SelectableWorks = useMemo(
+    () => selectableWorks.slice(0, 5),
+    [selectableWorks],
+  );
+
+  const selectedWorks = useMemo(
+    () => selectableWorks.filter((work) => selectedKeys.has(work.key)),
+    [selectableWorks, selectedKeys],
+  );
+
+  const allSelectableSelected =
+    selectableWorks.length > 0 &&
+    selectableWorks.every((work) => selectedKeys.has(work.key));
+
+  const exactTop5Selected =
+    top5SelectableWorks.length > 0 &&
+    selectedWorks.length === top5SelectableWorks.length &&
+    top5SelectableWorks.every((work) => selectedKeys.has(work.key));
+
+  const toggleWorkSelection = useCallback((workKey: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(workKey)) {
+        next.delete(workKey);
+      } else {
+        next.add(workKey);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectTop5 = useCallback(() => {
+    if (top5SelectableWorks.length === 0) return;
+    setSelectedKeys((prev) => {
+      const currentSelectedInFilter = selectableWorks.filter((w) => prev.has(w.key));
+      const alreadyExactTop5 =
+        currentSelectedInFilter.length === top5SelectableWorks.length &&
+        top5SelectableWorks.every((w) => prev.has(w.key));
+      if (alreadyExactTop5) {
+        return new Set();
+      }
+      return new Set(top5SelectableWorks.map((w) => w.key));
+    });
+  }, [selectableWorks, top5SelectableWorks]);
+
+  const handleSelectAll = useCallback(() => {
+    if (selectableWorks.length === 0) return;
+    setSelectedKeys((prev) => {
+      const allSelected = selectableWorks.every((w) => prev.has(w.key));
+      if (allSelected) {
+        return new Set();
+      }
+      return new Set(selectableWorks.map((w) => w.key));
+    });
+  }, [selectableWorks]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedKeys(new Set());
+  }, []);
+
+  const handleAddSelectedToQueue = async () => {
+    if (selectedWorks.length === 0 || isAddingSelected) return;
+    setQueueFeedback(null);
+    setIsAddingSelected(true);
+    try {
+      const { items: added, syncedToCloud } = await addImportQueueItemsBatch(
+        selectedWorks.map((work) => ({
+          title: work.title,
+          author: canonicalDisplayAuthor || work.author,
+          year: work.year,
+          genre: work.genre,
+          priority: "normal",
+          notes: (work.notes || "").trim().slice(0, 1500),
+        })),
+      );
+      setJustAddedWorkKeys((prev) => {
+        const next = { ...prev };
+        for (const work of selectedWorks) {
+          next[work.key] = true;
+        }
+        return next;
+      });
+      setSelectedKeys(new Set());
+      const count = added.length || selectedWorks.length;
+      setQueueFeedback({
+        type: "info",
+        message: syncedToCloud
+          ? `Added ${count} ${count === 1 ? "work" : "works"} to your import queue.`
+          : `Added ${count} ${count === 1 ? "work" : "works"} to your local import queue.`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Could not add the selected works to your import queue.";
+      setQueueFeedback({
+        type: "error",
+        message: `Saved locally, but cloud sync encountered an issue: ${msg}`,
+      });
+    } finally {
+      setIsAddingSelected(false);
+    }
+  };
+
   const handleAddToQueue = async (work: UnifiedAuthorWork) => {
     if (addingWorkKeys[work.key]) return;
     const existing = findDuplicateQueueItem(work.title, work.author, queueItems);
@@ -320,6 +441,12 @@ export const AuthorBibliographySection: React.FC<
         notes: (work.notes || "").trim().slice(0, 1500),
       });
       setJustAddedWorkKeys((prev) => ({ ...prev, [work.key]: true }));
+      setSelectedKeys((prev) => {
+        if (!prev.has(work.key)) return prev;
+        const next = new Set(prev);
+        next.delete(work.key);
+        return next;
+      });
       setQueueFeedback({
         type: "info",
         message: syncedToCloud
@@ -652,6 +779,104 @@ export const AuthorBibliographySection: React.FC<
               : "bg-[#efe2c9]/75 border-[#b89b72]/70",
           )}
         >
+          {/* Quick Multi-Select Toolbar for Unimported Works */}
+          {selectableWorks.length > 0 && (
+            <div
+              className={cn(
+                "px-3.5 sm:px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs font-sans",
+                isDarkMode
+                  ? "bg-[#1a1612]/90 border-[#2a231c]"
+                  : "bg-[#e3cfa9]/80 border-[#c8b08a]/75",
+              )}
+            >
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                <button
+                  type="button"
+                  onClick={handleSelectTop5}
+                  disabled={isAddingSelected}
+                  className={cn(
+                    "px-2 py-1 rounded border text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50",
+                    exactTop5Selected
+                      ? isDarkMode
+                        ? "bg-amber-500/20 border-amber-400/55 text-amber-200"
+                        : "bg-[#cfb386] border-[#8c5a2b]/70 text-[#1b1109]"
+                      : isDarkMode
+                        ? "bg-[#141210] border-[#3a3128] text-amber-300 hover:border-amber-500/50 hover:text-amber-200"
+                        : "bg-[#f4e8d2] border-[#b89b72] text-[#5c320d] hover:bg-[#ead8b8]",
+                  )}
+                >
+                  Select top 5
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSelectAll}
+                  disabled={isAddingSelected}
+                  className={cn(
+                    "px-2 py-1 rounded border text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer tabular-nums disabled:opacity-50",
+                    allSelectableSelected
+                      ? isDarkMode
+                        ? "bg-amber-500/20 border-amber-400/55 text-amber-200"
+                        : "bg-[#cfb386] border-[#8c5a2b]/70 text-[#1b1109]"
+                      : isDarkMode
+                        ? "bg-[#141210] border-[#3a3128] text-amber-300 hover:border-amber-500/50 hover:text-amber-200"
+                        : "bg-[#f4e8d2] border-[#b89b72] text-[#5c320d] hover:bg-[#ead8b8]",
+                  )}
+                >
+                  {allSelectableSelected
+                    ? "Deselect all"
+                    : `Select all (${selectableWorks.length})`}
+                </button>
+                {selectedWorks.length > 0 && !allSelectableSelected && (
+                  <button
+                    type="button"
+                    onClick={handleClearSelection}
+                    disabled={isAddingSelected}
+                    className={cn(
+                      "text-[11px] font-medium hover:underline underline-offset-2 whitespace-nowrap cursor-pointer disabled:opacity-50",
+                      isDarkMode
+                        ? "text-[#9c9284] hover:text-[#ece6dd]"
+                        : "text-[#5c4732] hover:text-[#1b1109]",
+                    )}
+                  >
+                    Clear ({selectedWorks.length})
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedWorks.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleAddSelectedToQueue()}
+                    disabled={isAddingSelected}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap cursor-pointer tabular-nums disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    {isAddingSelected ? (
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    ) : (
+                      <Plus className="w-3 h-3 shrink-0" />
+                    )}
+                    <span>
+                      {isAddingSelected
+                        ? "Adding..."
+                        : `Add ${selectedWorks.length} to Queue`}
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    className={cn(
+                      "text-[11px] tabular-nums",
+                      isDarkMode ? "text-[#9c9284]" : "text-[#5c4732]",
+                    )}
+                  >
+                    {selectableWorks.length}{" "}
+                    {selectableWorks.length === 1 ? "work" : "works"} not imported
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           <ul
             className={cn(
               "divide-y",
@@ -670,6 +895,8 @@ export const AuthorBibliographySection: React.FC<
                     findDuplicateQueueItem(work.title, work.author, queueItems),
                   ));
               const isAdding = Boolean(addingWorkKeys[work.key]);
+              const isSelectable = !isImported && !isQueued;
+              const isSelected = isSelectable && selectedKeys.has(work.key);
 
               const coverSrc = work.matchedNovel
                 ? resolveDirectMediaUrl(
@@ -690,15 +917,47 @@ export const AuthorBibliographySection: React.FC<
                   key={work.key}
                   className={cn(
                     "px-3.5 sm:px-4 py-3 flex items-start sm:items-center gap-3 transition-colors",
-                    isCurrentBook
+                    isSelected
                       ? isDarkMode
-                        ? "bg-amber-500/[0.07]"
-                        : "bg-[#dfc79f]/70"
-                      : isDarkMode
-                        ? "hover:bg-white/[0.03]"
-                        : "hover:bg-[#e5d2b0]/75",
+                        ? "bg-amber-500/[0.09]"
+                        : "bg-[#e2c89c]/80"
+                      : isCurrentBook
+                        ? isDarkMode
+                          ? "bg-amber-500/[0.07]"
+                          : "bg-[#dfc79f]/70"
+                        : isDarkMode
+                          ? "hover:bg-white/[0.03]"
+                          : "hover:bg-[#e5d2b0]/75",
                   )}
                 >
+                  {/* Selection Checkbox (aligned column when unimported works are present) */}
+                  {selectableWorks.length > 0 && (
+                    <div className="w-4 shrink-0 flex items-center justify-center pt-0.5 sm:pt-0">
+                      {isSelectable ? (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isSelected}
+                          aria-label={`Select ${work.title}`}
+                          onClick={() => toggleWorkSelection(work.key)}
+                          disabled={isAddingSelected}
+                          className={cn(
+                            "w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 disabled:opacity-50",
+                            isSelected
+                              ? "bg-amber-600 border-amber-600 text-white"
+                              : isDarkMode
+                                ? "border-[#54473a] bg-[#1a1612] hover:border-amber-400/70"
+                                : "border-[#96784e] bg-[#f7ecd9] hover:border-amber-800",
+                          )}
+                        >
+                          {isSelected && <Check className="w-3 h-3 stroke-[2.75]" />}
+                        </button>
+                      ) : (
+                        <span className="w-4 h-4 block" aria-hidden="true" />
+                      )}
+                    </div>
+                  )}
+
                   {/* Publication Year */}
                   <span
                     className={cn(
@@ -847,6 +1106,60 @@ export const AuthorBibliographySection: React.FC<
               );
             })}
           </ul>
+
+          {/* Bottom Selection Action Bar when list is long */}
+          {selectedWorks.length > 0 && visibleWorks.length > 6 && (
+            <div
+              className={cn(
+                "px-3.5 sm:px-4 py-2.5 border-t flex items-center justify-between gap-3 text-xs font-sans",
+                isDarkMode
+                  ? "bg-[#1a1612]/90 border-[#2a231c]"
+                  : "bg-[#e3cfa9]/80 border-[#c8b08a]/75",
+              )}
+            >
+              <div className="flex items-center gap-3 tabular-nums">
+                <span
+                  className={cn(
+                    "font-semibold",
+                    isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
+                  )}
+                >
+                  {selectedWorks.length}{" "}
+                  {selectedWorks.length === 1 ? "work" : "works"} selected
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearSelection}
+                  disabled={isAddingSelected}
+                  className={cn(
+                    "text-[11px] font-medium hover:underline underline-offset-2 cursor-pointer disabled:opacity-50",
+                    isDarkMode
+                      ? "text-[#9c9284] hover:text-[#ece6dd]"
+                      : "text-[#5c4732] hover:text-[#1b1109]",
+                  )}
+                >
+                  Clear
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleAddSelectedToQueue()}
+                disabled={isAddingSelected}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors whitespace-nowrap cursor-pointer tabular-nums disabled:opacity-60 disabled:cursor-wait"
+              >
+                {isAddingSelected ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {isAddingSelected
+                    ? "Adding..."
+                    : `Add ${selectedWorks.length} to Queue`}
+                </span>
+              </button>
+            </div>
+          )}
 
           {/* Background loading indicator when catalog entries are already visible */}
           {isLoading && visibleWorks.length > 0 && (

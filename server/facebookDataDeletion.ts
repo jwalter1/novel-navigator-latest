@@ -10,10 +10,9 @@ import {
   PutObjectCommand,
   type S3Client,
 } from "@aws-sdk/client-s3";
-import { eq } from "drizzle-orm";
 import { PRIVACY_POLICY_CONTENT } from "../src/data/privacyPolicyContent.ts";
-import { db, isSqlConfigured, withSqlConnectionRetry } from "../src/db/index.ts";
-import { users } from "../src/db/schema.ts";
+import { isSqlConfigured } from "../src/db/index.ts";
+import { purgeAllNeonUserData } from "../src/db/userStore.ts";
 import {
   attachAuthUserMiddleware,
   requireAdminMiddleware,
@@ -92,6 +91,27 @@ function isRateLimited(bucketKey: string, maxRequests: number): boolean {
 }
 
 function resolvePublicOrigin(req: express.Request): string {
+  const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const proto = forwardedProto === "https" || req.secure ? "https" : "http";
+  const rawHost = String(req.headers["x-forwarded-host"] || req.get("host") || "")
+    .split(",")[0]
+    .trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)
+    ? rawHost
+    : "localhost:3000";
+
+  const lowerHost = safeHost.toLowerCase();
+  if (
+    !lowerHost.includes(".run.app") &&
+    !lowerHost.startsWith("localhost") &&
+    !lowerHost.startsWith("127.0.0.1")
+  ) {
+    return `${proto}://${safeHost}`;
+  }
+
   const envAppUrl = (process.env.APP_URL || "").trim();
   if (envAppUrl) {
     try {
@@ -104,17 +124,6 @@ function resolvePublicOrigin(req: express.Request): string {
     }
   }
 
-  const forwardedProto = String(req.headers["x-forwarded-proto"] || "")
-    .split(",")[0]
-    .trim()
-    .toLowerCase();
-  const proto = forwardedProto === "https" || req.secure ? "https" : "http";
-  const rawHost = String(req.headers["x-forwarded-host"] || req.get("host") || "")
-    .split(",")[0]
-    .trim();
-  const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)
-    ? rawHost
-    : "localhost:3000";
   return `${proto}://${safeHost}`;
 }
 
@@ -537,16 +546,13 @@ async function purgeServerDataForUid(
     }
   }
 
-  // 3. Delete SQL user row if relational DB is configured
+  // 3. Delete all normalized SQL user data if relational DB is configured
   if (isSqlConfigured()) {
     try {
-      const deleted = await withSqlConnectionRetry(() =>
-        db.delete(users).where(eq(users.uid, uid)).returning({ id: users.id }),
-      );
-      sqlRecordsDeleted += deleted.length;
+      sqlRecordsDeleted += await purgeAllNeonUserData(uid);
     } catch (err) {
       console.warn(
-        "[FacebookDataDeletion] SQL user row purge warning:",
+        "[FacebookDataDeletion] SQL user data purge warning:",
         err instanceof Error ? err.message : err,
       );
     }

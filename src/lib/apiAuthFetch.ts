@@ -1,3 +1,4 @@
+import { onIdTokenChanged } from "firebase/auth";
 import { auth } from "../firebase";
 import {
   canUseCdnForFetch,
@@ -19,6 +20,94 @@ const quotaEmitter = new EventTarget();
 let lastQuotaSnapshots: Partial<Record<"ai" | "tts", ApiQuotaHeaderSnapshot>> = {};
 let isInstalled = false;
 let capturedNativeFetch: typeof globalThis.fetch | null = null;
+
+// Strictly in-memory ID token cache (never written to localStorage/sessionStorage)
+// so synchronous pagehide/beforeunload keepalive flushes can attach a fresh Bearer token.
+const CACHED_ID_TOKEN_MAX_AGE_MS = 50 * 60 * 1000;
+let cachedIdTokenState: { uid: string; token: string; cachedAt: number } | null = null;
+let idTokenListenerRegistered = false;
+
+function rememberIdToken(uid: string, token: string): void {
+  if (!uid || !token) return;
+  cachedIdTokenState = { uid, token, cachedAt: Date.now() };
+}
+
+function clearCachedIdToken(): void {
+  cachedIdTokenState = null;
+}
+
+function ensureIdTokenCacheListener(): void {
+  if (idTokenListenerRegistered || typeof window === "undefined") return;
+  idTokenListenerRegistered = true;
+  try {
+    onIdTokenChanged(auth, (currentUser) => {
+      if (!currentUser) {
+        clearCachedIdToken();
+        return;
+      }
+      const targetUid = currentUser.uid;
+      void currentUser
+        .getIdToken()
+        .then((token) => {
+          if (auth.currentUser?.uid === targetUid && token) {
+            rememberIdToken(targetUid, token);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: token will be refreshed on next regular apiFetch
+        });
+    });
+  } catch {
+    // Ignore if auth is not initialized in non-browser tests
+  }
+}
+
+export function getCachedAuthTokenSync(expectedUid?: string | null): string | null {
+  ensureIdTokenCacheListener();
+  const currentUid = auth.currentUser?.uid ?? null;
+  if (!currentUid || !cachedIdTokenState) return null;
+  if (cachedIdTokenState.uid !== currentUid) return null;
+  if (expectedUid && cachedIdTokenState.uid !== expectedUid) return null;
+  if (Date.now() - cachedIdTokenState.cachedAt > CACHED_ID_TOKEN_MAX_AGE_MS) {
+    return null;
+  }
+  return cachedIdTokenState.token;
+}
+
+/**
+ * Synchronously fires a `fetch(..., { keepalive: true })` POST request to an app `/api/*`
+ * route using the in-memory cached Firebase ID token. Designed for `pagehide`,
+ * `beforeunload`, and `visibilitychange: hidden` handlers where async token awaits would
+ * be canceled by the browser before the request leaves the tab.
+ *
+ * Returns the underlying Response promise if dispatched, or `null` if no valid cached token
+ * is available or the request could not be started synchronously.
+ */
+export function apiKeepalivePost(
+  path: string,
+  bodyJson: string,
+  expectedUid?: string | null,
+): Promise<Response> | null {
+  const token = getCachedAuthTokenSync(expectedUid);
+  if (!token) return null;
+  const resolvedUrl = resolveBackendUrl(path);
+  if (!isAppApiUrl(resolvedUrl)) return null;
+
+  const nativeFetch = getNativeFetch();
+  try {
+    return nativeFetch(resolvedUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: bodyJson,
+      keepalive: true,
+    });
+  } catch {
+    return null;
+  }
+}
 
 function getNativeFetch(): typeof globalThis.fetch {
   if (!capturedNativeFetch) {
@@ -123,6 +212,16 @@ function captureQuotaHeaders(response: Response): void {
 
 const TRANSIENT_API_RETRY_DELAYS_MS = [350, 900, 1800];
 const RETRIABLE_HTTP_STATUSES = new Set([502, 503, 504]);
+const RETRIABLE_IDEMPOTENT_POST_PATHS = new Set([
+  "/api/s3/get-object-post",
+  "/api/s3/put-object-post",
+  "/api/s3/upload-json",
+]);
+
+function isUnexpectedHtmlApiResponse(response: Response): boolean {
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  return contentType.includes("text/html") || contentType.includes("application/xhtml+xml");
+}
 
 function isRetriableApiRequest(
   input: RequestInfo | URL,
@@ -136,16 +235,17 @@ function isRetriableApiRequest(
       : "GET");
   const method = rawMethod.toUpperCase();
   if (method === "GET" || method === "HEAD") return true;
-  // /api/s3/get-object-post is a strictly read-only lookup using POST to avoid ad-blockers
+  // Read-only POST lookup and idempotent S3 JSON upserts are safe to retry on transient proxy errors
   if (method === "POST") {
     try {
       const parsed = new URL(
         rawUrl,
         typeof window !== "undefined" ? window.location.origin : "http://localhost",
       );
-      return parsed.pathname === "/api/s3/get-object-post";
+      return RETRIABLE_IDEMPOTENT_POST_PATHS.has(parsed.pathname);
     } catch {
-      return rawUrl.split("?")[0].endsWith("/api/s3/get-object-post");
+      const cleanPath = rawUrl.split("?")[0];
+      return Array.from(RETRIABLE_IDEMPOTENT_POST_PATHS).some((p) => cleanPath.endsWith(p));
     }
   }
   return false;
@@ -213,8 +313,11 @@ async function fetchWithTransientRetry(
           ? input.clone()
           : input;
       const response = await nativeFetch(attemptInput, init);
+      const isRetriableResponse =
+        RETRIABLE_HTTP_STATUSES.has(response.status) ||
+        isUnexpectedHtmlApiResponse(response);
       if (
-        RETRIABLE_HTTP_STATUSES.has(response.status) &&
+        isRetriableResponse &&
         attempt < TRANSIENT_API_RETRY_DELAYS_MS.length &&
         !isAbortSignalAborted(input, init)
       ) {
@@ -363,9 +466,14 @@ export async function apiFetch(
 
   let idToken: string | null = null;
   try {
+    ensureIdTokenCacheListener();
     await waitForInitialAuthState();
     if (auth.currentUser) {
+      const uid = auth.currentUser.uid;
       idToken = await auth.currentUser.getIdToken();
+      if (idToken) {
+        rememberIdToken(uid, idToken);
+      }
     }
   } catch {
     idToken = null;
@@ -422,6 +530,7 @@ export function installApiAuthFetchInterceptor(): void {
 
   // Capture the original fetch before attempting any override
   getNativeFetch();
+  ensureIdTokenCacheListener();
 
   try {
     const descriptor = Object.getOwnPropertyDescriptor(window, "fetch");

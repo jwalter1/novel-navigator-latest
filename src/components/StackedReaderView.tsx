@@ -19,14 +19,9 @@ import {
   BookOpen,
   Search,
   X,
-  Users,
-  Network,
   Highlighter,
   MessageSquare,
-  History,
   Settings,
-  Sun,
-  Moon,
   Maximize2,
   Minimize2,
   Sparkles,
@@ -43,6 +38,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { shouldAutoFocusDropdownInput } from "../lib/platform";
 import { Novel, Chapter, Scene, Character, BookVersion } from "../types";
 import { Bookmark, Highlight, saveToCache } from "../services/cacheService";
 import {
@@ -1809,22 +1805,30 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   const pinnedPositionLabels = useMemo(() => {
     const chapterNum = visualChapter?.id || visualLocation.chapterIndex + 1;
     const chapterTitleRaw = visualChapter?.title?.trim() || `Chapter ${chapterNum}`;
-    const chapterLabel = /^chapter\b/i.test(chapterTitleRaw)
-      ? chapterTitleRaw
-      : `Ch. ${chapterNum} · ${chapterTitleRaw}`;
+    const hasChapterPrefix = !/^chapter\b/i.test(chapterTitleRaw);
+    const chapterPrefix = hasChapterPrefix ? `Ch. ${chapterNum}` : null;
+    const chapterLabel = hasChapterPrefix
+      ? `${chapterPrefix} · ${chapterTitleRaw}`
+      : chapterTitleRaw;
 
     const sceneNum = visualLocation.sceneIndex + 1;
     const sceneTitleRaw = visualScene?.title?.trim() || `Scene ${sceneNum}`;
-    const sceneLabel = /^scene\b/i.test(sceneTitleRaw)
-      ? sceneTitleRaw
-      : `Sc. ${sceneNum} · ${sceneTitleRaw}`;
+    const hasScenePrefix = !/^scene\b/i.test(sceneTitleRaw);
+    const scenePrefix = hasScenePrefix ? `Sc. ${sceneNum}` : null;
+    const sceneLabel = hasScenePrefix
+      ? `${scenePrefix} · ${sceneTitleRaw}`
+      : sceneTitleRaw;
 
     const sceneTotal = visualScene?.dialogue?.length || 0;
     const passageNum =
       sceneTotal > 0 ? Math.min(sceneTotal, visualLocation.dialogueIndex + 1) : 0;
 
     return {
+      chapterPrefix,
+      chapterName: chapterTitleRaw,
       chapterLabel,
+      scenePrefix,
+      sceneName: sceneTitleRaw,
       sceneLabel,
       passageNum,
       sceneTotal,
@@ -2314,8 +2318,16 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#d2b688] text-[#5c3d14]"),
                 )}
               >
-                <span className="truncate font-medium">
-                  {pinnedPositionLabels.chapterLabel}
+                <span className="min-w-0 flex items-baseline gap-1 truncate">
+                  {pinnedPositionLabels.chapterPrefix && (
+                    <span className="text-[10px] md:text-xs opacity-65 tabular-nums shrink-0 font-sans">
+                      {pinnedPositionLabels.chapterPrefix}
+                      <span className="hidden md:inline"> ·</span>
+                    </span>
+                  )}
+                  <span className="truncate text-[13px] md:text-xs font-serif md:font-sans font-medium">
+                    {pinnedPositionLabels.chapterName}
+                  </span>
                 </span>
                 <ChevronDown
                   className={cn(
@@ -2342,7 +2354,17 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     (isDarkMode ? "bg-[#2a231c] text-amber-200" : "bg-[#d2b688] text-[#5c3d14]"),
                 )}
               >
-                <span className="truncate">{pinnedPositionLabels.sceneLabel}</span>
+                <span className="min-w-0 flex items-baseline gap-1 truncate">
+                  {pinnedPositionLabels.scenePrefix && (
+                    <span className="text-[10px] md:text-xs opacity-65 tabular-nums shrink-0 font-sans">
+                      {pinnedPositionLabels.scenePrefix}
+                      <span className="hidden md:inline"> ·</span>
+                    </span>
+                  )}
+                  <span className="truncate text-[13px] md:text-xs font-serif md:font-sans font-medium md:font-normal">
+                    {pinnedPositionLabels.sceneName}
+                  </span>
+                </span>
                 <ChevronDown
                   className={cn(
                     "w-3.5 h-3.5 shrink-0 opacity-65 transition-transform",
@@ -2431,7 +2453,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                           ? "Filter passages by #, speaker, or text..."
                           : "Quick jump to chapter or scene..."
                       }
-                      autoFocus
+                      autoFocus={shouldAutoFocusDropdownInput()}
                       className={cn(
                         "flex-1 bg-transparent text-xs outline-none",
                         isDarkMode
@@ -2534,7 +2556,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                   setNavSearchQuery("");
                                 }}
                                 className={cn(
-                                  "w-full text-left px-3 py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
+                                  "w-full text-left px-3 py-2.5 md:py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
                                   isActiveRow || isFocusedRow
                                     ? isDarkMode
                                       ? "bg-[#2a231c] text-amber-200 font-semibold"
@@ -2544,7 +2566,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                       : "hover:bg-[#bca076]",
                                 )}
                               >
-                                <span className="text-[10px] uppercase tracking-widest opacity-65 tabular-nums flex items-center justify-between gap-2">
+                                <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-65 tabular-nums leading-tight flex items-center justify-between gap-2">
                                   <span>
                                     Passage #{String(dIdx + 1).padStart(2, "0")} · {speakerName}
                                   </span>
@@ -2554,7 +2576,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                     </span>
                                   )}
                                 </span>
-                                <span className="text-xs font-serif truncate font-normal opacity-90">
+                                <span className="text-[14px] leading-snug md:text-xs md:leading-normal font-serif line-clamp-2 md:truncate font-normal opacity-95">
                                   {line.text}
                                 </span>
                               </button>
@@ -2585,18 +2607,18 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                 setNavSearchQuery("");
                               }}
                               className={cn(
-                                "w-full text-left px-3 py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
+                                "w-full text-left px-3 py-2.5 md:py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
                                 isDarkMode
                                   ? "hover:bg-[#26201b]"
                                   : "hover:bg-[#b99d73]",
                               )}
                             >
-                              <span className="text-[10px] uppercase tracking-widest opacity-60 tabular-nums">
+                              <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-60 tabular-nums leading-tight">
                                 {m.kind === "chapter"
                                   ? `Chapter ${m.chapterNumber}`
                                   : `Chapter ${m.chapterNumber} · Scene ${m.sceneIndex + 1}`}
                               </span>
-                              <span className="text-xs font-serif font-medium truncate">
+                              <span className="text-[15px] leading-snug md:text-xs md:leading-normal font-serif font-medium line-clamp-2 md:truncate">
                                 {splitHighlightSegments(label, navSearchQuery).map(
                                   (seg, idx) =>
                                     seg.highlight ? (
@@ -2631,7 +2653,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                               setOpenNavMenu(null);
                             }}
                             className={cn(
-                              "w-full text-left px-3 py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
+                              "w-full text-left px-3 py-2.5 md:py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
                               isSelected
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-amber-200 font-semibold"
@@ -2641,11 +2663,11 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                   : "hover:bg-[#bca076]",
                             )}
                           >
-                            <span className="text-[10px] uppercase tracking-widest opacity-60 tabular-nums">
+                            <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-60 tabular-nums leading-tight">
                               Chapter {chap.id || idx + 1} · {chap.scenes.length}{" "}
                               {chap.scenes.length === 1 ? "Scene" : "Scenes"}
                             </span>
-                            <span className="text-xs font-serif truncate">
+                            <span className="text-[15px] leading-snug md:text-xs md:leading-normal font-serif font-medium md:font-normal line-clamp-2 md:truncate">
                               {chap.title}
                             </span>
                           </button>
@@ -2669,7 +2691,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                               setOpenNavMenu(null);
                             }}
                             className={cn(
-                              "w-full text-left px-3 py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
+                              "w-full text-left px-3 py-2.5 md:py-2 transition-colors flex flex-col gap-0.5 cursor-pointer",
                               isSelected
                                 ? isDarkMode
                                   ? "bg-[#2a231c] text-amber-200 font-semibold"
@@ -2679,10 +2701,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                                   : "hover:bg-[#bca076]",
                             )}
                           >
-                            <span className="text-[10px] uppercase tracking-widest opacity-60 tabular-nums">
+                            <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-60 tabular-nums leading-tight">
                               Scene {idx + 1} · {sc.dialogue.length} Passages
                             </span>
-                            <span className="text-xs font-serif truncate">
+                            <span className="text-[15px] leading-snug md:text-xs md:leading-normal font-serif font-medium md:font-normal line-clamp-2 md:truncate">
                               {sc.title}
                             </span>
                           </button>
@@ -2764,9 +2786,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
             isDarkMode ? "border-[#27211a]" : "light-vellum-strip",
           )}
         >
-          <div className="max-w-7xl mx-auto px-3 sm:px-5 h-10 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar font-sans">
+          <div className="max-w-7xl mx-auto px-3 sm:px-5 reader-toolbar-row no-scrollbar font-sans">
             {/* Left group: Study, Filter, & Reference */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="reader-toolbar-left">
               <ReaderNovelTimer
                 novelId={selectedNovelId}
                 novelTitle={novel?.metadata?.title}
@@ -2876,40 +2898,6 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => onOpenDramatisPersonae(null)}
-                title="Dramatis Personae"
-                className={cn(
-                  "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
-                  isDarkMode
-                    ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "light-vellum-btn",
-                )}
-              >
-                <Users className="w-3 h-3 shrink-0" />
-                <span className="hidden lg:inline">Cast</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => onOpenRelationshipMap(null)}
-                title="Character Relationship Map"
-                className={cn(
-                  "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
-                  isDarkMode
-                    ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "light-vellum-btn",
-                )}
-              >
-                <Network className="w-3 h-3 shrink-0" />
-                <span className="hidden lg:inline">Map</span>
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
                 onClick={() => onOpenBookmarksModal("highlights")}
                 title="Highlights & Bookmarks"
                 className={cn(
@@ -2934,25 +2922,6 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   </span>
                 )}
               </Button>
-
-              {onOpenReadingHistory && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={onOpenReadingHistory}
-                  title="Reading History"
-                  className={cn(
-                    "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
-                    isDarkMode
-                      ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                      : "light-vellum-btn",
-                  )}
-                >
-                  <History className="w-3 h-3 shrink-0" />
-                  <span className="hidden lg:inline">History</span>
-                </Button>
-              )}
 
               <Button
                 type="button"
@@ -3012,48 +2981,11 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   </span>
                 )}
               </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={onOpenProgressModal}
-                title="Reading Progress"
-                className={cn(
-                  "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1",
-                  isDarkMode
-                    ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
-                    : "light-vellum-btn",
-                )}
-              >
-                <History className="w-3 h-3 shrink-0" />
-                <span className="hidden lg:inline">Progress</span>
-              </Button>
             </div>
 
-            {/* Right group: Ambient Atmosphere, Display Theme, Fullscreen, Settings */}
-            <div className="flex items-center gap-1.5 shrink-0">
+            {/* Right group: Ambient Atmosphere, Fullscreen, Settings */}
+            <div className="reader-toolbar-right">
               <AmbientAtmosphereSelector variant="stacked" isDarkMode={isDarkMode} />
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                onClick={onToggleDarkMode}
-                title={isDarkMode ? "Switch to Light Paper Mode" : "Switch to Dark Mode"}
-                className={cn(
-                  "h-7 w-7 rounded-none border shrink-0 cursor-pointer",
-                  isDarkMode
-                    ? "border-[#332b23] bg-[#1b1714] text-amber-300 hover:bg-[#28221c]"
-                    : "light-vellum-btn",
-                )}
-              >
-                {isDarkMode ? (
-                  <Sun className="w-3.5 h-3.5" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5" />
-                )}
-              </Button>
 
               <Button
                 type="button"

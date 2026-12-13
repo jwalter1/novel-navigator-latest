@@ -70,6 +70,7 @@ export interface NovelMetadata {
   allowedVersions?: BookVersion[];
   hideChapterNumbering?: boolean;
   hasModernEnglish?: boolean;
+  sourceType?: 'public-domain' | 'adaptation';
   importedAt?: string;
   videoIntro?: string;
   available?: boolean;

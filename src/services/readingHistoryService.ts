@@ -1,26 +1,19 @@
-import {
-  auth,
-  db,
-  doc,
-  setDoc,
-  deleteDoc,
-  collection,
-  getDocs,
-  query,
-  where,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-} from '../firebase';
+import { auth } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 import { BookVersion } from '../types';
 import {
   countWords,
   getLocalDateKey,
 } from './readingStatsService';
+import {
+  enqueueReadingHistorySync,
+  flushSyncOutbox,
+  flushSyncOutboxKeepalive,
+  removeOutboxHistory,
+} from './syncOutboxService';
 
 const MAX_ENTRIES_PER_DAY = 250;
 const MAX_TOTAL_LOCAL_ENTRIES = 10000;
-const CLOUD_FLUSH_DEBOUNCE_MS = 3500;
 const STORAGE_KEY = 'visual_library_reading_history_v1';
 const DELETED_KEY = 'visual_library_reading_history_deleted_v1';
 const DATE_KEY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -63,20 +56,9 @@ export interface ReadingHistoryInput {
   uid?: string | null;
 }
 
-interface ReadingHistoryDayDoc {
-  id: string;
-  uid: string;
-  dateKey: string;
-  entries: ReadingHistoryEntry[];
-  updatedAt: number;
-}
-
 const historyEmitter = new EventTarget();
 let activeUserId: string | null = null;
-const pendingCloudDays = new Map<string, Set<string>>(); // uid -> Set<dateKey>
-const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const inFlightSync = new Map<string, Promise<ReadingHistoryEntry[]>>();
-let unloadHookRegistered = false;
 
 function resolveEffectiveUid(explicitUid?: string | null): string | null {
   if (explicitUid) return explicitUid;
@@ -92,20 +74,19 @@ function isNavigatorOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function isOfflineFirestoreError(error: unknown): boolean {
-  const code = (error as { code?: string })?.code;
+function isOfflineNetworkError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   return (
-    code === 'unavailable' ||
-    msg.includes('the client is offline') ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
     msg.includes('client is offline')
   );
 }
 
 function canWriteCloudForUid(uid: string | null): boolean {
-  if (!uid || isFirestoreQuotaExceeded || isNavigatorOffline()) return false;
+  if (!uid || isNavigatorOffline()) return false;
   const current = auth.currentUser;
-  return Boolean(current && current.uid === uid && current.emailVerified === true);
+  return Boolean(current && current.uid === uid);
 }
 
 function notifyHistoryChange(): void {
@@ -384,114 +365,48 @@ export function getReadingHistoryEntries(
   return readLocalRaw(STORAGE_KEY, null);
 }
 
-function buildDayDocPayload(
+async function pushEntriesToNeon(
   uid: string,
-  dateKey: string,
-  dayEntries: ReadingHistoryEntry[],
-): ReadingHistoryDayDoc {
-  const trimmed = [...dayEntries]
-    .sort((a, b) => b.readAt - a.readAt)
-    .slice(0, MAX_ENTRIES_PER_DAY)
-    .map((entry) => {
-      const clean: ReadingHistoryEntry = {
-        id: entry.id,
-        novelId: entry.novelId,
-        novelTitle: entry.novelTitle,
-        version: entry.version,
-        chapterIndex: entry.chapterIndex,
-        sceneIndex: entry.sceneIndex,
-        dialogueIndex: entry.dialogueIndex,
-        text: entry.text.slice(0, 1200),
-        wordCount: entry.wordCount,
-        readAt: entry.readAt,
-        dateKey: entry.dateKey,
-      };
-      if (entry.novelAuthor) clean.novelAuthor = entry.novelAuthor;
-      if (entry.chapterTitle) clean.chapterTitle = entry.chapterTitle;
-      if (entry.sceneTitle) clean.sceneTitle = entry.sceneTitle;
-      if (entry.characterId) clean.characterId = entry.characterId;
-      if (entry.speakerName) clean.speakerName = entry.speakerName;
-      return clean;
-    });
+  entries: ReadingHistoryEntry[],
+): Promise<void> {
+  if (!canWriteCloudForUid(uid) || entries.length === 0) return;
 
-  return {
-    id: dateKey,
-    uid,
-    dateKey,
-    entries: trimmed,
-    updatedAt: Date.now(),
-  };
-}
-
-async function flushDayToFirestore(uid: string, dateKey: string): Promise<void> {
-  if (!canWriteCloudForUid(uid)) return;
-  if (!isValidDateKey(dateKey)) return;
-
-  const allEntries = getReadingHistoryEntries(uid);
-  const dayEntries = allEntries.filter((e) => e.dateKey === dateKey);
-  const docPath = `users/${uid}/readingHistory/${dateKey}`;
-
-  try {
-    if (dayEntries.length === 0) {
-      await deleteDoc(doc(db, 'users', uid, 'readingHistory', dateKey));
-      return;
-    }
-    const payload = buildDayDocPayload(uid, dateKey, dayEntries);
-    await setDoc(doc(db, 'users', uid, 'readingHistory', dateKey), payload);
-  } catch (error) {
-    if (isOfflineFirestoreError(error)) return;
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+    const chunk = entries.slice(i, i + CHUNK_SIZE);
     try {
-      handleFirestoreError(error, OperationType.WRITE, docPath);
-    } catch {
-      // Never crash reading flow if cloud sync fails
+      const res = await apiFetch('/api/user/reading-history/entries', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entries: chunk }),
+      });
+      if (!res.ok) {
+        throw new Error(`Reading history upsert failed (${res.status})`);
+      }
+    } catch (error) {
+      if (isOfflineNetworkError(error)) return;
+      console.warn('Reading history cloud save failed:', error);
+      return;
     }
   }
 }
 
 export function flushPendingReadingHistorySync(uid?: string | null): void {
-  const targets = uid ? [uid] : Array.from(pendingCloudDays.keys());
-  for (const targetUid of targets) {
-    const timer = flushTimers.get(targetUid);
-    if (timer) {
-      clearTimeout(timer);
-      flushTimers.delete(targetUid);
-    }
-    const daySet = pendingCloudDays.get(targetUid);
-    if (!daySet || daySet.size === 0) continue;
-    const daysToFlush = Array.from(daySet);
-    daySet.clear();
-    for (const dateKey of daysToFlush) {
-      void flushDayToFirestore(targetUid, dateKey);
-    }
+  const targetUid = uid ?? activeUserId ?? auth.currentUser?.uid ?? null;
+  if (!targetUid) return;
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    flushSyncOutboxKeepalive(targetUid);
+    return;
   }
+  void flushSyncOutbox(targetUid);
 }
 
-function ensureUnloadFlushRegistered(): void {
-  if (unloadHookRegistered || typeof window === 'undefined') return;
-  unloadHookRegistered = true;
-  const handleFlush = () => flushPendingReadingHistorySync();
-  window.addEventListener('pagehide', handleFlush);
-  window.addEventListener('beforeunload', handleFlush);
-}
-
-function scheduleCloudDayFlush(uid: string, dateKey: string): void {
-  if (!canWriteCloudForUid(uid)) return;
-  ensureUnloadFlushRegistered();
-
-  let daySet = pendingCloudDays.get(uid);
-  if (!daySet) {
-    daySet = new Set<string>();
-    pendingCloudDays.set(uid, daySet);
-  }
-  daySet.add(dateKey);
-
-  const existingTimer = flushTimers.get(uid);
-  if (existingTimer) clearTimeout(existingTimer);
-  const timer = setTimeout(() => {
-    flushTimers.delete(uid);
-    flushPendingReadingHistorySync(uid);
-  }, CLOUD_FLUSH_DEBOUNCE_MS);
-  flushTimers.set(uid, timer);
+function scheduleCloudEntryFlush(uid: string, entry: ReadingHistoryEntry): void {
+  if (!uid) return;
+  if (auth.currentUser && auth.currentUser.uid !== uid) return;
+  enqueueReadingHistorySync(uid, [
+    entry as unknown as Record<string, unknown> & { id: string; dateKey?: string },
+  ]);
 }
 
 export function recordReadingHistoryDialogue(
@@ -549,7 +464,7 @@ export function recordReadingHistoryDialogue(
   notifyHistoryChange();
 
   if (effectiveUid) {
-    scheduleCloudDayFlush(effectiveUid, dateKey);
+    scheduleCloudEntryFlush(effectiveUid, sanitized);
   }
 
   return sanitized;
@@ -569,7 +484,7 @@ export async function syncReadingHistoryFromCloud(
   if (!uid) return getReadingHistoryEntries(null);
   activeUserId = uid;
 
-  if (isFirestoreQuotaExceeded || isNavigatorOffline()) {
+  if (isNavigatorOffline()) {
     return getReadingHistoryEntries(uid);
   }
 
@@ -577,35 +492,22 @@ export async function syncReadingHistoryFromCloud(
   if (existing) return existing;
 
   const task = (async () => {
-    const colPath = `users/${uid}/readingHistory`;
     try {
-      const q = query(
-        collection(db, 'users', uid, 'readingHistory'),
-        where('uid', '==', uid),
-      );
-      const snap = await getDocs(q);
+      const res = await apiFetch('/api/user/reading-history', { method: 'GET' });
+      if (!res.ok) {
+        throw new Error(`Reading history load failed (${res.status})`);
+      }
+      const data = await res.json();
+      const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
       const deleted = getDeletedIds();
       const cloudEntries: ReadingHistoryEntry[] = [];
 
-      snap.forEach((docSnap) => {
-        const data = docSnap.data();
-        const docDateKey =
-          typeof data?.dateKey === 'string' ? data.dateKey : docSnap.id;
-        if (!isValidDateKey(docDateKey)) {
-          return;
+      for (const rawEntry of rawEntries) {
+        const clean = sanitizeEntry(rawEntry, uid);
+        if (clean && !deleted.has(clean.id)) {
+          cloudEntries.push(clean);
         }
-        if (Array.isArray(data?.entries)) {
-          for (const rawEntry of data.entries) {
-            const clean = sanitizeEntry(
-              { ...rawEntry, dateKey: rawEntry?.dateKey || docDateKey },
-              uid,
-            );
-            if (clean && !deleted.has(clean.id)) {
-              cloudEntries.push(clean);
-            }
-          }
-        }
-      });
+      }
 
       const localEntries = getReadingHistoryEntries(uid).filter(
         (e) => !deleted.has(e.id),
@@ -614,28 +516,19 @@ export async function syncReadingHistoryFromCloud(
       writeLocalEntries(merged, uid);
       notifyHistoryChange();
 
-      // If local had entries not yet in cloud, push their days
+      // Push any local-only entries not yet in Neon
       if (canWriteCloudForUid(uid)) {
         const cloudIds = new Set(cloudEntries.map((e) => e.id));
-        const daysToPush = new Set<string>();
-        for (const localEntry of localEntries) {
-          if (!cloudIds.has(localEntry.id)) {
-            daysToPush.add(localEntry.dateKey);
-          }
-        }
-        for (const dayKey of daysToPush) {
-          scheduleCloudDayFlush(uid, dayKey);
+        const localOnly = localEntries.filter((e) => !cloudIds.has(e.id));
+        if (localOnly.length > 0) {
+          void pushEntriesToNeon(uid, localOnly.slice(0, 500));
         }
       }
 
       return merged;
     } catch (error) {
-      if (!isOfflineFirestoreError(error)) {
-        try {
-          handleFirestoreError(error, OperationType.LIST, colPath);
-        } catch {
-          // fall back gracefully to local cache
-        }
+      if (!isOfflineNetworkError(error)) {
+        console.warn('Reading history cloud sync failed:', error);
       }
       return getReadingHistoryEntries(uid);
     } finally {
@@ -648,53 +541,32 @@ export async function syncReadingHistoryFromCloud(
 }
 
 /**
- * Fetches another user's reading history from Firestore in read-only mode
+ * Fetches another user's reading history from Neon in read-only mode
  * (used by admin accounts). Never writes to localStorage or mutates active user state.
  */
 export async function fetchReadingHistoryForUser(
   targetUid: string,
 ): Promise<ReadingHistoryEntry[]> {
   if (!targetUid) return [];
-  if (isFirestoreQuotaExceeded || isNavigatorOffline()) {
-    throw new Error('Cannot load user history while offline or over quota.');
+  if (isNavigatorOffline()) {
+    throw new Error('Cannot load user history while offline.');
   }
 
-  const colPath = `users/${targetUid}/readingHistory`;
-  try {
-    const q = query(
-      collection(db, 'users', targetUid, 'readingHistory'),
-      where('uid', '==', targetUid),
-    );
-    const snap = await getDocs(q);
-    const cloudEntries: ReadingHistoryEntry[] = [];
-
-    snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      const docDateKey =
-        typeof data?.dateKey === 'string' ? data.dateKey : docSnap.id;
-      if (!isValidDateKey(docDateKey)) {
-        return;
-      }
-      if (Array.isArray(data?.entries)) {
-        for (const rawEntry of data.entries) {
-          const clean = sanitizeEntry(
-            { ...rawEntry, dateKey: rawEntry?.dateKey || docDateKey },
-            targetUid,
-          );
-          if (clean) {
-            cloudEntries.push(clean);
-          }
-        }
-      }
-    });
-
-    return pruneAndSortEntries(cloudEntries);
-  } catch (error) {
-    if (!isOfflineFirestoreError(error)) {
-      handleFirestoreError(error, OperationType.LIST, colPath);
-    }
-    throw error;
+  const res = await apiFetch(
+    `/api/admin/users/${encodeURIComponent(targetUid)}/reading-history`,
+    { method: 'GET' },
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to load user reading history (${res.status})`);
   }
+  const data = await res.json();
+  const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+  const cloudEntries: ReadingHistoryEntry[] = [];
+  for (const rawEntry of rawEntries) {
+    const clean = sanitizeEntry(rawEntry, targetUid);
+    if (clean) cloudEntries.push(clean);
+  }
+  return pruneAndSortEntries(cloudEntries);
 }
 
 export async function deleteReadingHistoryEntry(
@@ -712,25 +584,30 @@ export async function deleteReadingHistoryEntries(
   const idSet = new Set(entryIds);
   const effectiveUid = resolveEffectiveUid(uid);
   const current = getReadingHistoryEntries(effectiveUid);
-  const affectedDays = new Set<string>();
-  const matchedIds: string[] = [];
+  const matchedIds = current
+    .filter((item) => idSet.has(item.id))
+    .map((item) => item.id);
+  const idsToDelete = matchedIds.length > 0 ? matchedIds : Array.from(idSet);
 
-  for (const item of current) {
-    if (idSet.has(item.id)) {
-      affectedDays.add(item.dateKey);
-      matchedIds.push(item.id);
-    }
-  }
-  if (matchedIds.length === 0) return;
-
-  addDeletedIds(matchedIds);
+  addDeletedIds(idsToDelete);
   const next = current.filter((item) => !idSet.has(item.id));
   writeLocalEntries(next, effectiveUid);
   notifyHistoryChange();
 
-  if (effectiveUid && canWriteCloudForUid(effectiveUid)) {
-    for (const dateKey of affectedDays) {
-      await flushDayToFirestore(effectiveUid, dateKey);
+  if (effectiveUid) {
+    removeOutboxHistory(effectiveUid, { entryIds: idsToDelete });
+    if (canWriteCloudForUid(effectiveUid)) {
+      try {
+        await apiFetch('/api/user/reading-history/delete-entries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: idsToDelete }),
+        });
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) {
+          console.warn('Reading history entries delete failed:', error);
+        }
+      }
     }
   }
 }
@@ -745,29 +622,46 @@ export async function clearReadingHistoryDay(
   const removedIds = current
     .filter((item) => item.dateKey === dateKey)
     .map((item) => item.id);
-  if (removedIds.length === 0) return;
 
   addDeletedIds(removedIds);
   const next = current.filter((item) => item.dateKey !== dateKey);
   writeLocalEntries(next, effectiveUid);
   notifyHistoryChange();
 
-  if (effectiveUid && canWriteCloudForUid(effectiveUid)) {
-    await flushDayToFirestore(effectiveUid, dateKey);
+  if (effectiveUid) {
+    removeOutboxHistory(effectiveUid, { dateKey });
+    if (canWriteCloudForUid(effectiveUid)) {
+      try {
+        await apiFetch(
+          `/api/user/reading-history/day/${encodeURIComponent(dateKey)}`,
+          { method: 'DELETE' },
+        );
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) {
+          console.warn('Reading history day clear failed:', error);
+        }
+      }
+    }
   }
 }
 
 export async function clearAllReadingHistory(uid?: string | null): Promise<void> {
   const effectiveUid = resolveEffectiveUid(uid);
   const current = getReadingHistoryEntries(effectiveUid);
-  const dayKeys = Array.from(new Set(current.map((item) => item.dateKey)));
   addDeletedIds(current.map((item) => item.id));
   writeLocalEntries([], effectiveUid);
   notifyHistoryChange();
 
-  if (effectiveUid && canWriteCloudForUid(effectiveUid)) {
-    for (const dateKey of dayKeys) {
-      await flushDayToFirestore(effectiveUid, dateKey);
+  if (effectiveUid) {
+    removeOutboxHistory(effectiveUid, { all: true });
+    if (canWriteCloudForUid(effectiveUid)) {
+      try {
+        await apiFetch('/api/user/reading-history', { method: 'DELETE' });
+      } catch (error) {
+        if (!isOfflineNetworkError(error)) {
+          console.warn('Reading history clear all failed:', error);
+        }
+      }
     }
   }
 }

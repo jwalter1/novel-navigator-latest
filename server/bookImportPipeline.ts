@@ -29,6 +29,7 @@ import { enrichNovelCharacters } from "../src/lib/characterEnrichment.ts";
 import {
   canonicalizeBookTitle,
   deduplicateBookCandidates,
+  extractAuthorSurname,
 } from "../src/lib/bookSearchDedupe.ts";
 import {
   detectTranslatorForImportBook,
@@ -44,6 +45,18 @@ import {
   withApiCostContext,
   type ApiCostCallContext,
 } from "./apiCostTracker.ts";
+import {
+  ImportQuotaHaltError,
+  assertImportQuotaNotHalted,
+  clearImportQuotaHalt,
+  getImportQuotaContext,
+  isCreditOrQuotaError,
+  isImportQuotaHaltError,
+  isImportQuotaHalted,
+  raceWithImportAbort,
+  runWithImportContext,
+  tripImportQuotaHalt,
+} from "./importQuotaGuard.ts";
 import {
   type ActualUsageTracker,
   ADAPTATION_BOUNDS,
@@ -68,7 +81,42 @@ import {
 } from "../src/db/librarySearch.ts";
 import { runPassageEmbeddingBackfill } from "../src/db/semanticSearch.ts";
 import { generateTwoPartBookEmbeddings } from "../src/db/bookRecommendations.ts";
-import { requireAdminMiddleware } from "./authAndQuota.ts";
+import {
+  archiveAssociatedQueueItemsForImportedBooksInNeon,
+  batchDeleteImportQueueItemsFromNeon,
+  batchUpsertImportQueueItemsInNeon,
+  bulkUpsertImportedNovelsInNeon,
+  deleteImportJobFromNeon,
+  deleteImportQueueItemFromNeon,
+  deleteImportedNovelFromNeon,
+  ensureImportNeonSchema,
+  getImportQueueItemFromNeon,
+  isImportNeonReady,
+  listArchivedJobStatusesFromNeon,
+  listImportJobPlansFromNeon,
+  listImportQueueItemsFromNeon,
+  listImportedNovelsFromNeon,
+  loadArchivedBooksStateFromNeon,
+  loadImportErrorQueueFromNeon,
+  loadImportJobPlanFromNeon,
+  loadImportJobStatusFromNeon,
+  loadReimportQueueStateFromNeon,
+  markImportQueueMatchingBookImportedInNeon,
+  markImportQueueMatchingBookInProgressInNeon,
+  markImportQueueMatchingBookQueuedInNeon,
+  markImportQueueMatchingBookReimportInNeon,
+  saveArchivedBooksStateInNeon,
+  saveImportErrorQueueInNeon,
+  saveImportJobInNeon,
+  saveReimportQueueStateInNeon,
+  upsertImportQueueItemInNeon,
+  upsertImportedNovelInNeon,
+  type NeonImportQueueRow,
+} from "../src/db/importStore.ts";
+import {
+  requireAdminMiddleware,
+  requireVerifiedAuthMiddleware,
+} from "./authAndQuota.ts";
 import {
   buildRuntimeErrorQueueEntry,
   buildValidationErrorQueueEntries,
@@ -117,6 +165,7 @@ import {
 import {
   loadCatalogBundleFromS3,
   updateThematicBackgroundsInS3Catalog,
+  withCatalogBundleWriteLock,
   writeCatalogBundleToS3,
   type CatalogStoreDeps,
   type CoreCatalogBundlePayload,
@@ -134,7 +183,13 @@ import {
   type ReimportSnapshot,
 } from "./reimportHarness.ts";
 import { parseEpubBuffer, type ParsedEpubBook } from "./epubParser.ts";
-import { HeadlessImportWorker } from "./headlessImportWorker.ts";
+import {
+  classifyImportErrorCategory,
+  HeadlessImportWorker,
+  type HeadlessErrorCategory,
+  type InProcessTargetInput,
+  type LibraryCatalogLookupEntry,
+} from "./headlessImportWorker.ts";
 
 const AUDITED_GENRES = [
   "Literary Fiction",
@@ -301,6 +356,7 @@ export interface ImportReviewDraft {
 export interface ImportJobSnapshot {
   jobId: string;
   novelId: string;
+  queueItemId?: string;
   isReimport?: boolean;
   title: string;
   author: string;
@@ -347,6 +403,7 @@ interface ScratchPlanState {
   version: number;
   jobId: string;
   novelId: string;
+  queueItemId?: string;
   isReimport?: boolean;
   sourceUrl?: string;
   importedByUid?: string;
@@ -434,6 +491,23 @@ interface ScratchPlanState {
   stageHistory?: Record<string, ImportStageRecord>;
   errors?: ImportErrorQueueEntry[];
   sourceParseReport?: CachedAnalysisEntry["sourceParseReport"] | null;
+  invalidatedAt?: number | null;
+  invalidatedReason?: string | null;
+  supersededByJobId?: string | null;
+  invalidatedRunId?: string | null;
+}
+
+interface ScratchInvalidationMarker {
+  version: 1;
+  jobId: string;
+  invalidatedAt: number;
+  reason: string;
+  supersededByJobId?: string | null;
+  runId?: string | null;
+  hadPlan: boolean;
+  hadArchive: boolean;
+  previousPlanSnapshot?: ScratchPlanState | null;
+  previousStatusArchiveSnapshot?: ImportJobStatusRecord | null;
 }
 
 interface ScratchSourcePayload {
@@ -458,9 +532,15 @@ interface CatalogManifestCache {
 interface ReimportQueueCustomEntry {
   novelId: string;
   severity: ReimportSeverity;
-  category: ReimportCandidateSeed["category"] | "Manual Reimport" | "Short Adaptation";
+  category: ReimportCandidateSeed["category"] | "Manual Reimport" | "Short Adaptation" | "Error";
   reason: string;
   recommendedBookMode?: ImportBookMode;
+  title?: string;
+  author?: string;
+  year?: string;
+  sourceUrl?: string;
+  queueItemId?: string;
+  errorCategory?: HeadlessErrorCategory;
   addedAt: string;
 }
 
@@ -482,6 +562,8 @@ interface ArchivedBooksState {
 const analysisCache = new Map<string, CachedAnalysisEntry>();
 const recentCompletedJobs = new Map<string, ImportJobSnapshot>();
 const activeStepLocks = new Set<string>();
+const activeBookStepLocks = new Map<string, string>();
+const activeBookCreateLocks = new Map<string, Promise<ImportJobSnapshot>>();
 let catalogManifestCache: CatalogManifestCache | null = null;
 let reimportQueueCache: { state: ReimportQueueState; expiresAt: number } | null = null;
 let archivedBooksCache: { state: ArchivedBooksState; expiresAt: number } | null = null;
@@ -1288,6 +1370,10 @@ function buildJobStatusRecord(
     error: plan.error,
     errors: Array.isArray(plan.errors) ? [...plan.errors] : [],
     logs: Array.isArray(plan.logs) ? [...plan.logs] : [],
+    ...(plan.invalidatedAt ? { invalidatedAt: plan.invalidatedAt } : {}),
+    ...(plan.invalidatedReason ? { invalidatedReason: plan.invalidatedReason } : {}),
+    ...(plan.supersededByJobId ? { supersededByJobId: plan.supersededByJobId } : {}),
+    ...(plan.invalidatedRunId ? { invalidatedRunId: plan.invalidatedRunId } : {}),
   };
 }
 
@@ -1295,10 +1381,37 @@ let archivedStatusListCache: {
   expiresAt: number;
   records: ImportJobStatusRecord[];
 } | null = null;
+let archivedStatusListInFlight: Promise<ImportJobStatusRecord[]> | null = null;
+const knownInvalidatedArchiveJobIds = new Set<string>();
 
-function invalidateArchivedStatusListCache(): void {
+function invalidateArchivedStatusListCache(clearKnownInvalidated = false): void {
   archivedStatusListCache = null;
+  if (clearKnownInvalidated) {
+    knownInvalidatedArchiveJobIds.clear();
+  }
 }
+
+function upsertArchivedStatusInCache(record: ImportJobStatusRecord): void {
+  if (record.invalidatedAt) {
+    knownInvalidatedArchiveJobIds.add(record.jobId);
+  } else {
+    knownInvalidatedArchiveJobIds.delete(record.jobId);
+  }
+  if (!archivedStatusListCache) return;
+  const filtered = archivedStatusListCache.records.filter((r) => r.jobId !== record.jobId);
+  if (!record.invalidatedAt) {
+    filtered.unshift(record);
+    filtered.sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0));
+  }
+  archivedStatusListCache = {
+    expiresAt: Math.max(archivedStatusListCache.expiresAt, Date.now() + 30_000),
+    records: filtered,
+  };
+}
+
+let neonArchivedJobsMigratedFromS3 = false;
+let neonScratchPlansMigratedFromS3 = false;
+let neonErrorQueueMigratedFromS3 = false;
 
 async function saveArchivedStatusRecord(
   client: S3Client,
@@ -1306,8 +1419,31 @@ async function saveArchivedStatusRecord(
   record: ImportJobStatusRecord,
 ): Promise<void> {
   if (!SAFE_JOB_ID_RE.test(record.jobId)) return;
-  invalidateArchivedStatusListCache();
-  await s3WriteJson(client, bucket, statusArchiveKey(record.jobId), record);
+  if (isImportNeonReady()) {
+    await saveImportJobInNeon({
+      jobId: record.jobId,
+      novelId: record.novelId,
+      title: record.title,
+      author: record.author,
+      status: record.status,
+      stage: record.stage,
+      isReimport: Boolean(record.isReimport),
+      progressPercent: record.progressPercent,
+      completedChapters: Array.isArray(record.completedChapterIndices)
+        ? record.completedChapterIndices.length
+        : 0,
+      totalChapters: record.totalChapters,
+      actualCostUsd: record.actualCostUsd,
+      hasScratchCheckpoint: record.hasScratchCheckpoint,
+      invalidatedAt: record.invalidatedAt ?? null,
+      startedAt: record.startedAt,
+      updatedAt: record.updatedAt,
+      statusJson: record,
+    });
+  } else {
+    await s3WriteJson(client, bucket, statusArchiveKey(record.jobId), record);
+  }
+  upsertArchivedStatusInCache(record);
 }
 
 async function loadJobStatusRecordFromS3(
@@ -1316,72 +1452,169 @@ async function loadJobStatusRecordFromS3(
   jobId: string,
 ): Promise<ImportJobStatusRecord | null> {
   if (!SAFE_JOB_ID_RE.test(jobId)) return null;
+  if (isImportNeonReady()) {
+    const fromNeon = await loadImportJobStatusFromNeon<ImportJobStatusRecord>(jobId).catch(
+      () => null,
+    );
+    if (fromNeon) return fromNeon;
+  }
   const fromScratch = await s3ReadJson<ImportJobStatusRecord>(
     client,
     bucket,
     scratchKey(jobId, "status.json"),
   );
-  if (fromScratch) return fromScratch;
-  return s3ReadJson<ImportJobStatusRecord>(client, bucket, statusArchiveKey(jobId));
+  const found =
+    fromScratch ??
+    (await s3ReadJson<ImportJobStatusRecord>(client, bucket, statusArchiveKey(jobId)));
+  if (found && isImportNeonReady()) {
+    void saveImportJobInNeon({
+      jobId: found.jobId,
+      novelId: found.novelId,
+      title: found.title,
+      author: found.author,
+      status: found.status,
+      stage: found.stage,
+      isReimport: Boolean(found.isReimport),
+      progressPercent: found.progressPercent,
+      completedChapters: Array.isArray(found.completedChapterIndices)
+        ? found.completedChapterIndices.length
+        : 0,
+      totalChapters: found.totalChapters,
+      actualCostUsd: found.actualCostUsd,
+      hasScratchCheckpoint: found.hasScratchCheckpoint,
+      invalidatedAt: found.invalidatedAt ?? null,
+      startedAt: found.startedAt,
+      updatedAt: found.updatedAt,
+      statusJson: found,
+    }).catch(() => {});
+  }
+  return found;
 }
 
 async function listArchivedStatusRecordsFromS3(
-  client: S3Client,
-  bucket: string,
+  client: S3Client | null,
+  bucket: string | undefined,
   limit = 250,
   forceRefresh = false,
 ): Promise<ImportJobStatusRecord[]> {
   if (!forceRefresh && archivedStatusListCache && archivedStatusListCache.expiresAt > Date.now()) {
     return archivedStatusListCache.records.slice(0, limit);
   }
-  try {
-    const keys: Array<{ key: string; jobId: string; lastModified: number }> = [];
-    let continuationToken: string | undefined;
-    do {
-      const listRes = await client.send(
-        new ListObjectsV2Command({
-          Bucket: bucket,
-          Prefix: `${IMPORT_STATUS_ARCHIVE_PREFIX}/`,
-          ContinuationToken: continuationToken,
-        }),
-      );
-      for (const obj of listRes.Contents || []) {
-        if (!obj.Key || !obj.Key.endsWith(".json")) continue;
-        const jobId = obj.Key.replace(`${IMPORT_STATUS_ARCHIVE_PREFIX}/`, "").replace(/\.json$/, "");
-        if (!SAFE_JOB_ID_RE.test(jobId)) continue;
-        keys.push({
-          key: obj.Key,
-          jobId,
-          lastModified: obj.LastModified ? obj.LastModified.getTime() : 0,
-        });
-      }
-      continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
-    } while (continuationToken && keys.length < 1000);
-
-    // Sort newest-first by LastModified then chronological jobId
-    keys.sort((a, b) => b.lastModified - a.lastModified || b.jobId.localeCompare(a.jobId));
-    const selected = keys.slice(0, Math.max(limit, 250));
-
-    const records: ImportJobStatusRecord[] = [];
-    const chunkSize = 20;
-    for (let i = 0; i < selected.length; i += chunkSize) {
-      const slice = selected.slice(i, i + chunkSize);
-      const loaded = await Promise.all(
-        slice.map((item) => s3ReadJson<ImportJobStatusRecord>(client, bucket, item.key).catch(() => null)),
-      );
-      for (const rec of loaded) {
-        if (rec && rec.jobId) records.push(rec);
-      }
-    }
-    records.sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0));
-    archivedStatusListCache = {
-      expiresAt: Date.now() + 15_000,
-      records,
-    };
-    return records.slice(0, limit);
-  } catch {
-    return [];
+  if (archivedStatusListInFlight) {
+    const shared = await archivedStatusListInFlight;
+    return shared.slice(0, limit);
   }
+
+  const run = (async (): Promise<ImportJobStatusRecord[]> => {
+    try {
+      if (isImportNeonReady()) {
+        const neonRes = await listArchivedJobStatusesFromNeon<ImportJobStatusRecord>(
+          Math.max(limit, 250),
+        );
+        if (neonRes.count > 0 || neonArchivedJobsMigratedFromS3 || !client || !bucket) {
+          neonArchivedJobsMigratedFromS3 = true;
+          archivedStatusListCache = {
+            expiresAt: Date.now() + 30_000,
+            records: neonRes.records,
+          };
+          return neonRes.records;
+        }
+      }
+
+      if (!client || !bucket) return [];
+
+      const keys: Array<{ key: string; jobId: string; lastModified: number }> = [];
+      let continuationToken: string | undefined;
+      do {
+        const listRes = await client.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: `${IMPORT_STATUS_ARCHIVE_PREFIX}/`,
+            ContinuationToken: continuationToken,
+          }),
+        );
+        for (const obj of listRes.Contents || []) {
+          if (!obj.Key || !obj.Key.endsWith(".json")) continue;
+          const jobId = obj.Key
+            .replace(`${IMPORT_STATUS_ARCHIVE_PREFIX}/`, "")
+            .replace(/\.json$/, "");
+          if (!SAFE_JOB_ID_RE.test(jobId)) continue;
+          if (!forceRefresh && knownInvalidatedArchiveJobIds.has(jobId)) continue;
+          keys.push({
+            key: obj.Key,
+            jobId,
+            lastModified: obj.LastModified ? obj.LastModified.getTime() : 0,
+          });
+        }
+        continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+      } while (continuationToken && keys.length < 1000);
+
+      // Sort newest-first by LastModified then chronological jobId
+      keys.sort((a, b) => b.lastModified - a.lastModified || b.jobId.localeCompare(a.jobId));
+      const selected = keys.slice(0, Math.max(limit, 250));
+
+      const records: ImportJobStatusRecord[] = [];
+      const chunkSize = 24;
+      for (let i = 0; i < selected.length; i += chunkSize) {
+        const slice = selected.slice(i, i + chunkSize);
+        const loaded = await Promise.all(
+          slice.map((item) =>
+            s3ReadJson<ImportJobStatusRecord>(client, bucket, item.key).catch(() => null),
+          ),
+        );
+        for (const rec of loaded) {
+          if (!rec || !rec.jobId) continue;
+          if (isImportNeonReady()) {
+            await saveImportJobInNeon({
+              jobId: rec.jobId,
+              novelId: rec.novelId,
+              title: rec.title,
+              author: rec.author,
+              status: rec.status,
+              stage: rec.stage,
+              isReimport: Boolean(rec.isReimport),
+              progressPercent: rec.progressPercent,
+              completedChapters: rec.completedChapters,
+              totalChapters: rec.totalChapters,
+              actualCostUsd: rec.actualCostUsd,
+              hasScratchCheckpoint: rec.hasScratchCheckpoint,
+              invalidatedAt: rec.invalidatedAt ?? null,
+              startedAt: rec.startedAt,
+              updatedAt: rec.updatedAt,
+              statusJson: rec,
+            }).catch(() => {});
+          }
+          if (rec.invalidatedAt) {
+            knownInvalidatedArchiveJobIds.add(rec.jobId);
+          } else {
+            knownInvalidatedArchiveJobIds.delete(rec.jobId);
+            records.push(rec);
+          }
+        }
+      }
+      if (isImportNeonReady()) {
+        neonArchivedJobsMigratedFromS3 = true;
+      }
+      records.sort((a, b) => (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0));
+      archivedStatusListCache = {
+        expiresAt: Date.now() + 60_000,
+        records,
+      };
+      return records;
+    } catch (err: any) {
+      console.warn(
+        "[BookImportPipeline] listArchivedStatusRecordsFromS3 warning:",
+        err?.message || err,
+      );
+      return archivedStatusListCache?.records || [];
+    } finally {
+      archivedStatusListInFlight = null;
+    }
+  })();
+
+  archivedStatusListInFlight = run;
+  const all = await run;
+  return all.slice(0, limit);
 }
 
 function defaultImportErrorQueueState(): ImportErrorQueueState {
@@ -1401,6 +1634,25 @@ async function loadImportErrorQueueFromS3(
     return importErrorQueueCache.state;
   }
   let state = defaultImportErrorQueueState();
+  if (isImportNeonReady()) {
+    try {
+      const neonState = await loadImportErrorQueueFromNeon<ImportErrorQueueEntry>(
+        IMPORT_ERROR_QUEUE_MAX_ENTRIES,
+      );
+      if (neonState.exists || neonErrorQueueMigratedFromS3 || !client || !bucket) {
+        neonErrorQueueMigratedFromS3 = true;
+        state = {
+          version: 1,
+          updatedAt: neonState.updatedAt,
+          entries: neonState.entries,
+        };
+        importErrorQueueCache = { state, expiresAt: Date.now() + IMPORT_ERROR_QUEUE_TTL_MS };
+        return state;
+      }
+    } catch (err: any) {
+      console.warn("[ImportErrorQueue] Neon read warning:", err?.message || err);
+    }
+  }
   if (client && bucket) {
     const parsed = await s3ReadJson<Partial<ImportErrorQueueState>>(
       client,
@@ -1416,6 +1668,18 @@ async function loadImportErrorQueueFromS3(
             Boolean(e && typeof e.id === "string" && typeof e.code === "string" && typeof e.message === "string"),
         ),
       };
+      if (isImportNeonReady() && state.entries.length > 0) {
+        await saveImportErrorQueueInNeon(
+          state.entries.map((e) => ({
+            ...e,
+            createdAt: Date.parse(e.createdAt || "") || Date.now(),
+            updatedAt: Date.parse(e.updatedAt || e.createdAt || "") || Date.now(),
+          })),
+        ).catch(() => {});
+      }
+    }
+    if (isImportNeonReady()) {
+      neonErrorQueueMigratedFromS3 = true;
     }
   }
   importErrorQueueCache = { state, expiresAt: Date.now() + IMPORT_ERROR_QUEUE_TTL_MS };
@@ -1436,7 +1700,16 @@ async function saveImportErrorQueueToS3(
     updatedAt: new Date().toISOString(),
     entries: trimmed,
   };
-  if (client && bucket) {
+  if (isImportNeonReady()) {
+    await saveImportErrorQueueInNeon(
+      trimmed.map((e) => ({
+        ...e,
+        createdAt: Date.parse(e.createdAt || "") || Date.now(),
+        updatedAt: Date.parse(e.updatedAt || e.createdAt || "") || Date.now(),
+      })),
+    );
+    neonErrorQueueMigratedFromS3 = true;
+  } else if (client && bucket) {
     await s3WriteJson(client, bucket, IMPORT_ERROR_QUEUE_S3_KEY, next);
   }
   importErrorQueueCache = { state: next, expiresAt: Date.now() + IMPORT_ERROR_QUEUE_TTL_MS };
@@ -1449,7 +1722,7 @@ async function enqueueImportErrorsToS3(
   newEntries: ImportErrorQueueEntry[],
   options?: { resolvePriorMatchingKindForJob?: { jobId: string; kind: ImportErrorKind } },
 ): Promise<void> {
-  if (!client || !bucket) return;
+  if (!isImportNeonReady() && (!client || !bucket)) return;
   if (newEntries.length === 0 && !options?.resolvePriorMatchingKindForJob) return;
   try {
     const state = await loadImportErrorQueueFromS3(client, bucket, true);
@@ -1475,7 +1748,7 @@ async function enqueueImportErrorsToS3(
     }
     await saveImportErrorQueueToS3(client, bucket, entries);
   } catch (qErr: any) {
-    console.warn("[ImportErrorQueue] Failed to update S3 error queue:", qErr?.message || qErr);
+    console.warn("[ImportErrorQueue] Failed to update error queue:", qErr?.message || qErr);
   }
 }
 
@@ -1485,7 +1758,7 @@ async function resolveJobErrorsInS3(
   jobId: string,
   kinds?: ImportErrorKind[],
 ): Promise<void> {
-  if (!client || !bucket) return;
+  if (!isImportNeonReady() && (!client || !bucket)) return;
   try {
     const state = await loadImportErrorQueueFromS3(client, bucket, true);
     const nowIso = new Date().toISOString();
@@ -1702,6 +1975,48 @@ async function recordValidationReportErrors(
   return entries;
 }
 
+let scratchPlansListCache: {
+  expiresAt: number;
+  plans: ScratchPlanState[];
+} | null = null;
+let scratchPlansListInFlight: Promise<ScratchPlanState[]> | null = null;
+const knownInvalidatedScratchJobIds = new Set<string>();
+
+function invalidateScratchPlansListCache(clearKnownInvalidated = false): void {
+  scratchPlansListCache = null;
+  if (clearKnownInvalidated) {
+    knownInvalidatedScratchJobIds.clear();
+  }
+}
+
+function upsertScratchPlanInCache(plan: ScratchPlanState): void {
+  if (plan.invalidatedAt) {
+    knownInvalidatedScratchJobIds.add(plan.jobId);
+  } else {
+    knownInvalidatedScratchJobIds.delete(plan.jobId);
+  }
+  if (!scratchPlansListCache) return;
+  const filtered = scratchPlansListCache.plans.filter((p) => p.jobId !== plan.jobId);
+  if (!plan.invalidatedAt) {
+    filtered.unshift(plan);
+  }
+  scratchPlansListCache = {
+    expiresAt: Math.max(scratchPlansListCache.expiresAt, Date.now() + 20_000),
+    plans: filtered,
+  };
+}
+
+function removeScratchPlanFromCache(jobId: string, markInvalidated = false): void {
+  if (markInvalidated) {
+    knownInvalidatedScratchJobIds.add(jobId);
+  }
+  if (!scratchPlansListCache) return;
+  scratchPlansListCache = {
+    expiresAt: scratchPlansListCache.expiresAt,
+    plans: scratchPlansListCache.plans.filter((p) => p.jobId !== jobId),
+  };
+}
+
 async function saveScratchPlan(
   client: S3Client,
   bucket: string,
@@ -1713,11 +2028,35 @@ async function saveScratchPlan(
     plan.lastResumableStage = plan.stage;
   }
   const statusRecord = buildJobStatusRecord(plan, true);
-  await Promise.all([
-    s3WriteJson(client, bucket, scratchKey(plan.jobId, "plan.json"), plan),
-    s3WriteJson(client, bucket, scratchKey(plan.jobId, "status.json"), statusRecord),
-    saveArchivedStatusRecord(client, bucket, statusRecord).catch(() => {}),
-  ]);
+  if (isImportNeonReady()) {
+    await saveImportJobInNeon({
+      jobId: plan.jobId,
+      novelId: plan.novelId,
+      title: plan.title,
+      author: plan.author,
+      status: plan.status,
+      stage: plan.stage,
+      isReimport: Boolean(plan.isReimport),
+      progressPercent: plan.progressPercent,
+      completedChapters: plan.completedChapterIndices.length,
+      totalChapters: plan.totalChapters,
+      actualCostUsd: plan.actualCostUsd,
+      hasScratchCheckpoint: true,
+      invalidatedAt: plan.invalidatedAt ?? null,
+      startedAt: plan.startedAt,
+      updatedAt: plan.updatedAt,
+      planJson: plan,
+      statusJson: statusRecord,
+    });
+    upsertArchivedStatusInCache(statusRecord);
+  } else {
+    await Promise.all([
+      s3WriteJson(client, bucket, scratchKey(plan.jobId, "plan.json"), plan),
+      s3WriteJson(client, bucket, scratchKey(plan.jobId, "status.json"), statusRecord),
+      saveArchivedStatusRecord(client, bucket, statusRecord).catch(() => {}),
+    ]);
+  }
+  upsertScratchPlanInCache(plan);
 }
 
 async function loadScratchPlan(
@@ -1726,7 +2065,34 @@ async function loadScratchPlan(
   jobId: string,
 ): Promise<ScratchPlanState | null> {
   if (!SAFE_JOB_ID_RE.test(jobId)) return null;
-  return s3ReadJson<ScratchPlanState>(client, bucket, scratchKey(jobId, "plan.json"));
+  if (isImportNeonReady()) {
+    const fromNeon = await loadImportJobPlanFromNeon<ScratchPlanState>(jobId).catch(() => null);
+    if (fromNeon) return fromNeon;
+  }
+  const fromS3 = await s3ReadJson<ScratchPlanState>(client, bucket, scratchKey(jobId, "plan.json"));
+  if (fromS3 && isImportNeonReady()) {
+    const statusRecord = buildJobStatusRecord(fromS3, true);
+    void saveImportJobInNeon({
+      jobId: fromS3.jobId,
+      novelId: fromS3.novelId,
+      title: fromS3.title,
+      author: fromS3.author,
+      status: fromS3.status,
+      stage: fromS3.stage,
+      isReimport: Boolean(fromS3.isReimport),
+      progressPercent: fromS3.progressPercent,
+      completedChapters: fromS3.completedChapterIndices?.length || 0,
+      totalChapters: fromS3.totalChapters || 0,
+      actualCostUsd: fromS3.actualCostUsd || 0,
+      hasScratchCheckpoint: true,
+      invalidatedAt: fromS3.invalidatedAt ?? null,
+      startedAt: fromS3.startedAt,
+      updatedAt: fromS3.updatedAt,
+      planJson: fromS3,
+      statusJson: statusRecord,
+    }).catch(() => {});
+  }
+  return fromS3;
 }
 
 async function deleteScratchFolder(
@@ -1763,50 +2129,660 @@ async function deleteScratchFolder(
   return deleted;
 }
 
-async function listScratchPlansFromS3(
+const LIVE_SCRATCH_ACTIVITY_TTL_MS = 90_000;
+let scratchDedupInFlight: Promise<number> | null = null;
+let lastScratchDedupAt = 0;
+
+async function deleteScratchAndArchivedJob(
   client: S3Client,
   bucket: string,
-): Promise<ScratchPlanState[]> {
-  try {
-    const allPrefixes: string[] = [];
-    let continuationToken: string | undefined;
-    do {
-      const listRes = await client.send(
-        new ListObjectsV2Command({
+  jobId: string,
+): Promise<void> {
+  if (!SAFE_JOB_ID_RE.test(jobId)) return;
+  recentCompletedJobs.delete(jobId);
+  await Promise.all([
+    isImportNeonReady() ? deleteImportJobFromNeon(jobId).catch(() => {}) : Promise.resolve(),
+    deleteScratchFolder(client, bucket, jobId).catch(() => 0),
+    client
+      .send(
+        new DeleteObjectCommand({
           Bucket: bucket,
-          Prefix: `${SCRATCH_PREFIX}/`,
-          Delimiter: "/",
-          ContinuationToken: continuationToken,
+          Key: `${IMPORT_STATUS_ARCHIVE_PREFIX}/${jobId}.json`,
+        }),
+      )
+      .catch(() => {}),
+  ]);
+  removeScratchPlanFromCache(jobId, false);
+  if (archivedStatusListCache) {
+    archivedStatusListCache = {
+      expiresAt: archivedStatusListCache.expiresAt,
+      records: archivedStatusListCache.records.filter((r) => r.jobId !== jobId),
+    };
+  }
+}
+
+async function invalidateScratchAndArchivedJob(
+  client: S3Client,
+  bucket: string,
+  jobId: string,
+  opts: {
+    reason: string;
+    supersededByJobId?: string | null;
+    runId?: string | null;
+    existingPlan?: ScratchPlanState | null;
+  },
+): Promise<{
+  invalidatedAt: number;
+  hadPlan: boolean;
+  hadArchive: boolean;
+  beforePlan: ScratchPlanState | null;
+  beforeArchive: ImportJobStatusRecord | null;
+}> {
+  const invalidatedAt = Date.now();
+  if (!SAFE_JOB_ID_RE.test(jobId)) {
+    return { invalidatedAt, hadPlan: false, hadArchive: false, beforePlan: null, beforeArchive: null };
+  }
+  recentCompletedJobs.delete(jobId);
+
+  const [loadedPlan, loadedArchive] = await Promise.all([
+    opts.existingPlan !== undefined
+      ? Promise.resolve(opts.existingPlan)
+      : loadScratchPlan(client, bucket, jobId).catch(() => null),
+    loadJobStatusRecordFromS3(client, bucket, jobId).catch(() => null),
+  ]);
+
+  const beforePlan: ScratchPlanState | null = loadedPlan
+    ? (JSON.parse(JSON.stringify(loadedPlan)) as ScratchPlanState)
+    : null;
+  const beforeArchive: ImportJobStatusRecord | null = loadedArchive
+    ? (JSON.parse(JSON.stringify(loadedArchive)) as ImportJobStatusRecord)
+    : null;
+
+  const marker: ScratchInvalidationMarker = {
+    version: 1,
+    jobId,
+    invalidatedAt,
+    reason: opts.reason,
+    supersededByJobId: opts.supersededByJobId || null,
+    runId: opts.runId || null,
+    hadPlan: Boolean(beforePlan),
+    hadArchive: Boolean(beforeArchive),
+    previousPlanSnapshot: beforePlan,
+    previousStatusArchiveSnapshot: beforeArchive,
+  };
+
+  const writes: Promise<unknown>[] = [];
+  if (!isImportNeonReady()) {
+    writes.push(s3WriteJson(client, bucket, scratchKey(jobId, "invalidated.json"), marker));
+  }
+
+  if (loadedPlan) {
+    const updatedPlan: ScratchPlanState = JSON.parse(JSON.stringify(loadedPlan));
+    updatedPlan.invalidatedAt = invalidatedAt;
+    updatedPlan.invalidatedReason = opts.reason;
+    updatedPlan.supersededByJobId = opts.supersededByJobId || null;
+    updatedPlan.invalidatedRunId = opts.runId || null;
+    appendPlanLog(
+      updatedPlan,
+      `Soft-invalidated (${opts.reason}${opts.supersededByJobId ? `; superseded by ${opts.supersededByJobId}` : ""}${opts.runId ? `; run ${opts.runId}` : ""}) — preserved for reversibility.`,
+    );
+    const updatedStatus = buildJobStatusRecord(updatedPlan, true);
+    if (isImportNeonReady()) {
+      writes.push(
+        saveImportJobInNeon({
+          jobId: updatedPlan.jobId,
+          novelId: updatedPlan.novelId,
+          title: updatedPlan.title,
+          author: updatedPlan.author,
+          status: updatedPlan.status,
+          stage: updatedPlan.stage,
+          isReimport: Boolean(updatedPlan.isReimport),
+          progressPercent: updatedPlan.progressPercent,
+          completedChapters: updatedPlan.completedChapterIndices?.length || 0,
+          totalChapters: updatedPlan.totalChapters || 0,
+          actualCostUsd: updatedPlan.actualCostUsd || 0,
+          hasScratchCheckpoint: true,
+          invalidatedAt,
+          startedAt: updatedPlan.startedAt,
+          updatedAt: updatedPlan.updatedAt,
+          planJson: updatedPlan,
+          statusJson: updatedStatus,
         }),
       );
-      for (const p of listRes.CommonPrefixes || []) {
-        if (p.Prefix) allPrefixes.push(p.Prefix);
-      }
-      continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
-    } while (continuationToken && allPrefixes.length < 500);
-
-    // Job IDs embed chronological base36 timestamps (imp_<ts36>_<rand>), so sort newest-first
-    const sortedJobIds = allPrefixes
-      .map((prefix) => prefix.replace(`${SCRATCH_PREFIX}/`, "").replace(/\/$/, ""))
-      .filter((jobId) => SAFE_JOB_ID_RE.test(jobId))
-      .sort((a, b) => b.localeCompare(a))
-      .slice(0, 60);
-
-    const plans: ScratchPlanState[] = [];
-    const batchSize = 15;
-    for (let i = 0; i < sortedJobIds.length; i += batchSize) {
-      const batch = sortedJobIds.slice(i, i + batchSize);
-      const loaded = await Promise.all(
-        batch.map((jobId) => loadScratchPlan(client, bucket, jobId).catch(() => null)),
+      upsertArchivedStatusInCache(updatedStatus);
+    } else {
+      writes.push(
+        s3WriteJson(client, bucket, scratchKey(jobId, "plan.json"), updatedPlan),
+        s3WriteJson(client, bucket, scratchKey(jobId, "status.json"), updatedStatus),
+        saveArchivedStatusRecord(client, bucket, updatedStatus).catch(() => {}),
       );
-      for (const p of loaded) {
-        if (p) plans.push(p);
+    }
+  } else if (loadedArchive) {
+    const updatedArchive: ImportJobStatusRecord = {
+      ...JSON.parse(JSON.stringify(loadedArchive)),
+      invalidatedAt,
+      invalidatedReason: opts.reason,
+      supersededByJobId: opts.supersededByJobId || null,
+      invalidatedRunId: opts.runId || null,
+    };
+    writes.push(saveArchivedStatusRecord(client, bucket, updatedArchive).catch(() => {}));
+  }
+
+  removeScratchPlanFromCache(jobId, true);
+  knownInvalidatedArchiveJobIds.add(jobId);
+  await Promise.all(writes);
+
+  return {
+    invalidatedAt,
+    hadPlan: Boolean(beforePlan),
+    hadArchive: Boolean(beforeArchive),
+    beforePlan,
+    beforeArchive,
+  };
+}
+
+async function invalidateArchivedStatusOnly(
+  client: S3Client,
+  bucket: string,
+  jobId: string,
+  opts: {
+    reason: string;
+    supersededByJobId?: string | null;
+    runId?: string | null;
+    existingArchive?: ImportJobStatusRecord | null;
+  },
+): Promise<{
+  invalidatedAt: number;
+  beforeArchive: ImportJobStatusRecord | null;
+}> {
+  const invalidatedAt = Date.now();
+  if (!SAFE_JOB_ID_RE.test(jobId)) {
+    return { invalidatedAt, beforeArchive: null };
+  }
+  const loadedArchive =
+    opts.existingArchive !== undefined
+      ? opts.existingArchive
+      : await loadJobStatusRecordFromS3(client, bucket, jobId).catch(() => null);
+  if (!loadedArchive) {
+    return { invalidatedAt, beforeArchive: null };
+  }
+  const beforeArchive: ImportJobStatusRecord = JSON.parse(JSON.stringify(loadedArchive));
+  const updatedArchive: ImportJobStatusRecord = {
+    ...JSON.parse(JSON.stringify(loadedArchive)),
+    invalidatedAt,
+    invalidatedReason: opts.reason,
+    supersededByJobId: opts.supersededByJobId || null,
+    invalidatedRunId: opts.runId || null,
+  };
+  await saveArchivedStatusRecord(client, bucket, updatedArchive);
+  return { invalidatedAt, beforeArchive };
+}
+
+async function listScratchPlansFromS3(
+  client: S3Client | null,
+  bucket: string | undefined,
+  maxPlans = 500,
+  forceRefresh = false,
+): Promise<ScratchPlanState[]> {
+  if (!forceRefresh && scratchPlansListCache && scratchPlansListCache.expiresAt > Date.now()) {
+    return scratchPlansListCache.plans.slice(0, maxPlans);
+  }
+  if (scratchPlansListInFlight) {
+    const shared = await scratchPlansListInFlight;
+    return shared.slice(0, maxPlans);
+  }
+
+  const run = (async (): Promise<ScratchPlanState[]> => {
+    try {
+      if (isImportNeonReady()) {
+        const neonRes = await listImportJobPlansFromNeon<ScratchPlanState>(Math.max(1, maxPlans));
+        if (neonRes.count > 0 || neonScratchPlansMigratedFromS3 || !client || !bucket) {
+          neonScratchPlansMigratedFromS3 = true;
+          scratchPlansListCache = {
+            expiresAt: Date.now() + 20_000,
+            plans: neonRes.plans,
+          };
+          return neonRes.plans;
+        }
+      }
+
+      if (!client || !bucket) return [];
+
+      const allPrefixes: string[] = [];
+      let continuationToken: string | undefined;
+      do {
+        const listRes = await client.send(
+          new ListObjectsV2Command({
+            Bucket: bucket,
+            Prefix: `${SCRATCH_PREFIX}/`,
+            Delimiter: "/",
+            ContinuationToken: continuationToken,
+          }),
+        );
+        for (const p of listRes.CommonPrefixes || []) {
+          if (p.Prefix) allPrefixes.push(p.Prefix);
+        }
+        continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+      } while (continuationToken && allPrefixes.length < 1500);
+
+      // Job IDs embed chronological base36 timestamps (imp_<ts36>_<rand>), so sort newest-first
+      const sortedJobIds = allPrefixes
+        .map((prefix) => prefix.replace(`${SCRATCH_PREFIX}/`, "").replace(/\/$/, ""))
+        .filter((jobId) => SAFE_JOB_ID_RE.test(jobId) && !knownInvalidatedScratchJobIds.has(jobId))
+        .sort((a, b) => b.localeCompare(a))
+        .slice(0, Math.max(1, maxPlans));
+
+      const plans: ScratchPlanState[] = [];
+      const batchSize = 24;
+      for (let i = 0; i < sortedJobIds.length; i += batchSize) {
+        const batch = sortedJobIds.slice(i, i + batchSize);
+        const loaded = await Promise.all(
+          batch.map((jobId) =>
+            s3ReadJson<ScratchPlanState>(client, bucket, scratchKey(jobId, "plan.json")).catch(
+              () => null,
+            ),
+          ),
+        );
+        for (let idx = 0; idx < loaded.length; idx++) {
+          const p = loaded[idx];
+          const jobId = batch[idx];
+          if (!p) continue;
+          if (isImportNeonReady()) {
+            const statusRec = buildJobStatusRecord(p, true);
+            await saveImportJobInNeon({
+              jobId: p.jobId,
+              novelId: p.novelId,
+              title: p.title,
+              author: p.author,
+              status: p.status,
+              stage: p.stage,
+              isReimport: Boolean(p.isReimport),
+              progressPercent: p.progressPercent,
+              completedChapters: p.completedChapterIndices?.length || 0,
+              totalChapters: p.totalChapters || 0,
+              actualCostUsd: p.actualCostUsd || 0,
+              hasScratchCheckpoint: true,
+              invalidatedAt: p.invalidatedAt ?? null,
+              startedAt: p.startedAt,
+              updatedAt: p.updatedAt,
+              planJson: p,
+              statusJson: statusRec,
+            }).catch(() => {});
+          }
+          if (p.invalidatedAt) {
+            knownInvalidatedScratchJobIds.add(jobId);
+          } else {
+            knownInvalidatedScratchJobIds.delete(jobId);
+            plans.push(p);
+          }
+        }
+      }
+      if (isImportNeonReady()) {
+        neonScratchPlansMigratedFromS3 = true;
+      }
+      scratchPlansListCache = {
+        expiresAt: Date.now() + 30_000,
+        plans,
+      };
+      return plans;
+    } catch (err: any) {
+      console.warn("[BookImportPipeline] listScratchPlansFromS3 warning:", err?.message || err);
+      return scratchPlansListCache?.plans || [];
+    } finally {
+      scratchPlansListInFlight = null;
+    }
+  })();
+
+  scratchPlansListInFlight = run;
+  const all = await run;
+  return all.slice(0, maxPlans);
+}
+
+interface RecoverableScratchMatchCriteria {
+  novelId?: string;
+  title?: string;
+  author?: string;
+  isReimport?: boolean;
+}
+
+interface BookJobIdentity {
+  jobId?: string;
+  novelId?: string;
+  title?: string;
+  author?: string;
+}
+
+function normalizeScratchBookMatchText(value?: string | null): string {
+  return String(value || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/^(the|a|an)\s+/i, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stripSubtitleForBookMatch(value?: string | null): string {
+  const raw = String(value || "").trim();
+  const base = raw.split(/\s*(?::|;|—|–| - |\()\s*/)[0] || raw;
+  return normalizeScratchBookMatchText(base);
+}
+
+function boundedEditDistance(a: string, b: string, maxDist = 2): number {
+  if (a === b) return 0;
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+function areAuthorsCompatibleForScratchMatch(
+  a?: string | null,
+  b?: string | null,
+): boolean {
+  const normA = normalizeScratchBookMatchText(a);
+  const normB = normalizeScratchBookMatchText(b);
+  if (!normA || !normB || normA === "unknown author" || normB === "unknown author") {
+    return true;
+  }
+  if (normA === normB || normA.includes(normB) || normB.includes(normA)) {
+    return true;
+  }
+  const tokensA = normA.split(" ").filter(Boolean);
+  const tokensB = normB.split(" ").filter(Boolean);
+  const surnameA = tokensA[tokensA.length - 1] || "";
+  const surnameB = tokensB[tokensB.length - 1] || "";
+  if (surnameA.length >= 3 && surnameB.length >= 3) {
+    if (surnameA === surnameB) return true;
+    if (surnameA.length >= 5 && surnameB.length >= 5) {
+      if (boundedEditDistance(surnameA, surnameB, 2) <= 2) return true;
+    }
+  }
+  return false;
+}
+
+function doBookJobsMatch(a: BookJobIdentity, b: BookJobIdentity): boolean {
+  if (a.jobId && b.jobId && a.jobId === b.jobId) return true;
+
+  const slugA = a.novelId?.trim() ? slugifyBookId(a.novelId.trim()) : "";
+  const slugB = b.novelId?.trim() ? slugifyBookId(b.novelId.trim()) : "";
+  if (slugA.length >= 2 && slugB.length >= 2 && slugA === slugB) {
+    return true;
+  }
+
+  if (!areAuthorsCompatibleForScratchMatch(a.author, b.author)) {
+    return false;
+  }
+
+  const titleSlugA = a.title?.trim() ? slugifyBookId(a.title.trim()) : "";
+  const titleSlugB = b.title?.trim() ? slugifyBookId(b.title.trim()) : "";
+  if (
+    (titleSlugA.length >= 3 && slugB.length >= 3 && titleSlugA === slugB) ||
+    (titleSlugB.length >= 3 && slugA.length >= 3 && titleSlugB === slugA)
+  ) {
+    return true;
+  }
+
+  const normA = normalizeScratchBookMatchText(a.title);
+  const normB = normalizeScratchBookMatchText(b.title);
+  if (normA.length >= 3 && normB.length >= 3 && normA === normB) {
+    return true;
+  }
+
+  const baseA = stripSubtitleForBookMatch(a.title);
+  const baseB = stripSubtitleForBookMatch(b.title);
+  if (
+    baseA.length >= 4 &&
+    baseB.length >= 4 &&
+    (baseA === baseB || normA === baseB || normB === baseA)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function groupBySameBook<T>(items: T[], getIdentity: (item: T) => BookJobIdentity): T[][] {
+  const n = items.length;
+  if (n <= 1) return n === 1 ? [[items[0]]] : [];
+  const identities = items.map(getIdentity);
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (doBookJobsMatch(identities[i], identities[j])) {
+        union(i, j);
       }
     }
-    return plans;
-  } catch {
-    return [];
   }
+
+  const groups = new Map<number, T[]>();
+  for (let i = 0; i < n; i++) {
+    const root = find(i);
+    let bucket = groups.get(root);
+    if (!bucket) {
+      bucket = [];
+      groups.set(root, bucket);
+    }
+    bucket.push(items[i]);
+  }
+  return Array.from(groups.values());
+}
+
+function doesScratchPlanMatchBook(
+  plan: ScratchPlanState,
+  criteria: RecoverableScratchMatchCriteria,
+): boolean {
+  if (plan.status === "completed") return false;
+  return doBookJobsMatch(
+    {
+      novelId: plan.novelId,
+      title: plan.title,
+      author: plan.author,
+    },
+    {
+      novelId: criteria.novelId,
+      title: criteria.title,
+      author: criteria.author,
+    },
+  );
+}
+
+function isScratchPlanActivelyRunning(
+  plan: ScratchPlanState,
+  activeJobIds?: Set<string>,
+): boolean {
+  if (activeStepLocks.has(plan.jobId)) return true;
+  if (activeJobIds && activeJobIds.has(plan.jobId)) return true;
+  return Boolean(
+    plan.status === "running" &&
+      typeof plan.updatedAt === "number" &&
+      Date.now() - plan.updatedAt < LIVE_SCRATCH_ACTIVITY_TTL_MS,
+  );
+}
+
+function compareRecoverableScratchPlans(
+  a: ScratchPlanState,
+  b: ScratchPlanState,
+  activeJobIds?: Set<string>,
+): number {
+  const aLive = isScratchPlanActivelyRunning(a, activeJobIds) ? 1 : 0;
+  const bLive = isScratchPlanActivelyRunning(b, activeJobIds) ? 1 : 0;
+  if (bLive !== aLive) return bLive - aLive;
+
+  const aReview = a.status === "awaiting_review" ? 1 : 0;
+  const bReview = b.status === "awaiting_review" ? 1 : 0;
+  if (bReview !== aReview) return bReview - aReview;
+
+  const aChapters =
+    (Array.isArray(a.completedChapterIndices) ? a.completedChapterIndices.length : 0) +
+    (Array.isArray(a.abridgedCompletedIndices) ? a.abridgedCompletedIndices.length : 0);
+  const bChapters =
+    (Array.isArray(b.completedChapterIndices) ? b.completedChapterIndices.length : 0) +
+    (Array.isArray(b.abridgedCompletedIndices) ? b.abridgedCompletedIndices.length : 0);
+  if (bChapters !== aChapters) return bChapters - aChapters;
+
+  const aPct = Number(a.progressPercent || 0);
+  const bPct = Number(b.progressPercent || 0);
+  if (bPct !== aPct) return bPct - aPct;
+
+  return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0);
+}
+
+function pickBestRecoverableScratchPlan(
+  plans: ScratchPlanState[],
+  criteria: RecoverableScratchMatchCriteria,
+  excludeJobIds?: Set<string>,
+  activeJobIds?: Set<string>,
+): ScratchPlanState | null {
+  const candidates = plans.filter(
+    (p) => (!excludeJobIds || !excludeJobIds.has(p.jobId)) && doesScratchPlanMatchBook(p, criteria),
+  );
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => compareRecoverableScratchPlans(a, b, activeJobIds));
+  return candidates[0];
+}
+
+async function deduplicateScratchPlansInS3(
+  client: S3Client,
+  bucket: string,
+  opts?: { activeJobIds?: Set<string>; force?: boolean },
+): Promise<number> {
+  if (!opts?.force && Date.now() - lastScratchDedupAt < 30_000) {
+    return 0;
+  }
+  if (scratchDedupInFlight) {
+    return scratchDedupInFlight;
+  }
+  scratchDedupInFlight = (async () => {
+    try {
+      lastScratchDedupAt = Date.now();
+      const plans = await listScratchPlansFromS3(client, bucket, 500);
+      const nonCompleted = plans.filter((p) => p.status !== "completed");
+      if (nonCompleted.length <= 1) return 0;
+
+      const groups = groupBySameBook(nonCompleted, (p) => ({
+        jobId: p.jobId,
+        novelId: p.novelId,
+        title: p.title,
+        author: p.author,
+      }));
+
+      let removedCount = 0;
+      for (const group of groups) {
+        if (group.length <= 1) continue;
+        group.sort((a, b) => compareRecoverableScratchPlans(a, b, opts?.activeJobIds));
+        const keeper = group[0];
+        for (const dup of group.slice(1)) {
+          if (isScratchPlanActivelyRunning(dup, opts?.activeJobIds)) continue;
+          await invalidateScratchAndArchivedJob(client, bucket, dup.jobId, {
+            reason: "duplicate_book_scratch_dedup",
+            supersededByJobId: keeper.jobId,
+            existingPlan: dup,
+          });
+          removedCount += 1;
+        }
+        if (group.length > 1) {
+          console.log(
+            `[BookImportPipeline] Deduplicated S3 scratch jobs for "${keeper.title}" (${keeper.novelId}): kept ${keeper.jobId} (${keeper.progressPercent}%), soft-invalidated ${group.length - 1} duplicate(s).`,
+          );
+        }
+      }
+      return removedCount;
+    } catch (err: any) {
+      console.warn("[BookImportPipeline] deduplicateScratchPlansInS3 warning:", err?.message || err);
+      return 0;
+    } finally {
+      scratchDedupInFlight = null;
+    }
+  })();
+  return scratchDedupInFlight;
+}
+
+async function findRecoverableScratchJobInternal(
+  deps: BookImportPipelineDeps,
+  criteria: RecoverableScratchMatchCriteria,
+): Promise<ImportJobSnapshot | null> {
+  const s3Client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!s3Client || !bucket) return null;
+  const plans = await listScratchPlansFromS3(s3Client, bucket, 500);
+  const match = pickBestRecoverableScratchPlan(plans, criteria);
+  if (!match) return null;
+  return buildSnapshotFromPlan(
+    s3Client,
+    bucket,
+    match,
+    match.status === "awaiting_review",
+  );
+}
+
+async function findRecoverableScratchJobsForItemsInternal(
+  deps: BookImportPipelineDeps,
+  items: Array<{
+    itemId: string;
+    novelId?: string;
+    title?: string;
+    author?: string;
+    isReimport?: boolean;
+  }>,
+  excludeJobIds?: Set<string>,
+): Promise<Map<string, ImportJobSnapshot>> {
+  const result = new Map<string, ImportJobSnapshot>();
+  const s3Client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!s3Client || !bucket || items.length === 0) return result;
+  const plans = await listScratchPlansFromS3(s3Client, bucket, 500);
+  const recoverablePlans = plans.filter((p) => p.status !== "completed");
+  if (recoverablePlans.length === 0) return result;
+
+  const claimed = new Set<string>(excludeJobIds ? Array.from(excludeJobIds) : []);
+  for (const item of items) {
+    const match = pickBestRecoverableScratchPlan(
+      recoverablePlans,
+      {
+        novelId: item.novelId,
+        title: item.title,
+        author: item.author,
+        isReimport: item.isReimport,
+      },
+      claimed,
+    );
+    if (!match) continue;
+    claimed.add(match.jobId);
+    const snap = await buildSnapshotFromPlan(
+      s3Client,
+      bucket,
+      match,
+      match.status === "awaiting_review",
+    );
+    result.set(item.itemId, snap);
+  }
+  return result;
 }
 
 async function buildSnapshotFromPlan(
@@ -1900,6 +2876,7 @@ async function buildSnapshotFromPlan(
   return {
     jobId: plan.jobId,
     novelId: plan.novelId,
+    ...(plan.queueItemId ? { queueItemId: plan.queueItemId } : {}),
     ...(plan.isReimport ? { isReimport: true } : {}),
     title: plan.title,
     author: plan.author,
@@ -1937,6 +2914,35 @@ async function buildSnapshotFromPlan(
 // Server-Side Cached S3 Catalog Manifest (Instant Landing Load + ETag)
 // ============================================================================
 
+let neonCatalogMigratedFromS3 = false;
+
+function buildCatalogManifestCacheEntry(
+  records: ImportedCatalogRecord[],
+  version: number,
+  updatedAt?: string,
+): CatalogManifestCache {
+  const latestUpdatedAt =
+    updatedAt ||
+    records.reduce(
+      (max, rec) => (rec.updatedAt && rec.updatedAt > max ? rec.updatedAt : max),
+      "",
+    ) ||
+    new Date().toISOString();
+  const payload: CatalogManifestPayload = {
+    version,
+    updatedAt: latestUpdatedAt,
+    records,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(payload), "utf8");
+  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
+  return {
+    payload,
+    jsonBuffer,
+    etag,
+    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
+  };
+}
+
 async function loadCatalogManifestFromS3(
   deps: BookImportPipelineDeps,
   forceRefresh = false,
@@ -1947,6 +2953,21 @@ async function loadCatalogManifestFromS3(
 
   const client = deps.getS3Client();
   const bucket = deps.getS3Bucket();
+
+  if (isImportNeonReady()) {
+    try {
+      const neonRecords = await listImportedNovelsFromNeon();
+      if (neonRecords.length > 0 || neonCatalogMigratedFromS3 || !client || !bucket) {
+        neonCatalogMigratedFromS3 = true;
+        const nextVersion = (catalogManifestCache?.payload.version || 0) + 1;
+        catalogManifestCache = buildCatalogManifestCacheEntry(neonRecords, nextVersion);
+        return catalogManifestCache;
+      }
+    } catch (err: any) {
+      console.warn("[CatalogManifest] Failed to read imported_novels from Neon:", err?.message || err);
+    }
+  }
+
   let payload: CatalogManifestPayload = {
     version: 1,
     updatedAt: new Date().toISOString(),
@@ -1969,20 +2990,25 @@ async function loadCatalogManifestFromS3(
               : new Date().toISOString(),
           records: parsed.records,
         };
+        if (isImportNeonReady() && payload.records.length > 0) {
+          await bulkUpsertImportedNovelsInNeon(payload.records).catch((err) => {
+            console.warn("[CatalogManifest] One-time S3->Neon backfill warning:", err?.message || err);
+          });
+        }
+      }
+      if (isImportNeonReady()) {
+        neonCatalogMigratedFromS3 = true;
       }
     } catch (err: any) {
       console.warn("[CatalogManifest] Failed to read S3 manifest:", err?.message || err);
     }
   }
 
-  const jsonBuffer = Buffer.from(JSON.stringify(payload), "utf8");
-  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-  catalogManifestCache = {
-    payload,
-    jsonBuffer,
-    etag,
-    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-  };
+  catalogManifestCache = buildCatalogManifestCacheEntry(
+    payload.records,
+    payload.version,
+    payload.updatedAt,
+  );
   return catalogManifestCache;
 }
 
@@ -1999,6 +3025,20 @@ async function upsertCatalogManifestRecord(
   record: ImportedCatalogRecord,
 ): Promise<boolean> {
   return withCatalogManifestWriteLock(async () => {
+    if (isImportNeonReady()) {
+      await upsertImportedNovelInNeon(record);
+      neonCatalogMigratedFromS3 = true;
+      void markImportQueueMatchingBookImportedInNeon({
+        novelId: record.id,
+        title: record.metadata?.title,
+        author: record.metadata?.author,
+      }).catch(() => {});
+      const allRecords = await listImportedNovelsFromNeon();
+      const nextVersion = (catalogManifestCache?.payload.version || 0) + 1;
+      catalogManifestCache = buildCatalogManifestCacheEntry(allRecords, nextVersion);
+      return true;
+    }
+
     const client = deps.getS3Client();
     const bucket = deps.getS3Bucket();
     if (!client || !bucket) return false;
@@ -2021,13 +3061,11 @@ async function upsertCatalogManifestRecord(
         CacheControl: "no-cache",
       }),
     );
-    const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-    catalogManifestCache = {
-      payload: nextPayload,
-      jsonBuffer,
-      etag,
-      expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-    };
+    catalogManifestCache = buildCatalogManifestCacheEntry(
+      nextPayload.records,
+      nextPayload.version,
+      nextPayload.updatedAt,
+    );
     return true;
   });
 }
@@ -2037,6 +3075,14 @@ async function removeCatalogManifestRecord(
   novelId: string,
 ): Promise<boolean> {
   return withCatalogManifestWriteLock(async () => {
+    if (isImportNeonReady()) {
+      await deleteImportedNovelFromNeon(novelId);
+      const allRecords = await listImportedNovelsFromNeon();
+      const nextVersion = (catalogManifestCache?.payload.version || 0) + 1;
+      catalogManifestCache = buildCatalogManifestCacheEntry(allRecords, nextVersion);
+      return true;
+    }
+
     const client = deps.getS3Client();
     const bucket = deps.getS3Bucket();
     if (!client || !bucket) return false;
@@ -2058,13 +3104,11 @@ async function removeCatalogManifestRecord(
         CacheControl: "no-cache",
       }),
     );
-    const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-    catalogManifestCache = {
-      payload: nextPayload,
-      jsonBuffer,
-      etag,
-      expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-    };
+    catalogManifestCache = buildCatalogManifestCacheEntry(
+      nextPayload.records,
+      nextPayload.version,
+      nextPayload.updatedAt,
+    );
     return true;
   });
 }
@@ -2093,26 +3137,62 @@ export async function loadImportedCatalogRecordsFromS3(
   return Array.isArray(manifest.payload.records) ? manifest.payload.records : [];
 }
 
+async function persistPatchedCatalogRecords(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
+  current: CatalogManifestCache,
+  nextRecords: ImportedCatalogRecord[],
+  changedRecords: ImportedCatalogRecord[],
+): Promise<void> {
+  if (isImportNeonReady()) {
+    await bulkUpsertImportedNovelsInNeon(changedRecords);
+    catalogManifestCache = buildCatalogManifestCacheEntry(
+      nextRecords,
+      current.payload.version + 1,
+    );
+    return;
+  }
+  const client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!client || !bucket) return;
+  const nextPayload: CatalogManifestPayload = {
+    version: current.payload.version + 1,
+    updatedAt: new Date().toISOString(),
+    records: nextRecords,
+  };
+  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: CATALOG_MANIFEST_S3_KEY,
+      Body: jsonBuffer,
+      ContentType: "application/json; charset=utf-8",
+      CacheControl: "no-cache",
+    }),
+  );
+  catalogManifestCache = buildCatalogManifestCacheEntry(
+    nextPayload.records,
+    nextPayload.version,
+    nextPayload.updatedAt,
+  );
+}
+
 export async function patchImportedCatalogManifestTranslators(
   deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   translatorsByNovelId: Map<string, string>,
 ): Promise<number> {
-  const client = deps.getS3Client();
-  const bucket = deps.getS3Bucket();
-  if (!client || !bucket || translatorsByNovelId.size === 0) return 0;
+  if (translatorsByNovelId.size === 0) return 0;
 
   const current = await loadCatalogManifestFromS3(
     deps as BookImportPipelineDeps,
     true,
   );
-  let updatedCount = 0;
+  const changed: ImportedCatalogRecord[] = [];
   const nextRecords = current.payload.records.map((record) => {
     const nextTranslator = translatorsByNovelId.get(record.id);
     if (!nextTranslator || record.metadata?.translatedBy === nextTranslator) {
       return record;
     }
-    updatedCount += 1;
-    return {
+    const updated: ImportedCatalogRecord = {
       ...record,
       metadata: {
         ...record.metadata,
@@ -2120,55 +3200,32 @@ export async function patchImportedCatalogManifestTranslators(
       },
       updatedAt: new Date().toISOString(),
     };
+    changed.push(updated);
+    return updated;
   });
 
-  if (updatedCount === 0) return 0;
-
-  const nextPayload: CatalogManifestPayload = {
-    version: current.payload.version + 1,
-    updatedAt: new Date().toISOString(),
-    records: nextRecords,
-  };
-  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: CATALOG_MANIFEST_S3_KEY,
-      Body: jsonBuffer,
-      ContentType: "application/json; charset=utf-8",
-      CacheControl: "no-cache",
-    }),
-  );
-  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-  catalogManifestCache = {
-    payload: nextPayload,
-    jsonBuffer,
-    etag,
-    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-  };
-  return updatedCount;
+  if (changed.length === 0) return 0;
+  await persistPatchedCatalogRecords(deps, current, nextRecords, changed);
+  return changed.length;
 }
 
 export async function patchImportedCatalogManifestOriginalPageLengths(
   deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   pageLengthsByNovelId: Map<string, number>,
 ): Promise<number> {
-  const client = deps.getS3Client();
-  const bucket = deps.getS3Bucket();
-  if (!client || !bucket || pageLengthsByNovelId.size === 0) return 0;
+  if (pageLengthsByNovelId.size === 0) return 0;
 
   const current = await loadCatalogManifestFromS3(
     deps as BookImportPipelineDeps,
     true,
   );
-  let updatedCount = 0;
+  const changed: ImportedCatalogRecord[] = [];
   const nextRecords = current.payload.records.map((record) => {
     const nextLength = pageLengthsByNovelId.get(record.id);
     if (!nextLength || record.metadata?.originalPageLength === nextLength) {
       return record;
     }
-    updatedCount += 1;
-    return {
+    const updated: ImportedCatalogRecord = {
       ...record,
       metadata: {
         ...record.metadata,
@@ -2176,48 +3233,26 @@ export async function patchImportedCatalogManifestOriginalPageLengths(
       },
       updatedAt: new Date().toISOString(),
     };
+    changed.push(updated);
+    return updated;
   });
 
-  if (updatedCount === 0) return 0;
-
-  const nextPayload: CatalogManifestPayload = {
-    version: current.payload.version + 1,
-    updatedAt: new Date().toISOString(),
-    records: nextRecords,
-  };
-  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: CATALOG_MANIFEST_S3_KEY,
-      Body: jsonBuffer,
-      ContentType: "application/json; charset=utf-8",
-      CacheControl: "no-cache",
-    }),
-  );
-  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-  catalogManifestCache = {
-    payload: nextPayload,
-    jsonBuffer,
-    etag,
-    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-  };
-  return updatedCount;
+  if (changed.length === 0) return 0;
+  await persistPatchedCatalogRecords(deps, current, nextRecords, changed);
+  return changed.length;
 }
 
 export async function patchImportedCatalogManifestWorkAuthorityIds(
   deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   authorityIdsByNovelId: Map<string, WorkAuthorityIds>,
 ): Promise<number> {
-  const client = deps.getS3Client();
-  const bucket = deps.getS3Bucket();
-  if (!client || !bucket || authorityIdsByNovelId.size === 0) return 0;
+  if (authorityIdsByNovelId.size === 0) return 0;
 
   const current = await loadCatalogManifestFromS3(
     deps as BookImportPipelineDeps,
     true,
   );
-  let updatedCount = 0;
+  const changed: ImportedCatalogRecord[] = [];
   const nextRecords = current.payload.records.map((record) => {
     const incoming = authorityIdsByNovelId.get(record.id);
     if (!incoming) return record;
@@ -2240,8 +3275,7 @@ export async function patchImportedCatalogManifestWorkAuthorityIds(
       return record;
     }
 
-    updatedCount += 1;
-    return {
+    const updated: ImportedCatalogRecord = {
       ...record,
       metadata: {
         ...record.metadata,
@@ -2252,33 +3286,13 @@ export async function patchImportedCatalogManifestWorkAuthorityIds(
       },
       updatedAt: new Date().toISOString(),
     };
+    changed.push(updated);
+    return updated;
   });
 
-  if (updatedCount === 0) return 0;
-
-  const nextPayload: CatalogManifestPayload = {
-    version: current.payload.version + 1,
-    updatedAt: new Date().toISOString(),
-    records: nextRecords,
-  };
-  const jsonBuffer = Buffer.from(JSON.stringify(nextPayload), "utf8");
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucket,
-      Key: CATALOG_MANIFEST_S3_KEY,
-      Body: jsonBuffer,
-      ContentType: "application/json; charset=utf-8",
-      CacheControl: "no-cache",
-    }),
-  );
-  const etag = `"${crypto.createHash("sha1").update(jsonBuffer).digest("hex").slice(0, 20)}"`;
-  catalogManifestCache = {
-    payload: nextPayload,
-    jsonBuffer,
-    etag,
-    expiresAt: Date.now() + CATALOG_MANIFEST_TTL_MS,
-  };
-  return updatedCount;
+  if (changed.length === 0) return 0;
+  await persistPatchedCatalogRecords(deps, current, nextRecords, changed);
+  return changed.length;
 }
 
 // ============================================================================
@@ -2295,6 +3309,9 @@ function defaultReimportQueueState(): ReimportQueueState {
   };
 }
 
+let neonReimportQueueMigratedFromS3 = false;
+let neonArchivedBooksMigratedFromS3 = false;
+
 async function loadReimportQueueStateFromS3(
   deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   forceRefresh = false,
@@ -2304,6 +3321,32 @@ async function loadReimportQueueStateFromS3(
   }
   const client = deps.getS3Client();
   const bucket = deps.getS3Bucket();
+  if (isImportNeonReady()) {
+    try {
+      const fromNeon = await loadReimportQueueStateFromNeon();
+      if (fromNeon || neonReimportQueueMigratedFromS3 || !client || !bucket) {
+        neonReimportQueueMigratedFromS3 = true;
+        const normalized: ReimportQueueState = fromNeon
+          ? {
+              version: 1,
+              updatedAt: fromNeon.updatedAt,
+              customItems: fromNeon.customItems.filter(
+                (item): item is ReimportQueueCustomEntry =>
+                  Boolean(item && typeof item.novelId === "string" && SAFE_NOVEL_ID_RE.test(item.novelId)),
+              ),
+              dismissedIds: fromNeon.dismissedIds.filter(
+                (id): id is string => typeof id === "string" && SAFE_NOVEL_ID_RE.test(id),
+              ),
+              completedIds: fromNeon.completedIds || {},
+            }
+          : defaultReimportQueueState();
+        reimportQueueCache = { state: normalized, expiresAt: Date.now() + REIMPORT_QUEUE_TTL_MS };
+        return normalized;
+      }
+    } catch (err: any) {
+      console.warn("[ReimportQueue] Neon read warning:", err?.message || err);
+    }
+  }
   let state = defaultReimportQueueState();
   if (client && bucket) {
     const parsed = await s3ReadJson<Partial<ReimportQueueState>>(
@@ -2333,6 +3376,12 @@ async function loadReimportQueueStateFromS3(
               )
             : {},
       };
+      if (isImportNeonReady()) {
+        await saveReimportQueueStateInNeon(state).catch(() => {});
+      }
+    }
+    if (isImportNeonReady()) {
+      neonReimportQueueMigratedFromS3 = true;
     }
   }
   reimportQueueCache = { state, expiresAt: Date.now() + REIMPORT_QUEUE_TTL_MS };
@@ -2348,10 +3397,15 @@ async function saveReimportQueueStateToS3(
     version: 1,
     updatedAt: new Date().toISOString(),
   };
-  const client = deps.getS3Client();
-  const bucket = deps.getS3Bucket();
-  if (client && bucket) {
-    await s3WriteJson(client, bucket, REIMPORT_QUEUE_S3_KEY, next);
+  if (isImportNeonReady()) {
+    await saveReimportQueueStateInNeon(next);
+    neonReimportQueueMigratedFromS3 = true;
+  } else {
+    const client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (client && bucket) {
+      await s3WriteJson(client, bucket, REIMPORT_QUEUE_S3_KEY, next);
+    }
   }
   reimportQueueCache = { state: next, expiresAt: Date.now() + REIMPORT_QUEUE_TTL_MS };
   return next;
@@ -2375,6 +3429,19 @@ async function loadArchivedBooksStateFromS3(
   }
   const client = s3Deps.getS3Client();
   const bucket = s3Deps.getS3Bucket();
+  if (isImportNeonReady()) {
+    try {
+      const fromNeon = await loadArchivedBooksStateFromNeon();
+      if (fromNeon || neonArchivedBooksMigratedFromS3 || !client || !bucket) {
+        neonArchivedBooksMigratedFromS3 = true;
+        const normalized = fromNeon ?? defaultArchivedBooksState();
+        archivedBooksCache = { state: normalized, expiresAt: Date.now() + ARCHIVED_BOOKS_TTL_MS };
+        return normalized;
+      }
+    } catch (err: any) {
+      console.warn("[ArchivedBooks] Neon read warning:", err?.message || err);
+    }
+  }
   let state = defaultArchivedBooksState();
   if (client && bucket) {
     const parsed = await s3ReadJson<Partial<ArchivedBooksState>>(
@@ -2406,6 +3473,12 @@ async function loadArchivedBooksStateFromS3(
         archivedIds,
         archivedAt,
       };
+      if (isImportNeonReady() && state.archivedIds.length > 0) {
+        await saveArchivedBooksStateInNeon(state).catch(() => {});
+      }
+    }
+    if (isImportNeonReady()) {
+      neonArchivedBooksMigratedFromS3 = true;
     }
   }
   archivedBooksCache = { state, expiresAt: Date.now() + ARCHIVED_BOOKS_TTL_MS };
@@ -2424,10 +3497,15 @@ async function saveArchivedBooksStateToS3(
     ),
     archivedAt: state.archivedAt,
   };
-  const client = s3Deps.getS3Client();
-  const bucket = s3Deps.getS3Bucket();
-  if (client && bucket) {
-    await s3WriteJson(client, bucket, ARCHIVED_BOOKS_S3_KEY, next);
+  if (isImportNeonReady()) {
+    await saveArchivedBooksStateInNeon(next);
+    neonArchivedBooksMigratedFromS3 = true;
+  } else {
+    const client = s3Deps.getS3Client();
+    const bucket = s3Deps.getS3Bucket();
+    if (client && bucket) {
+      await s3WriteJson(client, bucket, ARCHIVED_BOOKS_S3_KEY, next);
+    }
   }
   archivedBooksCache = { state: next, expiresAt: Date.now() + ARCHIVED_BOOKS_TTL_MS };
   return next;
@@ -2455,14 +3533,29 @@ function withReimportQueueWriteLock<T>(fn: () => Promise<T>): Promise<T> {
 export async function markReimportCompletedInS3(
   deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket">,
   novelId: string,
+  matchHints?: { queueItemId?: string | null; title?: string | null },
 ): Promise<void> {
   if (!SAFE_NOVEL_ID_RE.test(novelId)) return;
+  const targetQueueId = matchHints?.queueItemId?.trim() || "";
+  const targetNormTitle = (matchHints?.title || "").trim().toLowerCase();
   return withReimportQueueWriteLock(async () => {
     try {
       const state = await loadReimportQueueStateFromS3(deps, true);
       const next: ReimportQueueState = {
         ...state,
-        customItems: state.customItems.filter((item) => item.novelId !== novelId),
+        customItems: state.customItems.filter((item) => {
+          if (item.novelId === novelId) return false;
+          if (targetQueueId && item.queueItemId && item.queueItemId === targetQueueId) return false;
+          if (
+            targetNormTitle &&
+            item.category === "Error" &&
+            item.title &&
+            item.title.trim().toLowerCase() === targetNormTitle
+          ) {
+            return false;
+          }
+          return true;
+        }),
         dismissedIds: state.dismissedIds.filter((id) => id !== novelId),
         completedIds: {
           ...state.completedIds,
@@ -2482,6 +3575,12 @@ export interface ReimportQueueBulkEntryInput {
   category?: ReimportQueueCustomEntry["category"];
   reason: string;
   recommendedBookMode?: ImportBookMode;
+  title?: string;
+  author?: string;
+  year?: string;
+  sourceUrl?: string;
+  queueItemId?: string;
+  errorCategory?: HeadlessErrorCategory;
 }
 
 export interface ReimportQueueBulkUpsertResult {
@@ -2578,6 +3677,31 @@ export async function bulkUpsertReimportQueueInS3(
       dismissedSet.delete(novelId);
       delete nextCompleted[novelId];
 
+      const cleanTitle =
+        typeof raw.title === "string" && raw.title.trim()
+          ? raw.title.trim().slice(0, 240)
+          : existingCustom?.title;
+      const cleanAuthor =
+        typeof raw.author === "string" && raw.author.trim()
+          ? raw.author.trim().slice(0, 180)
+          : existingCustom?.author;
+      const cleanYear =
+        typeof raw.year === "string" && raw.year.trim()
+          ? raw.year.trim().slice(0, 40)
+          : existingCustom?.year;
+      const cleanSourceUrl =
+        typeof raw.sourceUrl === "string" && /^https?:\/\/.+/.test(raw.sourceUrl.trim())
+          ? raw.sourceUrl.trim().slice(0, 600)
+          : existingCustom?.sourceUrl;
+      const cleanQueueItemId =
+        typeof raw.queueItemId === "string" && raw.queueItemId.trim()
+          ? raw.queueItemId.trim().slice(0, 128)
+          : existingCustom?.queueItemId;
+      const cleanErrorCategory: HeadlessErrorCategory | undefined =
+        raw.errorCategory === "source_not_found" || raw.errorCategory === "in_process_error"
+          ? raw.errorCategory
+          : existingCustom?.errorCategory;
+
       customById.set(novelId, {
         novelId,
         severity: finalSeverity,
@@ -2590,6 +3714,12 @@ export async function bulkUpsertReimportQueueInS3(
             : existingSeed?.recommendedBookMode
               ? { recommendedBookMode: existingSeed.recommendedBookMode }
               : {}),
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+        ...(cleanAuthor ? { author: cleanAuthor } : {}),
+        ...(cleanYear ? { year: cleanYear } : {}),
+        ...(cleanSourceUrl ? { sourceUrl: cleanSourceUrl } : {}),
+        ...(cleanQueueItemId ? { queueItemId: cleanQueueItemId } : {}),
+        ...(cleanErrorCategory ? { errorCategory: cleanErrorCategory } : {}),
         addedAt: nowIso,
       });
 
@@ -2845,17 +3975,26 @@ async function callGeminiWithRetry<T>(
     costContext ? withApiCostContext(costContext, operation) : operation();
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    assertImportQuotaNotHalted();
     try {
       return await invoke();
     } catch (err: any) {
       lastErr = err;
+      if (isImportQuotaHaltError(err)) {
+        throw err;
+      }
+      if (isCreditOrQuotaError(err)) {
+        const event = tripImportQuotaHalt({ provider: "Gemini", err });
+        throw new ImportQuotaHaltError(event);
+      }
+      assertImportQuotaNotHalted();
       const status = Number(err?.status || err?.code || 0);
       const retriable =
         status === 429 || status === 500 || status === 502 || status === 503 || status === 504 || status === 0;
       if (!retriable || attempt >= maxAttempts) {
         throw err;
       }
-      await new Promise((r) => setTimeout(r, attempt * 1500));
+      await raceWithImportAbort(new Promise((r) => setTimeout(r, attempt * 1500)));
     }
   }
   throw lastErr;
@@ -3663,6 +4802,13 @@ async function executeOneImportStep(
     throw new Error("Import job not found in S3 scratch storage.");
   }
 
+  const quotaCtx = getImportQuotaContext();
+  if (quotaCtx) {
+    quotaCtx.jobId = plan.jobId;
+    quotaCtx.novelId = plan.novelId;
+    quotaCtx.title = plan.title;
+  }
+
   if (plan.status === "completed" || plan.status === "awaiting_review") {
     const snap = await buildSnapshotFromPlan(
       s3Client,
@@ -3671,6 +4817,34 @@ async function executeOneImportStep(
       plan.status === "awaiting_review",
     );
     return { job: snap, hasMoreSteps: false };
+  }
+
+  if (isImportQuotaHalted()) {
+    const resumableStage = isResumableStageName(plan.stage)
+      ? plan.stage
+      : ((plan.lastResumableStage || "metadata") as ScratchPlanState["stage"]);
+    plan.status = "cancelled";
+    plan.lastResumableStage = resumableStage;
+    plan.error = null;
+    plan.stageLabel = "Auto-paused (credits/quota limit) — S3 checkpoints preserved";
+    appendPlanLog(
+      plan,
+      "Auto-paused before starting next step because another import hit a credits/quota limit (S3 checkpoints preserved).",
+    );
+    await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
+    const pausedSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
+    return { job: pausedSnap, hasMoreSteps: false };
+  }
+
+  const bookLockKey = slugifyBookId(plan.novelId || "");
+  const activeBookLockOwner = bookLockKey ? activeBookStepLocks.get(bookLockKey) : undefined;
+  if (activeBookLockOwner && activeBookLockOwner !== jobId) {
+    const dupErr: any = new PipelineHttpError(
+      409,
+      `Another import job (${activeBookLockOwner}) is already running for "${plan.title}".`,
+    );
+    dupErr.code = "DUPLICATE_BOOK_ACTIVE";
+    throw dupErr;
   }
 
   // Resume from failed or paused/cancelled state cleanly using complete S3 status record & checkpoints
@@ -3688,6 +4862,14 @@ async function executeOneImportStep(
     );
   } else {
     plan.status = "running";
+  }
+
+  if (!plan.isReimport) {
+    void markImportQueueMatchingBookInProgressInNeon({
+      queueItemId: plan.queueItemId,
+      title: plan.title,
+      author: plan.author,
+    }).catch(() => {});
   }
 
   const activeStageAtStepStart = plan.stage;
@@ -3708,6 +4890,10 @@ async function executeOneImportStep(
     abridgedCompletedChapters: plan.abridgedCompletedIndices.length,
     resumeCount: plan.resumeCount || 0,
   };
+
+  if (bookLockKey) {
+    activeBookStepLocks.set(bookLockKey, jobId);
+  }
 
   try {
     // ------------------------------------------------------------------
@@ -4665,6 +5851,22 @@ ${summaryInput}`,
           plan,
         });
       } catch (coverErr: any) {
+        if (
+          isImportQuotaHaltError(coverErr) ||
+          isCreditOrQuotaError(coverErr) ||
+          isImportQuotaHalted()
+        ) {
+          const event = isImportQuotaHaltError(coverErr)
+            ? coverErr.event
+            : tripImportQuotaHalt({
+                provider: "Gemini",
+                err: coverErr,
+                jobId: plan.jobId,
+                novelId: plan.novelId,
+                title: plan.title,
+              });
+          throw new ImportQuotaHaltError(event);
+        }
         await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
           kind: "stage_error",
           stage: "cover",
@@ -4769,6 +5971,7 @@ ${summaryInput}`,
         plan.stageLabel = `Generating character sprites (${doneBefore + 1}–${doneBefore + batch.length} of ${targetIds.length})`;
 
         for (const charId of batch) {
+          assertImportQuotaNotHalted();
           const char = characters[charId];
           if (!char) {
             failedSet.add(charId);
@@ -4831,6 +6034,24 @@ ${summaryInput}`,
               `Staged 3:4 portrait sprite for "${char.name}" (${Math.round(generated.buffer.length / 1024)} KB ${spriteFmt}${generated.optimizedByImageMagick ? ", ImageMagick optimized" : ""}).`,
             );
           } catch (spriteErr: any) {
+            if (
+              isImportQuotaHaltError(spriteErr) ||
+              isCreditOrQuotaError(spriteErr) ||
+              isImportQuotaHalted()
+            ) {
+              plan.generatedSpriteIds = Array.from(generatedSet);
+              plan.spriteFailedIds = Array.from(failedSet);
+              const event = isImportQuotaHaltError(spriteErr)
+                ? spriteErr.event
+                : tripImportQuotaHalt({
+                    provider: "Gemini",
+                    err: spriteErr,
+                    jobId: plan.jobId,
+                    novelId: plan.novelId,
+                    title: plan.title,
+                  });
+              throw new ImportQuotaHaltError(event);
+            }
             failedSet.add(charId);
             await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
               kind: "stage_error",
@@ -5009,6 +6230,32 @@ ${summaryInput}`,
     const failedStage = isResumableStageName(plan.stage)
       ? plan.stage
       : plan.lastResumableStage || activeStageAtStepStart;
+    if (
+      isImportQuotaHaltError(err) ||
+      isCreditOrQuotaError(err) ||
+      isImportQuotaHalted()
+    ) {
+      const haltEvent = isImportQuotaHaltError(err)
+        ? err.event
+        : tripImportQuotaHalt({
+            provider: "API",
+            err,
+            jobId: plan.jobId,
+            novelId: plan.novelId,
+            title: plan.title,
+          });
+      plan.status = "cancelled";
+      plan.lastResumableStage = failedStage;
+      plan.error = null;
+      plan.stageLabel = "Auto-paused (credits/quota limit) — S3 checkpoints preserved";
+      appendPlanLog(
+        plan,
+        `Auto-paused at stage "${failedStage}" due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason} (all S3 checkpoints preserved for resume).`,
+      );
+      await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
+      const pausedSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
+      return { job: pausedSnap, hasMoreSteps: false };
+    }
     const errMsg = err?.message || "Step execution failed";
     plan.status = "failed";
     plan.lastResumableStage = failedStage;
@@ -5036,6 +6283,10 @@ ${summaryInput}`,
     await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
     const failedSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
     return { job: failedSnap, hasMoreSteps: false };
+  } finally {
+    if (bookLockKey && activeBookStepLocks.get(bookLockKey) === jobId) {
+      activeBookStepLocks.delete(bookLockKey);
+    }
   }
 }
 
@@ -5060,6 +6311,27 @@ async function publishScratchJobAtomically(
   if (!SAFE_NOVEL_ID_RE.test(plan.novelId)) {
     throw new Error("Invalid novelId.");
   }
+
+  const publishBookLockKey = slugifyBookId(plan.novelId || "");
+  const activePublishLockOwner = publishBookLockKey
+    ? activeBookStepLocks.get(publishBookLockKey)
+    : undefined;
+  if (activePublishLockOwner && activePublishLockOwner !== jobId) {
+    const dupErr: any = new PipelineHttpError(
+      409,
+      `Another import job (${activePublishLockOwner}) is currently active for "${plan.title}".`,
+    );
+    dupErr.code = "DUPLICATE_BOOK_ACTIVE";
+    throw dupErr;
+  }
+  const acquiredPublishBookLock = Boolean(
+    publishBookLockKey && activePublishLockOwner !== jobId,
+  );
+  if (acquiredPublishBookLock && publishBookLockKey) {
+    activeBookStepLocks.set(publishBookLockKey, jobId);
+  }
+
+  try {
 
   const characters = await s3ReadJson<Record<string, Character>>(
     s3Client,
@@ -5376,6 +6648,10 @@ async function publishScratchJobAtomically(
       abridgedChapters.length > 0 ? ["unabridged", "abridged"] : ["unabridged"],
     hideChapterNumbering: true,
     ...(hasModernEnglish ? { hasModernEnglish: true } : {}),
+    sourceType:
+      plan.options.bookMode === "editorial_adaptation"
+        ? "adaptation"
+        : "public-domain",
     ...(typeof plan.goodreadsRating === "number" &&
     plan.goodreadsRating >= 0 &&
     plan.goodreadsRating <= 5
@@ -5443,32 +6719,34 @@ async function publishScratchJobAtomically(
       getS3Bucket: deps.getS3Bucket,
     };
     try {
-      const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
-      const nextNovels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
-      const existingIdx = nextNovels.findIndex((item) => item.id === plan.novelId);
-      if (existingIdx >= 0) {
-        nextNovels[existingIdx] = {
-          ...nextNovels[existingIdx],
-          ...metadata,
-          id: plan.novelId,
+      await withCatalogBundleWriteLock("core", async () => {
+        const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
+        const nextNovels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
+        const existingIdx = nextNovels.findIndex((item) => item.id === plan.novelId);
+        if (existingIdx >= 0) {
+          nextNovels[existingIdx] = {
+            ...nextNovels[existingIdx],
+            ...metadata,
+            id: plan.novelId,
+          };
+        } else {
+          nextNovels.push(metadata);
+        }
+        const nextCore: CoreCatalogBundlePayload = {
+          ...coreEntry.payload,
+          version: nowIso,
+          novelsMetadata: nextNovels,
+          novelPageCounts: {
+            ...coreEntry.payload.novelPageCounts,
+            [plan.novelId]: pageCounts,
+          },
+          novelShortOverviews: {
+            ...coreEntry.payload.novelShortOverviews,
+            ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
+          },
         };
-      } else {
-        nextNovels.push(metadata);
-      }
-      const nextCore: CoreCatalogBundlePayload = {
-        ...coreEntry.payload,
-        version: nowIso,
-        novelsMetadata: nextNovels,
-        novelPageCounts: {
-          ...coreEntry.payload.novelPageCounts,
-          [plan.novelId]: pageCounts,
-        },
-        novelShortOverviews: {
-          ...coreEntry.payload.novelShortOverviews,
-          ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
-        },
-      };
-      await writeCatalogBundleToS3("core", nextCore, effectiveCatalogDeps);
+        await writeCatalogBundleToS3("core", nextCore, effectiveCatalogDeps);
+      });
 
       // Preserve every existing bespoke S3 thematic plate; map only brand-new scene keys to coverImage
       const themesEntry = await loadCatalogBundleFromS3("themes", effectiveCatalogDeps, true);
@@ -5746,6 +7024,15 @@ async function publishScratchJobAtomically(
             `Generated two-part book embeddings (passage centroid + profile vector) for related-book recommendations.`,
           );
         } catch (bookEmbErr: any) {
+          if (isImportQuotaHaltError(bookEmbErr) || isCreditOrQuotaError(bookEmbErr)) {
+            tripImportQuotaHalt({
+              provider: "Gemini",
+              err: bookEmbErr,
+              jobId: plan.jobId,
+              novelId: plan.novelId,
+              title: plan.title,
+            });
+          }
           await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
             kind: "publish_warning",
             stage: "publishing",
@@ -5758,6 +7045,15 @@ async function publishScratchJobAtomically(
         }
       }
     } catch (idxErr: any) {
+      if (isImportQuotaHaltError(idxErr) || isCreditOrQuotaError(idxErr)) {
+        tripImportQuotaHalt({
+          provider: "Gemini",
+          err: idxErr,
+          jobId: plan.jobId,
+          novelId: plan.novelId,
+          title: plan.title,
+        });
+      }
       await recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
         kind: "publish_warning",
         stage: "publishing",
@@ -5777,7 +7073,18 @@ async function publishScratchJobAtomically(
 
   // 6. Keep S3 Scratch Workspace & Logs for Post-Import Debugging, mark Reimport done,
   // and persist completed plan.json, status.json, logs.txt, and archived status record
-  await markReimportCompletedInS3(deps, plan.novelId);
+  await markReimportCompletedInS3(deps, plan.novelId, {
+    queueItemId: plan.queueItemId,
+    title: plan.title,
+  });
+  if (!plan.isReimport) {
+    await markImportQueueMatchingBookImportedInNeon({
+      queueItemId: plan.queueItemId,
+      novelId: plan.novelId,
+      title: plan.title,
+      author: plan.author,
+    }).catch(() => {});
+  }
   await resolveJobErrorsInS3(s3Client, bucket, jobId, ["stage_error"]);
 
   plan.status = "completed";
@@ -5816,6 +7123,7 @@ async function publishScratchJobAtomically(
     jobId: plan.jobId,
     novelId: plan.novelId,
     ...(plan.isReimport ? { isReimport: true } : {}),
+    ...(plan.queueItemId ? { queueItemId: plan.queueItemId } : {}),
     title: plan.title,
     author: plan.author,
     status: "completed",
@@ -5863,7 +7171,42 @@ async function publishScratchJobAtomically(
     if (oldest && oldest !== jobId) recentCompletedJobs.delete(oldest);
   }
 
+  // Sweep any leftover duplicate non-completed scratch workspaces for this same book
+  void (async () => {
+    try {
+      const existingPlans = await listScratchPlansFromS3(s3Client, bucket, 500);
+      for (const other of existingPlans) {
+        if (other.jobId === jobId || other.status === "completed") continue;
+        if (
+          doesScratchPlanMatchBook(other, {
+            novelId: plan.novelId,
+            title: plan.title,
+            author: plan.author,
+          }) &&
+          !isScratchPlanActivelyRunning(other)
+        ) {
+          await invalidateScratchAndArchivedJob(s3Client, bucket, other.jobId, {
+            reason: "superseded_by_published_job",
+            supersededByJobId: jobId,
+            existingPlan: other,
+          });
+        }
+      }
+    } catch {
+      // Best-effort cleanup
+    }
+  })();
+
   return finalSnapshot;
+  } finally {
+    if (
+      acquiredPublishBookLock &&
+      publishBookLockKey &&
+      activeBookStepLocks.get(publishBookLockKey) === jobId
+    ) {
+      activeBookStepLocks.delete(publishBookLockKey);
+    }
+  }
 }
 
 // ============================================================================
@@ -5880,6 +7223,19 @@ class PipelineHttpError extends Error {
 }
 
 async function analyzeBookSourceInternal(
+  deps: BookImportPipelineDeps,
+  body: Record<string, any>,
+) {
+  return runWithImportContext(
+    {
+      source: "analyze",
+      title: typeof body?.titleHint === "string" ? body.titleHint.trim() || undefined : undefined,
+    },
+    () => analyzeBookSourceInternalImpl(deps, body),
+  );
+}
+
+async function analyzeBookSourceInternalImpl(
   deps: BookImportPipelineDeps,
   body: Record<string, any>,
 ) {
@@ -6362,7 +7718,12 @@ async function createBookImportJobInternal(
     reimportOptions: rawReimportOptions,
     options,
     importedByUid,
+    queueItemId: rawQueueItemId,
   } = payload || {};
+  const cleanQueueItemId =
+    typeof rawQueueItemId === "string" && rawQueueItemId.trim()
+      ? rawQueueItemId.trim().slice(0, 128)
+      : undefined;
 
   const entry =
     entryOverride ??
@@ -6387,6 +7748,13 @@ async function createBookImportJobInternal(
       "Book ID must be 2–80 lowercase letters, numbers, or hyphens.",
     );
   }
+
+  const inflightCreate = activeBookCreateLocks.get(novelId);
+  if (inflightCreate) {
+    return inflightCreate;
+  }
+
+  const createPromise = (async (): Promise<ImportJobSnapshot> => {
 
   const reimportMode = Boolean(isReimport);
   const reimportOptions = reimportMode
@@ -6452,7 +7820,6 @@ async function createBookImportJobInternal(
       reimportSnapshot?.metadata?.originalPageLength ??
       null,
   });
-  const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
   const existingMeta =
     reimportMode && reimportOptions?.preserveMetadata ? reimportSnapshot?.metadata || null : null;
   const finalTitle =
@@ -6463,6 +7830,90 @@ async function createBookImportJobInternal(
     (typeof author === "string" && author.trim()) ||
     existingMeta?.author ||
     entry.metrics.author;
+
+  // Strictly enforce a single non-completed S3 scratch workspace per book.
+  const existingPlans = await listScratchPlansFromS3(s3Client, bucket, 500);
+  const matchingPlans = existingPlans
+    .filter((p) =>
+      doesScratchPlanMatchBook(p, {
+        novelId,
+        title: finalTitle,
+        author: finalAuthor,
+        isReimport: reimportMode,
+      }),
+    )
+    .sort((a, b) => compareRecoverableScratchPlans(a, b));
+
+  if (matchingPlans.length > 0) {
+    if (payload?.forceNew === true) {
+      const runningConflict = matchingPlans.find((p) => isScratchPlanActivelyRunning(p));
+      if (runningConflict) {
+        const dupErr: any = new PipelineHttpError(
+          409,
+          `An import job (${runningConflict.jobId}) is already running for "${finalTitle}".`,
+        );
+        dupErr.code = "DUPLICATE_BOOK_ACTIVE";
+        throw dupErr;
+      }
+      for (const stale of matchingPlans) {
+        await invalidateScratchAndArchivedJob(s3Client, bucket, stale.jobId, {
+          reason: "replaced_by_force_new_import",
+          existingPlan: stale,
+        });
+      }
+    } else {
+      const reusablePlan = matchingPlans[0];
+      // Soft-invalidate any inferior duplicate non-running scratch workspaces for this same book
+      for (const dup of matchingPlans.slice(1)) {
+        if (!isScratchPlanActivelyRunning(dup)) {
+          await invalidateScratchAndArchivedJob(s3Client, bucket, dup.jobId, {
+            reason: "duplicate_book_on_create_reuse",
+            supersededByJobId: reusablePlan.jobId,
+            existingPlan: dup,
+          });
+        }
+      }
+      if (cleanQueueItemId && !reusablePlan.queueItemId) {
+        reusablePlan.queueItemId = cleanQueueItemId;
+      }
+      if (reusablePlan.status === "failed" || reusablePlan.status === "cancelled") {
+        const targetStage = isResumableStageName(reusablePlan.stage)
+          ? reusablePlan.stage
+          : ((reusablePlan.lastResumableStage || "metadata") as ScratchPlanState["stage"]);
+        reusablePlan.stage = targetStage;
+        reusablePlan.status = "running";
+        reusablePlan.error = null;
+        reusablePlan.resumeCount = (reusablePlan.resumeCount || 0) + 1;
+        reusablePlan.updatedAt = Date.now();
+        appendPlanLog(
+          reusablePlan,
+          `Reusing existing recoverable S3 checkpoint (${reusablePlan.jobId}) at stage "${reusablePlan.stage}" (${reusablePlan.completedChapterIndices.length}/${reusablePlan.totalChapters} ch done) instead of starting a new import.`,
+        );
+        await saveScratchPlan(s3Client, bucket, reusablePlan);
+      } else {
+        appendPlanLog(
+          reusablePlan,
+          `Attached to existing S3 checkpoint (${reusablePlan.jobId}, status "${reusablePlan.status}", stage "${reusablePlan.stage}") instead of starting a duplicate import.`,
+        );
+        await saveScratchPlan(s3Client, bucket, reusablePlan);
+      }
+      if (!reimportMode) {
+        await markImportQueueMatchingBookInProgressInNeon({
+          queueItemId: reusablePlan.queueItemId || cleanQueueItemId,
+          title: reusablePlan.title,
+          author: reusablePlan.author,
+        }).catch(() => {});
+      }
+      return buildSnapshotFromPlan(
+        s3Client,
+        bucket,
+        reusablePlan,
+        reusablePlan.status === "awaiting_review",
+      );
+    }
+  }
+
+  const jobId = `imp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`;
 
   const parsedBookScore =
     typeof greatestBooksScore === "number" && greatestBooksScore >= 1 && greatestBooksScore <= 100
@@ -6521,6 +7972,7 @@ async function createBookImportJobInternal(
     version: 2,
     jobId,
     novelId,
+    ...(cleanQueueItemId ? { queueItemId: cleanQueueItemId } : {}),
     ...(reimportMode ? { isReimport: true } : {}),
     ...(reimportOptions ? { reimportOptions } : {}),
     ...(reimportMode &&
@@ -6738,8 +8190,25 @@ async function createBookImportJobInternal(
     plan,
   );
   await saveScratchPlan(s3Client, bucket, plan);
+  if (!reimportMode) {
+    await markImportQueueMatchingBookInProgressInNeon({
+      queueItemId: plan.queueItemId,
+      title: plan.title,
+      author: plan.author,
+    }).catch(() => {});
+  }
 
   return buildSnapshotFromPlan(s3Client, bucket, plan);
+  })();
+
+  activeBookCreateLocks.set(novelId, createPromise);
+  try {
+    return await createPromise;
+  } finally {
+    if (activeBookCreateLocks.get(novelId) === createPromise) {
+      activeBookCreateLocks.delete(novelId);
+    }
+  }
 }
 
 async function stepBookImportJobInternal(
@@ -6754,7 +8223,9 @@ async function stepBookImportJobInternal(
   }
   activeStepLocks.add(jobId);
   try {
-    return await executeOneImportStep(deps, jobId);
+    return await runWithImportContext({ jobId, source: "step" }, () =>
+      executeOneImportStep(deps, jobId),
+    );
   } finally {
     activeStepLocks.delete(jobId);
   }
@@ -6772,14 +8243,42 @@ async function publishBookImportJobInternal(
   }
   activeStepLocks.add(jobId);
   try {
-    return await publishScratchJobAtomically(deps, jobId);
+    return await runWithImportContext({ jobId, source: "publish" }, () =>
+      publishScratchJobAtomically(deps, jobId),
+    );
   } catch (err: any) {
+    const isQuotaHalt =
+      isImportQuotaHaltError(err) ||
+      isCreditOrQuotaError(err) ||
+      isImportQuotaHalted();
     const errMsg = err?.message || "Failed to publish book";
     const s3Client = deps.getS3Client();
     const bucket = deps.getS3Bucket();
     if (s3Client && bucket) {
       const failedPlan = await loadScratchPlan(s3Client, bucket, jobId).catch(() => null);
       if (failedPlan) {
+        if (isQuotaHalt) {
+          const haltEvent = isImportQuotaHaltError(err)
+            ? err.event
+            : tripImportQuotaHalt({
+                provider: "API",
+                err,
+                jobId: failedPlan.jobId,
+                novelId: failedPlan.novelId,
+                title: failedPlan.title,
+              });
+          failedPlan.status = "cancelled";
+          failedPlan.lastResumableStage = "publishing";
+          failedPlan.error = null;
+          failedPlan.stageLabel =
+            "Auto-paused (credits/quota limit) during publish — draft preserved";
+          appendPlanLog(
+            failedPlan,
+            `Auto-paused during publish due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason} (S3 draft preserved for resume).`,
+          );
+          await saveScratchPlan(s3Client, bucket, failedPlan).catch(() => {});
+          throw new ImportQuotaHaltError(haltEvent);
+        }
         failedPlan.status = "failed";
         failedPlan.lastResumableStage = "publishing";
         failedPlan.error = errMsg;
@@ -6924,16 +8423,1145 @@ export function registerBookImportRoutes(
     cancelBookImportJob: async (jobId, reasonMessage) =>
       cancelBookImportJobInternal(deps, jobId, reasonMessage),
     getBookImportJob: async (jobId) => getBookImportJobInternal(deps, jobId, false),
+    findRecoverableScratchJob: async (criteria) =>
+      findRecoverableScratchJobInternal(deps, criteria),
+    findRecoverableScratchJobsForItems: async (items, excludeJobIds) =>
+      findRecoverableScratchJobsForItemsInternal(deps, items, excludeJobIds),
+    listLibraryCatalogBooks: async (forceRefresh = false): Promise<LibraryCatalogLookupEntry[]> => {
+      const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
+        getS3Client: deps.getS3Client,
+        getS3Bucket: deps.getS3Bucket,
+      };
+      const [coreEntry, manifest] = await Promise.all([
+        loadCatalogBundleFromS3("core", effectiveCatalogDeps, Boolean(forceRefresh)).catch(
+          () => null,
+        ),
+        loadCatalogManifestFromS3(deps, Boolean(forceRefresh)).catch(() => null),
+      ]);
+      const byId = new Map<string, LibraryCatalogLookupEntry>();
+      for (const novel of coreEntry?.payload?.novelsMetadata || []) {
+        if (!novel?.id) continue;
+        byId.set(novel.id, {
+          id: novel.id,
+          title: String(novel.title || ""),
+          author: String(novel.author || ""),
+          ...(novel.wikidataId ? { wikidataId: novel.wikidataId } : {}),
+          ...(novel.openLibraryWorkId ? { openLibraryWorkId: novel.openLibraryWorkId } : {}),
+        });
+      }
+      for (const rec of manifest?.payload?.records || []) {
+        const id = rec?.metadata?.id || rec?.id;
+        if (!id) continue;
+        const prev = byId.get(id);
+        byId.set(id, {
+          id,
+          title: String(rec?.metadata?.title || prev?.title || ""),
+          author: String(rec?.metadata?.author || prev?.author || ""),
+          ...((rec?.metadata?.wikidataId || prev?.wikidataId)
+            ? { wikidataId: rec?.metadata?.wikidataId || prev?.wikidataId }
+            : {}),
+          ...((rec?.metadata?.openLibraryWorkId || prev?.openLibraryWorkId)
+            ? { openLibraryWorkId: rec?.metadata?.openLibraryWorkId || prev?.openLibraryWorkId }
+            : {}),
+        });
+      }
+      return Array.from(byId.values());
+    },
   });
 
-  // Automatically resume any interrupted headless batch from S3 after server startup
+  const QUEUE_RECTIFY_MARKER_S3_KEY = "import-scratch/headless-worker/rectify-v3.json";
+  const RECTIFY_LOGS_PREFIX = "import-scratch/headless-worker/rectification-logs";
+  const RECTIFY_LOGS_INDEX_S3_KEY = `${RECTIFY_LOGS_PREFIX}/index.json`;
+  const SAFE_RECTIFY_RUN_ID_RE = /^rect_[a-z0-9]+_[a-f0-9]{6,12}$/i;
+
+  interface RectificationActionLogEntry {
+    timestamp: number;
+    action:
+      | "invalidate_orphan_scratch"
+      | "invalidate_duplicate_scratch"
+      | "invalidate_published_scratch"
+      | "invalidate_duplicate_archive"
+      | "repair_plan_from_artifacts"
+      | "reset_stuck_scratch_plan"
+      | "rectify_batch_state";
+    jobId?: string;
+    novelId?: string;
+    title?: string;
+    supersededByJobId?: string | null;
+    reason: string;
+    details?: Record<string, unknown>;
+  }
+
+  interface RectificationRollbackData {
+    version: 1;
+    preBatchState: unknown | null;
+    preBatchHistory: unknown[] | null;
+    batchStateChanged: boolean;
+    batchHistoryChanged: boolean;
+    modifiedPlans: Array<{
+      jobId: string;
+      reason: string;
+      beforePlan: ScratchPlanState;
+    }>;
+    invalidatedScratchFolders: Array<{
+      jobId: string;
+      reason: string;
+      supersededByJobId?: string | null;
+      hadPlan: boolean;
+      hadArchive: boolean;
+      markerKey?: string;
+      beforePlan?: ScratchPlanState | null;
+      beforeArchive?: ImportJobStatusRecord | null;
+    }>;
+    invalidatedArchives: Array<{
+      jobId: string;
+      reason: string;
+      supersededByJobId?: string | null;
+      beforeArchive: ImportJobStatusRecord;
+    }>;
+  }
+
+  interface RectificationRunLogDocument {
+    version: 1;
+    runId: string;
+    trigger: "boot_auto" | "manual";
+    startedAt: number;
+    completedAt: number;
+    reversedAt: number | null;
+    reversedSummary?: Record<string, unknown> | null;
+    logS3Key: string;
+    report: Record<string, unknown>;
+    actions: RectificationActionLogEntry[];
+    rollbackData: RectificationRollbackData;
+  }
+
+  interface RectificationLogIndexEntry {
+    runId: string;
+    trigger: "boot_auto" | "manual";
+    startedAt: number;
+    completedAt: number;
+    reversedAt: number | null;
+    actionCount: number;
+    logS3Key: string;
+    report: Record<string, unknown>;
+  }
+
+  const inspectScratchFolderArtifacts = async (
+    s3Client: S3Client,
+    bucket: string,
+    jobId: string,
+  ): Promise<{
+    hasPlanJson: boolean;
+    hasSourceJsonGz: boolean;
+    hasCharactersJson: boolean;
+    hasCoverDraft: boolean;
+    hasInvalidationMarker: boolean;
+    unabridgedIndices: number[];
+    abridgedIndices: number[];
+    spriteIds: string[];
+    latestModifiedAt: number;
+    objectCount: number;
+  }> => {
+    const prefix = `${SCRATCH_PREFIX}/${jobId}/`;
+    let hasPlanJson = false;
+    let hasSourceJsonGz = false;
+    let hasCharactersJson = false;
+    let hasCoverDraft = false;
+    let hasInvalidationMarker = false;
+    const unabridgedSet = new Set<number>();
+    const abridgedSet = new Set<number>();
+    const spriteSet = new Set<string>();
+    let latestModifiedAt = 0;
+    let objectCount = 0;
+
+    let continuationToken: string | undefined;
+    do {
+      const listRes = await s3Client.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: prefix,
+          ContinuationToken: continuationToken,
+        }),
+      );
+      for (const obj of listRes.Contents || []) {
+        if (!obj.Key) continue;
+        objectCount += 1;
+        const mod = obj.LastModified ? obj.LastModified.getTime() : 0;
+        if (mod > latestModifiedAt) latestModifiedAt = mod;
+        const rel = obj.Key.slice(prefix.length);
+        if (rel === "plan.json") hasPlanJson = true;
+        else if (rel === "source.json.gz") hasSourceJsonGz = true;
+        else if (rel === "characters.json") hasCharactersJson = true;
+        else if (rel === "cover-draft.jpg") hasCoverDraft = true;
+        else if (rel === "invalidated.json") hasInvalidationMarker = true;
+        else {
+          const unMatch = rel.match(/^chapters\/ch-(\d{4})\.json$/);
+          if (unMatch) {
+            const idx = Number.parseInt(unMatch[1], 10) - 1;
+            if (idx >= 0) unabridgedSet.add(idx);
+            continue;
+          }
+          const abMatch = rel.match(/^abridged\/ch-(\d{4})\.json$/);
+          if (abMatch) {
+            const idx = Number.parseInt(abMatch[1], 10) - 1;
+            if (idx >= 0) abridgedSet.add(idx);
+            continue;
+          }
+          const spMatch = rel.match(/^sprites\/([^/]+)\.jpg$/);
+          if (spMatch && spMatch[1]) {
+            spriteSet.add(spMatch[1]);
+          }
+        }
+      }
+      continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+    } while (continuationToken);
+
+    return {
+      hasPlanJson,
+      hasSourceJsonGz,
+      hasCharactersJson,
+      hasCoverDraft,
+      hasInvalidationMarker,
+      unabridgedIndices: Array.from(unabridgedSet).sort((a, b) => a - b),
+      abridgedIndices: Array.from(abridgedSet).sort((a, b) => a - b),
+      spriteIds: Array.from(spriteSet).sort(),
+      latestModifiedAt,
+      objectCount,
+    };
+  };
+
+  const reconcilePlanFromBottomUpArtifacts = (
+    plan: ScratchPlanState,
+    artifacts: Awaited<ReturnType<typeof inspectScratchFolderArtifacts>>,
+  ): boolean => {
+    let changed = false;
+    const totalCh = Math.max(
+      plan.totalChapters || 0,
+      artifacts.unabridgedIndices.length > 0
+        ? artifacts.unabridgedIndices[artifacts.unabridgedIndices.length - 1] + 1
+        : 0,
+    );
+    if (totalCh > 0 && plan.totalChapters !== totalCh) {
+      plan.totalChapters = totalCh;
+      changed = true;
+    }
+
+    const validUnabridged =
+      totalCh > 0
+        ? artifacts.unabridgedIndices.filter((i) => i >= 0 && i < totalCh)
+        : artifacts.unabridgedIndices;
+    const validAbridged =
+      totalCh > 0
+        ? artifacts.abridgedIndices.filter((i) => i >= 0 && i < totalCh)
+        : artifacts.abridgedIndices;
+
+    const sameNumArr = (a: number[] | undefined, b: number[]): boolean =>
+      Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i]);
+
+    if (!sameNumArr(plan.completedChapterIndices, validUnabridged)) {
+      plan.completedChapterIndices = validUnabridged;
+      changed = true;
+    }
+    if (!sameNumArr(plan.abridgedCompletedIndices, validAbridged)) {
+      plan.abridgedCompletedIndices = validAbridged;
+      changed = true;
+    }
+    if (Boolean(plan.hasCoverDraft) !== artifacts.hasCoverDraft) {
+      plan.hasCoverDraft = artifacts.hasCoverDraft;
+      changed = true;
+    }
+    const prevSprites = Array.isArray(plan.generatedSpriteIds)
+      ? [...plan.generatedSpriteIds].sort()
+      : [];
+    if (
+      prevSprites.length !== artifacts.spriteIds.length ||
+      prevSprites.some((id, idx) => id !== artifacts.spriteIds[idx])
+    ) {
+      plan.generatedSpriteIds = artifacts.spriteIds;
+      changed = true;
+    }
+
+    // Recompute truthful resumable stage & progress percentage from actual S3 artifacts
+    const safeTotal = Math.max(1, plan.totalChapters || 1);
+    const hasMetadata = Boolean(
+      plan.description?.trim() || (Array.isArray(plan.genre) && plan.genre.length > 0),
+    );
+    let computedStage: ScratchPlanState["stage"] = plan.stage;
+    let computedProgress = Number(plan.progressPercent || 0);
+
+    if (!artifacts.hasCharactersJson) {
+      if (
+        plan.stage !== "metadata" &&
+        plan.stage !== "characters"
+      ) {
+        computedStage = hasMetadata ? "characters" : "metadata";
+      }
+      computedProgress = computedStage === "characters" ? 12 : 2;
+    } else if (validUnabridged.length < safeTotal) {
+      computedStage = "unabridged";
+      computedProgress = Math.min(
+        64,
+        18 + Math.round((validUnabridged.length / safeTotal) * 46),
+      );
+    } else if (plan.options.includeAbridged && validAbridged.length < safeTotal) {
+      computedStage = "abridged";
+      computedProgress = 64 + Math.round((validAbridged.length / safeTotal) * 10);
+    } else {
+      // All chapters (and abridged highlights if enabled) exist on S3
+      if (
+        plan.stage === "metadata" ||
+        plan.stage === "characters" ||
+        plan.stage === "unabridged" ||
+        plan.stage === "abridged"
+      ) {
+        computedStage = resolveNextStageAfter(
+          plan.options.includeAbridged ? "abridged" : "unabridged",
+          plan.options,
+        );
+        computedProgress = Math.max(computedProgress, 74);
+      }
+      if (computedStage === "cover" && artifacts.hasCoverDraft) {
+        computedStage = resolveNextStageAfter("cover", plan.options);
+        computedProgress = Math.max(computedProgress, 82);
+      }
+    }
+
+    if (computedStage !== plan.stage) {
+      plan.stage = computedStage;
+      if (isResumableStageName(computedStage)) {
+        plan.lastResumableStage = computedStage;
+      }
+      changed = true;
+    }
+    if (computedProgress !== plan.progressPercent) {
+      plan.progressPercent = computedProgress;
+      changed = true;
+    }
+    if (artifacts.latestModifiedAt > (plan.updatedAt || 0)) {
+      plan.updatedAt = artifacts.latestModifiedAt;
+      changed = true;
+    }
+    if (changed) {
+      appendPlanLog(
+        plan,
+        `Bottom-up S3 scan verified artifacts (${validUnabridged.length}/${safeTotal} ch, ${validAbridged.length} abridged, cover=${artifacts.hasCoverDraft ? "yes" : "no"}, sprites=${artifacts.spriteIds.length}) → stage "${plan.stage}" (${plan.progressPercent}%).`,
+      );
+    }
+    return changed;
+  };
+
+  const rectifyJobQueueInternal = async (opts?: { force?: boolean }) => {
+    const s3Client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!s3Client || !bucket) {
+      throw new PipelineHttpError(503, "AWS S3 is not configured on the server.");
+    }
+
+    const headlessStatus = await headlessWorker.getStatus();
+    const trigger: "boot_auto" | "manual" = opts?.force ? "manual" : "boot_auto";
+
+    const emptyReport = (reason: string, completedAt?: number) => ({
+      skipped: true,
+      reason,
+      ...(completedAt ? { completedAt } : {}),
+      runId: null as string | null,
+      logS3Key: null as string | null,
+      actionCount: 0,
+      scannedScratchFolders: 0,
+      skippedInvalidatedFolders: 0,
+      repairedScratchPlans: 0,
+      prunedOrphanScratchFolders: 0,
+      removedDuplicateScratchJobs: 0,
+      prunedPublishedScratchJobs: 0,
+      resetStuckScratchPlans: 0,
+      prunedDuplicateArchives: 0,
+      mergedDuplicateBatchItems: 0,
+      relinkedBatchItems: 0,
+      reconstructedBatchItems: 0,
+      resetStuckBatchItems: 0,
+      syncedCompletedBatchItems: 0,
+      dedupedHistoryItems: 0,
+    });
+
+    // Automatic one-time boot run: skip if already rectified or if another live worker owns the batch
+    if (!opts?.force) {
+      const existingMarker = await s3ReadJson<{ completedAt?: number }>(
+        s3Client,
+        bucket,
+        QUEUE_RECTIFY_MARKER_S3_KEY,
+      ).catch(() => null);
+      if (existingMarker?.completedAt) {
+        return emptyReport("already_rectified", existingMarker.completedAt);
+      }
+      if (headlessWorker.isBatchOwnedByAnotherLiveInstance()) {
+        return emptyReport("owned_by_another_live_instance");
+      }
+    }
+
+    const startedAt = Date.now();
+    const runId = `rect_${startedAt.toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+    const logS3Key = `${RECTIFY_LOGS_PREFIX}/${runId}.json`;
+
+    const actions: RectificationActionLogEntry[] = [];
+    const modifiedPlansByJobId = new Map<
+      string,
+      { jobId: string; reason: string; beforePlan: ScratchPlanState }
+    >();
+    const invalidatedScratchFolders: RectificationRollbackData["invalidatedScratchFolders"] = [];
+    const invalidatedArchives: RectificationRollbackData["invalidatedArchives"] = [];
+
+    const recordPlanBeforeMutation = (plan: ScratchPlanState, reason: string) => {
+      if (!modifiedPlansByJobId.has(plan.jobId)) {
+        modifiedPlansByJobId.set(plan.jobId, {
+          jobId: plan.jobId,
+          reason,
+          beforePlan: JSON.parse(JSON.stringify(plan)) as ScratchPlanState,
+        });
+      }
+    };
+
+    // 1. Enumerate EVERY scratch folder prefix under import-scratch/ bottom-up
+    const allScratchJobIds: string[] = [];
+    let prefixToken: string | undefined;
+    do {
+      const listRes = await s3Client.send(
+        new ListObjectsV2Command({
+          Bucket: bucket,
+          Prefix: `${SCRATCH_PREFIX}/`,
+          Delimiter: "/",
+          ContinuationToken: prefixToken,
+        }),
+      );
+      for (const p of listRes.CommonPrefixes || []) {
+        if (!p.Prefix) continue;
+        const jobId = p.Prefix.replace(`${SCRATCH_PREFIX}/`, "").replace(/\/$/, "");
+        if (SAFE_JOB_ID_RE.test(jobId)) {
+          allScratchJobIds.push(jobId);
+        }
+      }
+      prefixToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
+    } while (prefixToken && allScratchJobIds.length < 2000);
+
+    const [allArchivedRecords, manifest] = await Promise.all([
+      listArchivedStatusRecordsFromS3(s3Client, bucket, 500, true),
+      loadCatalogManifestFromS3(deps, true).catch(() => null),
+    ]);
+
+    const publishedRecordByNovelId = new Map<string, number>();
+    for (const rec of manifest?.payload?.records || []) {
+      if (!rec?.id) continue;
+      const ts = Date.parse(rec.updatedAt || rec.createdAt || "") || 0;
+      publishedRecordByNovelId.set(slugifyBookId(rec.id), ts);
+    }
+
+    const baseLiveRunningJobIds = new Set<string>(headlessStatus.activeSingleJobIds || []);
+    for (const activeId of activeStepLocks) {
+      baseLiveRunningJobIds.add(activeId);
+    }
+    const batchReportedActiveIds = new Set<string>();
+    if (headlessStatus.activeLoopRunning) {
+      for (const item of headlessStatus.state.items || []) {
+        if (item.jobId && (item.status === "running" || item.status === "resolving")) {
+          batchReportedActiveIds.add(item.jobId);
+        }
+      }
+    }
+
+    // 2. Bottom-up scan of actual S3 files inside EVERY scratch folder & repair drifted plan.json files
+    let scannedScratchFolders = 0;
+    let skippedInvalidatedFolders = 0;
+    let repairedScratchPlans = 0;
+    let prunedOrphanScratchFolders = 0;
+    const invalidatedJobIds = new Set<string>();
+    const liveRunningJobIds = new Set<string>(baseLiveRunningJobIds);
+    const allScratchPlans: ScratchPlanState[] = [];
+
+    const scanBatchSize = 6;
+    for (let i = 0; i < allScratchJobIds.length; i += scanBatchSize) {
+      const slice = allScratchJobIds.slice(i, i + scanBatchSize);
+      const scanned = await Promise.all(
+        slice.map(async (jobId) => {
+          const artifacts = await inspectScratchFolderArtifacts(s3Client, bucket, jobId);
+          const plan =
+            !artifacts.hasInvalidationMarker && artifacts.hasPlanJson
+              ? await loadScratchPlan(s3Client, bucket, jobId).catch(() => null)
+              : null;
+          return { jobId, artifacts, plan };
+        }),
+      );
+
+      for (const { jobId, artifacts, plan } of scanned) {
+        scannedScratchFolders += 1;
+
+        // Already soft-invalidated in an earlier run: skip without touching files
+        if (artifacts.hasInvalidationMarker || Boolean(plan?.invalidatedAt)) {
+          skippedInvalidatedFolders += 1;
+          invalidatedJobIds.add(jobId);
+          knownInvalidatedScratchJobIds.add(jobId);
+          continue;
+        }
+
+        const isLive =
+          baseLiveRunningJobIds.has(jobId) ||
+          Boolean(
+            batchReportedActiveIds.has(jobId) &&
+              plan &&
+              plan.status === "running" &&
+              Date.now() - Math.max(plan.updatedAt || 0, artifacts.latestModifiedAt) <
+                LIVE_SCRATCH_ACTIVITY_TTL_MS,
+          );
+        if (isLive) {
+          liveRunningJobIds.add(jobId);
+        }
+
+        // Soft-invalidate empty/orphaned/corrupted scratch folders missing plan.json or source.json.gz (zero files deleted)
+        if (!plan) {
+          if (!isLive && Date.now() - artifacts.latestModifiedAt > 120_000) {
+            const inv = await invalidateScratchAndArchivedJob(s3Client, bucket, jobId, {
+              reason: "orphan_missing_plan_json",
+              runId,
+              existingPlan: null,
+            });
+            invalidatedScratchFolders.push({
+              jobId,
+              reason: "orphan_missing_plan_json",
+              supersededByJobId: null,
+              hadPlan: inv.hadPlan,
+              hadArchive: inv.hadArchive,
+              markerKey: scratchKey(jobId, "invalidated.json"),
+            });
+            actions.push({
+              timestamp: Date.now(),
+              action: "invalidate_orphan_scratch",
+              jobId,
+              reason: "orphan_missing_plan_json",
+              details: {
+                objectCount: artifacts.objectCount,
+                hasSourceJsonGz: artifacts.hasSourceJsonGz,
+                unabridgedChaptersFound: artifacts.unabridgedIndices.length,
+                abridgedChaptersFound: artifacts.abridgedIndices.length,
+              },
+            });
+            invalidatedJobIds.add(jobId);
+            prunedOrphanScratchFolders += 1;
+          }
+          continue;
+        }
+        if (
+          !artifacts.hasSourceJsonGz &&
+          plan.status !== "completed" &&
+          !isLive &&
+          Date.now() - Math.max(plan.updatedAt || 0, artifacts.latestModifiedAt) > 120_000
+        ) {
+          const inv = await invalidateScratchAndArchivedJob(s3Client, bucket, jobId, {
+            reason: "orphan_missing_source_json_gz",
+            runId,
+            existingPlan: plan,
+          });
+          invalidatedScratchFolders.push({
+            jobId,
+            reason: "orphan_missing_source_json_gz",
+            supersededByJobId: null,
+            hadPlan: inv.hadPlan,
+            hadArchive: inv.hadArchive,
+            markerKey: scratchKey(jobId, "invalidated.json"),
+          });
+          actions.push({
+            timestamp: Date.now(),
+            action: "invalidate_orphan_scratch",
+            jobId,
+            novelId: plan.novelId,
+            title: plan.title,
+            reason: "orphan_missing_source_json_gz",
+            details: {
+              objectCount: artifacts.objectCount,
+              unabridgedChaptersFound: artifacts.unabridgedIndices.length,
+              abridgedChaptersFound: artifacts.abridgedIndices.length,
+            },
+          });
+          invalidatedJobIds.add(jobId);
+          prunedOrphanScratchFolders += 1;
+          continue;
+        }
+
+        // Repair non-completed, non-actively-stepping plan.json directly from ground-truth S3 files
+        if (plan.status !== "completed" && !isLive) {
+          const beforeSnapshot = JSON.parse(JSON.stringify(plan)) as ScratchPlanState;
+          const repaired = reconcilePlanFromBottomUpArtifacts(plan, artifacts);
+          if (repaired) {
+            if (!modifiedPlansByJobId.has(plan.jobId)) {
+              modifiedPlansByJobId.set(plan.jobId, {
+                jobId: plan.jobId,
+                reason: "reconcile_plan_from_s3_artifacts",
+                beforePlan: beforeSnapshot,
+              });
+            }
+            await saveScratchPlan(s3Client, bucket, plan);
+            actions.push({
+              timestamp: Date.now(),
+              action: "repair_plan_from_artifacts",
+              jobId: plan.jobId,
+              novelId: plan.novelId,
+              title: plan.title,
+              reason: "reconcile_plan_from_s3_artifacts",
+              details: {
+                beforeStage: beforeSnapshot.stage,
+                afterStage: plan.stage,
+                beforeProgress: beforeSnapshot.progressPercent,
+                afterProgress: plan.progressPercent,
+                beforeChapters: beforeSnapshot.completedChapterIndices?.length || 0,
+                afterChapters: plan.completedChapterIndices?.length || 0,
+                beforeAbridged: beforeSnapshot.abridgedCompletedIndices?.length || 0,
+                afterAbridged: plan.abridgedCompletedIndices?.length || 0,
+                hasCoverDraft: plan.hasCoverDraft,
+                spritesFound: plan.generatedSpriteIds?.length || 0,
+              },
+            });
+            repairedScratchPlans += 1;
+          }
+        }
+        allScratchPlans.push(plan);
+      }
+    }
+
+    let removedDuplicateScratchJobs = 0;
+    let prunedPublishedScratchJobs = 0;
+    let resetStuckScratchPlans = 0;
+
+    // 3. Deduplicate non-completed S3 scratch plans strictly to 1 canonical job per book (via soft invalidation)
+    const nonCompletedScratch = allScratchPlans.filter((p) => p.status !== "completed");
+    const scratchGroups = groupBySameBook(nonCompletedScratch, (p) => ({
+      jobId: p.jobId,
+      novelId: p.novelId,
+      title: p.title,
+      author: p.author,
+    }));
+
+    const survivingScratchPlans: ScratchPlanState[] = allScratchPlans.filter(
+      (p) => p.status === "completed",
+    );
+
+    for (const group of scratchGroups) {
+      group.sort((a, b) => compareRecoverableScratchPlans(a, b, liveRunningJobIds));
+      const keeper = group[0];
+
+      // Soft-invalidate all inferior duplicate non-running scratch jobs for this book (files preserved on S3)
+      for (const dup of group.slice(1)) {
+        if (liveRunningJobIds.has(dup.jobId)) {
+          survivingScratchPlans.push(dup);
+          continue;
+        }
+        const inv = await invalidateScratchAndArchivedJob(s3Client, bucket, dup.jobId, {
+          reason: "duplicate_book_scratch",
+          supersededByJobId: keeper.jobId,
+          runId,
+          existingPlan: dup,
+        });
+        invalidatedScratchFolders.push({
+          jobId: dup.jobId,
+          reason: "duplicate_book_scratch",
+          supersededByJobId: keeper.jobId,
+          hadPlan: inv.hadPlan,
+          hadArchive: inv.hadArchive,
+          markerKey: scratchKey(dup.jobId, "invalidated.json"),
+        });
+        actions.push({
+          timestamp: Date.now(),
+          action: "invalidate_duplicate_scratch",
+          jobId: dup.jobId,
+          novelId: dup.novelId,
+          title: dup.title,
+          supersededByJobId: keeper.jobId,
+          reason: "duplicate_book_scratch",
+          details: {
+            dupProgress: dup.progressPercent,
+            dupChapters: dup.completedChapterIndices?.length || 0,
+            keeperProgress: keeper.progressPercent,
+            keeperChapters: keeper.completedChapterIndices?.length || 0,
+          },
+        });
+        invalidatedJobIds.add(dup.jobId);
+        removedDuplicateScratchJobs += 1;
+      }
+
+      // If keeper is a non-reimport job for a book already published after it started, soft-invalidate it
+      const keeperSlug = slugifyBookId(keeper.novelId || "");
+      const publishedAt = keeperSlug ? publishedRecordByNovelId.get(keeperSlug) : undefined;
+      if (
+        !keeper.isReimport &&
+        publishedAt !== undefined &&
+        publishedAt >= (keeper.startedAt || 0) &&
+        !liveRunningJobIds.has(keeper.jobId)
+      ) {
+        const inv = await invalidateScratchAndArchivedJob(s3Client, bucket, keeper.jobId, {
+          reason: "already_published_in_catalog",
+          runId,
+          existingPlan: keeper,
+        });
+        invalidatedScratchFolders.push({
+          jobId: keeper.jobId,
+          reason: "already_published_in_catalog",
+          supersededByJobId: null,
+          hadPlan: inv.hadPlan,
+          hadArchive: inv.hadArchive,
+          markerKey: scratchKey(keeper.jobId, "invalidated.json"),
+        });
+        actions.push({
+          timestamp: Date.now(),
+          action: "invalidate_published_scratch",
+          jobId: keeper.jobId,
+          novelId: keeper.novelId,
+          title: keeper.title,
+          reason: "already_published_in_catalog",
+          details: {
+            publishedAt,
+            jobStartedAt: keeper.startedAt || 0,
+            progressPercent: keeper.progressPercent,
+          },
+        });
+        invalidatedJobIds.add(keeper.jobId);
+        prunedPublishedScratchJobs += 1;
+        continue;
+      }
+
+      // If keeper is stuck in "running" with no live worker driving it, reset cleanly to paused (cancelled)
+      if (keeper.status === "running" && !liveRunningJobIds.has(keeper.jobId)) {
+        recordPlanBeforeMutation(keeper, "reset_stale_running_status");
+        keeper.status = "cancelled";
+        keeper.stageLabel = `Paused at "${keeper.stage}" — checkpoints preserved (rectified)`;
+        appendPlanLog(
+          keeper,
+          `Queue rectification (${runId}) reset stale running status to paused while preserving all S3 checkpoints.`,
+        );
+        await saveScratchPlan(s3Client, bucket, keeper);
+        actions.push({
+          timestamp: Date.now(),
+          action: "reset_stuck_scratch_plan",
+          jobId: keeper.jobId,
+          novelId: keeper.novelId,
+          title: keeper.title,
+          reason: "reset_stale_running_status",
+          details: {
+            stage: keeper.stage,
+            progressPercent: keeper.progressPercent,
+          },
+        });
+        resetStuckScratchPlans += 1;
+      }
+
+      survivingScratchPlans.push(keeper);
+    }
+
+    // 4. Soft-invalidate duplicate archived status records (metadata/import-status/*.json) strictly to 1 per book
+    const survivingScratchJobIds = new Set(survivingScratchPlans.map((p) => p.jobId));
+    const remainingArchives = allArchivedRecords.filter(
+      (r) => !invalidatedJobIds.has(r.jobId) && !r.invalidatedAt,
+    );
+    const archiveGroups = groupBySameBook(remainingArchives, (r) => ({
+      jobId: r.jobId,
+      novelId: r.novelId,
+      title: r.title,
+      author: r.author,
+    }));
+
+    let prunedDuplicateArchives = 0;
+    for (const group of archiveGroups) {
+      if (group.length <= 1) continue;
+      group.sort((a, b) => {
+        const aLive = liveRunningJobIds.has(a.jobId) ? 1 : 0;
+        const bLive = liveRunningJobIds.has(b.jobId) ? 1 : 0;
+        if (bLive !== aLive) return bLive - aLive;
+        const aScratch = survivingScratchJobIds.has(a.jobId) ? 1 : 0;
+        const bScratch = survivingScratchJobIds.has(b.jobId) ? 1 : 0;
+        if (bScratch !== aScratch) return bScratch - aScratch;
+        const aComp = a.status === "completed" ? 1 : 0;
+        const bComp = b.status === "completed" ? 1 : 0;
+        if (bComp !== aComp) return bComp - aComp;
+        const aCh = Array.isArray(a.completedChapterIndices) ? a.completedChapterIndices.length : 0;
+        const bCh = Array.isArray(b.completedChapterIndices) ? b.completedChapterIndices.length : 0;
+        if (bCh !== aCh) return bCh - aCh;
+        return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0);
+      });
+      const keeperRec = group[0];
+      for (const dupRec of group.slice(1)) {
+        if (survivingScratchJobIds.has(dupRec.jobId) || liveRunningJobIds.has(dupRec.jobId)) {
+          continue;
+        }
+        const invArc = await invalidateArchivedStatusOnly(s3Client, bucket, dupRec.jobId, {
+          reason: "duplicate_book_archive",
+          supersededByJobId: keeperRec.jobId,
+          runId,
+          existingArchive: dupRec,
+        });
+        if (invArc.beforeArchive) {
+          invalidatedArchives.push({
+            jobId: dupRec.jobId,
+            reason: "duplicate_book_archive",
+            supersededByJobId: keeperRec.jobId,
+            beforeArchive: invArc.beforeArchive,
+          });
+        }
+        actions.push({
+          timestamp: Date.now(),
+          action: "invalidate_duplicate_archive",
+          jobId: dupRec.jobId,
+          novelId: dupRec.novelId,
+          title: dupRec.title,
+          supersededByJobId: keeperRec.jobId,
+          reason: "duplicate_book_archive",
+        });
+        prunedDuplicateArchives += 1;
+      }
+    }
+    archivedStatusListCache = null;
+
+    // 5. Reconstruct & reconcile headless-worker/state.json & batch-history.json bottom-up from surviving S3 scratch workspaces
+    const scratchSummaries = survivingScratchPlans.map((p) => ({
+      jobId: p.jobId,
+      novelId: p.novelId,
+      title: p.title,
+      author: p.author,
+      year: p.year || undefined,
+      sourceUrl: p.sourceUrl || undefined,
+      isReimport: Boolean(p.isReimport),
+      status: p.status,
+      stage: p.stage,
+      stageLabel: p.stageLabel,
+      progressPercent: Number(p.progressPercent || 0),
+      completedChapters: Array.isArray(p.completedChapterIndices)
+        ? p.completedChapterIndices.length
+        : 0,
+      totalChapters: Number(p.totalChapters || 0),
+      actualCostUsd: Number(p.actualCostUsd || 0),
+      updatedAt: p.updatedAt || p.startedAt || 0,
+    }));
+    const scratchSummariesByJobId = new Map(scratchSummaries.map((s) => [s.jobId, s]));
+    const survivingUnfinishedSummaries = scratchSummaries.filter((s) => s.status !== "completed");
+
+    const batchRectify = await headlessWorker.rectifyBatchState({
+      scratchPlansByJobId: scratchSummariesByJobId,
+      survivingUnfinishedScratchPlans: survivingUnfinishedSummaries,
+      findCanonicalScratchForBook: (criteria) => {
+        const match = pickBestRecoverableScratchPlan(
+          survivingScratchPlans,
+          criteria,
+          undefined,
+          liveRunningJobIds,
+        );
+        return match ? scratchSummariesByJobId.get(match.jobId) || null : null;
+      },
+      completedNovelIds: new Set(publishedRecordByNovelId.keys()),
+      liveRunningJobIds,
+    });
+
+    if (batchRectify.stateChanged || batchRectify.historyChanged) {
+      actions.push({
+        timestamp: Date.now(),
+        action: "rectify_batch_state",
+        reason: "reconcile_headless_queue_bottom_up",
+        details: {
+          mergedDuplicateBatchItems: batchRectify.mergedDuplicateBatchItems,
+          relinkedBatchItems: batchRectify.relinkedBatchItems,
+          reconstructedBatchItems: batchRectify.reconstructedBatchItems,
+          resetStuckBatchItems: batchRectify.resetStuckBatchItems,
+          syncedCompletedBatchItems: batchRectify.syncedCompletedBatchItems,
+          dedupedHistoryItems: batchRectify.dedupedHistoryItems,
+        },
+      });
+    }
+
+    const completedAt = Date.now();
+    const report = {
+      skipped: false,
+      runId,
+      logS3Key,
+      actionCount: actions.length,
+      completedAt,
+      scannedScratchFolders,
+      skippedInvalidatedFolders,
+      repairedScratchPlans,
+      prunedOrphanScratchFolders,
+      removedDuplicateScratchJobs,
+      prunedPublishedScratchJobs,
+      resetStuckScratchPlans,
+      prunedDuplicateArchives,
+      mergedDuplicateBatchItems: batchRectify.mergedDuplicateBatchItems,
+      relinkedBatchItems: batchRectify.relinkedBatchItems,
+      reconstructedBatchItems: batchRectify.reconstructedBatchItems,
+      resetStuckBatchItems: batchRectify.resetStuckBatchItems,
+      syncedCompletedBatchItems: batchRectify.syncedCompletedBatchItems,
+      dedupedHistoryItems: batchRectify.dedupedHistoryItems,
+    };
+
+    // 6. Persist full chronological audit log + lossless reversibility snapshot to S3
+    const logDoc: RectificationRunLogDocument = {
+      version: 1,
+      runId,
+      trigger,
+      startedAt,
+      completedAt,
+      reversedAt: null,
+      reversedSummary: null,
+      logS3Key,
+      report,
+      actions,
+      rollbackData: {
+        version: 1,
+        preBatchState: batchRectify.stateChanged ? batchRectify.preBatchStateSnapshot : null,
+        preBatchHistory: batchRectify.historyChanged ? batchRectify.preBatchHistorySnapshot : null,
+        batchStateChanged: batchRectify.stateChanged,
+        batchHistoryChanged: batchRectify.historyChanged,
+        modifiedPlans: Array.from(modifiedPlansByJobId.values()),
+        invalidatedScratchFolders,
+        invalidatedArchives,
+      },
+    };
+
+    await s3WriteJson(s3Client, bucket, logS3Key, logDoc);
+
+    const existingIndex = await s3ReadJson<{ version: number; runs: RectificationLogIndexEntry[] }>(
+      s3Client,
+      bucket,
+      RECTIFY_LOGS_INDEX_S3_KEY,
+    ).catch(() => null);
+    const nextIndexRuns: RectificationLogIndexEntry[] = [
+      {
+        runId,
+        trigger,
+        startedAt,
+        completedAt,
+        reversedAt: null,
+        actionCount: actions.length,
+        logS3Key,
+        report,
+      },
+      ...(Array.isArray(existingIndex?.runs) ? existingIndex.runs : []),
+    ].slice(0, 50);
+
+    await Promise.all([
+      s3WriteJson(s3Client, bucket, RECTIFY_LOGS_INDEX_S3_KEY, {
+        version: 1,
+        updatedAt: completedAt,
+        runs: nextIndexRuns,
+      }).catch(() => {}),
+      s3WriteJson(s3Client, bucket, QUEUE_RECTIFY_MARKER_S3_KEY, report).catch(() => {}),
+    ]);
+
+    console.log(
+      `[BookImportPipeline] Reversible bottom-up S3 queue rectification (${runId}) completed (log saved at ${logS3Key}):`,
+      JSON.stringify(report),
+    );
+    return report;
+  };
+
+  const listRectificationLogsInternal = async () => {
+    const s3Client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!s3Client || !bucket) {
+      throw new PipelineHttpError(503, "AWS S3 is not configured on the server.");
+    }
+    const indexDoc = await s3ReadJson<{ version: number; updatedAt?: number; runs?: RectificationLogIndexEntry[] }>(
+      s3Client,
+      bucket,
+      RECTIFY_LOGS_INDEX_S3_KEY,
+    ).catch(() => null);
+    return Array.isArray(indexDoc?.runs) ? indexDoc.runs : [];
+  };
+
+  const loadRectificationLogInternal = async (runId: string) => {
+    const s3Client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!s3Client || !bucket) {
+      throw new PipelineHttpError(503, "AWS S3 is not configured on the server.");
+    }
+    if (!SAFE_RECTIFY_RUN_ID_RE.test(runId)) {
+      throw new PipelineHttpError(400, "Invalid rectification runId.");
+    }
+    const doc = await s3ReadJson<RectificationRunLogDocument>(
+      s3Client,
+      bucket,
+      `${RECTIFY_LOGS_PREFIX}/${runId}.json`,
+    );
+    if (!doc) {
+      throw new PipelineHttpError(404, `Rectification log ${runId} not found.`);
+    }
+    return doc;
+  };
+
+  const rollbackRectificationRunInternal = async (runId: string) => {
+    const s3Client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!s3Client || !bucket) {
+      throw new PipelineHttpError(503, "AWS S3 is not configured on the server.");
+    }
+    const logDoc = await loadRectificationLogInternal(runId);
+    if (logDoc.reversedAt) {
+      throw new PipelineHttpError(409, `Rectification run ${runId} was already reversed.`);
+    }
+
+    const rb = logDoc.rollbackData;
+    let restoredScratchFolders = 0;
+    let restoredModifiedPlans = 0;
+    let restoredArchives = 0;
+
+    // 1. Re-enable every soft-invalidated scratch folder (read snapshots from invalidated.json marker, delete ONLY our tombstone, restore exact pre-run plan/archive)
+    for (const item of rb.invalidatedScratchFolders || []) {
+      const markerKey = item.markerKey || scratchKey(item.jobId, "invalidated.json");
+      const marker = await s3ReadJson<ScratchInvalidationMarker>(s3Client, bucket, markerKey).catch(
+        () => null,
+      );
+      const beforePlan = item.beforePlan ?? marker?.previousPlanSnapshot ?? null;
+      const beforeArchive = item.beforeArchive ?? marker?.previousStatusArchiveSnapshot ?? null;
+
+      await s3Client
+        .send(
+          new DeleteObjectCommand({
+            Bucket: bucket,
+            Key: markerKey,
+          }),
+        )
+        .catch(() => {});
+
+      const writes: Promise<unknown>[] = [];
+      if (beforePlan) {
+        const restoredStatus = buildJobStatusRecord(beforePlan, true);
+        writes.push(
+          s3WriteJson(s3Client, bucket, scratchKey(item.jobId, "plan.json"), beforePlan),
+          s3WriteJson(s3Client, bucket, scratchKey(item.jobId, "status.json"), restoredStatus),
+        );
+      }
+      if (beforeArchive) {
+        writes.push(saveArchivedStatusRecord(s3Client, bucket, beforeArchive));
+      } else if (beforePlan) {
+        writes.push(
+          saveArchivedStatusRecord(s3Client, bucket, buildJobStatusRecord(beforePlan, true)),
+        );
+      }
+      await Promise.all(writes);
+      restoredScratchFolders += 1;
+    }
+
+    // 2. Restore exact pre-run archived status records
+    for (const arc of rb.invalidatedArchives || []) {
+      if (arc.beforeArchive) {
+        await saveArchivedStatusRecord(s3Client, bucket, arc.beforeArchive);
+        restoredArchives += 1;
+      }
+    }
+
+    // 3. Restore exact pre-run plan.json for any repaired or reset scratch plans
+    for (const mod of rb.modifiedPlans || []) {
+      if (mod.beforePlan) {
+        const restoredStatus = buildJobStatusRecord(mod.beforePlan, true);
+        await Promise.all([
+          s3WriteJson(s3Client, bucket, scratchKey(mod.jobId, "plan.json"), mod.beforePlan),
+          s3WriteJson(s3Client, bucket, scratchKey(mod.jobId, "status.json"), restoredStatus),
+          saveArchivedStatusRecord(s3Client, bucket, restoredStatus).catch(() => {}),
+        ]);
+        restoredModifiedPlans += 1;
+      }
+    }
+
+    // 4. Restore exact pre-run headless worker state.json and batch-history.json
+    const batchRestore = await headlessWorker.restoreBatchSnapshot({
+      batchState: rb.batchStateChanged ? (rb.preBatchState as any) : null,
+      batchHistory: rb.batchHistoryChanged ? (rb.preBatchHistory as any) : null,
+    });
+
+    invalidateArchivedStatusListCache(true);
+    invalidateScratchPlansListCache(true);
+
+    const reversedAt = Date.now();
+    const reversedSummary = {
+      runId,
+      reversedAt,
+      restoredScratchFolders,
+      restoredModifiedPlans,
+      restoredArchives,
+      restoredBatchState: batchRestore.restoredState,
+      restoredBatchHistory: batchRestore.restoredHistory,
+    };
+
+    logDoc.reversedAt = reversedAt;
+    logDoc.reversedSummary = reversedSummary;
+    await s3WriteJson(s3Client, bucket, logDoc.logS3Key, logDoc);
+
+    const existingIndex = await s3ReadJson<{ version: number; runs?: RectificationLogIndexEntry[] }>(
+      s3Client,
+      bucket,
+      RECTIFY_LOGS_INDEX_S3_KEY,
+    ).catch(() => null);
+    if (existingIndex && Array.isArray(existingIndex.runs)) {
+      const updatedRuns = existingIndex.runs.map((entry) =>
+        entry.runId === runId ? { ...entry, reversedAt } : entry,
+      );
+      await s3WriteJson(s3Client, bucket, RECTIFY_LOGS_INDEX_S3_KEY, {
+        version: 1,
+        updatedAt: reversedAt,
+        runs: updatedRuns,
+      }).catch(() => {});
+    }
+
+    console.log(
+      `[BookImportPipeline] Reversed rectification run ${runId}:`,
+      JSON.stringify(reversedSummary),
+    );
+    return reversedSummary;
+  };
+
+  // Run one-time bottom-up queue rectification + active-batch already-imported prune on startup
+  // (both guarded by S3 markers), then auto-resume if unowned.
+  const PRUNE_IMPORTED_BOOT_MARKER_S3_KEY =
+    "import-scratch/headless-worker/prune-already-imported-v1.json";
   const autoResumeTimer = setTimeout(() => {
-    void headlessWorker.bootstrapAutoResume();
+    void (async () => {
+      try {
+        await rectifyJobQueueInternal({ force: false });
+      } catch (err: any) {
+        console.warn("[BookImportPipeline] Startup queue rectification warning:", err?.message || err);
+      }
+      try {
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        if (s3Client && bucket) {
+          const existingMarker = await s3ReadJson<{ completedAt?: number }>(
+            s3Client,
+            bucket,
+            PRUNE_IMPORTED_BOOT_MARKER_S3_KEY,
+          ).catch(() => null);
+          if (!existingMarker?.completedAt) {
+            const pruneResult = await headlessWorker.pruneAlreadyImportedItems({
+              disallowReimport: true,
+              trigger: "boot_auto",
+            });
+            await s3WriteJson(s3Client, bucket, PRUNE_IMPORTED_BOOT_MARKER_S3_KEY, {
+              version: 1,
+              completedAt: Date.now(),
+              removedCount: pruneResult.removedCount,
+              remainingCount: pruneResult.remainingCount,
+              modeChangedToImport: pruneResult.modeChangedToImport,
+              pruneLogS3Key: pruneResult.pruneLogS3Key,
+            }).catch(() => {});
+            if (pruneResult.removedCount > 0 || pruneResult.modeChangedToImport) {
+              console.log(
+                `[BookImportPipeline] Boot prune removed ${pruneResult.removedCount} already-imported item(s) from active batch (${pruneResult.remainingCount} remaining, modeChangedToImport=${pruneResult.modeChangedToImport}).`,
+              );
+            }
+          }
+        }
+      } catch (err: any) {
+        console.warn("[BookImportPipeline] Startup active-batch prune warning:", err?.message || err);
+      }
+      await headlessWorker.bootstrapAutoResume();
+    })();
   }, 3000);
   if (typeof autoResumeTimer.unref === "function") {
     autoResumeTimer.unref();
   }
-  // Public fast server-cached dynamic catalog manifest (ETag + in-memory cache)
+  // Eagerly bootstrap Neon import/catalog/batch tables on startup (non-blocking)
+  void ensureImportNeonSchema().catch(() => {});
+
+  // Public fast server-cached dynamic catalog manifest (Neon primary + ETag + in-memory cache)
   app.get("/api/catalog/imported", async (req: Request, res: Response) => {
     try {
       const force = req.query.refresh === "1";
@@ -6955,6 +9583,491 @@ export function registerBookImportRoutes(
       });
     }
   });
+
+  // Admin: Upsert a single imported catalog record into Neon `imported_novels`
+  app.post("/api/catalog/imported", requireAdminMiddleware, async (req: Request, res: Response) => {
+    try {
+      const raw = req.body?.record ?? req.body;
+      if (!raw || typeof raw !== "object" || !raw.metadata || typeof raw.metadata !== "object") {
+        return res.status(400).json({ success: false, error: "Valid catalog record required." });
+      }
+      const novelId = String(raw.id || raw.metadata.id || "").trim();
+      if (!SAFE_NOVEL_ID_RE.test(novelId)) {
+        return res.status(400).json({ success: false, error: "Invalid novelId." });
+      }
+      const nowIso = new Date().toISOString();
+      const record: ImportedCatalogRecord = {
+        id: novelId,
+        metadata: {
+          ...raw.metadata,
+          id: novelId,
+          title: String(raw.metadata.title || novelId).slice(0, 240),
+          author: String(raw.metadata.author || "Unknown Author").slice(0, 180),
+          year: String(raw.metadata.year || "").slice(0, 40),
+          description: String(raw.metadata.description || "").slice(0, 2000),
+          coverImage: String(raw.metadata.coverImage || "").slice(0, 600),
+          accentColor: String(raw.metadata.accentColor || "#5c4d3c").slice(0, 40),
+        },
+        storageMode: raw.storageMode === "firestore" ? "firestore" : "s3",
+        ...(typeof raw.shortOverview === "string" && raw.shortOverview.trim()
+          ? { shortOverview: raw.shortOverview.trim().slice(0, 300) }
+          : {}),
+        ...(raw.pageCounts && typeof raw.pageCounts === "object"
+          ? { pageCounts: raw.pageCounts }
+          : {}),
+        ...(typeof raw.dataVersion === "string" && raw.dataVersion.trim()
+          ? { dataVersion: raw.dataVersion.trim().slice(0, 64) }
+          : {}),
+        ...(typeof raw.greatestBooksScore === "number"
+          ? { greatestBooksScore: Math.round(raw.greatestBooksScore) }
+          : {}),
+        ...(typeof raw.greatestAuthorScore === "number"
+          ? { greatestAuthorScore: Math.round(raw.greatestAuthorScore) }
+          : {}),
+        ...(typeof raw.characterCount === "number"
+          ? { characterCount: Math.round(raw.characterCount) }
+          : {}),
+        ...(typeof raw.chapterCount === "number"
+          ? { chapterCount: Math.round(raw.chapterCount) }
+          : {}),
+        ...(typeof raw.abridgedChapterCount === "number"
+          ? { abridgedChapterCount: Math.round(raw.abridgedChapterCount) }
+          : {}),
+        ...(typeof raw.wordCount === "number" ? { wordCount: Math.round(raw.wordCount) } : {}),
+        importedByUid: req.authUser?.uid || (typeof raw.importedByUid === "string" ? raw.importedByUid : undefined),
+        createdAt: typeof raw.createdAt === "string" ? raw.createdAt : nowIso,
+        updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso,
+      };
+      await upsertCatalogManifestRecord(deps, record);
+      return res.json({ success: true, record });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to save imported catalog record",
+      });
+    }
+  });
+
+  // Admin: One-time migration endpoint to import legacy Firestore `imported_novels` records into Neon
+  app.post(
+    "/api/catalog/imported/migrate",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const rawRecords: unknown[] = Array.isArray(req.body?.records) ? req.body.records : [];
+        const valid: ImportedCatalogRecord[] = [];
+        const nowIso = new Date().toISOString();
+        for (const raw of rawRecords.slice(0, 2000)) {
+          if (!raw || typeof raw !== "object") continue;
+          const r = raw as any;
+          if (!r.metadata || typeof r.metadata !== "object") continue;
+          const id = String(r.id || r.metadata.id || "").trim();
+          if (!SAFE_NOVEL_ID_RE.test(id)) continue;
+          valid.push({
+            id,
+            metadata: {
+              ...r.metadata,
+              id,
+              title: String(r.metadata.title || id).slice(0, 240),
+              author: String(r.metadata.author || "Unknown Author").slice(0, 180),
+              year: String(r.metadata.year || "").slice(0, 40),
+              description: String(r.metadata.description || "").slice(0, 2000),
+              coverImage: String(r.metadata.coverImage || "").slice(0, 600),
+              accentColor: String(r.metadata.accentColor || "#5c4d3c").slice(0, 40),
+            },
+            storageMode: r.storageMode === "firestore" ? "firestore" : "s3",
+            ...(typeof r.shortOverview === "string" ? { shortOverview: r.shortOverview.slice(0, 300) } : {}),
+            ...(r.pageCounts && typeof r.pageCounts === "object" ? { pageCounts: r.pageCounts } : {}),
+            ...(typeof r.dataVersion === "string" ? { dataVersion: r.dataVersion.slice(0, 64) } : {}),
+            ...(typeof r.greatestBooksScore === "number" ? { greatestBooksScore: Math.round(r.greatestBooksScore) } : {}),
+            ...(typeof r.greatestAuthorScore === "number" ? { greatestAuthorScore: Math.round(r.greatestAuthorScore) } : {}),
+            ...(typeof r.characterCount === "number" ? { characterCount: Math.round(r.characterCount) } : {}),
+            ...(typeof r.chapterCount === "number" ? { chapterCount: Math.round(r.chapterCount) } : {}),
+            ...(typeof r.abridgedChapterCount === "number" ? { abridgedChapterCount: Math.round(r.abridgedChapterCount) } : {}),
+            ...(typeof r.wordCount === "number" ? { wordCount: Math.round(r.wordCount) } : {}),
+            ...(typeof r.importedByUid === "string" ? { importedByUid: r.importedByUid.slice(0, 128) } : {}),
+            createdAt: typeof r.createdAt === "string" ? r.createdAt : nowIso,
+            updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : nowIso,
+          });
+        }
+        const migratedCount = await bulkUpsertImportedNovelsInNeon(valid);
+        catalogManifestCache = null;
+        return res.json({ success: true, migratedCount });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to migrate imported catalog records to Neon",
+        });
+      }
+    },
+  );
+
+  // ============================================================================
+  // Neon-Backed Import Queue REST API (replaces Firestore `importQueue`)
+  // ============================================================================
+
+  const SAFE_QUEUE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+  function sanitizeIncomingImportQueueItem(
+    raw: any,
+    authUser: { uid: string; isAdmin: boolean },
+    existing?: NeonImportQueueRow | null,
+    allowPreserveOwnerForMigration = false,
+  ): NeonImportQueueRow | null {
+    if (!raw || typeof raw !== "object") return null;
+    const id = String(raw.id || "").trim();
+    if (!SAFE_QUEUE_ID_RE.test(id)) return null;
+    const title = String(raw.title || "").trim().slice(0, 240);
+    const author = String(raw.author || "").trim().slice(0, 180);
+    if (!title || !author) return null;
+
+    const priority: NeonImportQueueRow["priority"] =
+      raw.priority === "high" || raw.priority === "low" ? raw.priority : "normal";
+    let status: NeonImportQueueRow["status"] =
+      raw.status === "in_progress" ||
+      raw.status === "reimport" ||
+      raw.status === "imported" ||
+      raw.status === "archived"
+        ? raw.status
+        : "queued";
+    if (!existing && !authUser.isAdmin) {
+      status = "queued";
+    }
+
+    const sourceUrlRaw = typeof raw.sourceUrl === "string" ? raw.sourceUrl.trim().slice(0, 600) : "";
+    const sourceUrl =
+      sourceUrlRaw && /^https?:\/\/.+/.test(sourceUrlRaw) ? sourceUrlRaw : undefined;
+
+    const year = typeof raw.year === "string" && raw.year.trim() ? raw.year.trim().slice(0, 40) : undefined;
+    const genre = typeof raw.genre === "string" && raw.genre.trim() ? raw.genre.trim().slice(0, 80) : undefined;
+    const notes = typeof raw.notes === "string" && raw.notes.trim() ? raw.notes.trim().slice(0, 1500) : undefined;
+    const importedNovelIdRaw = typeof raw.importedNovelId === "string" ? raw.importedNovelId.trim() : "";
+    const importedNovelId =
+      importedNovelIdRaw && SAFE_QUEUE_ID_RE.test(importedNovelIdRaw)
+        ? importedNovelIdRaw
+        : undefined;
+    const wikidataId = normalizeWikidataId(raw.wikidataId) || undefined;
+    const openLibraryWorkId = normalizeOpenLibraryWorkId(raw.openLibraryWorkId) || undefined;
+
+    const now = Date.now();
+    const createdAt = existing
+      ? existing.createdAt
+      : typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) && raw.createdAt > 0
+        ? Math.floor(raw.createdAt)
+        : now;
+    const updatedAt = Math.max(
+      createdAt,
+      typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt > 0
+        ? Math.floor(raw.updatedAt)
+        : now,
+    );
+
+    const isTerminal = status === "imported" || status === "archived";
+    const pinned = isTerminal ? false : Boolean(raw.pinned);
+    const pinnedAt = pinned
+      ? typeof raw.pinnedAt === "number" && Number.isFinite(raw.pinnedAt) && raw.pinnedAt > 0
+        ? Math.floor(raw.pinnedAt)
+        : now
+      : undefined;
+
+    const createdByUid = existing
+      ? existing.createdByUid
+      : allowPreserveOwnerForMigration &&
+          authUser.isAdmin &&
+          typeof raw.createdByUid === "string" &&
+          raw.createdByUid.trim().length > 0 &&
+          raw.createdByUid.trim() !== "local"
+        ? raw.createdByUid.trim().slice(0, 128)
+        : authUser.uid;
+
+    return {
+      id,
+      title,
+      author,
+      ...(year ? { year } : {}),
+      ...(genre ? { genre } : {}),
+      priority,
+      status,
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(notes ? { notes } : {}),
+      createdByUid,
+      ...(importedNovelId ? { importedNovelId } : {}),
+      ...(wikidataId ? { wikidataId } : {}),
+      ...(openLibraryWorkId ? { openLibraryWorkId } : {}),
+      ...(pinned ? { pinned: true, pinnedAt } : {}),
+      createdAt,
+      updatedAt,
+    };
+  }
+
+  function canUserUpdateQueueItem(
+    existing: NeonImportQueueRow,
+    next: NeonImportQueueRow,
+    authUser: { uid: string; isAdmin: boolean },
+  ): boolean {
+    if (authUser.isAdmin) return true;
+    if (existing.createdByUid !== authUser.uid) return false;
+    if (existing.status !== "imported" && existing.status !== "archived") {
+      return next.status === "queued" || next.status === "in_progress";
+    }
+    // Non-admin owner may only toggle archived <-> imported on their own imported/archived item
+    const onlyStatusChanged =
+      existing.title === next.title &&
+      existing.author === next.author &&
+      existing.priority === next.priority &&
+      (existing.year || "") === (next.year || "") &&
+      (existing.genre || "") === (next.genre || "") &&
+      (existing.notes || "") === (next.notes || "") &&
+      (existing.sourceUrl || "") === (next.sourceUrl || "") &&
+      (existing.importedNovelId || "") === (next.importedNovelId || "");
+    if (!onlyStatusChanged) return false;
+    return (
+      (existing.status === "imported" && next.status === "archived") ||
+      (existing.status === "archived" && next.status === "imported")
+    );
+  }
+
+  app.get("/api/import-queue", async (_req: Request, res: Response) => {
+    try {
+      if (!isImportNeonReady()) {
+        return res.json({ success: true, backend: "unconfigured", items: [] });
+      }
+      const items = await listImportQueueItemsFromNeon(2500);
+      return res.json({ success: true, backend: "neon", items });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Failed to load import queue from Neon",
+      });
+    }
+  });
+
+  app.post(
+    "/api/import-queue",
+    requireVerifiedAuthMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const authUser = req.authUser!;
+        const raw = req.body?.item ?? req.body;
+        const id = String(raw?.id || "").trim();
+        if (!SAFE_QUEUE_ID_RE.test(id)) {
+          return res.status(400).json({ success: false, error: "Invalid queue item ID." });
+        }
+        const existing = await getImportQueueItemFromNeon(id);
+        const sanitized = sanitizeIncomingImportQueueItem(raw, authUser, existing, false);
+        if (!sanitized) {
+          return res.status(400).json({ success: false, error: "Valid title and author are required." });
+        }
+        if (existing && !canUserUpdateQueueItem(existing, sanitized, authUser)) {
+          return res.status(403).json({
+            success: false,
+            error: "You do not have permission to modify this queued book.",
+          });
+        }
+        const saved = await upsertImportQueueItemInNeon(sanitized);
+        return res.json({ success: true, item: saved });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to save import queue item",
+        });
+      }
+    },
+  );
+
+  app.post(
+    "/api/import-queue/batch",
+    requireVerifiedAuthMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const authUser = req.authUser!;
+        const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+        if (rawItems.length === 0) {
+          return res.json({ success: true, items: [] });
+        }
+        const toSave: NeonImportQueueRow[] = [];
+        for (const raw of rawItems.slice(0, 500)) {
+          const id = String((raw as any)?.id || "").trim();
+          if (!SAFE_QUEUE_ID_RE.test(id)) continue;
+          const existing = await getImportQueueItemFromNeon(id);
+          const sanitized = sanitizeIncomingImportQueueItem(raw, authUser, existing, false);
+          if (!sanitized) continue;
+          if (existing && !canUserUpdateQueueItem(existing, sanitized, authUser)) continue;
+          toSave.push(sanitized);
+        }
+        const saved = await batchUpsertImportQueueItemsInNeon(toSave);
+        return res.json({ success: true, items: saved });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to save import queue batch",
+        });
+      }
+    },
+  );
+
+  app.patch(
+    "/api/import-queue/:id",
+    requireVerifiedAuthMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const authUser = req.authUser!;
+        const id = String(req.params.id || "").trim();
+        if (!SAFE_QUEUE_ID_RE.test(id)) {
+          return res.status(400).json({ success: false, error: "Invalid queue item ID." });
+        }
+        const existing = await getImportQueueItemFromNeon(id);
+        if (!existing) {
+          return res.status(404).json({ success: false, error: "Queue item not found." });
+        }
+        const patch = req.body?.item ?? req.body ?? {};
+        const mergedRaw = {
+          ...existing,
+          ...patch,
+          id,
+          createdAt: existing.createdAt,
+          createdByUid: existing.createdByUid,
+        };
+        const sanitized = sanitizeIncomingImportQueueItem(mergedRaw, authUser, existing, false);
+        if (!sanitized) {
+          return res.status(400).json({ success: false, error: "Invalid update payload." });
+        }
+        if (!canUserUpdateQueueItem(existing, sanitized, authUser)) {
+          return res.status(403).json({
+            success: false,
+            error: "You do not have permission to update this queued book.",
+          });
+        }
+        const saved = await upsertImportQueueItemInNeon(sanitized);
+        return res.json({ success: true, item: saved });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to update import queue item",
+        });
+      }
+    },
+  );
+
+  app.delete(
+    "/api/import-queue/:id",
+    requireVerifiedAuthMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const authUser = req.authUser!;
+        const id = String(req.params.id || "").trim();
+        if (!SAFE_QUEUE_ID_RE.test(id)) {
+          return res.status(400).json({ success: false, error: "Invalid queue item ID." });
+        }
+        const existing = await getImportQueueItemFromNeon(id);
+        if (!existing) {
+          return res.json({ success: true, deleted: false, id });
+        }
+        if (!authUser.isAdmin && existing.createdByUid !== authUser.uid) {
+          return res.status(403).json({
+            success: false,
+            error: "You do not have permission to delete this queued book.",
+          });
+        }
+        const deleted = await deleteImportQueueItemFromNeon(id);
+        return res.json({ success: true, deleted, id });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to delete import queue item",
+        });
+      }
+    },
+  );
+
+  app.post(
+    "/api/import-queue/batch-delete",
+    requireVerifiedAuthMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const authUser = req.authUser!;
+        const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+        const ids: string[] = Array.from(
+          new Set(
+            rawIds
+              .map((v) => String(v || "").trim())
+              .filter((id) => SAFE_QUEUE_ID_RE.test(id)),
+          ),
+        ).slice(0, 500);
+        if (ids.length === 0) {
+          return res.json({ success: true, removedIds: [] });
+        }
+        let allowedIds = ids;
+        if (!authUser.isAdmin) {
+          const permitted: string[] = [];
+          for (const id of ids) {
+            const existing = await getImportQueueItemFromNeon(id);
+            if (!existing) continue;
+            if (existing.createdByUid !== authUser.uid) {
+              return res.status(403).json({
+                success: false,
+                error: "You do not have permission to remove one or more selected queued books.",
+              });
+            }
+            permitted.push(id);
+          }
+          allowedIds = permitted;
+        }
+        const removedIds = await batchDeleteImportQueueItemsFromNeon(allowedIds);
+        return res.json({ success: true, removedIds });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to batch-delete import queue items",
+        });
+      }
+    },
+  );
+
+  // Admin: One-time migration endpoint to import legacy Firestore `importQueue` items into Neon
+  app.post(
+    "/api/import-queue/migrate",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        if (!isImportNeonReady()) {
+          return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        const authUser = req.authUser!;
+        const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+        const valid: NeonImportQueueRow[] = [];
+        for (const raw of rawItems.slice(0, 2000)) {
+          const sanitized = sanitizeIncomingImportQueueItem(raw, authUser, null, true);
+          if (sanitized) valid.push(sanitized);
+        }
+        const saved = await batchUpsertImportQueueItemsInNeon(valid);
+        return res.json({ success: true, migratedCount: saved.length });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to migrate import queue items to Neon",
+        });
+      }
+    },
+  );
 
   // Bundled startup catalog payload: imported catalog manifest + archived book IDs in 1 round trip
   app.get("/api/catalog/bootstrap", async (req: Request, res: Response) => {
@@ -7104,6 +10217,12 @@ export function registerBookImportRoutes(
           category: string;
           reason: string;
           recommendedBookMode?: ImportBookMode;
+          title?: string;
+          author?: string;
+          year?: string;
+          sourceUrl?: string;
+          queueItemId?: string;
+          errorCategory?: HeadlessErrorCategory;
           isCustom: boolean;
           reimportedAt: string | null;
         }
@@ -7130,6 +10249,12 @@ export function registerBookImportRoutes(
           category: custom.category,
           reason: custom.reason,
           recommendedBookMode: custom.recommendedBookMode,
+          ...(custom.title ? { title: custom.title } : {}),
+          ...(custom.author ? { author: custom.author } : {}),
+          ...(custom.year ? { year: custom.year } : {}),
+          ...(custom.sourceUrl ? { sourceUrl: custom.sourceUrl } : {}),
+          ...(custom.queueItemId ? { queueItemId: custom.queueItemId } : {}),
+          ...(custom.errorCategory ? { errorCategory: custom.errorCategory } : {}),
           isCustom: true,
           reimportedAt: completedMap[custom.novelId] || null,
         });
@@ -7251,6 +10376,52 @@ export function registerBookImportRoutes(
         return res.status(500).json({
           success: false,
           error: err?.message || "Failed to remove book from reimport queue",
+        });
+      }
+    },
+  );
+
+  // Admin: Batch dismiss / remove multiple books from the Reimport Queue atomically
+  app.post(
+    "/api/import-queue/reimport/batch-remove",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const rawIds: unknown[] = Array.isArray(req.body?.novelIds) ? req.body.novelIds : [];
+      const novelIds: string[] = Array.from(
+        new Set<string>(
+          rawIds
+            .map((id) => String(id || "").trim())
+            .filter((id) => SAFE_NOVEL_ID_RE.test(id)),
+        ),
+      );
+      if (novelIds.length === 0) {
+        return res.status(400).json({ success: false, error: "novelIds array is required." });
+      }
+      try {
+        await withReimportQueueWriteLock(async () => {
+          const state = await loadReimportQueueStateFromS3(deps, true);
+          const removeSet = new Set(novelIds);
+          const seededSet = new Set(REIMPORT_CANDIDATE_SEEDS.map((s) => s.novelId));
+          const nextCustom = state.customItems.filter((item) => !removeSet.has(item.novelId));
+          const dismissedSet = new Set(state.dismissedIds);
+          for (const id of novelIds) {
+            if (seededSet.has(id)) {
+              dismissedSet.add(id);
+            } else {
+              dismissedSet.delete(id);
+            }
+          }
+          await saveReimportQueueStateToS3(deps, {
+            ...state,
+            customItems: nextCustom,
+            dismissedIds: Array.from(dismissedSet),
+          });
+        });
+        return res.json({ success: true, removedCount: novelIds.length, novelIds });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to batch remove books from reimport queue",
         });
       }
     },
@@ -7483,6 +10654,7 @@ export function registerBookImportRoutes(
   // Admin: Analyze book source (Multi-Archive URL, Wikisource, upload/paste, instant re-clean, or Editorial Adaptation) + Cost Estimator
   app.post("/api/import/analyze", requireAdminMiddleware, async (req: Request, res: Response) => {
     try {
+      clearImportQuotaHalt();
       const result = await analyzeBookSourceInternal(deps, req.body || {});
       return res.json({
         success: true,
@@ -7553,6 +10725,7 @@ export function registerBookImportRoutes(
   // Admin: Create a durable S3-backed resumable import or asset-preserving reimport job
   app.post("/api/import/jobs", requireAdminMiddleware, async (req: Request, res: Response) => {
     try {
+      clearImportQuotaHalt();
       const snapshot = await createBookImportJobInternal(deps, {
         ...(req.body || {}),
         importedByUid: req.authUser?.uid,
@@ -7642,7 +10815,64 @@ export function registerBookImportRoutes(
         }
       }
 
-      const jobs = Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+      const jobStatusRank: Record<ImportJobSnapshot["status"], number> = {
+        running: 0,
+        awaiting_review: 1,
+        queued: 2,
+        failed: 3,
+        completed: 4,
+        cancelled: 5,
+      };
+      // Deduplicate strictly to 1 canonical job per book
+      const groupedSnapshots = groupBySameBook(Array.from(merged.values()), (j) => ({
+        jobId: j.jobId,
+        novelId: j.novelId,
+        title: j.title,
+        author: j.author,
+      }));
+      if (s3Client && bucket && groupedSnapshots.some((g) => g.filter((j) => j.status !== "completed").length > 1)) {
+        void deduplicateScratchPlansInS3(s3Client, bucket);
+      }
+      const dedupedSnapshots = groupedSnapshots.map((group) => {
+        if (group.length === 1) return group[0];
+        const latestCompletedTs = group
+          .filter((j) => j.status === "completed")
+          .reduce((max, j) => Math.max(max, j.finishedAt || j.updatedAt || 0), 0);
+        const snapTier = (j: ImportJobSnapshot): number => {
+          if (j.status === "running") return 0;
+          if (j.status === "awaiting_review") return 1;
+          if (j.status === "queued") return 2;
+          if (j.status === "failed" && j.hasScratchCheckpoint && (j.updatedAt || 0) > latestCompletedTs) {
+            return 3;
+          }
+          if (j.status === "completed") return 4;
+          if (j.status === "failed") return 5;
+          return 6;
+        };
+        group.sort((a, b) => {
+          const td = snapTier(a) - snapTier(b);
+          if (td !== 0) return td;
+          if (b.completedChapters !== a.completedChapters) return b.completedChapters - a.completedChapters;
+          if (b.progressPercent !== a.progressPercent) return b.progressPercent - a.progressPercent;
+          return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0);
+        });
+        return group[0];
+      });
+      const jobs = dedupedSnapshots.sort((a, b) => {
+        const aGroup = jobStatusRank[a.status] <= 2 ? jobStatusRank[a.status] : 10;
+        const bGroup = jobStatusRank[b.status] <= 2 ? jobStatusRank[b.status] : 10;
+        if (aGroup !== bGroup) return aGroup - bGroup;
+        if (aGroup === 10) {
+          const aDone = a.finishedAt || a.startedAt || 0;
+          const bDone = b.finishedAt || b.startedAt || 0;
+          if (bDone !== aDone) return bDone - aDone;
+        } else {
+          const aStart = a.startedAt || 0;
+          const bStart = b.startedAt || 0;
+          if (bStart !== aStart) return bStart - aStart;
+        }
+        return a.jobId.localeCompare(b.jobId);
+      });
       return res.json({ success: true, jobs });
     } catch (err: any) {
       return res.status(500).json({
@@ -7664,7 +10894,8 @@ export function registerBookImportRoutes(
         return res.json({
           success: true,
           job: snap,
-          backgroundRunning: headlessWorker.isSingleJobBackgroundRunning(jobId),
+          backgroundRunning:
+            headlessWorker.isJobBackgroundRunning(jobId) || activeStepLocks.has(jobId),
         });
       }
       const s3Client = deps.getS3Client();
@@ -8161,7 +11392,22 @@ export function registerBookImportRoutes(
     async (req: Request, res: Response) => {
       const jobId = String(req.params.jobId || "").trim();
       try {
+        clearImportQuotaHalt();
         const published = await publishBookImportJobInternal(deps, jobId);
+        await headlessWorker
+          .detachTargetsFromBatches(
+            [
+              {
+                jobId: published.jobId,
+                queueItemId: published.queueItemId,
+                novelId: published.novelId,
+                title: published.title,
+                author: published.author,
+              },
+            ],
+            { reason: "Published via single-book import" },
+          )
+          .catch(() => {});
         return res.json({ success: true, job: published });
       } catch (err: any) {
         const status = err instanceof PipelineHttpError ? err.status : 500;
@@ -8208,8 +11454,16 @@ export function registerBookImportRoutes(
         return res.status(503).json({ success: false, error: "S3 not configured" });
       }
       try {
+        const existingPlan = await loadScratchPlan(s3Client, bucket, jobId).catch(() => null);
         const deletedFiles = await deleteScratchFolder(s3Client, bucket, jobId);
         recentCompletedJobs.delete(jobId);
+        if (existingPlan && !existingPlan.isReimport && existingPlan.status !== "completed") {
+          await markImportQueueMatchingBookQueuedInNeon({
+            queueItemId: existingPlan.queueItemId,
+            title: existingPlan.title,
+            author: existingPlan.author,
+          }).catch(() => {});
+        }
         return res.json({ success: true, jobId, deletedFiles });
       } catch (err: any) {
         return res.status(500).json({
@@ -8435,6 +11689,19 @@ export function registerBookImportRoutes(
     },
   );
 
+  interface SerializedOverviewResponse {
+    jsonBuf: Buffer;
+    gzBuf: Buffer;
+    rawBytes: number;
+  }
+
+  let overviewResponseCache: { expiresAt: number; serialized: SerializedOverviewResponse } | null =
+    null;
+  let overviewInFlight: Promise<SerializedOverviewResponse> | null = null;
+  const invalidateOverviewCache = () => {
+    overviewResponseCache = null;
+  };
+
   app.post(
     "/api/import/headless/start",
     requireAdminMiddleware,
@@ -8448,6 +11715,7 @@ export function registerBookImportRoutes(
           startedByUid: req.authUser?.uid,
           append: Boolean(append),
         });
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         const statusCode = typeof err?.status === "number" ? err.status : 500;
@@ -8465,6 +11733,7 @@ export function registerBookImportRoutes(
     async (_req: Request, res: Response) => {
       try {
         const status = await headlessWorker.pauseBatch();
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         return res.status(500).json({
@@ -8485,6 +11754,7 @@ export function registerBookImportRoutes(
             ? req.body.settings
             : undefined;
         const status = await headlessWorker.resumeBatch(settings);
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         const statusCode = typeof err?.status === "number" ? err.status : 500;
@@ -8508,6 +11778,7 @@ export function registerBookImportRoutes(
               ? req.body
               : {};
         const status = await headlessWorker.updateSettings(settings);
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         return res.status(500).json({
@@ -8525,6 +11796,7 @@ export function registerBookImportRoutes(
       try {
         const itemId = typeof req.body?.itemId === "string" ? req.body.itemId.trim() : undefined;
         const status = await headlessWorker.skipItem(itemId);
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         const statusCode = typeof err?.status === "number" ? err.status : 500;
@@ -8543,6 +11815,7 @@ export function registerBookImportRoutes(
       try {
         const itemId = typeof req.body?.itemId === "string" ? req.body.itemId.trim() : undefined;
         const status = await headlessWorker.retryFailed(itemId);
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         const statusCode = typeof err?.status === "number" ? err.status : 500;
@@ -8564,6 +11837,7 @@ export function registerBookImportRoutes(
           return res.status(400).json({ success: false, error: "itemId is required." });
         }
         const status = await headlessWorker.publishReviewItem(itemId);
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         const statusCode = typeof err?.status === "number" ? err.status : 500;
@@ -8601,6 +11875,7 @@ export function registerBookImportRoutes(
     async (_req: Request, res: Response) => {
       try {
         const status = await headlessWorker.clearBatch();
+        invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {
         const statusCode = typeof err?.status === "number" ? err.status : 500;
@@ -8612,6 +11887,739 @@ export function registerBookImportRoutes(
     },
   );
 
+  app.post(
+    "/api/import/headless/prune-imported",
+    requireAdminMiddleware,
+    async (_req: Request, res: Response) => {
+      try {
+        const result = await headlessWorker.pruneAlreadyImportedItems({
+          disallowReimport: true,
+          trigger: "manual",
+        });
+        invalidateOverviewCache();
+        return res.json({
+          success: true,
+          removedCount: result.removedCount,
+          removedItems: result.removedItems,
+          remainingCount: result.remainingCount,
+          modeChangedToImport: result.modeChangedToImport,
+          pruneLogS3Key: result.pruneLogS3Key,
+          ...result.status,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error: err?.message || "Failed to prune already-imported items from active batch",
+        });
+      }
+    },
+  );
+
+  // Admin: Lightweight batch history endpoint for per-book associated batch context in Import Queue
+  app.get(
+    "/api/import/headless/history",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const forceRefresh = req.query.refresh === "1";
+        const batches = await headlessWorker.getBatchHistory(forceRefresh);
+        return res.json({
+          success: true,
+          batches: batches.slice(0, 60),
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to load batch history",
+        });
+      }
+    },
+  );
+
+  const sanitizeInProcessTargets = (raw: unknown): InProcessTargetInput[] => {
+    if (!Array.isArray(raw)) return [];
+    const out: InProcessTargetInput[] = [];
+    for (const item of raw.slice(0, 200)) {
+      if (!item || typeof item !== "object") continue;
+      const r = item as Record<string, unknown>;
+      const title = typeof r.title === "string" ? r.title.trim().slice(0, 240) : "";
+      if (!title) continue;
+      const author =
+        typeof r.author === "string" && r.author.trim()
+          ? r.author.trim().slice(0, 180)
+          : "Unknown Author";
+      const jobId =
+        typeof r.jobId === "string" && SAFE_JOB_ID_RE.test(r.jobId.trim())
+          ? r.jobId.trim()
+          : undefined;
+      const queueItemId =
+        typeof r.queueItemId === "string" && r.queueItemId.trim()
+          ? r.queueItemId.trim().slice(0, 128)
+          : undefined;
+      const novelId =
+        typeof r.novelId === "string" && SAFE_NOVEL_ID_RE.test(r.novelId.trim())
+          ? r.novelId.trim()
+          : undefined;
+      const batchItemId =
+        typeof r.batchItemId === "string" && r.batchItemId.trim()
+          ? r.batchItemId.trim().slice(0, 128)
+          : undefined;
+      const year =
+        typeof r.year === "string" && r.year.trim() ? r.year.trim().slice(0, 40) : undefined;
+      const sourceUrl =
+        typeof r.sourceUrl === "string" && /^https?:\/\/.+/.test(r.sourceUrl.trim())
+          ? r.sourceUrl.trim().slice(0, 600)
+          : undefined;
+      const mode = r.mode === "reimport" ? "reimport" : "import";
+      const error =
+        typeof r.error === "string" && r.error.trim() ? r.error.trim().slice(0, 400) : null;
+      const errorCategory: HeadlessErrorCategory | null =
+        r.errorCategory === "source_not_found" || r.errorCategory === "in_process_error"
+          ? r.errorCategory
+          : error
+            ? classifyImportErrorCategory(error)
+            : null;
+      out.push({
+        title,
+        author,
+        ...(jobId ? { jobId } : {}),
+        ...(queueItemId ? { queueItemId } : {}),
+        ...(novelId ? { novelId } : {}),
+        ...(batchItemId ? { batchItemId } : {}),
+        ...(year ? { year } : {}),
+        ...(sourceUrl ? { sourceUrl } : {}),
+        mode,
+        error,
+        errorCategory,
+      });
+    }
+    return out;
+  };
+
+  // Admin: Batch pause selected in-process books/jobs
+  app.post(
+    "/api/import/in-process/batch-pause",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const targets = sanitizeInProcessTargets(req.body?.targets);
+        if (targets.length === 0) {
+          return res.status(400).json({ success: false, error: "Select at least one book to pause." });
+        }
+        const result = await headlessWorker.pauseSelectedItems(targets);
+        invalidateOverviewCache();
+        return res.json({
+          success: true,
+          pausedCount: result.pausedCount,
+          ...result.status,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error: err?.message || "Failed to batch pause selected jobs",
+        });
+      }
+    },
+  );
+
+  // Admin: Batch resume selected in-process books into a brand-new batch run,
+  // detaching them so prior batch runs can no longer manage them.
+  app.post(
+    "/api/import/in-process/batch-resume",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const targets = sanitizeInProcessTargets(req.body?.targets);
+        if (targets.length === 0) {
+          return res.status(400).json({ success: false, error: "Select at least one book to resume." });
+        }
+        const settings =
+          req.body?.settings && typeof req.body.settings === "object"
+            ? req.body.settings
+            : undefined;
+        const result = await headlessWorker.resumeSelectedIntoNewBatch({
+          targets,
+          startedByUid: req.authUser?.uid,
+          settings,
+        });
+        invalidateOverviewCache();
+        return res.json({
+          success: true,
+          newBatchId: result.newBatchId,
+          detachedFromBatchIds: result.detachedFromBatchIds,
+          ...result.status,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error: err?.message || "Failed to resume selected books in a new batch",
+        });
+      }
+    },
+  );
+
+  // Admin: Batch move selected in-process books to the Reimport tab under the 'Error' category
+  app.post(
+    "/api/import/in-process/batch-move-reimport",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const targets = sanitizeInProcessTargets(req.body?.targets);
+        if (targets.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: "Select at least one book to move to Reimport.",
+          });
+        }
+
+        await headlessWorker.pauseSelectedItems(targets).catch(() => {});
+        const detachRes = await headlessWorker.detachTargetsFromBatches(targets, {
+          reason: "Moved to Reimport (Error category)",
+        });
+
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        const reimportInputs: ReimportQueueBulkEntryInput[] = [];
+
+        for (const t of targets) {
+          let resolvedNovelId = t.novelId || slugifyBookId(t.title);
+          if (!SAFE_NOVEL_ID_RE.test(resolvedNovelId)) {
+            resolvedNovelId = `book-${crypto.randomBytes(4).toString("hex")}`;
+          }
+
+          if (t.jobId && s3Client && bucket) {
+            const plan = await loadScratchPlan(s3Client, bucket, t.jobId).catch(() => null);
+            if (plan && plan.novelId && SAFE_NOVEL_ID_RE.test(plan.novelId)) {
+              resolvedNovelId = plan.novelId;
+            }
+            if (!plan || plan.status !== "completed") {
+              await deleteScratchFolder(s3Client, bucket, t.jobId).catch(() => {});
+              recentCompletedJobs.delete(t.jobId);
+            }
+          }
+
+          const errCategory =
+            t.errorCategory || classifyImportErrorCategory(t.error, undefined);
+          const reason =
+            t.error ||
+            (errCategory === "source_not_found"
+              ? "Import error: no downloadable public-domain source found."
+              : "Moved from In Process due to import error.");
+
+          reimportInputs.push({
+            novelId: resolvedNovelId,
+            severity: "critical",
+            category: "Error",
+            reason,
+            title: t.title,
+            author: t.author,
+            year: t.year,
+            sourceUrl: t.sourceUrl,
+            queueItemId: t.queueItemId,
+            errorCategory: errCategory,
+          });
+
+          await markImportQueueMatchingBookReimportInNeon({
+            queueItemId: t.queueItemId,
+            title: t.title,
+            author: t.author,
+          }).catch(() => {});
+        }
+
+        const bulkRes = await bulkUpsertReimportQueueInS3(deps, reimportInputs, {
+          preserveHigherSeverity: false,
+        });
+        invalidateOverviewCache();
+        const status = await headlessWorker.getStatus();
+        return res.json({
+          success: true,
+          movedCount: reimportInputs.length,
+          detachedFromBatchIds: detachRes.detachedFromBatchIds,
+          reimportResult: bulkRes,
+          ...status,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error: err?.message || "Failed to move selected books to Reimport",
+        });
+      }
+    },
+  );
+
+  // Admin: Batch return selected in-process books back to the Queued tab
+  app.post(
+    "/api/import/in-process/batch-return-queued",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const targets = sanitizeInProcessTargets(req.body?.targets);
+        if (targets.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: "Select at least one book to return to Queued.",
+          });
+        }
+
+        await headlessWorker.pauseSelectedItems(targets).catch(() => {});
+        const detachRes = await headlessWorker.detachTargetsFromBatches(targets, {
+          reason: "Returned to Queued",
+        });
+
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        let returnedCount = 0;
+
+        for (const t of targets) {
+          if (t.jobId && s3Client && bucket) {
+            const plan = await loadScratchPlan(s3Client, bucket, t.jobId).catch(() => null);
+            if (!plan || plan.status !== "completed") {
+              await deleteScratchFolder(s3Client, bucket, t.jobId).catch(() => {});
+              recentCompletedJobs.delete(t.jobId);
+            }
+          }
+
+          const updatedRows = await markImportQueueMatchingBookQueuedInNeon({
+            queueItemId: t.queueItemId,
+            title: t.title,
+            author: t.author,
+          }).catch(() => 0);
+
+          if (updatedRows === 0 && t.mode !== "reimport") {
+            const now = Date.now();
+            const newId = `iq_${now.toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+            await upsertImportQueueItemInNeon({
+              id: newId,
+              title: t.title,
+              author: t.author,
+              year: t.year,
+              sourceUrl: t.sourceUrl,
+              priority: "normal",
+              status: "queued",
+              createdByUid: req.authUser?.uid || "admin",
+              createdAt: now,
+              updatedAt: now,
+            }).catch(() => {});
+          }
+          returnedCount += 1;
+        }
+
+        invalidateOverviewCache();
+        const status = await headlessWorker.getStatus();
+        return res.json({
+          success: true,
+          returnedCount,
+          detachedFromBatchIds: detachRes.detachedFromBatchIds,
+          ...status,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error: err?.message || "Failed to return selected books to Queued",
+        });
+      }
+    },
+  );
+
+  // Admin: Archive any associated lingering records in Queue, In Process, Reimport,
+  // or paused/failed/stopped jobs for already-imported books — while NEVER archiving
+  // the active book from the library or removing it from the Imported (completed) list.
+  app.post(
+    "/api/import/imported/archive-associated",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const rawBooks: unknown[] = Array.isArray(req.body?.books) ? req.body.books : [];
+        const books = rawBooks
+          .map((entry: any) => {
+            const title = String(entry?.title || "").trim().slice(0, 240);
+            const author = String(entry?.author || "").trim().slice(0, 180);
+            const rawNovelId = String(entry?.novelId || "").trim();
+            const novelId =
+              rawNovelId &&
+              rawNovelId !== "hugo-and-nebula-masters" &&
+              SAFE_NOVEL_ID_RE.test(rawNovelId)
+                ? rawNovelId
+                : undefined;
+            const rawQueueItemId = String(entry?.queueItemId || "").trim();
+            const queueItemId =
+              rawQueueItemId &&
+              !rawQueueItemId.startsWith("reimported_") &&
+              !rawQueueItemId.startsWith("archived_lib_") &&
+              !rawQueueItemId.startsWith("inproc_")
+                ? rawQueueItemId.slice(0, 120)
+                : undefined;
+            const wikidataId = entry?.wikidataId
+              ? String(entry.wikidataId).trim().slice(0, 40)
+              : undefined;
+            const openLibraryWorkId = entry?.openLibraryWorkId
+              ? String(entry.openLibraryWorkId).trim().slice(0, 60)
+              : undefined;
+            if (!title && !novelId) return null;
+            return {
+              novelId,
+              queueItemId,
+              title: title || novelId || "",
+              author: author || "Unknown Author",
+              wikidataId,
+              openLibraryWorkId,
+            };
+          })
+          .filter((b): b is NonNullable<typeof b> => Boolean(b));
+
+        if (books.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: "Provide at least one imported book to clean up associated records.",
+          });
+        }
+
+        const placeholderAuthors = new Set([
+          "",
+          "unknown",
+          "unknown author",
+          "anonymous",
+          "public domain",
+          "wikisource",
+          "wikisource public domain",
+          "project gutenberg",
+          "internet archive",
+          "standard ebooks",
+        ]);
+        const isPlaceholderAuthor = (raw?: string | null): boolean =>
+          placeholderAuthors.has(
+            String(raw || "")
+              .trim()
+              .toLowerCase()
+              .replace(/\s+/g, " "),
+          );
+
+        const doesCandidateMatchAnyBook = (candidate: {
+          novelId?: string | null;
+          queueItemId?: string | null;
+          title?: string | null;
+          author?: string | null;
+        }): boolean => {
+          const candNovelId =
+            candidate.novelId && candidate.novelId !== "hugo-and-nebula-masters"
+              ? candidate.novelId.trim()
+              : "";
+          const candQueueId = String(candidate.queueItemId || "").trim();
+          const candTitle = String(candidate.title || "").trim();
+          const candAuthor = String(candidate.author || "").trim();
+          const candTitleNorm = candTitle.toLowerCase().replace(/\s+/g, " ");
+          const candAuthorNorm = candAuthor.toLowerCase().replace(/\s+/g, " ");
+          const candCanon = candTitle ? canonicalizeBookTitle(candTitle, candAuthor).key : "";
+          const candSurname = extractAuthorSurname(candAuthor);
+
+          for (const book of books) {
+            if (book.novelId && candNovelId && book.novelId === candNovelId) return true;
+            if (book.queueItemId && candQueueId && book.queueItemId === candQueueId) return true;
+            if (!candTitleNorm) continue;
+
+            const bookTitleNorm = book.title.toLowerCase().replace(/\s+/g, " ");
+            const bookAuthorNorm = book.author.toLowerCase().replace(/\s+/g, " ");
+            const bookCanon = canonicalizeBookTitle(book.title, book.author).key;
+            const bookSurname = extractAuthorSurname(book.author);
+
+            const titleMatches =
+              candTitleNorm === bookTitleNorm ||
+              Boolean(candCanon && bookCanon && candCanon === bookCanon);
+            if (!titleMatches) continue;
+
+            if (
+              candAuthorNorm === bookAuthorNorm ||
+              isPlaceholderAuthor(candAuthor) ||
+              isPlaceholderAuthor(book.author) ||
+              (candSurname && bookSurname && candSurname === bookSurname)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        // 1. Queue (`import_queue_items`): archive duplicate/lingering non-imported rows
+        // while keeping every book live in the library and in the Imported list.
+        const queueResult = await archiveAssociatedQueueItemsForImportedBooksInNeon(books).catch(
+          (err) => {
+            console.warn(
+              "[BookImportPipeline] archive-associated queue cleanup warning:",
+              err?.message || err,
+            );
+            return { archivedQueueItems: 0, promotedQueueItems: 0 };
+          },
+        );
+
+        // 2. In Process Queue (`headless_batch_state` + `headless_batch_history`):
+        // detach lingering non-completed entries while skipping actively running jobs.
+        const batchTargets: InProcessTargetInput[] = books.map((b) => ({
+          novelId: b.novelId,
+          queueItemId: b.queueItemId,
+          title: b.title,
+          author: b.author,
+        }));
+        const detachRes = await headlessWorker
+          .detachTargetsFromBatches(batchTargets, {
+            reason: "Archived associated record for already-imported book",
+            skipAlreadyDetached: true,
+            skipActivelyRunning: true,
+          })
+          .catch((err) => {
+            console.warn(
+              "[BookImportPipeline] archive-associated batch detach warning:",
+              err?.message || err,
+            );
+            return { detachedFromBatchIds: [] as string[], detachedCount: 0, skippedRunningCount: 0 };
+          });
+
+        // 3. Reimport Queue (`reimport_queue_state`):
+        // dismiss/remove any pending reimport entries while preserving `completedIds`.
+        let archivedReimportEntries = 0;
+        await withReimportQueueWriteLock(async () => {
+          const state = await loadReimportQueueStateFromS3(deps, true);
+          const completedMap = state.completedIds || {};
+          const dismissedSet = new Set(state.dismissedIds);
+          const seededSet = new Set(REIMPORT_CANDIDATE_SEEDS.map((s) => s.novelId));
+          const novelIdSet = new Set(
+            books.map((b) => b.novelId).filter((id): id is string => Boolean(id)),
+          );
+
+          let reimportChanged = false;
+          const nextCustom = state.customItems.filter((item) => {
+            const isPending = !completedMap[item.novelId] && !dismissedSet.has(item.novelId);
+            const matches = doesCandidateMatchAnyBook({
+              novelId: item.novelId,
+              queueItemId: item.queueItemId,
+              title: item.title,
+              author: item.author,
+            });
+            if (!matches) return true;
+            if (isPending) {
+              archivedReimportEntries += 1;
+            }
+            if (seededSet.has(item.novelId)) {
+              dismissedSet.add(item.novelId);
+            }
+            reimportChanged = true;
+            return false;
+          });
+
+          for (const seed of REIMPORT_CANDIDATE_SEEDS) {
+            if (dismissedSet.has(seed.novelId) || completedMap[seed.novelId]) continue;
+            if (novelIdSet.has(seed.novelId)) {
+              dismissedSet.add(seed.novelId);
+              archivedReimportEntries += 1;
+              reimportChanged = true;
+            }
+          }
+
+          if (reimportChanged) {
+            await saveReimportQueueStateToS3(deps, {
+              ...state,
+              customItems: nextCustom,
+              dismissedIds: Array.from(dismissedSet),
+            });
+          }
+        }).catch((err) => {
+          console.warn(
+            "[BookImportPipeline] archive-associated reimport cleanup warning:",
+            err?.message || err,
+          );
+        });
+
+        // 4. Paused / Failed / Stopped Jobs (`import_jobs`, S3 scratch, archived status records, error queue):
+        // soft-invalidate/archive any non-completed, non-running jobs matching these books.
+        const s3Client = deps.getS3Client();
+        const bucket = deps.getS3Bucket();
+        let archivedJobs = 0;
+        let skippedRunningJobs = detachRes.skippedRunningCount || 0;
+        const handledJobIds = new Set<string>();
+        const archiveReason = "Archived associated non-completed job for already-imported book";
+
+        if (isImportNeonReady() || (s3Client && bucket)) {
+          const [scratchPlans, archivedRecords] = await Promise.all([
+            listScratchPlansFromS3(s3Client, bucket, 500, true).catch(() => []),
+            listArchivedStatusRecordsFromS3(s3Client, bucket, 500, true).catch(() => []),
+          ]);
+
+          for (const plan of scratchPlans) {
+            if (!plan || plan.status === "completed" || plan.invalidatedAt) continue;
+            if (
+              !doesCandidateMatchAnyBook({
+                novelId: plan.novelId,
+                queueItemId: plan.queueItemId,
+                title: plan.title,
+                author: plan.author,
+              })
+            ) {
+              continue;
+            }
+            const isActivelyRunning =
+              headlessWorker.isJobBackgroundRunning(plan.jobId) ||
+              activeStepLocks.has(plan.jobId);
+            if (isActivelyRunning) {
+              skippedRunningJobs += 1;
+              handledJobIds.add(plan.jobId);
+              continue;
+            }
+
+            handledJobIds.add(plan.jobId);
+            if (s3Client && bucket) {
+              await invalidateScratchAndArchivedJob(s3Client, bucket, plan.jobId, {
+                reason: archiveReason,
+                existingPlan: plan,
+              }).catch(() => {});
+            } else if (isImportNeonReady()) {
+              const invalidatedAt = Date.now();
+              const updatedPlan: ScratchPlanState = {
+                ...JSON.parse(JSON.stringify(plan)),
+                invalidatedAt,
+                invalidatedReason: archiveReason,
+              };
+              const updatedStatus = buildJobStatusRecord(updatedPlan, true);
+              await saveImportJobInNeon({
+                jobId: updatedPlan.jobId,
+                novelId: updatedPlan.novelId,
+                title: updatedPlan.title,
+                author: updatedPlan.author,
+                status: updatedPlan.status,
+                stage: updatedPlan.stage,
+                isReimport: Boolean(updatedPlan.isReimport),
+                progressPercent: updatedPlan.progressPercent,
+                completedChapters: updatedPlan.completedChapterIndices?.length || 0,
+                totalChapters: updatedPlan.totalChapters || 0,
+                actualCostUsd: updatedPlan.actualCostUsd || 0,
+                hasScratchCheckpoint: true,
+                invalidatedAt,
+                startedAt: updatedPlan.startedAt,
+                updatedAt: updatedPlan.updatedAt,
+                planJson: updatedPlan,
+                statusJson: updatedStatus,
+              }).catch(() => {});
+              removeScratchPlanFromCache(plan.jobId, true);
+            }
+            await resolveJobErrorsInS3(s3Client, bucket, plan.jobId).catch(() => {});
+            archivedJobs += 1;
+          }
+
+          for (const rec of archivedRecords) {
+            if (!rec || rec.status === "completed" || rec.invalidatedAt) continue;
+            if (handledJobIds.has(rec.jobId)) continue;
+            if (
+              !doesCandidateMatchAnyBook({
+                novelId: rec.novelId,
+                title: rec.title,
+                author: rec.author,
+              })
+            ) {
+              continue;
+            }
+            const isActivelyRunning =
+              headlessWorker.isJobBackgroundRunning(rec.jobId) ||
+              activeStepLocks.has(rec.jobId);
+            if (isActivelyRunning) {
+              skippedRunningJobs += 1;
+              continue;
+            }
+
+            handledJobIds.add(rec.jobId);
+            if (s3Client && bucket) {
+              await invalidateArchivedStatusOnly(s3Client, bucket, rec.jobId, {
+                reason: archiveReason,
+                existingArchive: rec,
+              }).catch(() => {});
+            } else if (isImportNeonReady()) {
+              const invalidatedAt = Date.now();
+              const updatedArchive: ImportJobStatusRecord = {
+                ...JSON.parse(JSON.stringify(rec)),
+                invalidatedAt,
+                invalidatedReason: archiveReason,
+              };
+              await saveImportJobInNeon({
+                jobId: updatedArchive.jobId,
+                novelId: updatedArchive.novelId,
+                title: updatedArchive.title,
+                author: updatedArchive.author,
+                status: updatedArchive.status,
+                stage: updatedArchive.stage,
+                isReimport: Boolean(updatedArchive.isReimport),
+                progressPercent: updatedArchive.progressPercent,
+                completedChapters: Array.isArray(updatedArchive.completedChapterIndices)
+                  ? updatedArchive.completedChapterIndices.length
+                  : 0,
+                totalChapters: updatedArchive.totalChapters || 0,
+                actualCostUsd: updatedArchive.actualCostUsd || 0,
+                hasScratchCheckpoint: Boolean(updatedArchive.hasScratchCheckpoint),
+                invalidatedAt,
+                startedAt: updatedArchive.startedAt,
+                updatedAt: updatedArchive.updatedAt,
+                statusJson: updatedArchive,
+              }).catch(() => {});
+              upsertArchivedStatusInCache(updatedArchive);
+            }
+            await resolveJobErrorsInS3(s3Client, bucket, rec.jobId).catch(() => {});
+            archivedJobs += 1;
+          }
+        }
+
+        invalidateOverviewCache();
+
+        const archivedQueueCount =
+          queueResult.archivedQueueItems + queueResult.promotedQueueItems;
+        const archivedInProcessEntries = detachRes.detachedCount || 0;
+        const totalArchived =
+          archivedQueueCount +
+          archivedInProcessEntries +
+          archivedReimportEntries +
+          archivedJobs;
+
+        return res.json({
+          success: true,
+          archivedQueueItems: queueResult.archivedQueueItems,
+          promotedQueueItems: queueResult.promotedQueueItems,
+          archivedInProcessEntries,
+          archivedReimportEntries,
+          archivedJobs,
+          skippedRunningJobs,
+          totalArchived,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error:
+            err?.message ||
+            "Failed to archive associated queue and job records for imported books",
+        });
+      }
+    },
+  );
+
+  const sendOverviewResponse = (
+    req: Request,
+    res: Response,
+    serialized: SerializedOverviewResponse,
+  ) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    const wantsGzip = /\bgzip\b/i.test(acceptEncoding);
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.setHeader("Vary", "Accept-Encoding");
+    if (wantsGzip) {
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", String(serialized.gzBuf.length));
+      return res.status(200).send(serialized.gzBuf);
+    }
+    res.setHeader("Content-Length", String(serialized.jsonBuf.length));
+    return res.status(200).send(serialized.jsonBuf);
+  };
+
   // Admin: Unified Job Status & Complete History (merges active/paused/completed batch runs + individual S3 jobs + catalog history)
   app.get(
     "/api/import/overview",
@@ -8619,16 +12627,36 @@ export function registerBookImportRoutes(
     async (req: Request, res: Response) => {
       try {
         const forceRefresh = req.query.refresh === "1";
+        if (!forceRefresh && overviewResponseCache && overviewResponseCache.expiresAt > Date.now()) {
+          return sendOverviewResponse(req, res, overviewResponseCache.serialized);
+        }
+        if (!forceRefresh && overviewInFlight) {
+          const sharedSerialized = await overviewInFlight;
+          return sendOverviewResponse(req, res, sharedSerialized);
+        }
+
+        const buildOverviewPayload = async (): Promise<SerializedOverviewResponse> => {
         const s3Client = deps.getS3Client();
         const bucket = deps.getS3Bucket();
 
         const [headlessBatch, batchHistory, scratchPlans, archivedRecords, manifest] =
           await Promise.all([
             headlessWorker.getStatus(),
-            headlessWorker.getBatchHistory(),
-            s3Client && bucket ? listScratchPlansFromS3(s3Client, bucket) : Promise.resolve([]),
-            s3Client && bucket
-              ? listArchivedStatusRecordsFromS3(s3Client, bucket, 300, forceRefresh)
+            headlessWorker.getBatchHistory(forceRefresh).catch((err) => {
+              console.warn("[BookImportPipeline] overview getBatchHistory warning:", err?.message || err);
+              return [];
+            }),
+            isImportNeonReady() || (s3Client && bucket)
+              ? listScratchPlansFromS3(s3Client, bucket, 500, forceRefresh).catch((err) => {
+                  console.warn("[BookImportPipeline] overview listScratchPlans warning:", err?.message || err);
+                  return [];
+                })
+              : Promise.resolve([]),
+            isImportNeonReady() || (s3Client && bucket)
+              ? listArchivedStatusRecordsFromS3(s3Client, bucket, 300, forceRefresh).catch((err) => {
+                  console.warn("[BookImportPipeline] overview listArchivedStatus warning:", err?.message || err);
+                  return [];
+                })
               : Promise.resolve([]),
             loadCatalogManifestFromS3(deps, false).catch(() => null),
           ]);
@@ -8675,49 +12703,72 @@ export function registerBookImportRoutes(
 
         const activeSingleSet = new Set(headlessBatch.activeSingleJobIds || []);
         const scratchJobIds = new Set(scratchPlans.map((p) => p.jobId));
+        const currentBatchItems = Array.isArray(headlessBatch.state?.items)
+          ? headlessBatch.state.items.filter((it) => it && it.item && typeof it.item.id === "string")
+          : [];
 
         // Build lookup from jobId -> batch metadata across current batch & archived batch history
         const jobBatchMeta = new Map<
           string,
-          { batchId: string; batchItemId: string; isCurrentBatch: boolean; mode: "import" | "reimport" }
+          {
+            batchId: string;
+            batchItemId: string;
+            batchOrderIndex: number;
+            batchStartedAt: number;
+            isCurrentBatch: boolean;
+            mode: "import" | "reimport";
+          }
         >();
         for (const histBatch of batchHistory) {
-          for (const it of histBatch.items || []) {
-            if (it.jobId && !jobBatchMeta.has(it.jobId)) {
+          if (!histBatch || !Array.isArray(histBatch.items)) continue;
+          histBatch.items.forEach((it, idx) => {
+            if (it && it.jobId && !jobBatchMeta.has(it.jobId)) {
               jobBatchMeta.set(it.jobId, {
                 batchId: histBatch.batchId,
                 batchItemId: it.itemId,
+                batchOrderIndex: idx,
+                batchStartedAt: histBatch.startedAt || 0,
                 isCurrentBatch: histBatch.batchId === headlessBatch.state.batchId,
                 mode: it.mode || histBatch.mode || "import",
               });
             }
-          }
+          });
         }
         if (headlessBatch.state.batchId) {
-          for (const it of headlessBatch.state.items || []) {
+          currentBatchItems.forEach((it, idx) => {
             if (it.jobId) {
               jobBatchMeta.set(it.jobId, {
-                batchId: headlessBatch.state.batchId,
+                batchId: headlessBatch.state.batchId!,
                 batchItemId: it.item.id,
+                batchOrderIndex: idx,
+                batchStartedAt: headlessBatch.state.startedAt || 0,
                 isCurrentBatch: true,
                 mode: it.item.mode || headlessBatch.state.mode || "import",
               });
             }
-          }
+          });
         }
 
+        const RECENT_LIVE_S3_ACTIVITY_MS = 90_000;
         const normalizeJobStatus = (
           rawStatus: string,
           jobId: string | undefined,
           hasScratch: boolean,
+          updatedAt?: number,
         ): UnifiedStatus => {
           const isSingleBg = Boolean(jobId && activeSingleSet.has(jobId));
           const isBatchActiveJob = Boolean(
             jobId &&
               headlessBatch.activeLoopRunning &&
-              headlessBatch.state.items.some(
+              currentBatchItems.some(
                 (i) => i.jobId === jobId && (i.status === "running" || i.status === "resolving"),
               ),
+          );
+          const isRecentlyActiveInS3 = Boolean(
+            hasScratch &&
+              typeof updatedAt === "number" &&
+              updatedAt > 0 &&
+              Date.now() - updatedAt < RECENT_LIVE_S3_ACTIVITY_MS,
           );
           if (rawStatus === "completed") return "completed";
           if (rawStatus === "awaiting_review") return "awaiting_review";
@@ -8725,7 +12776,7 @@ export function registerBookImportRoutes(
           if (rawStatus === "skipped") return "skipped";
           if (rawStatus === "cancelled") return hasScratch ? "paused" : "cancelled";
           if (rawStatus === "running" || rawStatus === "resolving") {
-            if (isSingleBg || isBatchActiveJob) return "running";
+            if (isSingleBg || isBatchActiveJob || isRecentlyActiveInS3) return "running";
             return hasScratch ? "paused" : "failed";
           }
           if (rawStatus === "queued" || rawStatus === "pending") {
@@ -8736,6 +12787,10 @@ export function registerBookImportRoutes(
         };
 
         const byId = new Map<string, UnifiedJobEntry>();
+        const sortMetaById = new Map<
+          string,
+          { batchOrderIndex?: number; batchStartedAt?: number; stableKey: string }
+        >();
 
         // 1. Archived status records (complete historical S3 record for every import job)
         for (const rec of archivedRecords) {
@@ -8749,19 +12804,19 @@ export function registerBookImportRoutes(
                   (i) => i.jobId === rec.jobId && (i.status === "running" || i.status === "resolving"),
                 ),
             );
-          const openErrors = (rec.errors || []).filter(
-            (e) => e.status === "open" && e.severity === "error",
-          );
+          const openErrors = Array.isArray(rec.errors)
+            ? rec.errors.filter((e) => e && e.status === "open" && e.severity === "error")
+            : [];
           byId.set(rec.jobId, {
             id: rec.jobId,
             jobId: rec.jobId,
             novelId: rec.novelId,
-            title: rec.title,
-            author: rec.author,
+            title: rec.title || "Untitled",
+            author: rec.author || "Unknown Author",
             origin: bMeta ? "batch" : "individual",
             mode: bMeta?.mode || (rec.isReimport ? "reimport" : "import"),
             ...(bMeta ? { batchId: bMeta.batchId, batchItemId: bMeta.batchItemId, isCurrentBatch: bMeta.isCurrentBatch } : {}),
-            status: normalizeJobStatus(rec.status, rec.jobId, hasScratch),
+            status: normalizeJobStatus(rec.status, rec.jobId, hasScratch, rec.updatedAt),
             stage: rec.stage || "metadata",
             stageLabel: rec.stageLabel || rec.stage || "Processing",
             progressPercent: Number(rec.progressPercent || 0),
@@ -8780,22 +12835,33 @@ export function registerBookImportRoutes(
             errorCount: openErrors.length,
             logs: Array.isArray(rec.logs) ? rec.logs.slice(-50) : [],
           });
+          sortMetaById.set(rec.jobId, {
+            batchOrderIndex: bMeta?.batchOrderIndex,
+            batchStartedAt: bMeta?.batchStartedAt,
+            stableKey: bMeta ? `batch:${bMeta.batchId}:${bMeta.batchItemId}` : rec.jobId,
+          });
         }
 
         // 2. Live S3 scratch plans (authoritative for in-progress / paused / awaiting_review jobs)
         for (const plan of scratchPlans) {
           const bMeta = jobBatchMeta.get(plan.jobId);
+          const isLiveRecentPlan = Boolean(
+            plan.status === "running" &&
+              typeof plan.updatedAt === "number" &&
+              Date.now() - plan.updatedAt < RECENT_LIVE_S3_ACTIVITY_MS,
+          );
           const bgRunning =
             activeSingleSet.has(plan.jobId) ||
+            isLiveRecentPlan ||
             Boolean(
               headlessBatch.activeLoopRunning &&
-                headlessBatch.state.items.some(
+                currentBatchItems.some(
                   (i) => i.jobId === plan.jobId && (i.status === "running" || i.status === "resolving"),
                 ),
             );
-          const openErrors = (plan.errors || []).filter(
-            (e) => e.status === "open" && e.severity === "error",
-          );
+          const openErrors = Array.isArray(plan.errors)
+            ? plan.errors.filter((e) => e && e.status === "open" && e.severity === "error")
+            : [];
           byId.set(plan.jobId, {
             id: plan.jobId,
             jobId: plan.jobId,
@@ -8805,7 +12871,7 @@ export function registerBookImportRoutes(
             origin: bMeta ? "batch" : "individual",
             mode: bMeta?.mode || (plan.isReimport ? "reimport" : "import"),
             ...(bMeta ? { batchId: bMeta.batchId, batchItemId: bMeta.batchItemId, isCurrentBatch: bMeta.isCurrentBatch } : {}),
-            status: normalizeJobStatus(plan.status, plan.jobId, true),
+            status: normalizeJobStatus(plan.status, plan.jobId, true, plan.updatedAt),
             stage: plan.stage || "metadata",
             stageLabel: plan.stageLabel || plan.stage || "Processing",
             progressPercent: Number(plan.progressPercent || 0),
@@ -8823,6 +12889,11 @@ export function registerBookImportRoutes(
             error: plan.error || null,
             errorCount: openErrors.length,
             logs: Array.isArray(plan.logs) ? plan.logs.slice(-50) : [],
+          });
+          sortMetaById.set(plan.jobId, {
+            batchOrderIndex: bMeta?.batchOrderIndex,
+            batchStartedAt: bMeta?.batchStartedAt,
+            stableKey: bMeta ? `batch:${bMeta.batchId}:${bMeta.batchItemId}` : plan.jobId,
           });
         }
 
@@ -8855,24 +12926,40 @@ export function registerBookImportRoutes(
             errorCount: 0,
             logs: Array.isArray(snap.logs) ? snap.logs.slice(-50) : [],
           });
+          sortMetaById.set(id, {
+            batchOrderIndex: bMeta?.batchOrderIndex,
+            batchStartedAt: bMeta?.batchStartedAt,
+            stableKey: bMeta ? `batch:${bMeta.batchId}:${bMeta.batchItemId}` : id,
+          });
         }
 
         // 4. Current headless batch items (overlaps jobId or adds queued/resolving/failed/skipped items without jobId)
         if (headlessBatch.state.batchId) {
-          for (const entry of headlessBatch.state.items || []) {
+          currentBatchItems.forEach((entry, idx) => {
             const key = entry.jobId || `batch:${headlessBatch.state.batchId}:${entry.item.id}`;
             const existing = byId.get(key);
             const isItemActive =
               headlessBatch.activeLoopRunning &&
               (entry.status === "running" || entry.status === "resolving");
+            const isExistingLiveRunning = Boolean(
+              existing && existing.status === "running" && existing.backgroundRunning,
+            );
             const mappedStatus: UnifiedStatus =
-              entry.status === "resolving" || entry.status === "running"
-                ? isItemActive
+              entry.status === "completed" ||
+              entry.status === "awaiting_review" ||
+              entry.status === "failed" ||
+              entry.status === "skipped"
+                ? entry.status
+                : isItemActive || isExistingLiveRunning
                   ? "running"
-                  : "paused"
-                : entry.status === "pending"
-                  ? "queued"
-                  : entry.status;
+                  : entry.status === "resolving" || entry.status === "running"
+                    ? "paused"
+                    : entry.status === "pending"
+                      ? "queued"
+                      : entry.status;
+            const preferExistingProgress = Boolean(
+              existing && (existing.updatedAt || 0) > (entry.updatedAt || 0),
+            );
 
             byId.set(key, {
               id: key,
@@ -8886,13 +12973,24 @@ export function registerBookImportRoutes(
               batchItemId: entry.item.id,
               isCurrentBatch: true,
               status: mappedStatus,
-              stage: entry.stage || existing?.stage || mappedStatus,
-              stageLabel: entry.statusMessage || entry.stageLabel || existing?.stageLabel || mappedStatus,
+              stage:
+                (preferExistingProgress ? existing?.stage : entry.stage) ||
+                entry.stage ||
+                existing?.stage ||
+                mappedStatus,
+              stageLabel:
+                (preferExistingProgress && existing?.stageLabel
+                  ? existing.stageLabel
+                  : entry.statusMessage || entry.stageLabel || existing?.stageLabel) ||
+                mappedStatus,
               progressPercent: Math.max(
                 Number(entry.progressPercent || 0),
                 existing?.progressPercent || 0,
               ),
-              completedChapters: entry.completedChapters ?? existing?.completedChapters ?? 0,
+              completedChapters: Math.max(
+                Number(entry.completedChapters ?? 0),
+                Number(existing?.completedChapters ?? 0),
+              ),
               totalChapters: entry.totalChapters ?? existing?.totalChapters ?? 0,
               actualCostUsd: Math.max(
                 Number(entry.actualCostUsd || 0),
@@ -8907,7 +13005,7 @@ export function registerBookImportRoutes(
               hasScratchCheckpoint: Boolean(
                 entry.hasScratchCheckpoint || (entry.jobId && scratchJobIds.has(entry.jobId)),
               ),
-              backgroundRunning: isItemActive,
+              backgroundRunning: isItemActive || isExistingLiveRunning,
               ...(entry.item.sourceUrl || existing?.sourceUrl
                 ? { sourceUrl: entry.item.sourceUrl || existing?.sourceUrl }
                 : {}),
@@ -8918,21 +13016,29 @@ export function registerBookImportRoutes(
                   ? entry.logs.slice(-50)
                   : existing?.logs || [],
             });
-          }
+            sortMetaById.set(key, {
+              batchOrderIndex: idx,
+              batchStartedAt: headlessBatch.state.startedAt || 0,
+              stableKey: `batch:${headlessBatch.state.batchId}:${entry.item.id}`,
+            });
+          });
         }
 
         // 5. Historical batch items that failed/skipped before creating an S3 jobId
         for (const histBatch of batchHistory) {
           if (histBatch.batchId === headlessBatch.state.batchId) continue;
-          for (const it of histBatch.items || []) {
-            if (it.jobId && byId.has(it.jobId)) continue;
+          (histBatch.items || []).forEach((it, idx) => {
+            if (it.jobId && byId.has(it.jobId)) return;
             const key = it.jobId || `batch:${histBatch.batchId}:${it.itemId}`;
-            if (byId.has(key)) continue;
+            if (byId.has(key)) return;
+            const hasScratch = Boolean(it.jobId && scratchJobIds.has(it.jobId));
             const mappedStatus: UnifiedStatus =
               it.status === "pending"
                 ? "cancelled"
                 : it.status === "resolving" || it.status === "running"
-                  ? "paused"
+                  ? hasScratch
+                    ? "paused"
+                    : "cancelled"
                   : it.status;
             byId.set(key, {
               id: key,
@@ -8957,13 +13063,18 @@ export function registerBookImportRoutes(
               startedAt: histBatch.startedAt || it.updatedAt,
               updatedAt: it.updatedAt || histBatch.updatedAt,
               finishedAt: histBatch.finishedAt || it.updatedAt,
-              hasScratchCheckpoint: Boolean(it.jobId && scratchJobIds.has(it.jobId)),
+              hasScratchCheckpoint: hasScratch,
               backgroundRunning: false,
               error: it.error || null,
               errorCount: it.error ? 1 : 0,
               logs: [],
             });
-          }
+            sortMetaById.set(key, {
+              batchOrderIndex: idx,
+              batchStartedAt: histBatch.startedAt || 0,
+              stableKey: `batch:${histBatch.batchId}:${it.itemId}`,
+            });
+          });
         }
 
         // 6. Backfill older cloud-imported books from catalog/manifest.json if no job archive exists for that novelId
@@ -9000,9 +13111,122 @@ export function registerBookImportRoutes(
             logs: [],
             fromCatalogManifest: true,
           });
+          sortMetaById.set(`catalog:${rec.id}`, {
+            stableKey: `catalog:${rec.id}`,
+          });
         }
 
-        // Sort: running first, then awaiting_review, then paused/queued, then newest updatedAt
+        // Automatically prune any duplicate non-completed S3 scratch jobs in the background
+        if (s3Client && bucket && scratchPlans.length > 1) {
+          const nonCompletedPlans = scratchPlans.filter((p) => p.status !== "completed");
+          const scratchGroups = groupBySameBook(nonCompletedPlans, (p) => ({
+            jobId: p.jobId,
+            novelId: p.novelId,
+            title: p.title,
+            author: p.author,
+          }));
+          if (scratchGroups.some((g) => g.length > 1)) {
+            const activeIds = new Set<string>(activeSingleSet);
+            if (headlessBatch.activeLoopRunning) {
+              for (const item of headlessBatch.state.items || []) {
+                if (item.jobId && (item.status === "running" || item.status === "resolving")) {
+                  activeIds.add(item.jobId);
+                }
+              }
+            }
+            void deduplicateScratchPlansInS3(s3Client, bucket, { activeJobIds: activeIds });
+          }
+        }
+
+        // Deduplicate strictly to 1 canonical job row per book across all sources
+        const groupedUnified = groupBySameBook(Array.from(byId.values()), (j) => ({
+          jobId: j.jobId,
+          novelId: j.novelId,
+          title: j.title,
+          author: j.author,
+        }));
+        const dedupedUnified: UnifiedJobEntry[] = groupedUnified.map((group) => {
+          if (group.length === 1) return group[0];
+          const hasCurrentBatchCompleted = group.some(
+            (j) => j.isCurrentBatch && j.status === "completed",
+          );
+          const latestCompletedTs = group
+            .filter((j) => j.status === "completed")
+            .reduce((max, j) => Math.max(max, j.finishedAt || j.updatedAt || j.startedAt || 0), 0);
+          const hasCompleted =
+            hasCurrentBatchCompleted ||
+            latestCompletedTs > 0 ||
+            group.some((j) => j.status === "completed");
+
+          const isSupersedingActiveWork = (j: UnifiedJobEntry): boolean => {
+            if (j.status === "running") {
+              if (j.backgroundRunning || j.isCurrentBatch) return true;
+              return !hasCompleted || (j.updatedAt || j.startedAt || 0) > latestCompletedTs;
+            }
+            if (
+              j.status === "awaiting_review" ||
+              j.status === "paused" ||
+              j.status === "queued"
+            ) {
+              if (!hasCompleted) return true;
+              // Never let stale historical or pre-completion scratch entries hide a current-batch completion
+              if (hasCurrentBatchCompleted) {
+                return (
+                  j.mode === "reimport" &&
+                  j.hasScratchCheckpoint &&
+                  (j.startedAt || j.updatedAt || 0) > latestCompletedTs
+                );
+              }
+              if (j.isCurrentBatch) return true;
+              if (!j.hasScratchCheckpoint) return false;
+              return j.mode === "reimport" || (j.startedAt || 0) > latestCompletedTs;
+            }
+            return false;
+          };
+
+          const unifiedTier = (j: UnifiedJobEntry): number => {
+            if (j.status === "running" && isSupersedingActiveWork(j)) return 0;
+            if (j.status === "awaiting_review" && isSupersedingActiveWork(j)) return 1;
+            if ((j.status === "paused" || j.status === "queued") && isSupersedingActiveWork(j)) {
+              return 2;
+            }
+            if (
+              j.status === "failed" &&
+              !hasCurrentBatchCompleted &&
+              (j.isCurrentBatch || j.hasScratchCheckpoint) &&
+              (j.updatedAt || 0) > latestCompletedTs
+            ) {
+              return 3;
+            }
+            if (j.status === "completed") return 4;
+            if (j.status === "failed") return 5;
+            return 6;
+          };
+          group.sort((a, b) => {
+            const td = unifiedTier(a) - unifiedTier(b);
+            if (td !== 0) return td;
+            const aBatch = a.isCurrentBatch ? 1 : 0;
+            const bBatch = b.isCurrentBatch ? 1 : 0;
+            if (bBatch !== aBatch) return bBatch - aBatch;
+            const aReal = a.fromCatalogManifest ? 0 : 1;
+            const bReal = b.fromCatalogManifest ? 0 : 1;
+            if (bReal !== aReal) return bReal - aReal;
+            const aScratch = a.hasScratchCheckpoint ? 1 : 0;
+            const bScratch = b.hasScratchCheckpoint ? 1 : 0;
+            if (bScratch !== aScratch) return bScratch - aScratch;
+            if (b.completedChapters !== a.completedChapters) {
+              return b.completedChapters - a.completedChapters;
+            }
+            if (b.progressPercent !== a.progressPercent) {
+              return b.progressPercent - a.progressPercent;
+            }
+            return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0);
+          });
+          return group[0];
+        });
+
+        // Sort strictly by status group first, then by immutable queue/start/finish order
+        // (never by updatedAt) so a job never changes order unless its status changes.
         const statusRank: Record<UnifiedStatus, number> = {
           running: 0,
           awaiting_review: 1,
@@ -9014,11 +13238,58 @@ export function registerBookImportRoutes(
           skipped: 7,
         };
 
-        const jobs = Array.from(byId.values()).sort((a, b) => {
+        const jobs = dedupedUnified.sort((a, b) => {
           const aActiveGroup = statusRank[a.status] <= 3 ? statusRank[a.status] : 10;
           const bActiveGroup = statusRank[b.status] <= 3 ? statusRank[b.status] : 10;
           if (aActiveGroup !== bActiveGroup) return aActiveGroup - bActiveGroup;
-          return (b.updatedAt || b.startedAt || 0) - (a.updatedAt || a.startedAt || 0);
+
+          const aMeta = sortMetaById.get(a.id);
+          const bMeta = sortMetaById.get(b.id);
+
+          // Terminal/historical jobs (completed, failed, cancelled, skipped):
+          // order by immutable finishedAt (falling back to startedAt), never updatedAt.
+          if (aActiveGroup === 10) {
+            const aDoneTs = a.finishedAt || a.startedAt || 0;
+            const bDoneTs = b.finishedAt || b.startedAt || 0;
+            if (bDoneTs !== aDoneTs) return bDoneTs - aDoneTs;
+            if (
+              a.batchId &&
+              a.batchId === b.batchId &&
+              aMeta?.batchOrderIndex != null &&
+              bMeta?.batchOrderIndex != null &&
+              aMeta.batchOrderIndex !== bMeta.batchOrderIndex
+            ) {
+              return aMeta.batchOrderIndex - bMeta.batchOrderIndex;
+            }
+            return (aMeta?.stableKey || a.id).localeCompare(bMeta?.stableKey || b.id);
+          }
+
+          // Active / pending jobs (running, awaiting_review, paused, queued):
+          // preserve exact batch queue order for items in the same batch.
+          if (
+            a.batchId &&
+            a.batchId === b.batchId &&
+            aMeta?.batchOrderIndex != null &&
+            bMeta?.batchOrderIndex != null &&
+            aMeta.batchOrderIndex !== bMeta.batchOrderIndex
+          ) {
+            return aMeta.batchOrderIndex - bMeta.batchOrderIndex;
+          }
+
+          // Across different batches or individual jobs, sort by immutable anchor start time
+          // (batchStartedAt for batch items so resolving -> running with jobId never shifts order).
+          const aAnchorTs = aMeta?.batchStartedAt || a.startedAt || 0;
+          const bAnchorTs = bMeta?.batchStartedAt || b.startedAt || 0;
+          if (bAnchorTs !== aAnchorTs) return bAnchorTs - aAnchorTs;
+
+          if (
+            aMeta?.batchOrderIndex != null &&
+            bMeta?.batchOrderIndex != null &&
+            aMeta.batchOrderIndex !== bMeta.batchOrderIndex
+          ) {
+            return aMeta.batchOrderIndex - bMeta.batchOrderIndex;
+          }
+          return (aMeta?.stableKey || a.id).localeCompare(bMeta?.stableKey || b.id);
         });
 
         const summary = {
@@ -9028,6 +13299,8 @@ export function registerBookImportRoutes(
           awaitingReview: jobs.filter((j) => j.status === "awaiting_review").length,
           completed: jobs.filter((j) => j.status === "completed").length,
           failed: jobs.filter((j) => j.status === "failed").length,
+          cancelled: jobs.filter((j) => j.status === "cancelled").length,
+          skipped: jobs.filter((j) => j.status === "skipped").length,
           cancelledOrSkipped: jobs.filter(
             (j) => j.status === "cancelled" || j.status === "skipped",
           ).length,
@@ -9038,18 +13311,190 @@ export function registerBookImportRoutes(
           ),
         };
 
-        return res.json({
+        const compactText = (value: string | null | undefined, maxChars: number): string | null => {
+          if (typeof value !== "string") return value ?? null;
+          return value.length > maxChars ? `${value.slice(0, maxChars - 3)}...` : value;
+        };
+
+        const compactLogLines = (raw: unknown, maxLines: number, maxChars: number): string[] => {
+          if (!Array.isArray(raw) || raw.length === 0) return [];
+          return raw.slice(-maxLines).map((line) => {
+            const str = typeof line === "string" ? line : String(line ?? "");
+            return str.length > maxChars ? `${str.slice(0, maxChars - 3)}...` : str;
+          });
+        };
+
+        const compactJobs = jobs.map((job) => {
+          const isTerminal =
+            job.status === "completed" || job.status === "cancelled" || job.status === "skipped";
+          return {
+            ...job,
+            error: compactText(job.error, 600),
+            logs: compactLogLines(job.logs, isTerminal ? 10 : 20, isTerminal ? 260 : 320),
+          };
+        });
+
+        // Strip duplicate per-item logs (already present on `jobs`) and already-synced catalog records
+        // without mutating headlessWorker's in-memory state.
+        const compactHeadlessBatch = {
+          ...headlessBatch,
+          state: {
+            ...headlessBatch.state,
+            items: currentBatchItems.map((entry) => {
+              const { publishedCatalogRecord, ...rest } = entry;
+              return {
+                ...rest,
+                logs: [],
+                ...(entry.statusMessage
+                  ? { statusMessage: compactText(entry.statusMessage, 400) || undefined }
+                  : {}),
+                ...(entry.error ? { error: compactText(entry.error, 500) || undefined } : {}),
+                ...(!entry.firestoreSynced && publishedCatalogRecord
+                  ? { publishedCatalogRecord }
+                  : {}),
+              };
+            }),
+          },
+        };
+
+        const compactBatchHistory = batchHistory.slice(0, 20).map((batch) => ({
+          ...batch,
+          items: Array.isArray(batch.items)
+            ? batch.items.map((it) => ({
+                ...it,
+                ...(it.statusMessage
+                  ? { statusMessage: compactText(it.statusMessage, 300) || undefined }
+                  : {}),
+                ...(it.error ? { error: compactText(it.error, 400) || undefined } : {}),
+              }))
+            : [],
+        }));
+
+        const payload = {
           success: true,
           generatedAt: Date.now(),
-          headlessBatch,
-          batchHistory,
-          jobs,
+          headlessBatch: compactHeadlessBatch,
+          batchHistory: compactBatchHistory,
+          jobs: compactJobs,
           summary,
+        };
+        const jsonBuf = Buffer.from(JSON.stringify(payload), "utf8");
+        const gzBuf = zlib.gzipSync(jsonBuf, { level: 6 });
+        const serialized: SerializedOverviewResponse = {
+          jsonBuf,
+          gzBuf,
+          rawBytes: jsonBuf.length,
+        };
+        if (jsonBuf.length > 512 * 1024) {
+          console.log(
+            `[BookImportPipeline] GET /api/import/overview payload: ${Math.round(jsonBuf.length / 1024)} KB raw -> ${Math.round(gzBuf.length / 1024)} KB gzip (${compactJobs.length} jobs, ${compactHeadlessBatch.state.items.length} batch items, ${compactBatchHistory.length} history runs)`,
+          );
+        }
+        overviewResponseCache = {
+          expiresAt: Date.now() + 2000,
+          serialized,
+        };
+        return serialized;
+        };
+
+        if (forceRefresh) {
+          const fresh = await buildOverviewPayload();
+          return sendOverviewResponse(req, res, fresh);
+        }
+
+        overviewInFlight = buildOverviewPayload().finally(() => {
+          overviewInFlight = null;
         });
+        const serialized = await overviewInFlight;
+        return sendOverviewResponse(req, res, serialized);
       } catch (err: any) {
+        console.error("[BookImportPipeline] GET /api/import/overview failed:", err);
         return res.status(500).json({
           success: false,
           error: err?.message || "Failed to load unified import job overview",
+        });
+      }
+    },
+  );
+
+  // Admin: One-time / on-demand reversible queue rectification (soft-invalidates duplicates/orphans, logs all actions & pre-run snapshots)
+  app.post(
+    "/api/import/rectify-queue",
+    requireAdminMiddleware,
+    async (_req: Request, res: Response) => {
+      try {
+        const report = await rectifyJobQueueInternal({ force: true });
+        return res.json({ success: true, report });
+      } catch (err: any) {
+        const status = err instanceof PipelineHttpError ? err.status : 500;
+        return res.status(status).json({
+          success: false,
+          error: err?.message || "Failed to rectify import job queue",
+        });
+      }
+    },
+  );
+
+  // Admin: Inspect persisted rectification audit logs (pass ?runId=... for detailed action journal)
+  app.get(
+    "/api/import/rectify-queue/logs",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const runId = typeof req.query.runId === "string" ? req.query.runId.trim() : "";
+        if (runId) {
+          const doc = await loadRectificationLogInternal(runId);
+          return res.json({
+            success: true,
+            run: {
+              runId: doc.runId,
+              trigger: doc.trigger,
+              startedAt: doc.startedAt,
+              completedAt: doc.completedAt,
+              reversedAt: doc.reversedAt,
+              reversedSummary: doc.reversedSummary || null,
+              logS3Key: doc.logS3Key,
+              report: doc.report,
+              actions: doc.actions,
+              rollbackSummary: {
+                batchStateChanged: doc.rollbackData.batchStateChanged,
+                batchHistoryChanged: doc.rollbackData.batchHistoryChanged,
+                modifiedPlansCount: doc.rollbackData.modifiedPlans.length,
+                invalidatedScratchFoldersCount: doc.rollbackData.invalidatedScratchFolders.length,
+                invalidatedArchivesCount: doc.rollbackData.invalidatedArchives.length,
+              },
+            },
+          });
+        }
+        const runs = await listRectificationLogsInternal();
+        return res.json({ success: true, runs });
+      } catch (err: any) {
+        const status = err instanceof PipelineHttpError ? err.status : 500;
+        return res.status(status).json({
+          success: false,
+          error: err?.message || "Failed to load rectification logs",
+        });
+      }
+    },
+  );
+
+  // Admin: Reverse a previous queue rectification run losslessly from its S3 reversibility snapshot
+  app.post(
+    "/api/import/rectify-queue/rollback",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const runId = typeof req.body?.runId === "string" ? req.body.runId.trim() : "";
+        if (!runId) {
+          return res.status(400).json({ success: false, error: "runId is required." });
+        }
+        const summary = await rollbackRectificationRunInternal(runId);
+        return res.json({ success: true, summary });
+      } catch (err: any) {
+        const status = err instanceof PipelineHttpError ? err.status : 500;
+        return res.status(status).json({
+          success: false,
+          error: err?.message || "Failed to reverse rectification run",
         });
       }
     },

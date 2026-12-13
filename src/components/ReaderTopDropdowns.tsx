@@ -710,12 +710,12 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
                           }}
                         >
                           <div className="flex flex-col min-w-0 flex-1">
-                            <span className="text-[10px] font-sans opacity-60 mb-0.5 truncate tabular-nums">
+                            <span className="text-[10px] font-sans opacity-60 mb-0.5 truncate tabular-nums leading-tight">
                               {match.kind === "chapter"
                                 ? `Chapter ${match.chapterNumber}`
                                 : `Chapter ${match.chapterNumber} · Scene ${match.sceneIndex} · ${match.chapterTitle}`}
                             </span>
-                            <span className="text-sm truncate">
+                            <span className="text-base leading-snug md:text-sm font-serif font-medium line-clamp-2 md:truncate">
                               {renderHighlighted(title, chapterQuery)}
                             </span>
                           </div>
@@ -740,10 +740,12 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
                       }}
                     >
                       <div className="flex flex-col min-w-0 flex-1">
-                        <span className="text-[10px] uppercase tracking-widest opacity-50 mb-1">
+                        <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-55 mb-0.5 leading-tight tabular-nums">
                           Chapter {chapter?.id || index + 1}
                         </span>
-                        <span className="text-sm truncate">{chapter.title}</span>
+                        <span className="text-base leading-snug md:text-sm font-serif font-medium line-clamp-2 md:truncate">
+                          {chapter.title}
+                        </span>
                       </div>
                     </Button>
                   ))}
@@ -882,12 +884,12 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
                           }}
                         >
                           <div className="flex flex-col min-w-0 flex-1">
-                            <span className="text-[10px] font-sans opacity-60 mb-0.5 truncate tabular-nums">
+                            <span className="text-[10px] font-sans opacity-60 mb-0.5 truncate tabular-nums leading-tight">
                               {match.kind === "chapter"
                                 ? `Chapter ${match.chapterNumber}`
                                 : `Chapter ${match.chapterNumber} · Scene ${match.sceneIndex} · ${match.chapterTitle}`}
                             </span>
-                            <span className="text-sm truncate">
+                            <span className="text-base leading-snug md:text-sm font-serif font-medium line-clamp-2 md:truncate">
                               {renderHighlighted(title, sceneQuery)}
                             </span>
                           </div>
@@ -912,10 +914,12 @@ export const ReaderTopDropdowns: React.FC<ReaderTopDropdownsProps> = ({
                       }}
                     >
                       <div className="flex flex-col min-w-0 flex-1">
-                        <span className="text-[10px] uppercase tracking-widest opacity-50 mb-1">
+                        <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-55 mb-0.5 leading-tight tabular-nums">
                           Scene {index}
                         </span>
-                        <span className="text-sm truncate">{scene.title}</span>
+                        <span className="text-base leading-snug md:text-sm font-serif font-medium line-clamp-2 md:truncate">
+                          {scene.title}
+                        </span>
                       </div>
                     </Button>
                   ))}

@@ -1,19 +1,5 @@
 import { apiFetch as fetch } from '../lib/apiAuthFetch';
-import {
-  auth,
-  db,
-  doc,
-  setDoc,
-  deleteDoc,
-  collection,
-  getDocs,
-  query,
-  where,
-  limit,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-} from '../firebase';
+import { auth } from '../firebase';
 import { BookVersion, Novel } from '../types';
 import {
   extractBookVocabularyCandidates,
@@ -266,29 +252,35 @@ export async function syncUserVocabProgressFromCloud(
   uid?: string,
 ): Promise<Record<string, UserVocabProgressRecord>> {
   const localMap = await getLocalUserVocabMap(novelId, uid);
-  if (!uid || isFirestoreQuotaExceeded || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+  if (!uid || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return localMap;
   }
 
-  const path = `users/${uid}/novels/${novelId}/vocabulary`;
   try {
-    const q = query(collection(db, path), where('uid', '==', uid), limit(300));
-    const snap = await getDocs(q);
+    const res = await fetch(`/api/user/vocabulary/${encodeURIComponent(novelId)}`, {
+      method: 'GET',
+    });
+    if (!res.ok) {
+      return localMap;
+    }
+    const payload = await res.json();
+    const entries: UserVocabProgressRecord[] = Array.isArray(payload?.entries)
+      ? payload.entries
+      : [];
     const merged: Record<string, UserVocabProgressRecord> = { ...localMap };
 
-    snap.forEach((docSnap) => {
-      const data = docSnap.data() as UserVocabProgressRecord;
-      if (!data?.id) return;
+    for (const data of entries) {
+      if (!data?.id) continue;
       const existing = merged[data.id];
       if (!existing || (data.updatedAt || 0) > (existing.updatedAt || 0)) {
-        merged[data.id] = data;
+        merged[data.id] = { ...data, uid };
       }
-    });
+    }
 
     await saveLocalUserVocabMap(novelId, merged, uid);
     return merged;
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+    console.warn('Vocabulary cloud sync failed:', error);
     return localMap;
   }
 }
@@ -330,13 +322,19 @@ export async function persistUserVocabEntry(
   localMap[nextEntry.id] = record;
   await saveLocalUserVocabMap(novelId, localMap, uid);
 
-  if (uid && !isFirestoreQuotaExceeded && (typeof navigator === 'undefined' || navigator.onLine)) {
+  if (uid && (typeof navigator === 'undefined' || navigator.onLine)) {
     const sanitized = sanitizeFirestoreVocabRecord(nextEntry, novelId, uid);
-    const path = `users/${uid}/novels/${novelId}/vocabulary/${sanitized.id}`;
     try {
-      await setDoc(doc(db, path), sanitized);
+      await fetch(
+        `/api/user/vocabulary/${encodeURIComponent(novelId)}/${encodeURIComponent(sanitized.id)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(sanitized),
+        },
+      );
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, path);
+      console.warn('Vocabulary cloud save failed:', error);
     }
   }
 
@@ -353,12 +351,14 @@ export async function removeUserVocabEntry(
   delete localMap[safeId];
   await saveLocalUserVocabMap(novelId, localMap, uid);
 
-  if (uid && !isFirestoreQuotaExceeded && (typeof navigator === 'undefined' || navigator.onLine)) {
-    const path = `users/${uid}/novels/${novelId}/vocabulary/${safeId}`;
+  if (uid && (typeof navigator === 'undefined' || navigator.onLine)) {
     try {
-      await deleteDoc(doc(db, path));
+      await fetch(
+        `/api/user/vocabulary/${encodeURIComponent(novelId)}/${encodeURIComponent(safeId)}`,
+        { method: 'DELETE' },
+      );
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
+      console.warn('Vocabulary cloud delete failed:', error);
     }
   }
 }

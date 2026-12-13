@@ -47,6 +47,7 @@ import {
 } from '../services/readingStatsService';
 import {
   getReadingSessions,
+  ReadingSessionRecord,
   subscribeToReadingSessions,
 } from '../services/readingSessionsService';
 import {
@@ -90,6 +91,7 @@ interface GoalStreakModalProps {
   initialOverviewMode?: OverviewChartMode;
   initialMetric?: ReadingDisplayMetric;
   onSelectNovel?: (novelId: string) => void;
+  onSelectSession?: (session: ReadingSessionRecord) => void;
   anchorEl?: HTMLElement | null;
   anchorAlign?: AnchoredDropdownAlign;
 }
@@ -475,6 +477,7 @@ export function GoalStreakModal({
   initialOverviewMode = 'daily',
   initialMetric,
   onSelectNovel,
+  onSelectSession,
   anchorEl = null,
   anchorAlign = 'left',
 }: GoalStreakModalProps) {
@@ -1518,6 +1521,14 @@ export function GoalStreakModal({
                       ? (novelId) => {
                           onClose();
                           onSelectNovel(novelId);
+                        }
+                      : undefined
+                  }
+                  onSelectSession={
+                    onSelectSession
+                      ? (session) => {
+                          onClose();
+                          onSelectSession(session);
                         }
                       : undefined
                   }

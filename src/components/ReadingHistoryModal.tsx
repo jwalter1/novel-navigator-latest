@@ -36,6 +36,7 @@ import {
 import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 
 export interface ReadingHistoryJumpTarget {
   novelId: string;
@@ -1335,24 +1336,31 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
                   )}
 
                   {scope === 'all' && distinctBooks.length > 1 && (
-                    <select
-                      aria-label="Filter reading history by book"
+                    <SearchableBookDropdown
                       value={selectedBookId}
-                      onChange={(e) => setSelectedBookId(e.target.value)}
-                      className={cn(
-                        'h-8 sm:h-7 px-2 rounded-md border text-xs sm:text-[11px] font-sans w-full sm:w-auto sm:max-w-[180px] truncate cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-amber-500',
-                        isDarkMode
-                          ? 'bg-[#101216] border-[#2a2f3b] text-slate-200'
-                          : 'bg-[#decaa9] border-[#a4875e] text-slate-800',
+                      onChange={setSelectedBookId}
+                      isDarkMode={isDarkMode}
+                      ariaLabel="Filter reading history by book"
+                      placeholder="Search books…"
+                      allOption={{
+                        value: 'all',
+                        label: 'All books',
+                        count: distinctBooks.length,
+                      }}
+                      options={distinctBooks.map((book) => ({
+                        value: book.id,
+                        label: book.title,
+                        count: book.count,
+                      }))}
+                      className="w-full sm:w-auto sm:max-w-[200px]"
+                      triggerClassName={cn(
+                        'h-8 sm:h-7 px-2 text-xs sm:text-[11px]',
+                        selectedBookId === 'all' &&
+                          (isDarkMode
+                            ? 'bg-[#101216] border-[#2a2f3b] text-slate-200'
+                            : 'bg-[#decaa9] border-[#a4875e] text-slate-800'),
                       )}
-                    >
-                      <option value="all">All books ({distinctBooks.length})</option>
-                      {distinctBooks.map((book) => (
-                        <option key={book.id} value={book.id}>
-                          {book.title} ({book.count})
-                        </option>
-                      ))}
-                    </select>
+                    />
                   )}
 
                   <div className="relative flex-1 min-w-0 sm:min-w-[170px]">

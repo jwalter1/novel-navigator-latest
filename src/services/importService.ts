@@ -543,6 +543,7 @@ export interface ImportReviewDraft {
 export interface ClientImportJobSnapshot {
   jobId: string;
   novelId: string;
+  queueItemId?: string;
   isReimport?: boolean;
   title: string;
   author: string;
@@ -704,6 +705,7 @@ export async function startBookImportJob(payload: {
   shortOverview?: string;
   isReimport?: boolean;
   reimportOptions?: Partial<ReimportPreservationOptions>;
+  queueItemId?: string;
   options: ImportPipelineOptions;
 }): Promise<ClientImportJobSnapshot> {
   const res = await fetch("/api/import/jobs", {
@@ -734,8 +736,13 @@ export interface ImportStepRetryOptions {
 const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 522, 524]);
 const RETRYABLE_ERROR_MESSAGE_RE =
   /failed to fetch|networkerror|load failed|network request failed|econnreset|etimedout|socket hang up|temporarily unavailable|timed?\s*out|rate limit|too many requests|overloaded|bad gateway|gateway timeout|service unavailable|connection terminated/i;
+const CREDIT_OR_QUOTA_ERROR_RE =
+  /resource_exhausted|quota[_\s-]*exceeded|exceeded\s+(?:your\s+)?(?:current\s+)?quota|insufficient[_\s-]*quota|out\s+of\s+quota|daily\s+quota|monthly\s+quota|free[\s-]*tier\s+quota|api\s+quota|token\s+quota|character\s+quota|quota\s+limit|character[_\s-]*limit[_\s-]*exceeded|out\s+of\s+credits?|insufficient[_\s-]*credits?|no\s+credits?\s+(?:left|remaining)|credits?\s+(?:are\s+)?(?:exhausted|depleted)|credit\s+balance|not\s+enough\s+credits?|low\s+credits?|prepayment|insufficient\s+(?:funds|balance)|payment\s+required|billing\s+(?:not\s+enabled|disabled|limit|issue|required|account|hard\s+limit)|check\s+your\s+(?:plan\s+and\s+)?billing|spending\s+(?:limit|cap)|spend\s+cap|budget\s+exceeded|usage\s+limit\s+exceeded|import\s+auto-paused|\b402\b/i;
 
 function isRetryableTransientError(status: number | null, message: string): boolean {
+  if (status === 402 || CREDIT_OR_QUOTA_ERROR_RE.test(message)) {
+    return false;
+  }
   if (status !== null) {
     if (RETRYABLE_HTTP_STATUSES.has(status)) return true;
     // Never retry deterministic 4xx client/auth/validation errors
@@ -995,6 +1002,27 @@ export async function publishBookImportJob(
   return data.job as ClientImportJobSnapshot;
 }
 
+export type HeadlessErrorCategory = "source_not_found" | "in_process_error";
+
+export function classifyClientImportErrorCategory(
+  error?: string | null,
+  stage?: string | null,
+): HeadlessErrorCategory {
+  const msg = String(error || "").trim();
+  const st = String(stage || "").trim().toLowerCase();
+  if (
+    /no downloadable public-domain source|no usable public-domain|no matching public-domain|no downloadable source|source (?:could )?not (?:be )?found|could not find .*source|cannot find .*source|failed to discover .*source|source_not_found|no archive match|no readable text found at source/i.test(
+      msg,
+    )
+  ) {
+    return "source_not_found";
+  }
+  if (st === "resolving" && /not found|no match|no results|0 results|no source/i.test(msg)) {
+    return "source_not_found";
+  }
+  return "in_process_error";
+}
+
 export interface ReimportQueueEntryDto {
   novelId: string;
   severity: "critical" | "high" | "standard";
@@ -1003,6 +1031,12 @@ export interface ReimportQueueEntryDto {
   recommendedBookMode?: ImportPipelineOptions["bookMode"];
   isCustom: boolean;
   reimportedAt: string | null;
+  title?: string;
+  author?: string;
+  year?: string;
+  sourceUrl?: string;
+  queueItemId?: string;
+  errorCategory?: HeadlessErrorCategory;
 }
 
 export interface ReimportQueueFetchResult {
@@ -1066,6 +1100,67 @@ export async function removeBookFromReimportQueue(novelId: string): Promise<void
   if (!res.ok || !data?.success) {
     throw new Error(data?.error || "Failed to remove book from reimport queue");
   }
+}
+
+export async function removeBooksFromReimportQueue(
+  novelIds: string[],
+): Promise<{ removedCount: number }> {
+  const res = await fetch("/api/import-queue/reimport/batch-remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ novelIds }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to batch remove books from reimport queue");
+  }
+  return {
+    removedCount: typeof data.removedCount === "number" ? data.removedCount : novelIds.length,
+  };
+}
+
+export interface ImportedBookArchiveTargetDto {
+  novelId?: string;
+  queueItemId?: string;
+  title: string;
+  author: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
+}
+
+export interface ArchiveAssociatedRecordsResult {
+  archivedQueueItems: number;
+  promotedQueueItems: number;
+  archivedInProcessEntries: number;
+  archivedReimportEntries: number;
+  archivedJobs: number;
+  skippedRunningJobs: number;
+  totalArchived: number;
+}
+
+export async function archiveImportedBookAssociatedRecords(
+  books: ImportedBookArchiveTargetDto[],
+): Promise<ArchiveAssociatedRecordsResult> {
+  const res = await fetch("/api/import/imported/archive-associated", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ books }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(
+      data?.error || "Failed to archive associated queue and job records",
+    );
+  }
+  return {
+    archivedQueueItems: Number(data.archivedQueueItems) || 0,
+    promotedQueueItems: Number(data.promotedQueueItems) || 0,
+    archivedInProcessEntries: Number(data.archivedInProcessEntries) || 0,
+    archivedReimportEntries: Number(data.archivedReimportEntries) || 0,
+    archivedJobs: Number(data.archivedJobs) || 0,
+    skippedRunningJobs: Number(data.skippedRunningJobs) || 0,
+    totalArchived: Number(data.totalArchived) || 0,
+  };
 }
 
 export async function fetchArchivedBookIds(
@@ -1266,6 +1361,7 @@ export interface HeadlessBatchItemStateDto {
   resolvedSourceLabel?: string;
   resolvedBookMode?: ImportBookMode;
   jobId?: string;
+  queueItemId?: string;
   stage?: string;
   stageLabel?: string;
   progressPercent: number;
@@ -1273,6 +1369,10 @@ export interface HeadlessBatchItemStateDto {
   completedChapters?: number;
   totalChapters?: number;
   error: string | null;
+  errorCategory?: HeadlessErrorCategory | null;
+  retriedWithWebSearch?: boolean;
+  supersededByBatchId?: string | null;
+  detachedReason?: string | null;
   publishedNovelId?: string;
   publishedCatalogRecord?: ImportedCatalogRecord;
   firestoreSynced?: boolean;
@@ -1473,6 +1573,43 @@ export async function clearHeadlessImportBatch(): Promise<HeadlessWorkerStatusRe
   };
 }
 
+export interface PruneHeadlessAlreadyImportedResponseDto
+  extends HeadlessWorkerStatusResponseDto {
+  removedCount: number;
+  remainingCount: number;
+  modeChangedToImport: boolean;
+  pruneLogS3Key: string | null;
+  removedItems: Array<{
+    itemId: string;
+    jobId?: string;
+    title: string;
+    author: string;
+    previousStatus: string;
+    matchedNovelId: string;
+    matchedTitle: string;
+  }>;
+}
+
+export async function pruneHeadlessAlreadyImported(): Promise<PruneHeadlessAlreadyImportedResponseDto> {
+  const res = await fetch("/api/import/headless/prune-imported", {
+    method: "POST",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to remove already-imported books from active batch");
+  }
+  return {
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+    removedCount: typeof data.removedCount === "number" ? data.removedCount : 0,
+    remainingCount: typeof data.remainingCount === "number" ? data.remainingCount : 0,
+    modeChangedToImport: Boolean(data.modeChangedToImport),
+    pruneLogS3Key: typeof data.pruneLogS3Key === "string" ? data.pruneLogS3Key : null,
+    removedItems: Array.isArray(data.removedItems) ? data.removedItems : [],
+  };
+}
+
 export type UnifiedImportJobStatus =
   | "running"
   | "queued"
@@ -1516,6 +1653,7 @@ export interface UnifiedImportJobDto {
 export interface HeadlessBatchHistoryItemSummaryDto {
   itemId: string;
   jobId?: string;
+  queueItemId?: string;
   novelId?: string;
   title: string;
   author: string;
@@ -1527,6 +1665,10 @@ export interface HeadlessBatchHistoryItemSummaryDto {
   completedChapters?: number;
   totalChapters?: number;
   error: string | null;
+  errorCategory?: HeadlessErrorCategory | null;
+  retriedWithWebSearch?: boolean;
+  supersededByBatchId?: string | null;
+  detachedReason?: string | null;
   publishedNovelId?: string;
   updatedAt: number;
 }
@@ -1556,6 +1698,8 @@ export interface UnifiedImportOverviewSummaryDto {
   awaitingReview: number;
   completed: number;
   failed: number;
+  cancelled?: number;
+  skipped?: number;
   cancelledOrSkipped: number;
   batchJobs: number;
   individualJobs: number;
@@ -1574,20 +1718,289 @@ export async function fetchUnifiedImportOverview(
   forceRefresh = false,
 ): Promise<UnifiedImportOverviewResponseDto> {
   const url = forceRefresh ? "/api/import/overview?refresh=1" : "/api/import/overview";
-  const res = await fetch(url);
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      const contentType = res.headers.get("content-type") || "";
+      const rawText = await res.text();
+
+      let data: any = null;
+      let parseErrorMessage: string | null = null;
+      if (rawText.trim().length > 0) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (parseErr: any) {
+          parseErrorMessage = parseErr?.message || "Invalid JSON";
+        }
+      } else {
+        parseErrorMessage = "Empty response body";
+      }
+
+      if (res.ok && data?.success && data.headlessBatch) {
+        return {
+          generatedAt: Number(data.generatedAt || Date.now()),
+          headlessBatch: data.headlessBatch as HeadlessWorkerStatusResponseDto,
+          batchHistory: Array.isArray(data.batchHistory)
+            ? (data.batchHistory as HeadlessBatchHistoryEntryDto[])
+            : [],
+          jobs: Array.isArray(data.jobs) ? (data.jobs as UnifiedImportJobDto[]) : [],
+          summary: data.summary as UnifiedImportOverviewSummaryDto,
+        };
+      }
+
+      const looksLikeHtml =
+        /text\/html/i.test(contentType) || /^\s*</.test(rawText);
+      const retryableStatus =
+        res.status === 429 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504;
+      const retryableTruncatedJson = Boolean(
+        parseErrorMessage && !looksLikeHtml && (res.ok || retryableStatus),
+      );
+
+      let msg: string;
+      if (data && typeof data === "object" && (data.message || data.error)) {
+        msg = String(data.message || data.error);
+      } else if (looksLikeHtml) {
+        const snippet = rawText
+          .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+          .replace(/<[^>]+>/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 100);
+        msg = `Server returned HTML instead of JSON for import overview (HTTP ${res.status}${res.redirected ? ", redirected" : ""}, ${rawText.length} bytes${snippet ? `: "${snippet}"` : ""}). Try refreshing the page or signing in again.`;
+      } else if (parseErrorMessage) {
+        msg = `Import overview returned incomplete JSON (HTTP ${res.status}, ${rawText.length} bytes, type=${contentType || "unknown"}: ${parseErrorMessage})`;
+      } else {
+        const keys =
+          data && typeof data === "object"
+            ? Object.keys(data).slice(0, 8).join(", ")
+            : typeof data;
+        msg = `Unexpected import overview response (HTTP ${res.status}, keys=${keys || "none"})`;
+      }
+
+      lastError = new Error(msg);
+      if ((!retryableStatus && !retryableTruncatedJson) || attempt === 2) {
+        throw lastError;
+      }
+    } catch (err: any) {
+      const message = String(err?.message || "");
+      const isNetworkErr =
+        err instanceof TypeError ||
+        RETRYABLE_ERROR_MESSAGE_RE.test(message);
+      lastError =
+        err instanceof Error
+          ? err
+          : new Error(message || "Failed to load unified import status overview");
+      if (!isNetworkErr || attempt === 2) {
+        throw lastError;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+  }
+
+  throw lastError || new Error("Failed to load unified import status overview");
+}
+
+export interface QueueRectificationReportDto {
+  skipped: boolean;
+  reason?: string;
+  runId?: string | null;
+  logS3Key?: string | null;
+  actionCount?: number;
+  completedAt?: number;
+  scannedScratchFolders: number;
+  skippedInvalidatedFolders?: number;
+  repairedScratchPlans: number;
+  prunedOrphanScratchFolders: number;
+  removedDuplicateScratchJobs: number;
+  prunedPublishedScratchJobs: number;
+  resetStuckScratchPlans: number;
+  prunedDuplicateArchives: number;
+  mergedDuplicateBatchItems: number;
+  relinkedBatchItems: number;
+  reconstructedBatchItems: number;
+  resetStuckBatchItems: number;
+  syncedCompletedBatchItems: number;
+  dedupedHistoryItems: number;
+}
+
+export interface RectificationRollbackSummaryDto {
+  runId: string;
+  reversedAt: number;
+  restoredScratchFolders: number;
+  restoredModifiedPlans: number;
+  restoredArchives: number;
+  restoredBatchState: boolean;
+  restoredBatchHistory: boolean;
+}
+
+export async function rectifyImportJobQueue(): Promise<QueueRectificationReportDto> {
+  const res = await fetch("/api/import/rectify-queue", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+  });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.success || !data.headlessBatch) {
-    throw new Error(data?.error || "Failed to load unified import status overview");
+  if (!res.ok || !data?.success || !data.report) {
+    throw new Error(data?.error || "Failed to rectify import job queue");
+  }
+  return data.report as QueueRectificationReportDto;
+}
+
+export async function rollbackImportQueueRectification(
+  runId: string,
+): Promise<RectificationRollbackSummaryDto> {
+  const res = await fetch("/api/import/rectify-queue/rollback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ runId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.summary) {
+    throw new Error(data?.error || "Failed to reverse queue rectification run");
+  }
+  return data.summary as RectificationRollbackSummaryDto;
+}
+
+export interface InProcessTargetDto {
+  title: string;
+  author: string;
+  jobId?: string;
+  queueItemId?: string;
+  novelId?: string;
+  batchItemId?: string;
+  year?: string;
+  sourceUrl?: string;
+  mode?: BatchImportMode;
+  error?: string | null;
+  errorCategory?: HeadlessErrorCategory | null;
+}
+
+export async function fetchHeadlessBatchHistory(
+  forceRefresh = false,
+): Promise<HeadlessBatchHistoryEntryDto[]> {
+  const res = await fetch(
+    forceRefresh ? "/api/import/headless/history?refresh=1" : "/api/import/headless/history",
+    { cache: "no-store" },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !Array.isArray(data.batches)) {
+    return [];
+  }
+  return data.batches as HeadlessBatchHistoryEntryDto[];
+}
+
+export interface BatchPauseInProcessResponseDto extends HeadlessWorkerStatusResponseDto {
+  pausedCount: number;
+}
+
+export async function batchPauseInProcessBooks(
+  targets: InProcessTargetDto[],
+): Promise<BatchPauseInProcessResponseDto> {
+  const res = await fetch("/api/import/in-process/batch-pause", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targets }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to batch pause selected books");
   }
   return {
-    generatedAt: Number(data.generatedAt || Date.now()),
-    headlessBatch: data.headlessBatch as HeadlessWorkerStatusResponseDto,
-    batchHistory: Array.isArray(data.batchHistory)
-      ? (data.batchHistory as HeadlessBatchHistoryEntryDto[])
-      : [],
-    jobs: Array.isArray(data.jobs) ? (data.jobs as UnifiedImportJobDto[]) : [],
-    summary: data.summary as UnifiedImportOverviewSummaryDto,
+    pausedCount: typeof data.pausedCount === "number" ? data.pausedCount : targets.length,
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
   };
 }
 
+export interface BatchResumeInProcessResponseDto extends HeadlessWorkerStatusResponseDto {
+  newBatchId: string;
+  detachedFromBatchIds: string[];
+}
 
+export async function batchResumeInProcessBooks(
+  targets: InProcessTargetDto[],
+  settings?: Partial<HeadlessBatchSettingsDto>,
+): Promise<BatchResumeInProcessResponseDto> {
+  const res = await fetch("/api/import/in-process/batch-resume", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targets, ...(settings ? { settings } : {}) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to resume selected books in a new batch");
+  }
+  return {
+    newBatchId: String(data.newBatchId || data.state.batchId || ""),
+    detachedFromBatchIds: Array.isArray(data.detachedFromBatchIds)
+      ? data.detachedFromBatchIds
+      : [],
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export interface BatchMoveToReimportResponseDto extends HeadlessWorkerStatusResponseDto {
+  movedCount: number;
+  detachedFromBatchIds: string[];
+}
+
+export async function batchMoveInProcessBooksToReimport(
+  targets: InProcessTargetDto[],
+): Promise<BatchMoveToReimportResponseDto> {
+  const res = await fetch("/api/import/in-process/batch-move-reimport", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targets }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to move selected books to Reimport");
+  }
+  return {
+    movedCount: typeof data.movedCount === "number" ? data.movedCount : targets.length,
+    detachedFromBatchIds: Array.isArray(data.detachedFromBatchIds)
+      ? data.detachedFromBatchIds
+      : [],
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}
+
+export interface BatchReturnToQueuedResponseDto extends HeadlessWorkerStatusResponseDto {
+  returnedCount: number;
+  detachedFromBatchIds: string[];
+}
+
+export async function batchReturnInProcessBooksToQueued(
+  targets: InProcessTargetDto[],
+): Promise<BatchReturnToQueuedResponseDto> {
+  const res = await fetch("/api/import/in-process/batch-return-queued", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targets }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to return selected books to Queued");
+  }
+  return {
+    returnedCount: typeof data.returnedCount === "number" ? data.returnedCount : targets.length,
+    detachedFromBatchIds: Array.isArray(data.detachedFromBatchIds)
+      ? data.detachedFromBatchIds
+      : [],
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}

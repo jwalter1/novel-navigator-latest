@@ -20,6 +20,7 @@ import {
 import { Character } from '../types';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { shouldAutoFocusDropdownInput } from '../lib/platform';
 import {
   buildRelationshipLinks,
   getCharacterInitials,
@@ -1239,7 +1240,7 @@ export function RelationshipMapModal({
                             placeholder="Search character..."
                             value={castSearchQuery}
                             onChange={e => setCastSearchQuery(e.target.value)}
-                            autoFocus
+                            autoFocus={shouldAutoFocusDropdownInput()}
                             className={cn(
                               'w-full h-8 px-2.5 text-xs border outline-none',
                               isDarkMode

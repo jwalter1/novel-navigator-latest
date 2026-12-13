@@ -38,6 +38,7 @@ import {
   type HeadlessWorkerStateDto,
   markHeadlessItemFirestoreSynced,
   pauseHeadlessImportBatch,
+  pruneHeadlessAlreadyImported,
   publishHeadlessReviewItem,
   type ReimportPreservationOptions,
   resumeHeadlessImportBatch,
@@ -47,7 +48,10 @@ import {
   updateHeadlessImportSettings,
 } from "../services/importService";
 import { saveImportedCatalogRecord } from "../services/novelService";
-import { updateImportQueueItem } from "../services/importQueueService";
+import {
+  syncImportQueueFromCloud,
+  updateImportQueueItem,
+} from "../services/importQueueService";
 import { invalidateClientNovelCache } from "../data/bookData";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
 import { formatUsd } from "../lib/importCostEstimator";
@@ -284,7 +288,13 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     : [];
   const activeItemIdSet = useMemo(() => new Set(activeItemIds), [activeItemIds]);
   const activeItemId = activeItemIds[0] || null;
-  const effectiveConcurrency = Math.max(1, Math.min(10, Math.round(settings.concurrency || 1)));
+  const effectiveConcurrency = Math.max(1, Math.round(settings.concurrency || 1));
+  const [concurrencyInput, setConcurrencyInput] = useState<string>(() =>
+    String(effectiveConcurrency),
+  );
+  useEffect(() => {
+    setConcurrencyInput(String(effectiveConcurrency));
+  }, [effectiveConcurrency]);
   const isRunning = isAttachedToServer && isServerWorkerBusy;
   const isPauseRequested = isAttachedToServer && serverState?.status === "pausing";
   const batchNotice = localNotice || (isAttachedToServer ? serverState?.notice || null : null);
@@ -336,6 +346,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
         });
         applyServerResponse(res, true);
       }
+      void syncImportQueueFromCloud({ force: true });
     } catch (err: any) {
       setLocalNotice(err?.message || "Failed to start headless server batch.");
     } finally {
@@ -355,6 +366,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
         append: true,
       });
       applyServerResponse(res, true);
+      void syncImportQueueFromCloud({ force: true });
     } catch (err: any) {
       setLocalNotice(err?.message || "Failed to append items to active server batch.");
     } finally {
@@ -384,6 +396,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     try {
       const res = await skipHeadlessImportItem(idToSkip);
       applyServerResponse(res, true);
+      void syncImportQueueFromCloud({ force: true });
     } catch (err: any) {
       setLocalNotice(err?.message || "Failed to skip active book.");
     } finally {
@@ -400,6 +413,25 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
       applyServerResponse(res, true);
     } catch (err: any) {
       setLocalNotice(err?.message || "Failed to queue retry on server.");
+    } finally {
+      setIsSubmittingAction(false);
+    }
+  };
+
+  const handlePruneAlreadyImported = async () => {
+    if (isSubmittingAction || !isAttachedToServer || !serverState?.batchId) return;
+    setLocalNotice(null);
+    setIsSubmittingAction(true);
+    try {
+      const res = await pruneHeadlessAlreadyImported();
+      applyServerResponse(res, true);
+      setLocalNotice(
+        res.removedCount > 0 || res.modeChangedToImport
+          ? `Removed ${res.removedCount} already-imported book${res.removedCount === 1 ? "" : "s"} from active batch (${res.remainingCount} remaining; reimport disabled).`
+          : "No already-imported books found in the active batch.",
+      );
+    } catch (err: any) {
+      setLocalNotice(err?.message || "Failed to remove already-imported books.");
     } finally {
       setIsSubmittingAction(false);
     }
@@ -455,6 +487,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
       setActiveLoopRunning(res.activeLoopRunning);
       setIsAttachedToServer(attachToServerBatch);
       onBatchCleared?.();
+      void syncImportQueueFromCloud({ force: true });
     } catch (err: any) {
       setLocalNotice(err?.message || "Failed to clear batch.");
     } finally {
@@ -836,8 +869,13 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isPauseRequested || isSubmittingAction}
+                  disabled={isSubmittingAction}
                   onClick={() => void handlePauseBatch()}
+                  title={
+                    isPauseRequested
+                      ? "Pause requested — click again to re-send pause signal or force pause if worker is stalled"
+                      : "Pause the server batch cleanly at the next checkpoint"
+                  }
                   className="h-8 px-3 text-xs font-semibold rounded-lg gap-1.5 bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
                 >
                   <Pause className="w-3.5 h-3.5" />
@@ -869,6 +907,25 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                       ? `Start Headless Reimport (${stats.pending + stats.paused})`
                       : `Start Headless Import (${stats.pending + stats.paused})`}
                 </span>
+              </Button>
+            )}
+            {isAttachedToServer && serverState?.batchId && displayedItems.length > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isSubmittingAction}
+                onClick={() => void handlePruneAlreadyImported()}
+                title="Remove books already imported in the library from this active batch and disable reimports"
+                className={cn(
+                  "h-8 px-2.5 text-xs font-medium rounded-lg gap-1.5 cursor-pointer",
+                  isDarkMode
+                    ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+                    : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
+                )}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Prune Imported</span>
               </Button>
             )}
           </div>
@@ -946,7 +1003,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           </div>
         </div>
 
-        {/* Always-Visible Parallel Concurrency Control (1–10) */}
+        {/* Always-Visible Parallel Concurrency Control */}
         <div
           className={cn(
             "rounded-lg border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5",
@@ -965,26 +1022,81 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
             </div>
             <p className={cn("text-[11px] mt-0.5", mutedText)}>
               {effectiveConcurrency === 1
-                ? "Sequential processing (1 book at a time). Increase up to 10 to run imports in parallel — adjustable live."
+                ? "Sequential processing (1 book at a time). Enter any number to run imports in parallel — adjustable live."
                 : effectiveConcurrency <= 4
                   ? `Running up to ${effectiveConcurrency} books concurrently on the server with serialized catalog publishing.`
                   : `High parallelism (${effectiveConcurrency}×): automatic retry/backoff handles Gemini rate limits; S3 catalog writes stay serialized.`}
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap shrink-0 self-start sm:self-center">
-            <input
-              type="range"
-              min={1}
-              max={10}
-              step={1}
-              value={effectiveConcurrency}
-              aria-label="Parallel import concurrency"
-              onChange={(e) =>
-                void handleUpdateSetting({ concurrency: Number(e.target.value) })
-              }
-              className="w-24 sm:w-28 accent-amber-600 cursor-pointer"
-            />
+          <div className="flex items-center gap-2 flex-wrap shrink-0 self-start sm:self-center">
+            {(() => {
+              const parsedDraft = Math.round(Number(concurrencyInput));
+              const draftIsValid =
+                concurrencyInput.trim() !== "" &&
+                Number.isFinite(parsedDraft) &&
+                parsedDraft >= 1;
+              const draftChanged = draftIsValid && parsedDraft !== effectiveConcurrency;
+              const commitConcurrencyDraft = () => {
+                if (!draftIsValid) {
+                  setConcurrencyInput(String(effectiveConcurrency));
+                  return;
+                }
+                const next = Math.max(1, parsedDraft);
+                setConcurrencyInput(String(next));
+                if (next !== effectiveConcurrency) {
+                  void handleUpdateSetting({ concurrency: next });
+                }
+              };
+              return (
+                <div className="inline-flex items-center gap-1.5">
+                  <div
+                    className={cn(
+                      "inline-flex items-center rounded-lg border px-2 h-7",
+                      isDarkMode
+                        ? "bg-[#12100d] border-[#2e2822]"
+                        : "bg-[#efe9df] border-[#d9d0c1]",
+                    )}
+                  >
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      inputMode="numeric"
+                      value={concurrencyInput}
+                      aria-label="Parallel import concurrency"
+                      onChange={(e) => setConcurrencyInput(e.target.value)}
+                      onBlur={commitConcurrencyDraft}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitConcurrencyDraft();
+                        } else if (e.key === "Escape") {
+                          setConcurrencyInput(String(effectiveConcurrency));
+                        }
+                      }}
+                      className={cn(
+                        "w-14 bg-transparent text-xs font-semibold tabular-nums focus:outline-none text-right",
+                        isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]",
+                      )}
+                    />
+                    <span className={cn("text-[11px] font-semibold ml-1 select-none", mutedText)}>
+                      ×
+                    </span>
+                  </div>
+                  {draftChanged && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={commitConcurrencyDraft}
+                      className="px-2 h-7 rounded-lg text-[11px] font-semibold bg-amber-600 hover:bg-amber-500 text-white transition-colors cursor-pointer"
+                    >
+                      Apply
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
             <div
               role="group"
               aria-label="Concurrency presets"
@@ -995,13 +1107,16 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   : "bg-[#efe9df] border-[#d9d0c1]",
               )}
             >
-              {[1, 2, 3, 5, 10].map((preset) => {
+              {[1, 3, 5, 10, 20].map((preset) => {
                 const selected = effectiveConcurrency === preset;
                 return (
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => void handleUpdateSetting({ concurrency: preset })}
+                    onClick={() => {
+                      setConcurrencyInput(String(preset));
+                      void handleUpdateSetting({ concurrency: preset });
+                    }}
                     className={cn(
                       "px-2 py-0.5 rounded-md text-[11px] font-semibold tabular-nums transition-colors cursor-pointer",
                       selected

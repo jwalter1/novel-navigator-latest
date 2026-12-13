@@ -1,5 +1,35 @@
 import { apiFetch as fetch } from '../lib/apiAuthFetch';
 
+async function parseJsonSafely<T = any>(res: Response): Promise<T | null> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawText = await res.text().catch(() => '');
+  const trimmed = rawText.trim();
+  if (!trimmed || trimmed.startsWith('<')) {
+    return null;
+  }
+  if (
+    contentType &&
+    !contentType.includes('json') &&
+    !trimmed.startsWith('{') &&
+    !trimmed.startsWith('[')
+  ) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function parseRequiredJson<T = any>(res: Response, fallbackMessage: string): Promise<T> {
+  const parsed = await parseJsonSafely<T>(res);
+  if (parsed === null) {
+    throw new Error(`${fallbackMessage} (unexpected non-JSON response, HTTP ${res.status})`);
+  }
+  return parsed;
+}
+
 export async function generateImage(prompt: string, options: { aspectRatio?: "1:1" | "4:3" | "3:4" | "16:9" | "9:16", signal?: AbortSignal } = {}): Promise<string> {
   console.log("Generating image with prompt via server:", prompt);
   
@@ -20,11 +50,16 @@ export async function generateImage(prompt: string, options: { aspectRatio?: "1:
     });
 
     if (!res.ok) {
-      const errorData = await res.json().catch(() => ({ error: 'Unknown generation error' }));
+      const errorData = (await parseJsonSafely<{ error?: string; message?: string }>(res)) ?? {
+        error: 'Unknown generation error',
+      };
       throw new Error(errorData.message || errorData.error || 'Failed to generate image via server.');
     }
 
-    const data = await res.json();
+    const data = await parseRequiredJson<{ base64?: string }>(
+      res,
+      'Failed to generate image via server',
+    );
     if (!data.base64) {
       throw new Error("No image data in server response.");
     }
@@ -51,24 +86,28 @@ export async function uploadToS3(key: string, base64Data: string, contentType: s
   });
 
   if (!res.ok) {
-    const errorData = await res.json().catch(() => ({ error: 'Unknown error' }));
+    const errorData = (await parseJsonSafely<{ error?: string }>(res)) ?? { error: 'Unknown error' };
     throw new Error(errorData.error || 'Failed to upload to S3');
   }
 
-  const data = await res.json();
+  const data = await parseRequiredJson<{ url?: string }>(res, 'Failed to upload to S3');
+  if (!data.url) {
+    throw new Error('Failed to upload to S3 (missing asset URL)');
+  }
   return data.url;
 }
 
 export async function checkS3Exists(key: string): Promise<{ exists: boolean, url?: string }> {
   const res = await fetch(`/api/s3/exists?key=${encodeURIComponent(key)}`);
   if (!res.ok) return { exists: false };
-  return res.json();
+  const data = await parseJsonSafely<{ exists?: boolean; url?: string }>(res);
+  return data ? { exists: Boolean(data.exists), url: data.url } : { exists: false };
 }
 
 export async function listS3Objects(prefix: string): Promise<any[]> {
   const res = await fetch(`/api/s3/list?prefix=${encodeURIComponent(prefix)}`);
   if (!res.ok) throw new Error('Failed to list S3 objects');
-  const data = await res.json();
+  const data = await parseRequiredJson<{ items?: any[] }>(res, 'Failed to list S3 objects');
   return data.items || [];
 }
 
@@ -79,7 +118,7 @@ export async function deleteS3Object(key: string): Promise<boolean> {
     body: JSON.stringify({ key })
   });
   if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
+    const errorData = (await parseJsonSafely<{ error?: string }>(res)) ?? {};
     throw new Error(errorData.error || 'Failed to delete from S3');
   }
   return true;
@@ -92,7 +131,7 @@ export async function copyS3Object(sourceKey: string, destinationKey: string): P
     body: JSON.stringify({ sourceKey, destinationKey })
   });
   if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
+    const errorData = (await parseJsonSafely<{ error?: string }>(res)) ?? {};
     throw new Error(errorData.error || 'Failed to copy S3 object');
   }
   return true;
@@ -102,8 +141,9 @@ export async function getS3AssetBase64(key: string): Promise<{ base64: string, c
   try {
     const res = await fetch(`/api/s3/get-base64?key=${encodeURIComponent(key)}&t=${Date.now()}`);
     if (!res.ok) return null;
-    const data = await res.json();
-    return { base64: data.base64, contentType: data.contentType };
+    const data = await parseJsonSafely<{ base64?: string; contentType?: string }>(res);
+    if (!data?.base64) return null;
+    return { base64: data.base64, contentType: data.contentType || 'application/octet-stream' };
   } catch (error) {
     console.error("Failed to fetch asset base64:", error);
     return null;
@@ -118,12 +158,17 @@ export async function uploadMetadata(key: string, data: any): Promise<string> {
   });
 
   if (!res.ok) {
-    const errorData = await res.json().catch(() => ({ error: 'Unknown error' }));
-    throw new Error(errorData.error || 'Failed to upload JSON to S3');
+    const errorData = (await parseJsonSafely<{ error?: string; message?: string }>(res)) ?? {
+      error: `Failed to upload JSON to S3 (HTTP ${res.status})`,
+    };
+    throw new Error(errorData.message || errorData.error || 'Failed to upload JSON to S3');
   }
 
-  const result = await res.json();
-  return result.url;
+  const result = await parseRequiredJson<{ url?: string }>(
+    res,
+    'Failed to upload JSON to S3',
+  );
+  return result.url || `/api/s3/get?key=${encodeURIComponent(key)}`;
 }
 
 /**
@@ -217,7 +262,7 @@ export async function getS3Metadata(key: string, cacheBuster?: number): Promise<
     const dTime = cacheBuster || Date.now();
     const res = await fetch(`/api/s3/get?key=${encodeURIComponent(key)}&t=${dTime}`);
     if (!res.ok) return null;
-    return await res.json();
+    return await parseJsonSafely(res);
   } catch (error: any) {
     if (error && error.message === 'Failed to fetch') {
       // Ignore network errors likely caused by page unloads or cancelled requests

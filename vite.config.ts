@@ -168,9 +168,10 @@ export default defineConfig(({mode}) => {
               urlPattern: ({url}) =>
                 url.origin === self.location.origin &&
                 url.pathname.startsWith('/api/catalog/'),
-              handler: 'StaleWhileRevalidate',
+              handler: 'NetworkFirst',
               options: {
-                cacheName: 'catalog-api-data-cache-v1',
+                cacheName: 'catalog-api-data-cache-v2',
+                networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 16,
                   maxAgeSeconds: 60 * 60 * 24 * 30,

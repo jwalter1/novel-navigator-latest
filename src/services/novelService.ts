@@ -1,22 +1,8 @@
-import {
-  db,
-  doc,
-  setDoc,
-  getDoc,
-  handleFirestoreError,
-  OperationType,
-  collection,
-  getDocs,
-  query,
-  where,
-  limit,
-  isFirestoreQuotaExceeded,
-  deleteDoc,
-  auth,
-} from '../firebase';
+import { auth, getLegacyFirestoreForMigration } from '../firebase';
 import { apiFetch } from '../lib/apiAuthFetch';
-import { Novel } from '../types';
+import { BookVersion, Novel } from '../types';
 import {
+  getDynamicCatalogRecord,
   type ImportedCatalogRecord,
   registerDynamicCatalogRecord,
   registerDynamicCatalogRecords,
@@ -30,8 +16,7 @@ function normalizeImportedRecord(raw: any): ImportedCatalogRecord | null {
     return null;
   }
   const id = String(raw.id || meta.id).trim();
-  const storageMode: 's3' | 'firestore' =
-    raw.storageMode === 's3' ? 's3' : 'firestore';
+  const storageMode: 's3' | 'firestore' = 's3';
   return {
     id,
     metadata: {
@@ -81,18 +66,80 @@ function normalizeImportedRecord(raw: any): ImportedCatalogRecord | null {
   };
 }
 
+const IMPORTED_NOVELS_NEON_MIGRATED_KEY = 'visual_library_imported_novels_neon_migrated_v1';
+const ADMIN_EMAIL = 'jwalter1@gmail.com';
+let legacyNovelMigrationInFlight: Promise<number> | null = null;
+
+function isVerifiedAdmin(): boolean {
+  const user = auth.currentUser;
+  return Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified === true);
+}
+
 /**
- * Persists a compact S3-backed catalog record to Firestore (`imported_novels/{novelId}`)
+ * One-time automatic migration: if signed in as the verified admin and not yet run
+ * in this browser, lazily reads any legacy Firestore `imported_novels` docs and merges
+ * them into Neon via POST /api/catalog/imported/migrate.
+ */
+async function migrateLegacyFirestoreImportedNovelsOnce(
+  existingNeonIds: Set<string>,
+): Promise<number> {
+  if (typeof localStorage === 'undefined') return 0;
+  if (localStorage.getItem(IMPORTED_NOVELS_NEON_MIGRATED_KEY) === '1') return 0;
+  if (!isVerifiedAdmin()) return 0;
+  if (legacyNovelMigrationInFlight) return legacyNovelMigrationInFlight;
+
+  legacyNovelMigrationInFlight = (async () => {
+    try {
+      const { db, fs } = await getLegacyFirestoreForMigration();
+      const snap = await fs.getDocs(
+        fs.query(
+          fs.collection(db, 'imported_novels'),
+          fs.where('storageMode', 'in', ['s3', 'firestore']),
+          fs.limit(500),
+        ),
+      );
+      const legacyRecords = snap.docs
+        .map((d) => normalizeImportedRecord({ id: d.id, ...d.data() }))
+        .filter((r): r is ImportedCatalogRecord => Boolean(r));
+
+      const missingOrNewer = legacyRecords.filter((r) => !existingNeonIds.has(r.id));
+      let migratedCount = 0;
+      if (missingOrNewer.length > 0) {
+        const res = await apiFetch('/api/catalog/imported/migrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ records: missingOrNewer }),
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          migratedCount = Number(data?.migratedCount || 0);
+          localStorage.setItem(IMPORTED_NOVELS_NEON_MIGRATED_KEY, '1');
+        }
+      } else {
+        localStorage.setItem(IMPORTED_NOVELS_NEON_MIGRATED_KEY, '1');
+      }
+      return migratedCount;
+    } catch (err) {
+      console.warn('[NovelService] One-time Firestore -> Neon catalog migration skipped:', err);
+      return 0;
+    } finally {
+      legacyNovelMigrationInFlight = null;
+    }
+  })();
+
+  return legacyNovelMigrationInFlight;
+}
+
+/**
+ * Persists a compact S3-backed catalog record to Neon (`imported_novels`)
  * and immediately registers it in the local runtime catalog.
  */
 export async function saveImportedCatalogRecord(
   record: ImportedCatalogRecord,
 ): Promise<void> {
   registerDynamicCatalogRecord(record);
-  if (isFirestoreQuotaExceeded) return;
 
   const novelId = record.metadata.id;
-  const path = `imported_novels/${novelId}`;
   const nowIso = new Date().toISOString();
   const currentUid = auth.currentUser?.uid;
 
@@ -116,7 +163,7 @@ export async function saveImportedCatalogRecord(
       coverImage: String(record.metadata.coverImage || '').slice(0, 600),
       accentColor: String(record.metadata.accentColor || '#5c4d3c').slice(0, 40),
     },
-    storageMode: record.storageMode || 's3',
+    storageMode: 's3',
     updatedAt: record.updatedAt || nowIso,
     createdAt: record.createdAt || nowIso,
   };
@@ -161,66 +208,94 @@ export async function saveImportedCatalogRecord(
   }
 
   try {
-    await setDoc(doc(db, path), payload, { merge: true });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function saveImportedNovel(novel: Novel): Promise<void> {
-  if (isFirestoreQuotaExceeded) return;
-  const path = `imported_novels/${novel.metadata.id}`;
-  const nowIso = new Date().toISOString();
-  try {
-    await setDoc(
-      doc(db, path),
-      {
-        id: novel.metadata.id,
-        metadata: novel.metadata,
-        characters: novel.characters,
-        storageMode: 'firestore',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-      { merge: true },
-    );
-
-    for (const chapter of novel.chapters) {
-      if (isFirestoreQuotaExceeded) break;
-      const chapterPath = `imported_novels/${novel.metadata.id}/chapters/${chapter.id}`;
-      await setDoc(doc(db, chapterPath), chapter);
+    const res = await apiFetch('/api/catalog/imported', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ record: payload }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.error || `Failed to save imported catalog record (${res.status})`);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.error('[NovelService] Failed to save imported catalog record to Neon:', error);
+    throw error;
   }
 }
 
-export async function loadImportedNovel(novelId: string): Promise<Novel | null> {
-  if (isFirestoreQuotaExceeded) return null;
-  const path = `imported_novels/${novelId}`;
+/**
+ * Persists a novel's full characters + chapters JSON directly to S3
+ * (`novel-data/${novelId}/characters.json.gz` and `unabridged.json.gz`) and
+ * registers the catalog record in Neon with `storageMode: 's3'`.
+ */
+export async function saveImportedNovel(novel: Novel): Promise<void> {
+  const novelId = novel.metadata.id;
+  const res = await apiFetch(`/api/books/${encodeURIComponent(novelId)}/import-json`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      metadata: novel.metadata,
+      characters: novel.characters,
+      chapters: novel.chapters,
+    }),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    throw new Error(errData?.error || `Failed to save book JSON to S3 (${res.status})`);
+  }
+}
+
+/**
+ * Loads an imported novel's characters and chapters from the S3-backed
+ * `/api/novels/:novelId/data-bundle` endpoint.
+ */
+export async function loadImportedNovel(
+  novelId: string,
+  version: BookVersion = 'unabridged',
+): Promise<Novel | null> {
   try {
-    const snap = await getDoc(doc(db, path));
-    if (!snap.exists()) return null;
-
-    const mainData = snap.data();
-    const chaptersSnap = await getDocs(
-      query(collection(db, `${path}/chapters`), where('id', '>=', 0), limit(500)),
+    const res = await fetch(
+      `/api/novels/${encodeURIComponent(novelId)}/data-bundle?version=${encodeURIComponent(version)}`,
     );
-    const chapters = chaptersSnap.docs
-      .map((d) => d.data() as any)
-      .sort((a, b) => a.id - b.id);
-
-    if (!mainData.characters || chapters.length === 0) {
+    if (!res.ok) return null;
+    const bundle = await res.json().catch(() => null);
+    if (!bundle || !bundle.characters || !Array.isArray(bundle.chapters) || bundle.chapters.length === 0) {
       return null;
     }
-
+    let catalogRecord = getDynamicCatalogRecord(novelId);
+    if (!catalogRecord) {
+      // Cold page loads or direct book opens may race ahead of initial catalog bootstrap.
+      // Join the in-flight bootstrap (or fetch once) so real title, author, and cover hydrate immediately.
+      try {
+        const bootstrap = await fetchCatalogBootstrap();
+        if (bootstrap.records.length > 0) {
+          await listImportedNovels({ preloadedManifestRecords: bootstrap.records });
+        } else {
+          await listImportedNovels();
+        }
+        catalogRecord = getDynamicCatalogRecord(novelId);
+      } catch {
+        // Non-fatal: fall back below if catalog is temporarily unreachable
+      }
+    }
+    const metadata = catalogRecord?.metadata || {
+      id: novelId,
+      title: novelId,
+      author: 'Unknown Author',
+      year: '',
+      description: '',
+      coverImage: `/images/covers/${novelId}.jpg`,
+      accentColor: '#5c4d3c',
+      available: true,
+    };
     return {
-      metadata: mainData.metadata,
-      characters: mainData.characters,
-      chapters,
+      metadata,
+      characters: bundle.characters,
+      chapters: bundle.chapters,
+      version: bundle.version === 'abridged' || bundle.version === 'unabridged' ? bundle.version : version,
     };
   } catch (error) {
-    console.error('Failed to load imported novel from Firestore:', error);
+    console.error('Failed to load imported novel from S3:', error);
     return null;
   }
 }
@@ -232,56 +307,75 @@ export interface CatalogBootstrapBundle {
   archivedUpdatedAt?: string;
 }
 
+let inFlightBootstrapPromise: Promise<CatalogBootstrapBundle> | null = null;
+
 /**
  * Fetches imported catalog manifest + archived book IDs in 1 bundled HTTP request
- * (/api/catalog/bootstrap) with ETag + 304 support.
+ * (/api/catalog/bootstrap) with ETag + 304 support (backed by Neon).
  */
 export async function fetchCatalogBootstrap(options?: {
   forceRefresh?: boolean;
 }): Promise<CatalogBootstrapBundle> {
-  const url = options?.forceRefresh
-    ? '/api/catalog/bootstrap?refresh=1'
-    : '/api/catalog/bootstrap';
-  try {
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      if (data && data.success) {
-        return {
-          records: Array.isArray(data.records) ? data.records : [],
-          archivedIds: Array.isArray(data.archivedIds)
-            ? data.archivedIds.filter((id: unknown): id is string => typeof id === 'string')
-            : [],
-          manifestUpdatedAt:
-            typeof data.manifestUpdatedAt === 'string' ? data.manifestUpdatedAt : undefined,
-          archivedUpdatedAt:
-            typeof data.archivedUpdatedAt === 'string' ? data.archivedUpdatedAt : undefined,
-        };
-      }
-    }
-  } catch (err) {
-    console.warn('[NovelService] /api/catalog/bootstrap failed, falling back:', err);
+  if (!options?.forceRefresh && inFlightBootstrapPromise) {
+    return inFlightBootstrapPromise;
   }
 
-  // Fallback to separate endpoints if bootstrap is unavailable
-  const suffix = options?.forceRefresh ? '?refresh=1' : '';
-  const [importedRes, archivedRes] = await Promise.all([
-    fetch(`/api/catalog/imported${suffix}`).catch(() => null),
-    fetch(`/api/catalog/archived${suffix}`).catch(() => null),
-  ]);
-  const importedJson = importedRes?.ok ? await importedRes.json().catch(() => null) : null;
-  const archivedJson = archivedRes?.ok ? await archivedRes.json().catch(() => null) : null;
-  return {
-    records: Array.isArray(importedJson?.records) ? importedJson.records : [],
-    archivedIds: Array.isArray(archivedJson?.archivedIds)
-      ? archivedJson.archivedIds.filter((id: unknown): id is string => typeof id === 'string')
-      : [],
+  const runFetch = async (): Promise<CatalogBootstrapBundle> => {
+    const url = options?.forceRefresh
+      ? '/api/catalog/bootstrap?refresh=1'
+      : '/api/catalog/bootstrap';
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.success) {
+          return {
+            records: Array.isArray(data.records) ? data.records : [],
+            archivedIds: Array.isArray(data.archivedIds)
+              ? data.archivedIds.filter((id: unknown): id is string => typeof id === 'string')
+              : [],
+            manifestUpdatedAt:
+              typeof data.manifestUpdatedAt === 'string' ? data.manifestUpdatedAt : undefined,
+            archivedUpdatedAt:
+              typeof data.archivedUpdatedAt === 'string' ? data.archivedUpdatedAt : undefined,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[NovelService] /api/catalog/bootstrap failed, falling back:', err);
+    }
+
+    const suffix = options?.forceRefresh ? '?refresh=1' : '';
+    const [importedRes, archivedRes] = await Promise.all([
+      fetch(`/api/catalog/imported${suffix}`).catch(() => null),
+      fetch(`/api/catalog/archived${suffix}`).catch(() => null),
+    ]);
+    const importedJson = importedRes?.ok ? await importedRes.json().catch(() => null) : null;
+    const archivedJson = archivedRes?.ok ? await archivedRes.json().catch(() => null) : null;
+    return {
+      records: Array.isArray(importedJson?.records) ? importedJson.records : [],
+      archivedIds: Array.isArray(archivedJson?.archivedIds)
+        ? archivedJson.archivedIds.filter((id: unknown): id is string => typeof id === 'string')
+        : [],
+    };
   };
+
+  if (options?.forceRefresh) {
+    return runFetch();
+  }
+
+  const promise = runFetch().finally(() => {
+    if (inFlightBootstrapPromise === promise) {
+      inFlightBootstrapPromise = null;
+    }
+  });
+  inFlightBootstrapPromise = promise;
+  return promise;
 }
 
 /**
- * Loads dynamic imported books from the fast server-cached S3 catalog manifest
- * merged with Firestore `imported_novels`, registering all page counts & short overviews.
+ * Loads dynamic imported books from the Neon-backed server catalog endpoint
+ * (/api/catalog/imported), registering all page counts & short overviews.
  */
 export async function listImportedNovels(options?: {
   forceRefresh?: boolean;
@@ -296,27 +390,24 @@ export async function listImportedNovels(options?: {
       const prev = byId.get(normalized.id);
       if (!prev) {
         byId.set(normalized.id, normalized);
-      } else {
-        // Prefer S3-backed record or newer updatedAt
-        const preferIncoming =
-          (normalized.storageMode === 's3' && prev.storageMode !== 's3') ||
-          normalized.updatedAt >= prev.updatedAt;
-        if (preferIncoming) {
-          byId.set(normalized.id, {
-            ...prev,
-            ...normalized,
-            pageCounts: normalized.pageCounts || prev.pageCounts,
-            shortOverview: normalized.shortOverview || prev.shortOverview,
-          });
-        }
+      } else if (normalized.updatedAt >= prev.updatedAt) {
+        const mergedPageCounts =
+          normalized.pageCounts && prev.pageCounts
+            ? { ...prev.pageCounts, ...normalized.pageCounts }
+            : normalized.pageCounts || prev.pageCounts;
+        byId.set(normalized.id, {
+          ...prev,
+          ...normalized,
+          pageCounts: mergedPageCounts,
+          shortOverview: normalized.shortOverview || prev.shortOverview,
+        });
       }
     }
   };
 
-  // 1. Fast server-cached S3 catalog manifest (reuses bootstrap records if already fetched)
-  const serverManifestPromise = Array.isArray(options?.preloadedManifestRecords)
-    ? Promise.resolve(options.preloadedManifestRecords)
-    : fetch(
+  const manifestRecords: any[] = Array.isArray(options?.preloadedManifestRecords)
+    ? options.preloadedManifestRecords
+    : await fetch(
         options?.forceRefresh ? '/api/catalog/imported?refresh=1' : '/api/catalog/imported',
       )
         .then(async (res) => {
@@ -326,29 +417,25 @@ export async function listImportedNovels(options?: {
         })
         .catch(() => []);
 
-  // 2. Firestore imported_novels catalog (bounded and aligned with Firestore list rule)
-  const firestorePromise = isFirestoreQuotaExceeded
-    ? Promise.resolve([])
-    : getDocs(
-        query(
-          collection(db, 'imported_novels'),
-          where('storageMode', 'in', ['s3', 'firestore']),
-          limit(250),
-        ),
-      )
-        .then((snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() })))
-        .catch((err) => {
-          console.warn('Failed to list imported_novels from Firestore:', err);
-          return [];
-        });
-
-  const [manifestRecords, firestoreRecords] = await Promise.all([
-    serverManifestPromise,
-    firestorePromise,
-  ]);
-
-  ingest(firestoreRecords);
   ingest(manifestRecords);
+
+  if (isVerifiedAdmin()) {
+    void migrateLegacyFirestoreImportedNovelsOnce(new Set(byId.keys())).then(
+      async (migratedCount) => {
+        if (migratedCount > 0) {
+          const refreshed = await fetch('/api/catalog/imported?refresh=1')
+            .then((r) => (r.ok ? r.json().catch(() => null) : null))
+            .catch(() => null);
+          if (Array.isArray(refreshed?.records)) {
+            const nextList = refreshed.records
+              .map((item: any) => normalizeImportedRecord(item))
+              .filter((r: ImportedCatalogRecord | null): r is ImportedCatalogRecord => Boolean(r));
+            registerDynamicCatalogRecords(nextList);
+          }
+        }
+      },
+    );
+  }
 
   const merged = Array.from(byId.values()).sort((a, b) =>
     (b.updatedAt || '').localeCompare(a.updatedAt || ''),
@@ -365,54 +452,32 @@ export async function deleteImportedNovel(
 
   if (options?.deleteS3Assets !== false) {
     try {
-      await apiFetch(`/api/import/books/${encodeURIComponent(novelId)}`, {
+      const res = await apiFetch(`/api/import/books/${encodeURIComponent(novelId)}`, {
         method: 'DELETE',
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        console.warn(
+          `[NovelService] Failed to delete book ${novelId}:`,
+          errData?.error || res.status,
+        );
+      }
     } catch (err) {
-      console.warn(`[NovelService] Failed to delete S3 assets for ${novelId}:`, err);
+      console.warn(`[NovelService] Failed to delete book ${novelId}:`, err);
     }
-  }
-
-  if (isFirestoreQuotaExceeded) return;
-  const path = `imported_novels/${novelId}`;
-  try {
-    const chaptersSnap = await getDocs(
-      query(collection(db, `${path}/chapters`), where('id', '>=', 0), limit(500)),
-    );
-    if (!chaptersSnap.empty) {
-      await Promise.all(chaptersSnap.docs.map((d) => deleteDoc(d.ref)));
-    }
-    await deleteDoc(doc(db, path));
-    console.log(`[NovelService] Deleted imported novel: ${novelId}`);
-  } catch (error) {
-    console.error('Failed to delete imported novel from Firestore:', error);
   }
 }
 
 /**
- * Cleans out any existing Firestore records for a book (imported_novels/{id},
- * legacy chapters subcollection, and novelVoiceConfigs/{id}) prior to a clean reimport.
+ * Cleans out any S3 voice config overrides for a book prior to a clean reimport.
  */
 export async function cleanFirestoreBookForReimport(novelId: string): Promise<void> {
   unregisterDynamicCatalogRecord(novelId);
-  if (isFirestoreQuotaExceeded) return;
-
-  const path = `imported_novels/${novelId}`;
   try {
-    const chaptersSnap = await getDocs(
-      query(collection(db, `${path}/chapters`), where('id', '>=', 0), limit(500)),
-    );
-    if (!chaptersSnap.empty) {
-      await Promise.all(chaptersSnap.docs.map((d) => deleteDoc(d.ref)));
-    }
-    await deleteDoc(doc(db, path));
-  } catch (error) {
-    console.warn(`[NovelService] Cleanup of ${path} during reimport skipped:`, error);
-  }
-
-  try {
-    await deleteDoc(doc(db, `novelVoiceConfigs/${novelId}`));
+    await apiFetch(`/api/books/${encodeURIComponent(novelId)}/voice-config`, {
+      method: 'DELETE',
+    });
   } catch {
-    // Optional legacy override doc may not exist
+    // Optional override may not exist
   }
 }

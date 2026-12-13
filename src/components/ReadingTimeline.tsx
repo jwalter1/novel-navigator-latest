@@ -28,6 +28,7 @@ import { resolveCoverThumbnail } from '../lib/resolutionUtils';
 import { getNovelData } from '../data/bookData';
 import { NOVELS_METADATA } from '../data/novels/metadata';
 import { Chapter, NovelMetadata } from '../types';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 import {
   getBookCompletion,
   getChapterCompletion,
@@ -57,6 +58,7 @@ export interface ReadingTimelineProps {
   activeNovelId?: string | null;
   activeNovelTitle?: string;
   onSelectNovel?: (novelId: string) => void;
+  onSelectSession?: (session: ReadingSessionRecord) => void;
   compact?: boolean;
   initialScope?: 'all' | 'current';
   timelinesOnly?: boolean;
@@ -134,6 +136,7 @@ interface DayGroup {
   segments: Array<{
     id: string;
     novelId: string;
+    session: ReadingSessionRecord;
     x: number;
     width: number;
     novelTitle: string;
@@ -621,6 +624,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
   activeNovelId = null,
   activeNovelTitle,
   onSelectNovel,
+  onSelectSession,
   compact = false,
   initialScope = 'all',
   timelinesOnly = false,
@@ -1125,6 +1129,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
         return {
           id: s.id,
           novelId: s.novelId,
+          session: s,
           x,
           width,
           novelTitle: s.novelTitle,
@@ -1391,24 +1396,24 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
               </button>
             </div>
           ) : distinctNovels.length > 1 ? (
-            <select
-              aria-label="Filter timeline by book"
+            <SearchableBookDropdown
               value={selectedBookFilter}
-              onChange={(e) => setSelectedBookFilter(e.target.value)}
-              className={cn(
-                'h-8 px-2.5 text-xs border focus:outline-none max-w-[200px] cursor-pointer',
-                isDarkMode
-                  ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                  : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
-              )}
-            >
-              <option value="all">All Books ({distinctNovels.length})</option>
-              {distinctNovels.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.title}
-                </option>
-              ))}
-            </select>
+              onChange={setSelectedBookFilter}
+              isDarkMode={isDarkMode}
+              ariaLabel="Filter timeline by book"
+              placeholder="Search books…"
+              allOption={{
+                value: 'all',
+                label: 'All Books',
+                count: distinctNovels.length,
+              }}
+              options={distinctNovels.map((b) => ({
+                value: b.id,
+                label: b.title,
+              }))}
+              className="max-w-[215px]"
+              triggerClassName="rounded-none"
+            />
           ) : null}
         </div>
 
@@ -2055,11 +2060,21 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                                 role="button"
                                 aria-label={`${seg.novelTitle}: ${seg.tooltip.chapterProgress}, ${formatSessionDuration(seg.durationSeconds)}`}
                                 className="cursor-pointer outline-none"
-                                onClick={() => onSelectNovel?.(seg.novelId)}
+                                onClick={() => {
+                                  if (onSelectSession) {
+                                    onSelectSession(seg.session);
+                                  } else {
+                                    onSelectNovel?.(seg.novelId);
+                                  }
+                                }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' || e.key === ' ') {
                                     e.preventDefault();
-                                    onSelectNovel?.(seg.novelId);
+                                    if (onSelectSession) {
+                                      onSelectSession(seg.session);
+                                    } else {
+                                      onSelectNovel?.(seg.novelId);
+                                    }
                                   }
                                 }}
                                 onMouseEnter={() =>
@@ -2408,10 +2423,16 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
                                     strokeWidth={1}
                                   />
                                 </svg>
-                                {onSelectNovel ? (
+                                {onSelectSession || onSelectNovel ? (
                                   <button
                                     type="button"
-                                    onClick={() => onSelectNovel(session.novelId)}
+                                    onClick={() => {
+                                      if (onSelectSession) {
+                                        onSelectSession(session);
+                                      } else {
+                                        onSelectNovel?.(session.novelId);
+                                      }
+                                    }}
                                     className={cn(
                                       'font-serif text-sm sm:text-base font-bold text-left inline-flex items-center gap-1 hover:underline underline-offset-4 cursor-pointer truncate',
                                       isDarkMode
@@ -2651,8 +2672,10 @@ export interface TodayReadingTimelineProps {
   isDarkMode?: boolean;
   novels?: NovelMetadata[];
   onSelectNovel?: (novelId: string) => void;
+  onSelectSession?: (session: ReadingSessionRecord) => void;
   onOpenFullTimeline?: () => void;
   compact?: boolean;
+  variant?: 'card' | 'strip';
 }
 
 export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
@@ -2660,8 +2683,10 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
   isDarkMode = true,
   novels,
   onSelectNovel,
+  onSelectSession,
   onOpenFullTimeline,
   compact = false,
+  variant = 'card',
 }) => {
   const prefersReducedMotion = useReducedMotion();
   const [versionTick, setVersionTick] = useState(0);
@@ -2905,6 +2930,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         words: number;
         sessionsCount: number;
         color: BookColorInfo;
+        latestSession: ReadingSessionRecord;
       }
     >();
 
@@ -2918,6 +2944,9 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         existingBook.seconds += s.durationSeconds;
         existingBook.words += s.wordsRead;
         existingBook.sessionsCount += 1;
+        if (s.endedAt >= existingBook.latestSession.endedAt) {
+          existingBook.latestSession = s;
+        }
       } else {
         bookMap.set(s.novelId, {
           novelId: s.novelId,
@@ -2928,6 +2957,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
           words: s.wordsRead,
           sessionsCount: 1,
           color: colorInfo,
+          latestSession: s,
         });
       }
 
@@ -2942,6 +2972,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
       return {
         id: s.id,
         novelId: s.novelId,
+        session: s,
         x,
         width,
         novelTitle: s.novelTitle,
@@ -3014,11 +3045,15 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
   return (
     <div
       className={cn(
-        'rounded-xl border transition-colors font-sans',
-        compact ? 'px-3 py-2' : 'px-3.5 py-2.5',
-        isDarkMode
-          ? 'bg-[#16181e] border-[#262a34] text-slate-100'
-          : 'light-vellum-card text-[#1b1109]',
+        'font-sans transition-colors',
+        variant === 'card' && [
+          'rounded-xl border',
+          compact ? 'px-3 py-2' : 'px-3.5 py-2.5',
+          isDarkMode
+            ? 'bg-[#16181e] border-[#262a34] text-slate-100'
+            : 'light-vellum-card text-[#1b1109]',
+        ],
+        variant === 'strip' && (isDarkMode ? 'text-slate-100' : 'text-[#1b1109]'),
       )}
     >
       {/* Main Compact Row: Title/Date | Inline 24h Bar (md+) | Stats & Full Timeline */}
@@ -3163,11 +3198,21 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                   role="button"
                   aria-label={`${seg.novelTitle}: ${seg.tooltip.chapterProgress}, ${formatSessionDuration(seg.durationSeconds)}`}
                   className="cursor-pointer outline-none"
-                  onClick={() => onSelectNovel?.(seg.novelId)}
+                  onClick={() => {
+                    if (onSelectSession) {
+                      onSelectSession(seg.session);
+                    } else {
+                      onSelectNovel?.(seg.novelId);
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      onSelectNovel?.(seg.novelId);
+                      if (onSelectSession) {
+                        onSelectSession(seg.session);
+                      } else {
+                        onSelectNovel?.(seg.novelId);
+                      }
                     }
                   }}
                   onMouseEnter={() => setHoveredBarKey(seg.tooltip.id)}
@@ -3266,7 +3311,13 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
         <div
           className={cn(
             'mt-2 pt-1.5 border-t flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px] tabular-nums',
-            isDarkMode ? 'border-[#232732]' : 'border-[#8f6d43]/35',
+            variant === 'strip'
+              ? isDarkMode
+                ? 'border-[#1f232d]'
+                : 'border-[#8f6d42]/25'
+              : isDarkMode
+                ? 'border-[#232732]'
+                : 'border-[#8f6d43]/35',
           )}
         >
           {todaySummary.books.map((book) => {
@@ -3360,12 +3411,18 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               </div>
             ) : null;
 
-            return onSelectNovel ? (
+            return onSelectSession || onSelectNovel ? (
               <div key={book.novelId} className="relative inline-flex items-center">
                 {legendPopover}
                 <button
                   type="button"
-                  onClick={() => onSelectNovel(book.novelId)}
+                  onClick={() => {
+                    if (onSelectSession) {
+                      onSelectSession(book.latestSession);
+                    } else {
+                      onSelectNovel?.(book.novelId);
+                    }
+                  }}
                   onMouseEnter={() => setHoveredNovelId(book.novelId)}
                   onMouseLeave={() =>
                     setHoveredNovelId((prev) =>

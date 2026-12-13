@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from "motion/react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { shouldAutoFocusDropdownInput } from "../lib/platform";
 import {
   Loader2,
   Sparkles,
@@ -64,7 +65,7 @@ import { assignBestElevenLabsVoicesForNovel } from "../lib/voiceMatcher";
 
 import { ThematicGalleryTab } from "./ThematicGalleryTab";
 import { ApiCostDashboard } from "./ApiCostDashboard";
-import { ModalMaximizeButton } from "./ModalMaximizeButton";
+import { ModalMaximizeButton, useModalMaximizeMap } from "./ModalMaximizeButton";
 import {
   deleteFromCache,
   saveToCache,
@@ -319,7 +320,7 @@ function VoicePicker({
             <div className="p-2 border-b border-[#b39770] dark:border-[#2e261f] flex items-center gap-2 bg-[#d7c09c] dark:bg-[#211c18]">
               <Search className="w-3.5 h-3.5 text-gray-400 dark:text-[#8c7f70]" />
               <input
-                autoFocus
+                autoFocus={shouldAutoFocusDropdownInput()}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -507,10 +508,15 @@ export function AdminPanel({
   const isAdmin = user?.email === "jwalter1@gmail.com";
 
   const [internalActiveTab, setInternalActiveTab] = useState<Tab>("generate");
-  const [maximizedSubModals, setMaximizedSubModals] = useState<Record<string, boolean>>({});
-  const toggleSubModalMaximize = useCallback((key: string) => {
-    setMaximizedSubModals((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+  const {
+    maximizedMap: maximizedSubModals,
+    toggleMaximize: toggleSubModalMaximize,
+  } = useModalMaximizeMap([
+    "assignBg",
+    "s3Preview",
+    "voiceDesign",
+    "searchVoice",
+  ] as const);
   const activeTab = controlledActiveTab ?? internalActiveTab;
   const setActiveTab = onActiveTabChange ?? setInternalActiveTab;
   const [isGenerating, setIsGenerating] = useState(false);
@@ -712,13 +718,15 @@ export function AdminPanel({
     };
     document.addEventListener("mousedown", handleMouseDown);
     document.addEventListener("keydown", handleKeyDown);
-    const raf = requestAnimationFrame(() => {
-      bookSearchInputRef.current?.focus();
-    });
+    const raf = shouldAutoFocusDropdownInput()
+      ? requestAnimationFrame(() => {
+          bookSearchInputRef.current?.focus();
+        })
+      : null;
     return () => {
       document.removeEventListener("mousedown", handleMouseDown);
       document.removeEventListener("keydown", handleKeyDown);
-      cancelAnimationFrame(raf);
+      if (raf !== null) cancelAnimationFrame(raf);
     };
   }, [isBookDropdownOpen]);
 

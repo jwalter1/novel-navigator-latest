@@ -35,6 +35,14 @@ import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
 import { DEFAULT_NARRATOR_VOICE } from "../src/data/voiceAssignments.ts";
 import { withApiCostContext } from "./apiCostTracker.ts";
 import {
+  ImportQuotaHaltError,
+  assertImportQuotaNotHalted,
+  combineWithImportAbortSignal,
+  isCreditOrQuotaError,
+  isImportQuotaHaltError,
+  tripImportQuotaHalt,
+} from "./importQuotaGuard.ts";
+import {
   isAdaptedBookMetadata,
   lookupOriginalPageLengthWithGrounding,
   lookupOriginalPageLengthsBatchWithGrounding,
@@ -272,6 +280,10 @@ export interface ImportJobStatusRecord {
   error: string | null;
   errors: ImportErrorQueueEntry[];
   logs: string[];
+  invalidatedAt?: number | null;
+  invalidatedReason?: string | null;
+  supersededByJobId?: string | null;
+  invalidatedRunId?: string | null;
 }
 
 const SENSITIVE_INPUT_KEY_RE = /(api[_-]?key|token|secret|password|authorization|credential|cookie)/i;
@@ -1572,6 +1584,12 @@ Evaluate strictly:
       usageMetadata: resp.usageMetadata,
     };
   } catch (err: any) {
+    if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err)) {
+      const evt = isImportQuotaHaltError(err)
+        ? err.event
+        : tripImportQuotaHalt({ provider: "Gemini", err });
+      throw new ImportQuotaHaltError(evt);
+    }
     return {
       passed: true,
       hasWhiteBorder: false,
@@ -1955,9 +1973,10 @@ export async function matchAndAuditElevenLabsVoices(
 
   // 1. Harvest account voices + multi-age public Voice Library slices WITHOUT restrictive category filters
   const poolMap = new Map<string, ElevenLabsLibraryVoice>();
+  assertImportQuotaNotHalted();
   try {
     const accRes = await fetch("https://api.elevenlabs.io/v1/voices", {
-      signal: AbortSignal.timeout(8000),
+      signal: combineWithImportAbortSignal(AbortSignal.timeout(8000)),
       headers: { "xi-api-key": apiKey },
     });
     if (accRes.ok) {
@@ -1971,8 +1990,23 @@ export async function matchAndAuditElevenLabsVoices(
           poolMap.set(v.voice_id, v);
         }
       }
+    } else {
+      const errText = await accRes.text().catch(() => "");
+      if (isCreditOrQuotaError({ status: accRes.status, message: errText })) {
+        const evt = tripImportQuotaHalt({
+          provider: "ElevenLabs",
+          reason: errText || `ElevenLabs HTTP ${accRes.status}`,
+        });
+        throw new ImportQuotaHaltError(evt);
+      }
     }
-  } catch {
+  } catch (accErr: any) {
+    if (isImportQuotaHaltError(accErr) || isCreditOrQuotaError(accErr)) {
+      const evt = isImportQuotaHaltError(accErr)
+        ? accErr.event
+        : tripImportQuotaHalt({ provider: "ElevenLabs", err: accErr });
+      throw new ImportQuotaHaltError(evt);
+    }
     // Non-fatal; public Voice Library slices below will populate the pool
   }
 
@@ -1983,6 +2017,7 @@ export async function matchAndAuditElevenLabsVoices(
     search?: string;
     pageSize?: number;
   }): Promise<ElevenLabsLibraryVoice[]> => {
+    assertImportQuotaNotHalted();
     try {
       const params = new URLSearchParams({
         page_size: String(query.pageSize || 40),
@@ -1993,15 +2028,31 @@ export async function matchAndAuditElevenLabsVoices(
       if (query.age) params.set("age", query.age);
       if (query.search) params.set("search", query.search);
       const res = await fetch(`https://api.elevenlabs.io/v1/shared-voices?${params.toString()}`, {
-        signal: AbortSignal.timeout(10_000),
+        signal: combineWithImportAbortSignal(AbortSignal.timeout(10_000)),
         headers: { "xi-api-key": apiKey },
       });
-      if (!res.ok) return [];
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        if (isCreditOrQuotaError({ status: res.status, message: errText })) {
+          const evt = tripImportQuotaHalt({
+            provider: "ElevenLabs",
+            reason: errText || `ElevenLabs HTTP ${res.status}`,
+          });
+          throw new ImportQuotaHaltError(evt);
+        }
+        return [];
+      }
       const data = (await res.json()) as { voices?: any[] };
       return (Array.isArray(data?.voices) ? data.voices : [])
         .filter((v) => typeof v?.voice_id === "string" && VALID_ELEVENLABS_VOICE_ID_RE.test(v.voice_id))
         .filter((v) => !NOVELTY_VOICE_BLOCKLIST.test(`${v.name || ""} ${v.description || ""}`));
-    } catch {
+    } catch (sliceErr: any) {
+      if (isImportQuotaHaltError(sliceErr) || isCreditOrQuotaError(sliceErr)) {
+        const evt = isImportQuotaHaltError(sliceErr)
+          ? sliceErr.event
+          : tripImportQuotaHalt({ provider: "ElevenLabs", err: sliceErr });
+        throw new ImportQuotaHaltError(evt);
+      }
       return [];
     }
   };
@@ -2230,7 +2281,13 @@ ${JSON.stringify(unusedCandidates)}`,
       if (typeof parsed.auditNote === "string" && parsed.auditNote.trim()) {
         auditSummary = `${parsed.auditNote.trim().slice(0, 220)}${replacedCount > 0 ? ` (${replacedCount} audited replacement${replacedCount === 1 ? "" : "s"}).` : ""}`;
       }
-    } catch {
+    } catch (auditErr: any) {
+      if (isImportQuotaHaltError(auditErr) || isCreditOrQuotaError(auditErr)) {
+        const evt = isImportQuotaHaltError(auditErr)
+          ? auditErr.event
+          : tripImportQuotaHalt({ provider: "Gemini", err: auditErr });
+        throw new ImportQuotaHaltError(evt);
+      }
       // Keep deterministic voiceMatcher assignments cleanly
     }
   }

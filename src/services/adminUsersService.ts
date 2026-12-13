@@ -1,15 +1,5 @@
-import {
-  db,
-  doc,
-  getDoc,
-  setDoc,
-  collection,
-  getDocs,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-  type User,
-} from '../firebase';
+import type { User } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 
 export const ADMIN_EMAIL = 'jwalter1@gmail.com';
 const MAX_SEEN_USER_IDS = 500;
@@ -80,7 +70,9 @@ export function saveAdminSeenUserIdsLocal(
   }
 }
 
-export function formatUserLabel(user: Pick<RegisteredUserProfile, 'displayName' | 'email' | 'uid'>): string {
+export function formatUserLabel(
+  user: Pick<RegisteredUserProfile, 'displayName' | 'email' | 'uid'>,
+): string {
   const name = user.displayName?.trim();
   const email = user.email?.trim();
   if (name && email && name.toLowerCase() !== email.toLowerCase()) {
@@ -90,116 +82,89 @@ export function formatUserLabel(user: Pick<RegisteredUserProfile, 'displayName' 
 }
 
 /**
- * Creates or updates the signed-in user's profile in `users/{uid}` so
- * every authenticated visitor is registered immediately upon sign-in,
- * preserving `createdAt` on first write and omitting null/empty fields.
+ * Creates or updates the signed-in user's profile in Neon `users` table
+ * and returns whether legacy Firestore migration has already completed for this user.
  */
-export async function upsertCurrentUserProfile(user: User): Promise<void> {
-  if (!user?.uid || !user.email || isFirestoreQuotaExceeded) return;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-
-  const userPath = `users/${user.uid}`;
-  const userRef = doc(db, userPath);
-  const nowIso = new Date().toISOString();
+export async function upsertCurrentUserProfile(
+  user: User,
+): Promise<{ firestoreMigrated: boolean }> {
+  if (!user?.uid || !user.email) return { firestoreMigrated: false };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { firestoreMigrated: false };
+  }
 
   try {
-    let existingCreatedAt: string | undefined;
-    try {
-      const existingSnap = await getDoc(userRef);
-      if (existingSnap.exists()) {
-        const data = existingSnap.data();
-        if (typeof data?.createdAt === 'string' && data.createdAt.length > 0) {
-          existingCreatedAt = data.createdAt;
-        }
-      }
-    } catch {
-      // Proceed with merge write if initial read fails transiently
-    }
-
     const payload: Record<string, string> = {
-      uid: user.uid,
       email: user.email.trim(),
-      updatedAt: nowIso,
     };
-
-    if (!existingCreatedAt) {
-      payload.createdAt = nowIso;
-    }
-
     const cleanName = user.displayName?.trim();
     if (cleanName && cleanName.length < 100) {
       payload.displayName = cleanName;
     }
-
     const cleanPhoto = user.photoURL?.trim();
     if (cleanPhoto && cleanPhoto.length < 1000) {
       payload.photoURL = cleanPhoto;
     }
 
-    await setDoc(userRef, payload, { merge: true });
-  } catch (error) {
-    try {
-      handleFirestoreError(error, OperationType.WRITE, userPath);
-    } catch {
-      // Non-fatal: do not crash app startup if profile sync fails
+    const res = await apiFetch('/api/user/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      return { firestoreMigrated: false };
     }
+    const data = await res.json().catch(() => null);
+    return { firestoreMigrated: Boolean(data?.firestoreMigrated) };
+  } catch {
+    // Non-fatal: do not crash app startup if profile sync fails
+    return { firestoreMigrated: false };
   }
 }
 
 /**
- * Admin-only listing of registered users from `users` collection.
- * Enforced in Firestore rules via `isAdmin()`.
- * Uses `getDocs` (never `onSnapshot`) for Firestore v12 stream stability.
+ * Admin-only listing of registered users from Neon `users` table.
  */
 export async function listRegisteredUsers(): Promise<RegisteredUserProfile[]> {
-  if (isFirestoreQuotaExceeded) return [];
   if (typeof navigator !== 'undefined' && !navigator.onLine) return [];
 
-  const path = 'users';
   try {
-    const snap = await getDocs(collection(db, path));
+    const res = await apiFetch('/api/admin/users', { method: 'GET' });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => null);
+    const rawUsers = Array.isArray(data?.users) ? data.users : [];
     const users: RegisteredUserProfile[] = [];
-    snap.forEach((docSnap) => {
-      const data = docSnap.data();
-      const uid =
-        typeof data?.uid === 'string' && data.uid.trim().length > 0
-          ? data.uid.trim()
-          : docSnap.id;
-      const email =
-        typeof data?.email === 'string' ? data.email.trim() : '';
-      if (!uid || !email) return;
 
-      const updatedAt =
-        typeof data?.updatedAt === 'string' && data.updatedAt.length > 0
-          ? data.updatedAt
-          : '';
-      const createdAt =
-        typeof data?.createdAt === 'string' && data.createdAt.length > 0
-          ? data.createdAt
-          : undefined;
-      const displayName =
-        typeof data?.displayName === 'string' && data.displayName.trim().length > 0
-          ? data.displayName.trim()
-          : undefined;
-      const photoURL =
-        typeof data?.photoURL === 'string' && data.photoURL.trim().length > 0
-          ? data.photoURL.trim()
-          : undefined;
-      const role =
-        typeof data?.role === 'string' && data.role.trim().length > 0
-          ? data.role.trim()
-          : undefined;
-
+    for (const item of rawUsers) {
+      if (!item || typeof item !== 'object') continue;
+      const uid = typeof item.uid === 'string' ? item.uid.trim() : '';
+      const email = typeof item.email === 'string' ? item.email.trim() : '';
+      if (!uid || !email) continue;
       users.push({
         uid,
         email,
-        displayName,
-        photoURL,
-        role,
-        createdAt,
-        updatedAt,
+        displayName:
+          typeof item.displayName === 'string' && item.displayName.trim()
+            ? item.displayName.trim()
+            : undefined,
+        photoURL:
+          typeof item.photoURL === 'string' && item.photoURL.trim()
+            ? item.photoURL.trim()
+            : undefined,
+        role:
+          typeof item.role === 'string' && item.role.trim()
+            ? item.role.trim()
+            : undefined,
+        createdAt:
+          typeof item.createdAt === 'string' && item.createdAt
+            ? item.createdAt
+            : undefined,
+        updatedAt:
+          typeof item.updatedAt === 'string' && item.updatedAt
+            ? item.updatedAt
+            : '',
       });
-    });
+    }
 
     users.sort((a, b) => {
       const aTime = Date.parse(a.createdAt || a.updatedAt || '') || 0;
@@ -208,12 +173,7 @@ export async function listRegisteredUsers(): Promise<RegisteredUserProfile[]> {
     });
 
     return users;
-  } catch (error) {
-    try {
-      handleFirestoreError(error, OperationType.LIST, path);
-    } catch {
-      // Return empty array gracefully if permission denied or transient failure
-    }
+  } catch {
     return [];
   }
 }

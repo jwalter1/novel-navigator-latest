@@ -80,6 +80,20 @@ const inFlightLoads = new Map<
   CatalogBundleKind,
   Promise<CachedBundleEntry<unknown>>
 >();
+const bundleWriteChains = new Map<CatalogBundleKind, Promise<unknown>>();
+
+export function withCatalogBundleWriteLock<T>(
+  kind: CatalogBundleKind,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = bundleWriteChains.get(kind) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  bundleWriteChains.set(
+    kind,
+    next.catch(() => {}),
+  );
+  return next;
+}
 
 function computeEtag(gzBuffer: Buffer): string {
   return `"${crypto.createHash("sha1").update(gzBuffer).digest("hex").slice(0, 20)}"`;
@@ -246,21 +260,23 @@ export async function updateNovelCoverInS3Catalog(
     throw new Error("Invalid coverUrl.");
   }
 
-  const entry = await loadCatalogBundleFromS3("core", deps, true);
-  const novels = entry.payload.novelsMetadata.map((item) => ({ ...item }));
-  const target = novels.find((item) => item.id === novelId);
-  if (!target) {
-    return { updated: false };
-  }
+  return withCatalogBundleWriteLock("core", async () => {
+    const entry = await loadCatalogBundleFromS3("core", deps, true);
+    const novels = entry.payload.novelsMetadata.map((item) => ({ ...item }));
+    const target = novels.find((item) => item.id === novelId);
+    if (!target) {
+      return { updated: false };
+    }
 
-  target.coverImage = coverUrl.trim();
-  const nextPayload: CoreCatalogBundlePayload = {
-    ...entry.payload,
-    version: new Date().toISOString(),
-    novelsMetadata: novels,
-  };
-  await writeCatalogBundleToS3("core", nextPayload, deps);
-  return { updated: true, novel: target };
+    target.coverImage = coverUrl.trim();
+    const nextPayload: CoreCatalogBundlePayload = {
+      ...entry.payload,
+      version: new Date().toISOString(),
+      novelsMetadata: novels,
+    };
+    await writeCatalogBundleToS3("core", nextPayload, deps);
+    return { updated: true, novel: target };
+  });
 }
 
 const SAFE_THEME_KEY_RE = /^[a-zA-Z0-9_-]{1,120}$/;
@@ -287,21 +303,23 @@ export async function updateThematicBackgroundsInS3Catalog(
     }
   }
 
-  const entry = await loadCatalogBundleFromS3("themes", deps, true);
-  const nextThemes: Record<string, Record<string, string>> = {
-    ...entry.payload.novelThemes,
-    [novelId]: {
-      ...(entry.payload.novelThemes[novelId] || {}),
-      ...sanitizedTheme,
-    },
-  };
-  const nextPayload: ThematicCatalogBundlePayload = {
-    ...entry.payload,
-    version: new Date().toISOString(),
-    novelThemes: nextThemes,
-  };
-  await writeCatalogBundleToS3("themes", nextPayload, deps);
-  return { updated: true, keyCount: Object.keys(sanitizedTheme).length };
+  return withCatalogBundleWriteLock("themes", async () => {
+    const entry = await loadCatalogBundleFromS3("themes", deps, true);
+    const nextThemes: Record<string, Record<string, string>> = {
+      ...entry.payload.novelThemes,
+      [novelId]: {
+        ...(entry.payload.novelThemes[novelId] || {}),
+        ...sanitizedTheme,
+      },
+    };
+    const nextPayload: ThematicCatalogBundlePayload = {
+      ...entry.payload,
+      version: new Date().toISOString(),
+      novelThemes: nextThemes,
+    };
+    await writeCatalogBundleToS3("themes", nextPayload, deps);
+    return { updated: true, keyCount: Object.keys(sanitizedTheme).length };
+  });
 }
 
 export function invalidateServerCatalogCache(kind?: CatalogBundleKind): void {

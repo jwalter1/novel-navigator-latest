@@ -31,6 +31,7 @@ import { formatSessionDuration } from './ReadingSessionSummaryModal';
 import { ReadingTimeline } from './ReadingTimeline';
 import { NovelMetadata } from '../types';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 
 interface ReadingSessionLogViewProps {
   uid?: string | null;
@@ -51,6 +52,7 @@ interface ReadingSessionLogModalProps {
   activeNovelId?: string | null;
   activeNovelTitle?: string;
   onSelectNovel?: (novelId: string) => void;
+  onSelectSession?: (session: ReadingSessionRecord) => void;
   initialScope?: 'all' | 'current';
   initialView?: 'log' | 'timeline';
 }
@@ -604,24 +606,25 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                   </button>
                 </div>
               ) : distinctNovels.length > 1 ? (
-                <select
-                  aria-label="Filter sessions by book"
+                <SearchableBookDropdown
                   value={selectedBookFilter}
-                  onChange={(e) => setSelectedBookFilter(e.target.value)}
-                  className={cn(
-                    'h-8 px-2.5 text-xs border focus:outline-none max-w-[220px]',
-                    isDarkMode
-                      ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                      : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
-                  )}
-                >
-                  <option value="all">All Books ({allSessions.length})</option>
-                  {distinctNovels.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.title}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedBookFilter}
+                  isDarkMode={isDarkMode}
+                  ariaLabel="Filter sessions by book"
+                  placeholder="Search books…"
+                  allOption={{
+                    value: 'all',
+                    label: 'All Books',
+                    count: allSessions.length,
+                  }}
+                  options={distinctNovels.map((b) => ({
+                    value: b.id,
+                    label: b.title,
+                    count: b.count,
+                  }))}
+                  className="max-w-[230px]"
+                  triggerClassName="rounded-none"
+                />
               ) : null}
 
               <button
@@ -797,23 +800,25 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
                     >
                       By Book:
                     </label>
-                    <select
+                    <SearchableBookDropdown
                       id="batch-delete-book-select"
                       value={batchTargetBookId}
-                      onChange={(e) => setBatchTargetBookId(e.target.value)}
-                      className={cn(
-                        'h-8 px-2 text-xs border focus:outline-none flex-1 min-w-0 tabular-nums',
-                        isDarkMode
-                          ? 'bg-[#120f0c] border-[#332a22] text-[#ece6dd]'
-                          : 'bg-[#fcfaf6] border-[#9b7d53] text-[#1b1109]',
+                      onChange={setBatchTargetBookId}
+                      isDarkMode={isDarkMode}
+                      ariaLabel="Select book for batch session delete"
+                      placeholder="Search books…"
+                      allowClear={false}
+                      options={distinctNovels.map((b) => ({
+                        value: b.id,
+                        label: b.title,
+                        count: b.count,
+                      }))}
+                      className="flex-1 min-w-0"
+                      triggerClassName={cn(
+                        'rounded-none',
+                        !isDarkMode && 'bg-[#fcfaf6]',
                       )}
-                    >
-                      {distinctNovels.map((b) => (
-                        <option key={b.id} value={b.id}>
-                          {b.title} ({b.count})
-                        </option>
-                      ))}
-                    </select>
+                    />
                     <button
                       type="button"
                       disabled={!batchTargetBookId}
@@ -1290,6 +1295,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
   activeNovelId = null,
   activeNovelTitle,
   onSelectNovel,
+  onSelectSession,
   initialScope = 'all',
   initialView = 'timeline',
 }) => {
@@ -1490,6 +1496,14 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                       ? (novelId) => {
                           onClose();
                           onSelectNovel(novelId);
+                        }
+                      : undefined
+                  }
+                  onSelectSession={
+                    onSelectSession
+                      ? (session) => {
+                          onClose();
+                          onSelectSession(session);
                         }
                       : undefined
                   }

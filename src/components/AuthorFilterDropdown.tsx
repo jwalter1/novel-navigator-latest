@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, UserRound, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { shouldAutoFocusDropdownInput } from '../lib/platform';
 
 interface AuthorFilterDropdownProps {
   authors: string[];
@@ -67,6 +68,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
     setQuery('');
     const selectedIdx = options.indexOf(selectedAuthor);
     setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
+    if (!shouldAutoFocusDropdownInput()) return;
     const timer = window.setTimeout(() => {
       searchInputRef.current?.focus();
     }, 15);

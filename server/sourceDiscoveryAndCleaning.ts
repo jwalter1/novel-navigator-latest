@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
   PUBLIC_DOMAIN_SOURCE_PRIORITY,
@@ -14,6 +15,12 @@ import {
   normalizeOriginalPageLength,
 } from "./originalPageLengthLookup.ts";
 import { withApiCostContext } from "./apiCostTracker.ts";
+import {
+  ImportQuotaHaltError,
+  isCreditOrQuotaError,
+  isImportQuotaHaltError,
+  tripImportQuotaHalt,
+} from "./importQuotaGuard.ts";
 
 export type DiscoverySourceArchive = PublicDomainSourceArchive;
 
@@ -416,7 +423,7 @@ async function searchPublicDomainViaGeminiWebSearch(
       const isEpub = /\.epub(?:$|\?)/i.test(uri);
       const isTxt = /\.txt(?:\.utf-8)?(?:$|\?)/i.test(uri);
       results.push({
-        id: `web:${Buffer.from(uri).toString("base64").slice(0, 18)}`,
+        id: `web:${crypto.createHash("sha256").update(uri).digest("hex").slice(0, 16)}`,
         title: (title || query).trim().slice(0, 140),
         author: new URL(uri).hostname.replace(/^www\./, ""),
         source: "web_search",
@@ -430,7 +437,13 @@ async function searchPublicDomainViaGeminiWebSearch(
     }
 
     return results;
-  } catch {
+  } catch (err: any) {
+    if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err)) {
+      const evt = isImportQuotaHaltError(err)
+        ? err.event
+        : tripImportQuotaHalt({ provider: "Gemini", err });
+      throw new ImportQuotaHaltError(evt);
+    }
     return [];
   }
 }

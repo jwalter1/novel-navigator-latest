@@ -342,8 +342,8 @@ export function ReaderSideNotesPanel({
                       actionBtnClass,
                     )}
                     onClick={() => onShareHighlight(highlight)}
-                    title="Share Quote Image (Instagram, X, Pinterest)"
-                    aria-label="Share quote image"
+                    title="Share quote card"
+                    aria-label="Share quote card"
                   >
                     <Share2 className="w-3.5 h-3.5" />
                   </Button>

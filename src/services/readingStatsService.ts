@@ -1,14 +1,5 @@
-import {
-  auth,
-  db,
-  doc,
-  getDoc,
-  onSnapshot,
-  setDoc,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-} from '../firebase';
+import { auth } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 
 export const WORDS_PER_PAGE = 250;
 
@@ -112,12 +103,11 @@ function isNavigatorOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function isOfflineFirestoreError(error: unknown): boolean {
-  const code = (error as any)?.code;
+function isOfflineNetworkError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   return (
-    code === 'unavailable' ||
-    msg.includes('the client is offline') ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
     msg.includes('client is offline')
   );
 }
@@ -132,7 +122,7 @@ function registerOnlineSyncRetry() {
   if (onlineListenerRegistered || typeof window === 'undefined') return;
   onlineListenerRegistered = true;
   window.addEventListener('online', () => {
-    if (pendingSyncUid && !isFirestoreQuotaExceeded) {
+    if (pendingSyncUid) {
       const uid = pendingSyncUid;
       pendingSyncUid = null;
       void syncReadingStatsToCloud(uid);
@@ -554,8 +544,8 @@ function mergeLocalAndCloudState(
   return { mergedState, shouldWriteBackToCloud, changedFromLocal };
 }
 
-function attachReadingStatsSnapshot(uid: string) {
-  if (!uid || isFirestoreQuotaExceeded) return;
+function attachReadingStatsRefreshListener(uid: string) {
+  if (!uid || typeof document === 'undefined') return;
   if (snapshotUid === uid && snapshotUnsubscribe) return;
 
   if (snapshotUnsubscribe) {
@@ -564,42 +554,21 @@ function attachReadingStatsSnapshot(uid: string) {
     snapshotUid = null;
   }
 
-  const path = `users/${uid}/readingStats/summary`;
+  let lastRefreshAt = Date.now();
+  const handleVisibility = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - lastRefreshAt < 30_000) return;
+    lastRefreshAt = Date.now();
+    if (activeUserId === uid && !isNavigatorOffline()) {
+      void fetchAndMergeReadingStatsFromCloud(uid);
+    }
+  };
+
+  document.addEventListener('visibilitychange', handleVisibility);
   snapshotUid = uid;
-  snapshotUnsubscribe = onSnapshot(
-    doc(db, path),
-    (snap) => {
-      try {
-        if (!snap.exists()) return;
-        hydratedUids.add(uid);
-        const currentLocal = getReadingStats(uid);
-        const { mergedState, changedFromLocal } = mergeLocalAndCloudState(
-          currentLocal,
-          snap.data(),
-        );
-        if (changedFromLocal) {
-          saveLocalReadingStats(mergedState, uid);
-        }
-        if (!snap.metadata?.fromCache && !isNavigatorOffline()) {
-          markSyncSuccess(uid);
-        }
-      } catch (err) {
-        console.warn('Error processing readingStats snapshot:', err);
-      }
-    },
-    (error) => {
-      if (isOfflineFirestoreError(error)) {
-        setSyncStatus(uid, 'offline');
-        return;
-      }
-      setSyncStatus(uid, 'error');
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch {
-        // Never throw synchronously inside a Firestore onSnapshot callback
-      }
-    },
-  );
+  snapshotUnsubscribe = () => {
+    document.removeEventListener('visibilitychange', handleVisibility);
+  };
 }
 
 /**
@@ -653,7 +622,7 @@ function saveVisitedToday(dateKey: string, visited: Set<string>) {
 
 function scheduleCloudSync(uid?: string, immediate = false) {
   const effectiveUid = resolveEffectiveUid(uid);
-  if (!effectiveUid || isFirestoreQuotaExceeded) return;
+  if (!effectiveUid) return;
 
   if (cloudSyncTimer) {
     clearTimeout(cloudSyncTimer);
@@ -686,10 +655,6 @@ export async function syncReadingStatsToCloud(
   stateOverride?: ReadingStatsState,
 ): Promise<void> {
   if (!uid) return;
-  if (isFirestoreQuotaExceeded) {
-    setSyncStatus(uid, 'error');
-    return;
-  }
   if (isNavigatorOffline()) {
     pendingSyncUid = uid;
     registerOnlineSyncRetry();
@@ -698,9 +663,7 @@ export async function syncReadingStatsToCloud(
   }
   setSyncStatus(uid, 'syncing');
   const state = stateOverride || getReadingStats(uid);
-  const path = `users/${uid}/readingStats/summary`;
   const payload: Record<string, any> = {
-    uid,
     goalType: normalizeGoalType(state.goalType),
     dailyDialogTarget: clampDialogTarget(state.dailyDialogTarget),
     dailyPageTarget: clampPageTarget(state.dailyPageTarget),
@@ -716,102 +679,100 @@ export async function syncReadingStatsToCloud(
   }
 
   try {
-    await setDoc(doc(db, path), payload);
+    const res = await apiFetch('/api/user/reading-stats', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new Error(`Reading stats save failed (${res.status})`);
+    }
     if (pendingSyncUid === uid) pendingSyncUid = null;
     markSyncSuccess(uid);
   } catch (error) {
-    if (isOfflineFirestoreError(error)) {
+    if (isOfflineNetworkError(error)) {
       pendingSyncUid = uid;
       registerOnlineSyncRetry();
       setSyncStatus(uid, 'offline');
-      console.warn(
-        'Firestore offline during reading stats write; keeping local cache until online.',
-      );
       return;
     }
     setSyncStatus(uid, 'error');
-    handleFirestoreError(error, OperationType.WRITE, path);
+    console.warn('Reading stats cloud save failed:', error);
   }
+}
+
+async function fetchAndMergeReadingStatsFromCloud(uid: string): Promise<ReadingStatsState> {
+  const res = await apiFetch('/api/user/reading-stats', { method: 'GET' });
+  if (!res.ok) {
+    throw new Error(`Reading stats load failed (${res.status})`);
+  }
+  const data = await res.json();
+  const cloudStats = data?.stats || null;
+  const freshLocal = getReadingStats(uid);
+  hydratedUids.add(uid);
+
+  if (!cloudStats) {
+    const hasLocalData =
+      Object.keys(freshLocal.dailyActivity).length > 0 ||
+      Boolean(freshLocal.goalUpdatedAt) ||
+      freshLocal.goalType !== 'pages' ||
+      freshLocal.dailyDialogTarget !== DEFAULT_DIALOG_TARGET ||
+      freshLocal.dailyPageTarget !== DEFAULT_PAGE_TARGET ||
+      freshLocal.dailyWordTarget !== DEFAULT_WORD_TARGET ||
+      freshLocal.dailyMinuteTarget !== DEFAULT_MINUTE_TARGET;
+
+    if (hasLocalData) {
+      saveLocalReadingStats(freshLocal, uid);
+      await syncReadingStatsToCloud(uid, freshLocal);
+    } else {
+      markSyncSuccess(uid);
+    }
+    return freshLocal;
+  }
+
+  const { mergedState, shouldWriteBackToCloud } = mergeLocalAndCloudState(
+    freshLocal,
+    cloudStats,
+  );
+
+  saveLocalReadingStats(mergedState, uid);
+  if (shouldWriteBackToCloud) {
+    await syncReadingStatsToCloud(uid, mergedState);
+  } else {
+    markSyncSuccess(uid);
+  }
+  return mergedState;
 }
 
 export async function syncReadingStatsFromCloud(uid: string): Promise<ReadingStatsState> {
   if (!uid) return getReadingStats(null);
   setActiveReadingStatsUser(uid);
 
-  if (snapshotUid === uid && snapshotUnsubscribe && hydratedUids.has(uid)) {
-    return getReadingStats(uid);
-  }
-
   const existingPromise = inFlightHydration.get(uid);
   if (existingPromise) return existingPromise;
 
   const hydrationTask = (async (): Promise<ReadingStatsState> => {
     const initialLocal = getReadingStats(uid);
-    if (isFirestoreQuotaExceeded) {
-      setSyncStatus(uid, 'error');
-      return initialLocal;
-    }
     if (isNavigatorOffline()) {
       setSyncStatus(uid, 'offline');
       return initialLocal;
     }
 
     setSyncStatus(uid, 'syncing');
-    const path = `users/${uid}/readingStats/summary`;
     try {
-      const snap = await getDoc(doc(db, path));
-      // Re-read fresh local state AFTER network await so any goal saved while getDoc was in-flight is preserved!
-      const freshLocal = getReadingStats(uid);
-      hydratedUids.add(uid);
-
-      if (!snap.exists()) {
-        const hasLocalData =
-          Object.keys(freshLocal.dailyActivity).length > 0 ||
-          Boolean(freshLocal.goalUpdatedAt) ||
-          freshLocal.goalType !== 'pages' ||
-          freshLocal.dailyDialogTarget !== DEFAULT_DIALOG_TARGET ||
-          freshLocal.dailyPageTarget !== DEFAULT_PAGE_TARGET ||
-          freshLocal.dailyWordTarget !== DEFAULT_WORD_TARGET ||
-          freshLocal.dailyMinuteTarget !== DEFAULT_MINUTE_TARGET;
-
-        if (hasLocalData) {
-          saveLocalReadingStats(freshLocal, uid);
-          await syncReadingStatsToCloud(uid, freshLocal);
-        } else {
-          markSyncSuccess(uid);
-        }
-        return freshLocal;
-      }
-
-      const { mergedState, shouldWriteBackToCloud } = mergeLocalAndCloudState(
-        freshLocal,
-        snap.data(),
-      );
-
-      saveLocalReadingStats(mergedState, uid);
-      if (shouldWriteBackToCloud) {
-        await syncReadingStatsToCloud(uid, mergedState);
-      } else {
-        markSyncSuccess(uid);
-      }
-      return mergedState;
+      return await fetchAndMergeReadingStatsFromCloud(uid);
     } catch (error) {
-      if (isOfflineFirestoreError(error)) {
+      if (isOfflineNetworkError(error)) {
         setSyncStatus(uid, 'offline');
-        console.warn('Firestore offline during reading stats sync; using local cache.');
         return getReadingStats(uid);
       }
       setSyncStatus(uid, 'error');
-      try {
-        handleFirestoreError(error, OperationType.GET, path);
-      } catch {
-        // Keep local stats if cloud sync fails
-      }
+      console.warn('Reading stats cloud sync failed:', error);
       return getReadingStats(uid);
     } finally {
       inFlightHydration.delete(uid);
       if (activeUserId === uid) {
-        attachReadingStatsSnapshot(uid);
+        attachReadingStatsRefreshListener(uid);
       }
     }
   })();

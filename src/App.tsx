@@ -58,7 +58,7 @@ import type { QuoteSharePayload } from "./lib/quoteImageGenerator";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ModalMaximizeButton } from "./components/ModalMaximizeButton";
+import { ModalMaximizeButton, useModalMaximizeMap } from "./components/ModalMaximizeButton";
 import { cn } from "@/lib/utils";
 import {
   TextOffsetRange,
@@ -162,7 +162,10 @@ import {
   syncNativeStatusBar,
 } from "./lib/platform";
 import type { SelectedCharacterVoiceTarget } from "./components/CharacterVoiceModal";
-import { ReaderTopDropdowns } from "./components/ReaderTopDropdowns";
+import {
+  VisualStageHeader,
+  type VisualStageNavMenu,
+} from "./components/VisualStageHeader";
 import { MenuQuickJumpBar } from "./components/MenuQuickJumpBar";
 import type { ReadingSessionSummaryData } from "./components/ReadingSessionSummaryModal";
 import { VocabHoverCard, VocabHoverWindowState } from "./components/VocabHoverCard";
@@ -183,7 +186,6 @@ import {
 import { findCharactersBySelectedWord } from "./lib/characterNameMatcher";
 import { resolveSourceReferenceUrl } from "./lib/sourceReferenceUrl";
 import { preloadTop10kCommonWords } from "./lib/top10000CommonWords";
-import { ReaderNovelTimer } from "./components/ReaderNovelTimer";
 import {
   SessionGoalTimerButton,
   SessionGoalCompletionBanner,
@@ -306,7 +308,6 @@ function ModalLoadingFallback({ isDarkMode }: { isDarkMode: boolean }) {
   );
 }
 import {
-  ReadingSpeedControl,
   clampReadingSpeed,
   formatReadingSpeed,
 } from "./components/ReadingSpeedControl";
@@ -350,10 +351,7 @@ import {
   isMusicSoundscape,
   getSoundscapeShortLabel,
 } from "./services/soundscapeService";
-import {
-  AmbientAtmosphereSelector,
-  renderAtmosphereIcon,
-} from "./components/AmbientAtmosphereSelector";
+import { renderAtmosphereIcon } from "./components/AmbientAtmosphereSelector";
 import { Novel, BookVersion } from "./types";
 import {
   usePinnedElevenLabsVoices,
@@ -385,7 +383,9 @@ import {
 import {
   deleteReadingSession,
   MIN_SAVED_SESSION_SECONDS,
+  ReadingSessionRecord,
   recordReadingSession,
+  resolveSessionReadingLocation,
   setActiveReadingSessionsUser,
   syncReadingSessionsFromCloud,
 } from "./services/readingSessionsService";
@@ -399,6 +399,10 @@ import {
   setActiveReadingHistoryUser,
   syncReadingHistoryFromCloud,
 } from "./services/readingHistoryService";
+import {
+  flushSyncOutboxKeepalive,
+  setActiveSyncOutboxUser,
+} from "./services/syncOutboxService";
 import {
   predictNextScenesFromHistory,
   runLowPriorityScenePrefetch,
@@ -425,8 +429,11 @@ import {
   onAuthStateChanged,
   googleProvider,
   User,
-  isFirestoreQuotaExceeded,
 } from "./firebase";
+import {
+  migrateLegacyFirestoreAdminDataOnce,
+  migrateLegacyFirestoreUserDataOnce,
+} from "./services/firestoreMigrationService";
 import {
   isAdminUser,
   upsertCurrentUserProfile,
@@ -568,8 +575,9 @@ export default function App() {
   const [quickJumpInitialQuery, setQuickJumpInitialQuery] = useState("");
   const [isLibrarySearchOpen, setIsLibrarySearchOpen] = useState(false);
   const [librarySearchInitialQuery, setLibrarySearchInitialQuery] = useState("");
-  const [isTopChapterMenuOpen, setIsTopChapterMenuOpen] = useState(false);
-  const [isTopSceneMenuOpen, setIsTopSceneMenuOpen] = useState(false);
+  const [openVisualNavMenu, setOpenVisualNavMenu] =
+    useState<VisualStageNavMenu>(null);
+  const visualNavDismissedAtRef = useRef<number>(0);
   const [isNavOpen, setIsNavOpen] = useState(false);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(false);
   const [bookmarksAnchorEl, setBookmarksAnchorEl] = useState<HTMLElement | null>(null);
@@ -853,13 +861,19 @@ export default function App() {
   const [adminActiveTab, setAdminActiveTab] = useState<AdminTab>("generate");
   const [adminNovelId, setAdminNovelId] = useState<string>("animal-farm");
   const [isCharLoreOpen, setIsCharLoreOpen] = useState(false);
-  const [maximizedInlineModals, setMaximizedInlineModals] = useState<Record<string, boolean>>({});
-  const toggleInlineModalMaximize = useCallback((modalKey: string) => {
-    setMaximizedInlineModals((prev) => ({
-      ...prev,
-      [modalKey]: !prev[modalKey],
-    }));
-  }, []);
+  const {
+    maximizedMap: maximizedInlineModals,
+    toggleMaximize: toggleInlineModalMaximize,
+  } = useModalMaximizeMap([
+    "imageGenerator",
+    "voiceSettings",
+    "settings",
+    "regeneratePortrait",
+    "spriteHistory",
+    "charLore",
+    "nav",
+    "admin",
+  ] as const);
   const [user, setUser] = useState<User | null>(null);
   const userRef = useRef<User | null>(null);
   userRef.current = user;
@@ -1260,12 +1274,34 @@ export default function App() {
 
   const activeTitleMetadata = useMemo(() => {
     if (!selectedNovelId) return novel?.metadata ?? null;
-    if (novel?.metadata?.id === selectedNovelId) return novel.metadata;
-    return (
+    const catalogMeta =
       allMetadata.find((m) => m.id === selectedNovelId) ||
       NOVELS_METADATA.find((m) => m.id === selectedNovelId) ||
-      null
-    );
+      null;
+    if (novel?.metadata?.id === selectedNovelId) {
+      return catalogMeta ? { ...novel.metadata, ...catalogMeta } : novel.metadata;
+    }
+    return catalogMeta;
+  }, [selectedNovelId, novel, allMetadata]);
+
+  // Upgrade loaded novel.metadata in place if dynamic catalog hydrated after loadNovel
+  useEffect(() => {
+    if (!selectedNovelId || !novel || novel.metadata?.id !== selectedNovelId) return;
+    const catalogMeta = allMetadata.find((m) => m.id === selectedNovelId);
+    if (!catalogMeta) return;
+    if (
+      novel.metadata.title !== catalogMeta.title ||
+      novel.metadata.author !== catalogMeta.author ||
+      novel.metadata.coverImage !== catalogMeta.coverImage ||
+      novel.metadata.description !== catalogMeta.description ||
+      novel.metadata.year !== catalogMeta.year
+    ) {
+      setNovel((prev) =>
+        prev && prev.metadata?.id === selectedNovelId
+          ? { ...prev, metadata: { ...prev.metadata, ...catalogMeta } }
+          : prev,
+      );
+    }
   }, [selectedNovelId, novel, allMetadata]);
 
   const activeTitleGenres = useMemo(() => {
@@ -2298,6 +2334,7 @@ export default function App() {
       setActiveReadingStatsUser(nextUid);
       setActiveReadingSessionsUser(nextUid);
       setActiveReadingHistoryUser(nextUid);
+      setActiveSyncOutboxUser(nextUid);
       setActiveImportQueueUser(currentUser ?? null);
       if (prevUid !== nextUid) {
         lastCacheUidRef.current = nextUid;
@@ -2318,10 +2355,19 @@ export default function App() {
         console.warn("Failed to sync import queue on auth change:", e);
       });
       if (currentUser) {
-        // Ensure every signed-in user is registered in `users/{uid}` immediately on sign-in
+        // Ensure every signed-in user is registered in Neon `users` table immediately on sign-in,
+        // and run one-time lazy Firestore -> S3/Neon migration before first cloud reads if not yet migrated.
         if (profileSyncedUidRef.current !== currentUser.uid) {
           profileSyncedUidRef.current = currentUser.uid;
-          void upsertCurrentUserProfile(currentUser);
+          const profileRes = await upsertCurrentUserProfile(currentUser);
+          if (!profileRes.firestoreMigrated) {
+            await migrateLegacyFirestoreUserDataOnce(currentUser, {
+              alreadyMigratedInNeon: profileRes.firestoreMigrated,
+            });
+          }
+          if (isAdminUser(currentUser)) {
+            void migrateLegacyFirestoreAdminDataOnce(currentUser).catch(() => {});
+          }
           const facebookProviderInfo = currentUser.providerData?.find(
             (p) =>
               p.providerId === "facebook.com" &&
@@ -2671,9 +2717,9 @@ export default function App() {
 
   useEffect(() => {
     if (novel) {
-      document.title = `${novel.metadata.title} - A visual novel experience`;
+      document.title = `${novel.metadata.title} - Novel Navigator`;
     } else {
-      document.title = "Visual Library - Classic Literature Reader";
+      document.title = "Novel Navigator — Classic Literature and More";
     }
   }, [novel]);
 
@@ -2844,6 +2890,20 @@ export default function App() {
             ? Math.min(now, options.endedAtOverride)
             : now,
         );
+        let endChapterIndex: number | undefined;
+        let endSceneIndex: number | undefined;
+        let endDialogueIndex: number | undefined;
+        if (session.lastLocationKey) {
+          const parts = session.lastLocationKey.split(":");
+          if (parts.length >= 3) {
+            const c = Number(parts[parts.length - 3]);
+            const s = Number(parts[parts.length - 2]);
+            const d = Number(parts[parts.length - 1]);
+            if (Number.isFinite(c) && c >= 0) endChapterIndex = Math.floor(c);
+            if (Number.isFinite(s) && s >= 0) endSceneIndex = Math.floor(s);
+            if (Number.isFinite(d) && d >= 0) endDialogueIndex = Math.floor(d);
+          }
+        }
         const recorded = recordReadingSession(
           {
             novelId: session.novelId,
@@ -2857,6 +2917,9 @@ export default function App() {
             endedAt,
             chapterTitle: session.chapterTitle,
             sceneTitle: session.sceneTitle,
+            ...(endChapterIndex !== undefined ? { chapterIndex: endChapterIndex } : {}),
+            ...(endSceneIndex !== undefined ? { sceneIndex: endSceneIndex } : {}),
+            ...(endDialogueIndex !== undefined ? { dialogueIndex: endDialogueIndex } : {}),
           },
           user?.uid,
         );
@@ -2945,12 +3008,13 @@ export default function App() {
     [commitActiveReadingTime, finalizeActiveReadingSession],
   );
 
-  // Persist any active reading session to the session log if the tab/window closes
+  // Persist any active reading session and flush pending sync deltas via keepalive on tab/window close
   useEffect(() => {
     const handlePageHide = () => {
       if (activeSessionRef.current) {
         finalizeActiveReadingSession(false);
       }
+      flushSyncOutboxKeepalive();
     };
     window.addEventListener("pagehide", handlePageHide);
     return () => window.removeEventListener("pagehide", handlePageHide);
@@ -4083,11 +4147,13 @@ Keep the response concise and formatted with markdown.`;
     if (globalChapterImageOverrides[`${id}-ch1`]) {
       return sanitizeS3Url(globalChapterImageOverrides[`${id}-ch1`]);
     }
-    const meta =
-      (novel?.metadata?.id === id ? novel.metadata : undefined) ||
+    const catalogMeta =
       allMetadata.find((m) => m.id === id) ||
       NOVELS_METADATA.find((m) => m.id === id);
-    return meta ? resolveCoverImage(meta, id) : "";
+    const meta =
+      catalogMeta || (novel?.metadata?.id === id ? novel.metadata : undefined);
+    const resolved = meta ? resolveCoverImage(meta, id) : "";
+    return resolved || `/images/covers/${id}.jpg`;
   }, [novel, selectedNovelId, allMetadata, globalChapterImageOverrides]);
 
   const titleCoverThumbUrl = useMemo(
@@ -4427,9 +4493,7 @@ Keep the response concise and formatted with markdown.`;
         voiceIdOverrides,
       };
 
-      if (!isFirestoreQuotaExceeded) {
-        syncSettingsToCloud(user.uid, selectedNovelId, settings);
-      }
+      syncSettingsToCloud(user.uid, selectedNovelId, settings);
     }, 2000); // 2 second debounce
 
     return () => clearTimeout(timeoutId);
@@ -6051,8 +6115,7 @@ Keep the response concise and formatted with markdown.`;
     setHistory([]);
     setIsQuickJumpOpen(false);
     setIsChapterMenuOpen(false);
-    setIsTopChapterMenuOpen(false);
-    setIsTopSceneMenuOpen(false);
+    setOpenVisualNavMenu(null);
     setIsMenuOpen(false);
   };
 
@@ -6410,6 +6473,115 @@ Keep the response concise and formatted with markdown.`;
       }
       setSelectedNovelId(target.novelId);
     }
+  };
+
+  const handleOpenReadingSessionInReader = async (
+    session: ReadingSessionRecord,
+  ) => {
+    if (!session?.novelId) return;
+    if (!selectedNovelId) {
+      landingScrollYRef.current = window.scrollY;
+    }
+    setIsSessionLogOpen(false);
+
+    const resolved = resolveSessionReadingLocation(session, user?.uid);
+    if (resolved) {
+      await jumpToSavedLocation(resolved);
+      return;
+    }
+
+    const metadata = allMetadata.find((m) => m.id === session.novelId);
+    const desiredVersion: BookVersion =
+      session.version &&
+      (!metadata?.allowedVersions || metadata.allowedVersions.includes(session.version))
+        ? session.version
+        : bookVersions[session.novelId] || "unabridged";
+
+    const progress = getProgress(session.novelId, desiredVersion);
+    let chapterIndex = progress.lastPosition?.chapterIndex ?? 0;
+    let sceneIndex = progress.lastPosition?.sceneIndex ?? 0;
+    let dialogueIndex = progress.lastPosition?.dialogueIndex ?? 0;
+
+    if (session.chapterTitle || session.sceneTitle) {
+      try {
+        const targetNovel =
+          novel &&
+          novel.metadata.id === session.novelId &&
+          (novel.version || "unabridged") === desiredVersion
+            ? novel
+            : await getNovelData(session.novelId, desiredVersion);
+        const chapters = targetNovel?.chapters || [];
+        if (chapters.length > 0) {
+          const normTitle = (s?: string) =>
+            (s || "").replace(/\s+/g, " ").trim().toLowerCase();
+          const wantCh = normTitle(session.chapterTitle);
+          const wantSc = normTitle(session.sceneTitle);
+
+          let matchedCh = -1;
+          if (wantCh) {
+            matchedCh = chapters.findIndex((c) => normTitle(c.title) === wantCh);
+            if (matchedCh < 0) {
+              matchedCh = chapters.findIndex(
+                (c) =>
+                  normTitle(c.title).includes(wantCh) ||
+                  wantCh.includes(normTitle(c.title)),
+              );
+            }
+          }
+
+          let matchedSc = -1;
+          if (matchedCh >= 0 && wantSc) {
+            const scenes = chapters[matchedCh]?.scenes || [];
+            matchedSc = scenes.findIndex((s) => normTitle(s.title) === wantSc);
+            if (matchedSc < 0) {
+              matchedSc = scenes.findIndex(
+                (s) =>
+                  normTitle(s.title).includes(wantSc) ||
+                  wantSc.includes(normTitle(s.title)),
+              );
+            }
+          } else if (matchedCh < 0 && wantSc) {
+            for (let ci = 0; ci < chapters.length; ci++) {
+              const scenes = chapters[ci]?.scenes || [];
+              const si = scenes.findIndex((s) => normTitle(s.title) === wantSc);
+              if (si >= 0) {
+                matchedCh = ci;
+                matchedSc = si;
+                break;
+              }
+            }
+          }
+
+          if (matchedCh >= 0) {
+            chapterIndex = matchedCh;
+            sceneIndex = matchedSc >= 0 ? matchedSc : 0;
+            const recordedSceneDialogue =
+              progress.sceneProgress[`${chapterIndex}:${sceneIndex}`];
+            if (
+              typeof recordedSceneDialogue === "number" &&
+              Number.isFinite(recordedSceneDialogue) &&
+              recordedSceneDialogue >= 0
+            ) {
+              dialogueIndex = recordedSceneDialogue;
+            } else {
+              dialogueIndex = 0;
+            }
+          }
+        }
+      } catch {
+        // Fall back to saved book progress below
+      }
+    }
+
+    await jumpToSavedLocation({
+      novelId: session.novelId,
+      version: desiredVersion,
+      chapterIndex,
+      sceneIndex,
+      dialogueIndex,
+      chapterTitle: session.chapterTitle,
+      sceneTitle: session.sceneTitle,
+    });
   };
 
   const handleLoadBookmark = (bookmark: Bookmark) => {
@@ -7619,6 +7791,18 @@ Keep the response concise and formatted with markdown.`;
     )
       return;
 
+    // Tapping outside an open top nav dropdown dismisses it without turning the page
+    if (
+      openVisualNavMenu ||
+      Date.now() - visualNavDismissedAtRef.current < 350
+    ) {
+      if (openVisualNavMenu) {
+        visualNavDismissedAtRef.current = Date.now();
+        setOpenVisualNavMenu(null);
+      }
+      return;
+    }
+
     // Tapping outside an active highlight selection or vocabulary hover window dismisses without turning the page
     if (
       vocabHoverState ||
@@ -7846,12 +8030,14 @@ Keep the response concise and formatted with markdown.`;
               contentType: "image/jpeg",
             }),
           });
-          if (s3Res.ok) {
-            const s3Data = await s3Res.json();
-            finalUrl = s3Data.url;
+          if (s3Res.ok && (s3Res.headers.get("content-type") || "").includes("json")) {
+            const s3Data = await s3Res.json().catch(() => null);
+            if (s3Data?.url) {
+              finalUrl = s3Data.url;
+            }
           }
         } catch (s3Error) {
-          console.error("Failed to save sprite to S3:", s3Error);
+          console.warn("Failed to save sprite to S3:", s3Error);
         }
 
         const cleanUrl = finalUrl.split("?")[0];
@@ -7888,14 +8074,22 @@ Keep the response concise and formatted with markdown.`;
 
         await saveSpriteHistory(charId, newHistory);
 
-        // Save history to S3
-        try {
-          await uploadMetadata(
-            `novels/${selectedNovelId}/sprites/${charId}_history.json`,
-            newHistory,
-          );
-        } catch (historyS3Error) {
-          console.error("Failed to save history to S3:", historyS3Error);
+        // Save persistent (non-inline) history URLs to S3
+        const persistentHistory = newHistory.filter(
+          (img) =>
+            typeof img === "string" &&
+            !img.startsWith("data:") &&
+            !img.startsWith("blob:"),
+        );
+        if (persistentHistory.length > 0) {
+          try {
+            await uploadMetadata(
+              `novels/${selectedNovelId}/sprites/${charId}_history.json`,
+              persistentHistory,
+            );
+          } catch (historyS3Error) {
+            console.warn("Failed to save sprite history to S3:", historyS3Error);
+          }
         }
       }
     } catch (error: any) {
@@ -7939,11 +8133,17 @@ Keep the response concise and formatted with markdown.`;
           const res = await fetch(
             `/api/s3/exists?key=novels/${effectNovelId}/sprites/${charId}_history.json`,
           );
-          const data = await res.json();
-          if (data.exists) {
+          const data =
+            res.ok && (res.headers.get("content-type") || "").includes("json")
+              ? await res.json().catch(() => null)
+              : null;
+          if (data?.exists && data.url) {
             const historyRes = await fetch(data.url);
-            if (historyRes.ok) {
-              const s3History = await historyRes.json();
+            if (
+              historyRes.ok &&
+              (historyRes.headers.get("content-type") || "").includes("json")
+            ) {
+              const s3History = await historyRes.json().catch(() => null);
               if (Array.isArray(s3History)) {
                 console.log(
                   `Successfully loaded history for ${charId} from S3`,
@@ -7954,7 +8154,7 @@ Keep the response concise and formatted with markdown.`;
             }
           }
         } catch (e) {
-          console.error("Failed to load history from S3:", e);
+          console.warn("Failed to load sprite history from S3:", e);
         }
       }
 
@@ -8011,8 +8211,12 @@ Keep the response concise and formatted with markdown.`;
           );
           if (cancelled || selectedNovelIdRef.current !== effectNovelId) return;
 
-          const data = await response.json();
-          if (data.exists) {
+          const data =
+            response.ok &&
+            (response.headers.get("content-type") || "").includes("json")
+              ? await response.json().catch(() => null)
+              : null;
+          if (data?.exists && data.url) {
             console.log(`Found sprite for ${charId} in S3: ${data.url}`);
             setGeneratedSprites((prev) => ({ ...prev, [charId]: data.url }));
             // Also save to local cache for next time
@@ -9717,9 +9921,8 @@ Keep the response concise and formatted with markdown.`;
       setIsCharLoreOpen(false);
       return;
     }
-    if (isTopChapterMenuOpen || isTopSceneMenuOpen) {
-      setIsTopChapterMenuOpen(false);
-      setIsTopSceneMenuOpen(false);
+    if (openVisualNavMenu) {
+      setOpenVisualNavMenu(null);
       return;
     }
     if (isNavOpen) {
@@ -9940,10 +10143,9 @@ Keep the response concise and formatted with markdown.`;
         if (isVocabHoverOpen) {
           return;
         }
-        if (isTopChapterMenuOpen || isTopSceneMenuOpen) {
+        if (openVisualNavMenu) {
           e.preventDefault();
-          setIsTopChapterMenuOpen(false);
-          setIsTopSceneMenuOpen(false);
+          setOpenVisualNavMenu(null);
           return;
         }
         if (isCharLoreOpen) {
@@ -10055,49 +10257,12 @@ Keep the response concise and formatted with markdown.`;
     isCharVoiceSelectorOpen,
     isDialogueHidden,
     isVocabHoverOpen,
-    isTopChapterMenuOpen,
-    isTopSceneMenuOpen,
+    openVisualNavMenu,
     isCharLoreOpen,
     selectedText,
     clearAllTextSelection,
     novel,
   ]);
-
-  // Auto-scroll to selected items when menus open
-  useEffect(() => {
-    if (isTopChapterMenuOpen) {
-      setTimeout(() => {
-        const selected = document.querySelector(".top-chapter-selected");
-        // Prevent scrolling the main window by using scroll offset logic
-        if (selected && selected.parentElement) {
-          const container = selected.parentElement.parentElement; // The overflow-y-auto div
-          if (container) {
-            container.scrollTop =
-              (selected as HTMLElement).offsetTop -
-              container.clientHeight / 2 +
-              (selected as HTMLElement).clientHeight / 2;
-          }
-        }
-      }, 150);
-    }
-  }, [isTopChapterMenuOpen]);
-
-  useEffect(() => {
-    if (isTopSceneMenuOpen) {
-      setTimeout(() => {
-        const selected = document.querySelector(".top-scene-selected");
-        if (selected && selected.parentElement) {
-          const container = selected.parentElement.parentElement;
-          if (container) {
-            container.scrollTop =
-              (selected as HTMLElement).offsetTop -
-              container.clientHeight / 2 +
-              (selected as HTMLElement).clientHeight / 2;
-          }
-        }
-      }, 150);
-    }
-  }, [isTopSceneMenuOpen]);
 
   useEffect(() => {
     if (isChapterMenuOpen) {
@@ -10566,6 +10731,9 @@ Keep the response concise and formatted with markdown.`;
                               "absolute inset-0 w-full h-full object-cover transition-transform duration-700 pointer-events-none",
                               !(titleCoverVideoUrl && !titleCoverVideoFailed) && "group-hover:scale-105",
                             )}
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
                           />
                         )}
                         <img
@@ -11925,12 +12093,6 @@ Keep the response concise and formatted with markdown.`;
         />
         </Suspense>
         {renderModals()}
-        {isFirestoreQuotaExceeded && (
-          <div className="fixed bottom-0 left-0 right-0 z-[1000] bg-red-600 text-white text-[10px] font-bold uppercase tracking-widest py-1.5 px-4 text-center shadow-lg animate-pulse">
-            Firestore Quota Exceeded — Progress syncing and bookmarks are
-            temporarily disabled.
-          </div>
-        )}
       </div>
     );
   }
@@ -11939,7 +12101,7 @@ Keep the response concise and formatted with markdown.`;
     <div
       ref={readerRootRef}
       className={cn(
-        "relative flex h-screen supports-[height:100dvh]:h-[100dvh] w-screen overflow-hidden no-touch-callout transition-colors duration-300",
+        "relative flex h-screen supports-[height:100dvh]:h-[100dvh] w-full max-w-full overflow-hidden no-touch-callout transition-colors duration-300",
         stageTexture === "none"
           ? "bg-black"
           : isDarkMode
@@ -12079,23 +12241,6 @@ Keep the response concise and formatted with markdown.`;
             </motion.div>
           )}
         </AnimatePresence>
-        <button
-          className="absolute top-4 right-4 bg-[#16120e]/60 backdrop-blur-md border border-[#96784e]/20 text-[#ece6dd]/80 p-2 rounded-none hover:bg-[#241e18]/85 hover:text-white hover:border-[#bfa580]/40 transition-colors z-50"
-          onClick={async () => {
-            const rawUrl = resolveBackground(
-              currentChapterIndex,
-              currentSceneIndex,
-              currentDialogueIndex,
-            );
-            if (rawUrl) {
-              await deleteFromCache("backgrounds", rawUrl);
-            }
-            setMainImageRefreshKey(Date.now());
-          }}
-          title="Refresh Background"
-        >
-          <RefreshCw className="w-4 h-4" />
-        </button>
       </div>
 
       {/* Immersive Reader Backdrop Spotlight Scrim */}
@@ -12163,441 +12308,129 @@ Keep the response concise and formatted with markdown.`;
 
       {/* Foreground Safe-Zone Column: Top Bar + Dialogue Region + Bottom Controls */}
       <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
-      {/* Top Bar */}
+      {/* Top Two-Row Editorial Navigation & Utility Header (mirrors Stacked View) */}
       <AnimatePresence>
-        {!isDialogueHidden && !isScenePaused && (
-          <motion.div
-            initial={{ opacity: 0, y: -20 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="relative shrink-0 w-full p-3.5 pt-[max(0.875rem,env(safe-area-inset-top))] sm:p-4 sm:pt-[max(1rem,env(safe-area-inset-top))] md:p-6 flex flex-col gap-2.5 md:gap-4 z-[70] pointer-events-auto"
-            onPointerDown={(e) => e.stopPropagation()}
-            onPointerUp={(e) => e.stopPropagation()}
-            onTouchStart={(e) => e.stopPropagation()}
-            onTouchEnd={(e) => e.stopPropagation()}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex justify-between items-center w-full gap-4">
-              <ReaderTopDropdowns
-                chapters={chapters}
-                currentChapter={currentChapter}
-                currentChapterIndex={currentChapterIndex}
-                currentScene={currentScene}
-                currentSceneIndex={currentSceneIndex}
-                isTopChapterMenuOpen={isTopChapterMenuOpen}
-                setIsTopChapterMenuOpen={setIsTopChapterMenuOpen}
-                isTopSceneMenuOpen={isTopSceneMenuOpen}
-                setIsTopSceneMenuOpen={setIsTopSceneMenuOpen}
-                onStopAudio={handleStopAudio}
-                onSelectChapter={(index) => {
-                  handleStopAudio();
-                  setCurrentChapterIndex(index);
-                  setCurrentSceneIndex(0);
-                  setCurrentDialogueIndex(0);
-                  setHistory([]);
-                  setIsTopChapterMenuOpen(false);
-                }}
-                onSelectScene={(index) => {
-                  handleStopAudio();
-                  setCurrentSceneIndex(index);
-                  setCurrentDialogueIndex(0);
-                  setHistory([]);
-                  setIsTopSceneMenuOpen(false);
-                }}
-                onJumpTo={handleQuickJumpTo}
-              />
-
-              <div className="hidden md:flex gap-2 shrink-0">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    "transition-colors bg-[#1a1a1a]/40 backdrop-blur-md rounded-none hover:bg-white/20 hover:text-white dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex",
-                    isAudioEnabled ? "text-white" : "text-white/40",
-                  )}
-                  onClick={() => {
-                    if (isAudioEnabled) handleStopAudio();
-                    setIsAudioEnabled(!isAudioEnabled);
-                  }}
-                  title={
-                    isAudioEnabled ? "Disable Auto-Audio" : "Enable Auto-Audio"
+        {!isDialogueHidden && !isScenePaused && novel && (
+          <VisualStageHeader
+            novel={novel}
+            selectedNovelId={selectedNovelId}
+            activeVersion={
+              novel.version ||
+              (selectedNovelId ? bookVersions[selectedNovelId] : undefined) ||
+              "unabridged"
+            }
+            chapters={chapters}
+            currentChapter={currentChapter}
+            currentChapterIndex={currentChapterIndex}
+            currentScene={currentScene}
+            currentSceneIndex={currentSceneIndex}
+            currentDialogueIndex={currentDialogueIndex}
+            openNavMenu={openVisualNavMenu}
+            setOpenNavMenu={setOpenVisualNavMenu}
+            isDarkMode={isDarkMode}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={toggleFullscreen}
+            isAudioEnabled={isAudioEnabled}
+            onToggleAudioEnabled={() => {
+              if (isAudioEnabled) handleStopAudio();
+              setIsAudioEnabled((prev) => !prev);
+            }}
+            isImmersiveReaderEnabled={isImmersiveReaderEnabled}
+            onToggleImmersiveReader={() =>
+              setIsImmersiveReaderEnabled((prev) => !prev)
+            }
+            readingSpeed={readingSpeed}
+            onChangeReadingSpeed={handleSetReadingSpeed}
+            isReadingPaused={isReadingPaused}
+            getCurrentNovelSessionSeconds={getCurrentNovelSessionSeconds}
+            novelSavedCount={
+              bookmarks.filter((b) => b.novelId === selectedNovelId).length +
+              highlights.filter((h) => h.novelId === selectedNovelId).length
+            }
+            vocabCount={readerVocabEntries.length}
+            bookChatsCount={bookChats.length}
+            user={user}
+            onBackToLibrary={returnToLandingPage}
+            onBackToBookMenu={() => {
+              handleStopAudio();
+              setIsMenuOpen(true);
+            }}
+            onSelectChapter={(index) => {
+              handleStopAudio();
+              setCurrentChapterIndex(index);
+              setCurrentSceneIndex(0);
+              setCurrentDialogueIndex(0);
+              setHistory([]);
+            }}
+            onSelectScene={(index) => {
+              handleStopAudio();
+              setCurrentSceneIndex(index);
+              setCurrentDialogueIndex(0);
+              setHistory([]);
+            }}
+            onSelectDialogue={(idx) => {
+              handleStopAudio();
+              setCurrentDialogueIndex(idx);
+            }}
+            onJumpToChapterScene={handleQuickJumpTo}
+            onOpenQuickJump={() => {
+              handleStopAudio();
+              setQuickJumpInitialQuery("");
+              setIsQuickJumpOpen(true);
+            }}
+            onSwitchToStackedView={() => {
+              unlockAudio();
+              setReaderViewMode("stacked");
+            }}
+            onOpenSessionLog={() => {
+              handleStopAudio();
+              setSessionLogInitialScope("current");
+              setIsSessionLogOpen(true);
+            }}
+            onOpenBookmarksModal={(tab = "highlights") => {
+              handleStopAudio();
+              setActiveBookmarkTab(tab);
+              setIsBookmarksOpen(true);
+            }}
+            onSaveBookmark={() => {
+              handleStopAudio();
+              handleSaveBookmark();
+            }}
+            onOpenVocabularyModal={() => {
+              handleStopAudio();
+              clearHoveredVocabTooltip();
+              setVocabInitialWordId(null);
+              setIsVocabularyOpen(true);
+            }}
+            onOpenChatModal={() => {
+              handleStopAudio();
+              setIsChatOpen(true);
+            }}
+            onOpenBackgroundSelector={
+              user?.email === "jwalter1@gmail.com"
+                ? () => {
+                    handleStopAudio();
+                    setIsBackgroundSelectorOpen(true);
                   }
-                >
-                  {isAudioEnabled ? (
-                    <Volume2 className="w-4 h-4 md:w-5 md:h-5" />
-                  ) : (
-                    <VolumeX className="w-4 h-4 md:w-5 md:h-5" />
-                  )}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    "bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/70 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex transition-colors",
-                    isFullscreen && "text-amber-300 hover:text-amber-200 dark:hover:text-amber-200 bg-white/10",
-                  )}
-                  onClick={toggleFullscreen}
-                  title={isFullscreen ? "Exit Fullscreen" : "Toggle Fullscreen"}
-                >
-                  {isFullscreen ? (
-                    <Minimize2 className="w-4 h-4 md:w-5 md:h-5" />
-                  ) : (
-                    <Maximize2 className="w-4 h-4 md:w-5 md:h-5" />
-                  )}
-                </Button>
-                {user?.email === "jwalter1@gmail.com" && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/70 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex"
-                    onClick={() => {
-                      handleStopAudio();
-                      setIsBackgroundSelectorOpen(true);
-                    }}
-                    title="Select Background"
-                  >
-                    <ImageIcon className="w-4 h-4 md:w-5 md:h-5" />
-                  </Button>
-                )}
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    "bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/80 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex relative",
-                    isChatOpen && "text-amber-300 bg-white/20",
-                  )}
-                  onClick={() => {
-                    handleStopAudio();
-                    setIsChatOpen(true);
-                  }}
-                  title="Ask Gemini About This Book"
-                >
-                  <MessageSquare className="w-4 h-4 md:w-5 md:h-5" />
-                  {bookChats.length > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[9px] font-bold text-black flex items-center justify-center">
-                      {bookChats.length}
-                    </span>
-                  )}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    "bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/80 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex relative",
-                    isVocabularyOpen && "text-amber-300 bg-white/20",
-                  )}
-                  onClick={() => {
-                    handleStopAudio();
-                    clearHoveredVocabTooltip();
-                    setVocabInitialWordId(null);
-                    setIsVocabularyOpen(true);
-                  }}
-                  title="Vocabulary Builder"
-                  aria-label="Open Vocabulary Builder"
-                >
-                  <BookA className="w-4 h-4 md:w-5 md:h-5" />
-                  {readerVocabEntries.length > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[9px] font-bold text-black flex items-center justify-center tabular-nums">
-                      {readerVocabEntries.length}
-                    </span>
-                  )}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/70 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex"
-                  onClick={() => {
-                    handleStopAudio();
-                    setIsProgressOpen(true);
-                  }}
-                  title="Reading Progress"
-                >
-                  <History className="w-4 h-4 md:w-5 md:h-5" />
-                </Button>
-                {/* Ambient Atmosphere & Background Music Selector */}
-                <AmbientAtmosphereSelector
-                  variant="stage-desktop"
-                  isDarkMode={isDarkMode}
-                />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/70 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex"
-                  onClick={() => {
-                    handleStopAudio();
-                    setIsSettingsOpen(true);
-                  }}
-                  title="Settings"
-                >
-                  <Settings className="w-4 h-4 md:w-5 md:h-5" />
-                </Button>
-
-                {user ? (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="bg-[#1a1a1a]/40 backdrop-blur-md rounded-none p-0 overflow-hidden w-8 h-8 md:w-10 md:h-10 hidden md:flex hover:ring-1 hover:ring-white/30"
-                    onClick={() => {
-                      handleStopAudio();
-                      handleLogout();
-                    }}
-                    title={`Logout (${user.displayName})`}
-                  >
-                    {user.photoURL ? (
-                      <img
-                        src={user.photoURL}
-                        alt={user.displayName || ""}
-                        className="w-full h-full object-cover"
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <div className="w-full h-full bg-[#3d3126] flex items-center justify-center text-white/40">
-                        {user.displayName?.charAt(0) || "U"}
-                      </div>
-                    )}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/70 hover:text-white hover:bg-white/20 dark:hover:bg-white/20 dark:hover:text-white w-8 h-8 md:w-10 md:h-10 hidden md:flex"
-                    onClick={() => {
-                      handleStopAudio();
-                      handleLogin();
-                    }}
-                    title="PLEASE LOG IN"
-                  >
-                    <LogIn className="w-4 h-4 md:w-5 md:h-5" />
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            {/* Row 2: Quick Controls */}
-            <div className="flex gap-2 w-full md:w-auto overflow-x-auto no-scrollbar pb-1">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-2.5 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                onClick={returnToLandingPage}
-                aria-label="Back to Landing Page"
-                title="Back to Landing Page (Esc)"
-              >
-                <Home className="w-3 h-3 text-[#d4c5b0]" />
-              </Button>
-
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                onClick={() => {
-                  handleStopAudio();
-                  setIsMenuOpen(true);
-                }}
-                title="Back to Book Menu"
-              >
-                <Menu className="w-3 h-3 text-[#d4c5b0]" /> Back
-              </Button>
-
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-amber-200 border border-amber-300/30 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-amber-300/50 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 shrink-0 transition-colors"
-                onClick={() => {
-                  unlockAudio();
-                  setReaderViewMode("stacked");
-                }}
-                title="Switch to Stacked Dialogue List View"
-              >
-                <List className="w-3 h-3 text-amber-300" /> Stacked View
-              </Button>
-
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-pressed={isImmersiveReaderEnabled}
-                className={cn(
-                  "backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none border flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer",
-                  isImmersiveReaderEnabled
-                    ? "bg-[#261d12]/90 text-amber-200 border-amber-400/50 hover:bg-[#342718] hover:text-white"
-                    : "bg-[#16120e]/70 text-[#ece6dd]/90 border-[#96784e]/25 hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45",
-                )}
-                onClick={() => setIsImmersiveReaderEnabled((prev) => !prev)}
-                title={
-                  isImmersiveReaderEnabled
-                    ? "Immersive Reader On — live read-along highlighting & Modern English sync"
-                    : "Enable Immersive Reader — live read-along highlighting"
-                }
-              >
-                <BookOpenCheck
-                  className={cn(
-                    "w-3 h-3 shrink-0",
-                    isImmersiveReaderEnabled ? "text-amber-300" : "text-[#d4c5b0]",
-                  )}
-                />
-                <span>Immersive</span>
-              </Button>
-
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                onClick={() => {
-                  handleStopAudio();
-                  setReadingHistoryInitialScope("current");
-                  setIsReadingHistoryOpen(true);
-                }}
-                title="Reading History"
-              >
-                <Clock className="w-3 h-3 text-[#d4c5b0] shrink-0" />
-                <span>History</span>
-              </Button>
-
-              <Button
-                variant="ghost"
-                size="sm"
-                className={cn(
-                  "bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors",
-                  isFullscreen && "text-amber-300 border-amber-300/40 bg-[#241e18]/90",
-                )}
-                onClick={toggleFullscreen}
-                title={isFullscreen ? "Exit Fullscreen" : "Toggle Fullscreen"}
-              >
-                {isFullscreen ? (
-                  <Minimize2 className="w-3 h-3" />
-                ) : (
-                  <Maximize2 className="w-3 h-3" />
-                )}
-                {isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
-              </Button>
-
-              <ReadingSpeedControl
-                readingSpeed={readingSpeed}
-                onChangeSpeed={handleSetReadingSpeed}
-                isAudioEnabled={isAudioEnabled}
-                isDarkMode={true}
-                variant="stage"
-              />
-
-              {selectedNovelId && (
-                <ReaderNovelTimer
-                  novelId={selectedNovelId}
-                  novelTitle={novel?.metadata?.title}
-                  uid={user?.uid}
-                  isPaused={isReadingPaused}
-                  getCurrentSessionSeconds={getCurrentNovelSessionSeconds}
-                  onOpenSessionLog={() => {
-                    handleStopAudio();
-                    setSessionLogInitialScope("current");
-                    setIsSessionLogOpen(true);
-                  }}
-                />
-              )}
-
-              <SessionGoalTimerButton isDarkMode={true} variant="stage" />
-
-              {/* Mobile Only Buttons moved from Row 1 */}
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
-                onClick={() => {
-                  if (isAudioEnabled) handleStopAudio();
-                  setIsAudioEnabled(!isAudioEnabled);
-                }}
-              >
-                {isAudioEnabled ? (
-                  <Volume2 className="w-3 h-3 text-[#d4c5b0]" />
-                ) : (
-                  <VolumeX className="w-3 h-3 text-[#d4c5b0]/70" />
-                )}
-                Sound
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
-                onClick={() => {
-                  handleStopAudio();
-                  setIsMenuOpen(true);
-                }}
-              >
-                <Home className="w-3 h-3 text-[#d4c5b0]" /> Home
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
-                onClick={() => {
-                  handleStopAudio();
-                  setActiveBookmarkTab("highlights");
-                  setIsBookmarksOpen(true);
-                }}
-              >
-                <Highlighter className="w-3 h-3 text-amber-300" /> Highlights
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
-                onClick={() => {
-                  handleStopAudio();
-                  clearHoveredVocabTooltip();
-                  setVocabInitialWordId(null);
-                  setIsVocabularyOpen(true);
-                }}
-                title="Open Vocabulary Builder"
-              >
-                <BookA className="w-3 h-3 text-amber-300" /> Vocab
-              </Button>
-
-              <AmbientAtmosphereSelector
-                variant="stage-mobile"
-                isDarkMode={isDarkMode}
-              />
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
-                onClick={() => {
-                  handleStopAudio();
-                  setIsSettingsOpen(true);
-                }}
-              >
-                <Settings className="w-3 h-3 text-[#d4c5b0]" /> Settings
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-amber-200 border border-amber-300/30 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white flex md:hidden items-center gap-1.5 shrink-0 transition-colors"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleStopAudio();
-                  setIsChatOpen(true);
-                }}
-                title="Ask Gemini About This Book"
-              >
-                <MessageSquare className="w-3 h-3" /> Ask Gemini
-                {bookChats.length > 0 && (
-                  <span className="ml-0.5 text-[9px] opacity-80">
-                    ({bookChats.length})
-                  </span>
-                )}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 dark:hover:bg-[#241e18]/90 dark:hover:text-white flex items-center gap-1.5 shrink-0 transition-colors"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleStopAudio();
-                  handleSaveBookmark();
-                }}
-              >
-                <BookmarkIcon className="w-3 h-3 text-[#d4c5b0]" /> Save
-              </Button>
-            </div>
-          </motion.div>
+                : undefined
+            }
+            onOpenSettingsModal={() => {
+              handleStopAudio();
+              setIsSettingsOpen(true);
+            }}
+            onLogin={() => {
+              handleStopAudio();
+              handleLogin();
+            }}
+            onLogout={() => {
+              handleStopAudio();
+              handleLogout();
+            }}
+            onStopAudio={handleStopAudio}
+            onOutsideDismiss={() => {
+              visualNavDismissedAtRef.current = Date.now();
+            }}
+          />
         )}
       </AnimatePresence>
 
@@ -13462,7 +13295,7 @@ Keep the response concise and formatted with markdown.`;
                         coverImage: novel.metadata.coverImage,
                       });
                     }}
-                    title="Share Quote Image (Instagram, X, Pinterest)"
+                    title="Share quote card"
                   >
                     <Share2 className="w-4 h-4 sm:mr-1.5 text-amber-300 shrink-0" />
                     <span className="hidden sm:inline">Share Quote</span>
@@ -13729,12 +13562,6 @@ Keep the response concise and formatted with markdown.`;
       )}
 
       {renderModals()}
-      {isFirestoreQuotaExceeded && (
-        <div className="fixed bottom-0 left-0 right-0 z-[1000] bg-red-600 text-white text-[10px] font-bold uppercase tracking-widest py-1.5 px-4 text-center shadow-lg animate-pulse">
-          Firestore Quota Exceeded — Progress syncing and bookmarks are
-          temporarily disabled.
-        </div>
-      )}
     </div>
     );
   };
@@ -13889,6 +13716,9 @@ Keep the response concise and formatted with markdown.`;
                 landingScrollYRef.current = window.scrollY;
               }
               void jumpToSavedLocation(target);
+            }}
+            onSelectSession={(session) => {
+              void handleOpenReadingSessionInReader(session);
             }}
             onSelectCharacterFromSearch={handleSelectCharacterFromSearch}
             onSelectHighlightFromSearch={handleSelectHighlightFromSearch}
@@ -14216,7 +14046,7 @@ Keep the response concise and formatted with markdown.`;
                       coverImage: novel.metadata.coverImage,
                     });
                   }}
-                  title="Share quote image on Instagram, X, or Pinterest"
+                  title="Share quote card"
                 >
                   <Share2 className="w-3.5 h-3.5 md:w-4 md:h-4 text-amber-300 group-hover:text-amber-800 transition-colors shrink-0" />
                   <span>Share Quote</span>
@@ -17508,6 +17338,9 @@ Keep the response concise and formatted with markdown.`;
                 setNovel(null);
                 setSelectedNovelId(id);
                 setIsMenuOpen(true);
+              }}
+              onSelectSession={(session) => {
+                void handleOpenReadingSessionInReader(session);
               }}
             />
           </Suspense>

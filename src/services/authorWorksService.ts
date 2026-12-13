@@ -1,16 +1,6 @@
 import { NovelMetadata } from '../types';
 import { apiFetch } from '../lib/apiAuthFetch';
 import {
-  auth,
-  db,
-  doc,
-  getDoc,
-  setDoc,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-} from '../firebase';
-import {
   lookupGreatestBooksEntry,
   registerPersistedGreatestBooksScores,
 } from '../data/greatestBooksScores';
@@ -102,19 +92,10 @@ const AUTHOR_PARTICLES = new Set([
 ]);
 
 const AUTHOR_CACHE_STORAGE_KEY = 'author_bibliographies_cache_v2';
-const AUTHOR_CACHE_SCHEMA_VERSION = 2;
 const AUTHOR_CACHE_MAX_LOCAL_ENTRIES = 250;
 
 const clientAuthorCache = new Map<string, AuthorBibliographyResponse>();
 let localAuthorCacheHydrated = false;
-
-function toFirestoreAuthorDocId(normalizedAuthorKey: string): string {
-  const slug = normalizedAuthorKey
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 120);
-  return slug || 'unknown-author';
-}
 
 function sanitizeRemoteWorks(raw: unknown): RemoteAuthorWork[] {
   if (!Array.isArray(raw)) return [];
@@ -228,86 +209,6 @@ function saveAuthorCacheLocally(
   flushLocalAuthorCache();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('author-bibliographies-cache-updated'));
-  }
-}
-
-async function readAuthorBibliographyFromFirestore(
-  normalizedKey: string,
-): Promise<AuthorBibliographyResponse | null> {
-  if (isFirestoreQuotaExceeded) return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
-  const docId = toFirestoreAuthorDocId(normalizedKey);
-  const path = `authorBibliographies/${docId}`;
-  try {
-    const snap = await getDoc(doc(db, 'authorBibliographies', docId));
-    if (!snap.exists()) return null;
-    const data = snap.data();
-    if (!data || typeof data.canonicalAuthor !== 'string' || !Array.isArray(data.works)) {
-      return null;
-    }
-    if (typeof data.schemaVersion !== 'number' || data.schemaVersion < AUTHOR_CACHE_SCHEMA_VERSION) {
-      return null;
-    }
-    const works = sanitizeRemoteWorks(data.works);
-    return {
-      canonicalAuthor: data.canonicalAuthor.trim().slice(0, 160),
-      works,
-      updatedAt: typeof data.updatedAt === 'number' ? data.updatedAt : Date.now(),
-    };
-  } catch (error) {
-    try {
-      handleFirestoreError(error, OperationType.GET, path);
-    } catch {
-      // Soft fallback to server lookup
-    }
-    return null;
-  }
-}
-
-async function writeAuthorBibliographyToFirestore(
-  queryKey: string,
-  result: AuthorBibliographyResponse,
-): Promise<void> {
-  if (isFirestoreQuotaExceeded) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-  const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
-
-  const canonicalKey = normalizeAuthorComparisonKey(result.canonicalAuthor) || queryKey;
-  const targetIds = Array.from(
-    new Set([toFirestoreAuthorDocId(canonicalKey), toFirestoreAuthorDocId(queryKey)]),
-  ).filter((id) => /^[a-zA-Z0-9_-]+$/.test(id) && id.length <= 128);
-
-  const sanitizedWorks = sanitizeRemoteWorks(result.works).map((w) => ({
-    title: w.title,
-    ...(w.year ? { year: w.year } : {}),
-    ...(w.genre ? { genre: w.genre } : {}),
-    ...(w.notes ? { notes: w.notes } : {}),
-    ...(w.greatestBooksScore !== undefined
-      ? { greatestBooksScore: w.greatestBooksScore }
-      : {}),
-  }));
-
-  const updatedAt = result.updatedAt ?? Date.now();
-
-  for (const docId of targetIds) {
-    const path = `authorBibliographies/${docId}`;
-    try {
-      await setDoc(doc(db, 'authorBibliographies', docId), {
-        id: docId,
-        canonicalAuthor: result.canonicalAuthor.trim().slice(0, 160),
-        works: sanitizedWorks,
-        schemaVersion: AUTHOR_CACHE_SCHEMA_VERSION,
-        updatedByUid: user.uid,
-        updatedAt,
-      });
-    } catch (error) {
-      try {
-        handleFirestoreError(error, OperationType.WRITE, path);
-      } catch {
-        // Non-blocking persistence failure
-      }
-    }
   }
 }
 
@@ -546,14 +447,6 @@ export async function fetchAuthorBibliography(
   }
 
   const runFetch = async (): Promise<AuthorBibliographyResponse> => {
-    if (!options?.forceRefresh) {
-      const cloudCached = await readAuthorBibliographyFromFirestore(key);
-      if (cloudCached) {
-        saveAuthorCacheLocally(key, cloudCached);
-        return cloudCached;
-      }
-    }
-
     const response = await apiFetch('/api/import-queue/author-works', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -588,8 +481,6 @@ export async function fetchAuthorBibliography(
     };
 
     saveAuthorCacheLocally(key, result);
-    void writeAuthorBibliographyToFirestore(key, result);
-
     return result;
   };
 

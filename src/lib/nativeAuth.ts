@@ -1,6 +1,5 @@
 import {
   auth,
-  db,
   googleProvider,
   appleProvider,
   yahooProvider,
@@ -16,14 +15,10 @@ import {
   reauthenticateWithPopup,
   signOut,
   deleteUser,
-  collection,
-  doc,
-  getDocs,
-  deleteDoc,
-  writeBatch,
   type AuthCredential,
   type User,
 } from '../firebase';
+import { apiFetch } from './apiAuthFetch';
 import { isNativeApp } from './platform';
 
 export type AuthProviderKind = 'apple' | 'google' | 'yahoo' | 'facebook';
@@ -106,7 +101,7 @@ function syncFacebookIdentityIfPresent(user: User): void {
     (p) => p.providerId === 'facebook.com' && /^\d{1,32}$/.test(p.uid || ''),
   );
   if (!facebookProviderInfo?.uid) return;
-  void fetch('/api/facebook/register-identity', {
+  void apiFetch('/api/facebook/register-identity', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ facebookUserId: facebookProviderInfo.uid }),
@@ -453,26 +448,6 @@ export async function signOutAccount(): Promise<void> {
   await signOut(auth);
 }
 
-async function deleteCollectionDocs(pathSegments: [string, ...string[]]): Promise<void> {
-  try {
-    const colRef = collection(db, ...pathSegments);
-    const snapshot = await getDocs(colRef);
-    if (snapshot.empty) return;
-
-    // Firestore writeBatch supports up to 500 operations per batch
-    const docs = snapshot.docs;
-    for (let i = 0; i < docs.length; i += 400) {
-      const batch = writeBatch(db);
-      for (const docSnap of docs.slice(i, i + 400)) {
-        batch.delete(docSnap.ref);
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    console.warn(`Skipped cleanup for ${pathSegments.join('/')}:`, error);
-  }
-}
-
 async function reauthenticateCurrentUser(user: User): Promise<void> {
   const providerIds = user.providerData.map((p) => p.providerId);
   const primaryProvider =
@@ -545,7 +520,7 @@ async function reauthenticateCurrentUser(user: User): Promise<void> {
 }
 
 /**
- * Permanently deletes the signed-in user's Firestore user data and Firebase Auth account.
+ * Permanently deletes the signed-in user's Neon + S3 user data and Firebase Auth account.
  * Satisfies Apple App Store Review Guideline 5.1.1(v) (Account Deletion).
  */
 export async function deleteCurrentUserAccount(): Promise<void> {
@@ -554,78 +529,18 @@ export async function deleteCurrentUserAccount(): Promise<void> {
     throw new Error('You must be signed in to delete your account.');
   }
 
-  const uid = user.uid;
-
-  // 1. Delete nested settings overrides and settings documents
+  // 1. Purge all server-side user data across Neon PostgreSQL and AWS S3
   try {
-    const settingsSnap = await getDocs(collection(db, 'users', uid, 'settings'));
-    for (const settingDoc of settingsSnap.docs) {
-      for (const overrideType of ['backgrounds', 'sprites', 'audio']) {
-        await deleteCollectionDocs([
-          'users',
-          uid,
-          'settings',
-          settingDoc.id,
-          'overrides',
-          overrideType,
-          'entries',
-        ]);
-        try {
-          await deleteDoc(
-            doc(db, 'users', uid, 'settings', settingDoc.id, 'overrides', overrideType),
-          );
-        } catch {
-          // Ignore if doc does not exist
-        }
-      }
-      try {
-        await deleteDoc(settingDoc.ref);
-      } catch {
-        // Ignore individual deletion failure
-      }
-    }
+    await apiFetch('/api/user/account', {
+      method: 'DELETE',
+    });
   } catch (error) {
-    console.warn('Settings cleanup warning during account deletion:', error);
+    console.warn('Server data cleanup warning during account deletion:', error);
   }
 
-  // 2. Delete top-level user subcollections
-  await Promise.all([
-    deleteCollectionDocs(['users', uid, 'progress']),
-    deleteCollectionDocs(['users', uid, 'readingStats']),
-    deleteCollectionDocs(['users', uid, 'readingSessions']),
-    deleteCollectionDocs(['users', uid, 'readingHistory']),
-  ]);
-
-  // 3. Delete per-novel subcollections (bookmarks, highlights, chats, vocabulary)
+  // 2. Finalize any pending Facebook data deletion receipt for this user
   try {
-    const novelsSnap = await getDocs(collection(db, 'users', uid, 'novels'));
-    for (const novelDoc of novelsSnap.docs) {
-      await Promise.all([
-        deleteCollectionDocs(['users', uid, 'novels', novelDoc.id, 'bookmarks']),
-        deleteCollectionDocs(['users', uid, 'novels', novelDoc.id, 'highlights']),
-        deleteCollectionDocs(['users', uid, 'novels', novelDoc.id, 'chats']),
-        deleteCollectionDocs(['users', uid, 'novels', novelDoc.id, 'vocabulary']),
-      ]);
-      try {
-        await deleteDoc(novelDoc.ref);
-      } catch {
-        // Ignore if parent doc does not exist
-      }
-    }
-  } catch (error) {
-    console.warn('Novel subcollections cleanup warning during account deletion:', error);
-  }
-
-  // 4. Delete user profile document
-  try {
-    await deleteDoc(doc(db, 'users', uid));
-  } catch (error) {
-    console.warn('User profile doc deletion warning:', error);
-  }
-
-  // 4b. Finalize any pending Facebook data deletion receipt for this user
-  try {
-    await fetch('/api/facebook/complete-client-deletion', {
+    await apiFetch('/api/facebook/complete-client-deletion', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),

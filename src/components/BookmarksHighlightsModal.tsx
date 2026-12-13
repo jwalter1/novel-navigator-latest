@@ -18,16 +18,12 @@ import {
   BookA,
   BookOpen,
   Loader2,
-  Share2,
-  Mail,
-  Download,
-  MessageCircle,
   ChevronDown,
   CalendarDays,
   List,
   Layers,
   RotateCcw,
-  Image as ImageIcon,
+  Share2,
 } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { Button } from '@/components/ui/button';
@@ -39,32 +35,10 @@ import { extractSingleVocabWord } from '../lib/vocabularyExtractor';
 import { getLocalDateKey, shiftLocalDateKey } from '../services/readingStatsService';
 import { NovelMetadata } from '../types';
 import { ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
-import {
-  shareHighlightCardToFacebook,
-  type QuoteSharePayload,
-} from '../lib/quoteImageGenerator';
-import {
-  buildBlueskyShareIntentUrl,
-  buildGmailShareIntentUrl,
-  buildRedditShareIntentUrl,
-  buildSmsShareIntentUrl,
-  buildThreadsShareIntentUrl,
-  buildWhatsAppShareIntentUrl,
-  buildXShareIntentUrl,
-  canUseNativeWebShare,
-  copyTextToClipboard,
-  triggerNativeWebShare,
-} from '../lib/socialShare';
-import {
-  BlueskyBrandIcon,
-  FacebookBrandIcon,
-  RedditBrandIcon,
-  ThreadsBrandIcon,
-  WhatsAppBrandIcon,
-  XBrandIcon,
-} from './SocialShareIcons';
+import type { QuoteSharePayload } from '../lib/quoteImageGenerator';
 import { AnchoredDropdownPortal, type AnchoredDropdownAlign } from './AnchoredDropdownPortal';
 import { ImportPopularHighlightsPanel } from './ImportPopularHighlightsPanel';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 import type {
   DiscoveredHighlightCandidate,
   MatchedHighlightLocation,
@@ -159,14 +133,6 @@ export function BookmarksHighlightsModal({
   const [tagInput, setTagInput] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
-  const [shareMenuTarget, setShareMenuTarget] = useState<string | null>(null);
-  const [shareFeedback, setShareFeedback] = useState<{ targetId: string; label: string } | null>(null);
-  const [shareError, setShareError] = useState<string | null>(null);
-  const [facebookShareBusyId, setFacebookShareBusyId] = useState<string | null>(null);
-  const [facebookReadyLink, setFacebookReadyLink] = useState<{
-    targetId: string;
-    facebookShareUrl: string;
-  } | null>(null);
   const [expandedInsightIds, setExpandedInsightIds] = useState<Set<string>>(() => new Set());
   const [addingVocabId, setAddingVocabId] = useState<string | null>(null);
   const [addedVocabIds, setAddedVocabIds] = useState<Set<string>>(() => new Set());
@@ -194,11 +160,6 @@ export function BookmarksHighlightsModal({
       setSelectedTags([]);
       setTagMatchMode('any');
       setSearchQuery('');
-      setShareMenuTarget(null);
-      setShareFeedback(null);
-      setShareError(null);
-      setFacebookShareBusyId(null);
-      setFacebookReadyLink(null);
       setExpandedInsightIds(new Set());
       setIsImportPanelOpen(false);
       if (initialEditingItem) {
@@ -753,422 +714,6 @@ export function BookmarksHighlightsModal({
     return `${text.slice(0, Math.max(0, maxLength - 1)).trimEnd()}…`;
   };
 
-  const buildAttributionContext = (
-    novelId: string,
-    chapterTitle: string,
-    sceneTitle?: string,
-    includeBook = true,
-  ) => {
-    const bookTitle = getNovelTitle(novelId);
-    const author = getNovelAuthor(novelId);
-    const parts: string[] = [];
-    if (includeBook) {
-      parts.push(author ? `${bookTitle} by ${author}` : bookTitle);
-    }
-    if (chapterTitle) {
-      parts.push(chapterTitle);
-    }
-    if (sceneTitle && sceneTitle !== chapterTitle) {
-      parts.push(sceneTitle);
-    }
-    return parts.join(' • ');
-  };
-
-  const formatPassageWithContext = (text: string, context: string) => {
-    const cleanText = text.trim();
-    if (!context) return `"${cleanText}"`;
-    return `"${cleanText}"\n— ${context}`;
-  };
-
-  const formatXWithContext = (text: string, context: string) => {
-    const cleanText = text.replace(/\s+/g, ' ').trim();
-    const suffix = context ? `\n— ${context}` : '';
-    const maxQuoteLen = Math.max(40, 280 - suffix.length - 2);
-    const fittedQuote = truncateText(cleanText, maxQuoteLen);
-    return truncateText(`"${fittedQuote}"${suffix}`, 280);
-  };
-
-  interface SharePayload {
-    title: string;
-    quoteText: string;
-    shortContext: string;
-    fullText: string;
-    xText: string;
-    filename: string;
-  }
-
-  const getCollectionSharePayload = (): SharePayload | null => {
-    const singleBookTitle = bookFilter !== 'all' ? getNovelTitle(bookFilter) : null;
-    const singleBookAuthor = bookFilter !== 'all' ? getNovelAuthor(bookFilter) : '';
-    if (activeTab === 'highlights') {
-      if (filteredHighlights.length === 0) return null;
-      const title = singleBookTitle
-        ? `Highlights from ${singleBookTitle}${singleBookAuthor ? ` by ${singleBookAuthor}` : ''}`
-        : `Reading Highlights (${filteredHighlights.length})`;
-      const fullText = filteredHighlights
-        .map((h) =>
-          formatPassageWithContext(
-            h.text,
-            buildAttributionContext(h.novelId, h.chapterTitle, h.sceneTitle, true),
-          ),
-        )
-        .join('\n\n');
-      const first = filteredHighlights[0];
-      const firstContext =
-        filteredHighlights.length === 1
-          ? buildAttributionContext(first.novelId, first.chapterTitle, first.sceneTitle, true)
-          : `${buildAttributionContext(first.novelId, first.chapterTitle, undefined, true)} (+${filteredHighlights.length - 1} more)`;
-      return {
-        title,
-        quoteText: first.text,
-        shortContext: firstContext,
-        fullText,
-        xText: formatXWithContext(first.text, firstContext),
-        filename: `highlights-${slugify(singleBookTitle || 'all-books')}.txt`,
-      };
-    } else {
-      if (filteredBookmarks.length === 0) return null;
-      const title = singleBookTitle
-        ? `Bookmarks from ${singleBookTitle}${singleBookAuthor ? ` by ${singleBookAuthor}` : ''}`
-        : `Reading Bookmarks (${filteredBookmarks.length})`;
-      const fullText = filteredBookmarks
-        .map((b) =>
-          formatPassageWithContext(
-            b.previewText,
-            buildAttributionContext(b.novelId, b.chapterTitle, b.sceneTitle, true),
-          ),
-        )
-        .join('\n\n');
-      const first = filteredBookmarks[0];
-      const firstContext =
-        filteredBookmarks.length === 1
-          ? buildAttributionContext(first.novelId, first.chapterTitle, first.sceneTitle, true)
-          : `${buildAttributionContext(first.novelId, first.chapterTitle, undefined, true)} (+${filteredBookmarks.length - 1} more)`;
-      return {
-        title,
-        quoteText: first.previewText,
-        shortContext: firstContext,
-        fullText,
-        xText: formatXWithContext(first.previewText, firstContext),
-        filename: `bookmarks-${slugify(singleBookTitle || 'all-books')}.txt`,
-      };
-    }
-  };
-
-  const getHighlightSharePayload = (highlight: Highlight): SharePayload => {
-    const bookTitle = getNovelTitle(highlight.novelId);
-    const context = buildAttributionContext(highlight.novelId, highlight.chapterTitle, highlight.sceneTitle, true);
-    const shortContext = buildAttributionContext(highlight.novelId, highlight.chapterTitle, undefined, true);
-    return {
-      title: `Highlight from ${bookTitle}`,
-      quoteText: highlight.text,
-      shortContext,
-      fullText: formatPassageWithContext(highlight.text, context),
-      xText: formatXWithContext(highlight.text, shortContext),
-      filename: `highlight-${slugify(bookTitle)}-${slugify(highlight.chapterTitle)}.txt`,
-    };
-  };
-
-  const getBookmarkSharePayload = (bookmark: Bookmark): SharePayload => {
-    const bookTitle = getNovelTitle(bookmark.novelId);
-    const context = buildAttributionContext(bookmark.novelId, bookmark.chapterTitle, bookmark.sceneTitle, true);
-    const shortContext = buildAttributionContext(bookmark.novelId, bookmark.chapterTitle, undefined, true);
-    return {
-      title: `Bookmark from ${bookTitle}`,
-      quoteText: bookmark.previewText,
-      shortContext,
-      fullText: formatPassageWithContext(bookmark.previewText, context),
-      xText: formatXWithContext(bookmark.previewText, shortContext),
-      filename: `bookmark-${slugify(bookTitle)}-${slugify(bookmark.chapterTitle)}.txt`,
-    };
-  };
-
-  const notifyShareAction = (targetId: string, label: string, closeMenu = true) => {
-    setShareError(null);
-    setShareFeedback({ targetId, label });
-    if (closeMenu) {
-      setShareMenuTarget(null);
-    }
-    setTimeout(() => {
-      setShareFeedback((prev) => (prev?.targetId === targetId ? null : prev));
-    }, 2200);
-  };
-
-  const handleCopySocialQuote = async (payload: SharePayload, targetId: string) => {
-    const ok = await copyTextToClipboard(payload.fullText);
-    if (ok) {
-      notifyShareAction(targetId, 'Quote copied');
-    } else {
-      setShareError('Unable to copy quote to clipboard.');
-      setTimeout(() => setShareError(null), 2500);
-    }
-  };
-
-  const handleNativeShare = async (payload: SharePayload, targetId: string) => {
-    const result = await triggerNativeWebShare({
-      title: payload.title,
-      text: payload.fullText,
-    });
-    if (result === 'shared') {
-      notifyShareAction(targetId, 'Shared');
-    }
-  };
-
-  const handleDownloadShare = (payload: SharePayload, targetId: string) => {
-    try {
-      const blob = new Blob([payload.fullText], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = payload.filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-      notifyShareAction(targetId, 'Downloaded!');
-    } catch (err) {
-      console.error('Failed to download file:', err);
-      setShareError('Unable to download file.');
-      setTimeout(() => setShareError(null), 2500);
-    }
-  };
-
-  const handleShareCardToFacebook = async (
-    quoteCardPayload: QuoteSharePayload,
-    targetId: string,
-    closeMenu = false,
-  ) => {
-    if (facebookShareBusyId) return;
-    setShareError(null);
-    setFacebookShareBusyId(targetId);
-    try {
-      const published = await shareHighlightCardToFacebook(quoteCardPayload, {
-        isDarkMode,
-      });
-      setFacebookReadyLink({
-        targetId,
-        facebookShareUrl: published.facebookShareUrl,
-      });
-      notifyShareAction(targetId, 'Facebook ready', closeMenu);
-    } catch (err) {
-      setShareError(
-        err instanceof Error
-          ? err.message
-          : 'Could not publish highlight card for Facebook.',
-      );
-      setTimeout(() => setShareError(null), 3500);
-    } finally {
-      setFacebookShareBusyId((prev) => (prev === targetId ? null : prev));
-    }
-  };
-
-  const nativeShareAvailable = canUseNativeWebShare();
-
-  const renderShareOptions = (
-    payload: SharePayload,
-    targetId: string,
-    layout: 'dropdown' | 'inline',
-    quoteCardPayload?: QuoteSharePayload,
-    options?: { excludePrimarySocials?: boolean },
-  ) => {
-    const gmailHref = buildGmailShareIntentUrl(payload.title, payload.fullText);
-    const xHref = buildXShareIntentUrl(payload.quoteText, payload.shortContext);
-    const threadsHref = buildThreadsShareIntentUrl(payload.quoteText, payload.shortContext);
-    const blueskyHref = buildBlueskyShareIntentUrl(payload.quoteText, payload.shortContext);
-    const whatsappHref = buildWhatsAppShareIntentUrl(payload.quoteText, payload.shortContext);
-    const redditHref = buildRedditShareIntentUrl(
-      payload.title,
-      payload.quoteText,
-      payload.shortContext,
-    );
-    const iMessageHref = buildSmsShareIntentUrl(payload.fullText);
-    const excludePrimary = Boolean(options?.excludePrimarySocials);
-
-    const itemClass =
-      layout === 'dropdown'
-        ? cn(
-            'w-full flex items-center gap-2.5 px-3 py-2 text-xs font-sans font-medium rounded-md transition-colors cursor-pointer text-left',
-            isDarkMode
-              ? 'text-[#ece6dd] hover:bg-[#2a231c]'
-              : 'text-[#21150c] hover:bg-[#c1a67d]',
-          )
-        : cn(
-            'inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-sans font-medium rounded-md border transition-colors cursor-pointer whitespace-nowrap',
-            isDarkMode
-              ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd] hover:bg-[#2c251f]'
-              : 'bg-[#decaa9] border-[#96784e] text-[#21150c] hover:bg-[#c1a67d]',
-          );
-
-    return (
-      <>
-        {!excludePrimary && onShareQuoteImage && quoteCardPayload && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShareMenuTarget(null);
-              onShareQuoteImage(quoteCardPayload);
-            }}
-            className={itemClass}
-            title="Create aesthetic quote image for Facebook, Instagram, X, or Pinterest"
-          >
-            <ImageIcon className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span>Quote Card</span>
-          </button>
-        )}
-        {!excludePrimary && quoteCardPayload && (
-          <button
-            type="button"
-            disabled={facebookShareBusyId === targetId}
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleShareCardToFacebook(quoteCardPayload, targetId, true);
-            }}
-            className={itemClass}
-            title="Publish quote card and open Facebook post composer"
-          >
-            {facebookShareBusyId === targetId ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1877F2] shrink-0" />
-            ) : (
-              <FacebookBrandIcon className="w-3.5 h-3.5 text-[#1877F2] shrink-0" />
-            )}
-            <span>Facebook</span>
-          </button>
-        )}
-        {!excludePrimary && (
-          <>
-            <a
-              href={xHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                e.stopPropagation();
-                notifyShareAction(targetId, 'Opened X');
-              }}
-              className={itemClass}
-            >
-              <XBrandIcon className="w-3 h-3 shrink-0" />
-              <span>X</span>
-            </a>
-            <a
-              href={threadsHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                e.stopPropagation();
-                notifyShareAction(targetId, 'Opened Threads');
-              }}
-              className={itemClass}
-            >
-              <ThreadsBrandIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Threads</span>
-            </a>
-            <a
-              href={blueskyHref}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                e.stopPropagation();
-                notifyShareAction(targetId, 'Opened Bluesky');
-              }}
-              className={itemClass}
-            >
-              <BlueskyBrandIcon className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
-              <span>Bluesky</span>
-            </a>
-          </>
-        )}
-        <a
-          href={whatsappHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => {
-            e.stopPropagation();
-            notifyShareAction(targetId, 'Opened WhatsApp');
-          }}
-          className={itemClass}
-        >
-          <WhatsAppBrandIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>WhatsApp</span>
-        </a>
-        <a
-          href={redditHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => {
-            e.stopPropagation();
-            notifyShareAction(targetId, 'Opened Reddit');
-          }}
-          className={itemClass}
-        >
-          <RedditBrandIcon className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
-          <span>Reddit</span>
-        </a>
-        <a
-          href={gmailHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => {
-            e.stopPropagation();
-            notifyShareAction(targetId, 'Gmail opened');
-          }}
-          className={itemClass}
-        >
-          <Mail className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-          <span>Gmail</span>
-        </a>
-        {!excludePrimary && (
-          <a
-            href={iMessageHref}
-            onClick={(e) => {
-              e.stopPropagation();
-              notifyShareAction(targetId, 'iMessage opened');
-            }}
-            className={itemClass}
-          >
-            <MessageCircle className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-            <span>iMessage</span>
-          </a>
-        )}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            void handleCopySocialQuote(payload, targetId);
-          }}
-          className={itemClass}
-        >
-          <Copy className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 shrink-0" />
-          <span>Copy Quote</span>
-        </button>
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            handleDownloadShare(payload, targetId);
-          }}
-          className={itemClass}
-        >
-          <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>Download</span>
-        </button>
-        {nativeShareAvailable && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void handleNativeShare(payload, targetId);
-            }}
-            className={itemClass}
-          >
-            <Share2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span>System Share</span>
-          </button>
-        )}
-      </>
-    );
-  };
-
   const renderInlineEditor = (onSave: () => Promise<void>) => {
     const suggestedTags = allKnownTags
       .map((t) => t.label)
@@ -1369,7 +914,6 @@ export function BookmarksHighlightsModal({
               onClick={() => {
                 onTabChange('highlights');
                 cancelEditing();
-                setShareMenuTarget(null);
               }}
               className={cn(
                 'text-sm font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap',
@@ -1390,7 +934,6 @@ export function BookmarksHighlightsModal({
               onClick={() => {
                 onTabChange('bookmarks');
                 cancelEditing();
-                setShareMenuTarget(null);
               }}
               className={cn(
                 'text-sm font-bold font-serif pb-0.5 relative transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap',
@@ -1435,45 +978,6 @@ export function BookmarksHighlightsModal({
                 <span>Import</span>
               </Button>
             )}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                setShareMenuTarget((prev) => (prev === 'header' ? null : 'header'))
-              }
-              disabled={
-                activeTab === 'highlights'
-                  ? filteredHighlights.length === 0
-                  : filteredBookmarks.length === 0
-              }
-              aria-expanded={shareMenuTarget === 'header'}
-              title={
-                activeTab === 'highlights'
-                  ? 'Share visible highlights'
-                  : 'Share visible bookmarks'
-              }
-              className={cn(
-                'h-6 px-2 text-[11px] font-sans font-semibold whitespace-nowrap cursor-pointer gap-1',
-                shareMenuTarget === 'header'
-                  ? 'border-amber-600 bg-amber-600/15 text-amber-800 dark:text-amber-300'
-                  : isDarkMode
-                    ? 'border-[#3d342b] bg-[#211c18] text-[#ece6dd] hover:bg-[#2c251f]'
-                    : 'border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]',
-              )}
-            >
-              {shareFeedback?.targetId === 'header' ? (
-                <>
-                  <Check className="w-3 h-3 text-emerald-600" />
-                  <span>{shareFeedback.label}</span>
-                </>
-              ) : (
-                <>
-                  <Share2 className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                  <span>Share</span>
-                </>
-              )}
-            </Button>
             {canSyncCloud && onSyncCloud && (
               <Button
                 variant="ghost"
@@ -1503,32 +1007,6 @@ export function BookmarksHighlightsModal({
             </Button>
           </div>
         </div>
-
-        {shareMenuTarget === 'header' && (() => {
-          const collectionPayload = getCollectionSharePayload();
-          if (!collectionPayload) return null;
-          return (
-            <div
-              className={cn(
-                'mb-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5 shrink-0',
-                isDarkMode
-                  ? 'bg-[#171310] border-[#3d342b]'
-                  : 'bg-[#d4bc97] border-[#b2956b]',
-              )}
-            >
-              <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-400 mr-0.5">
-                Share {activeTab === 'highlights' ? `${filteredHighlights.length}` : `${filteredBookmarks.length}`}:
-              </span>
-              {renderShareOptions(collectionPayload, 'header', 'inline')}
-            </div>
-          );
-        })()}
-
-        {shareError && (
-          <div className="mb-1.5 px-2 py-1 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-[11px] text-red-700 dark:text-red-300 shrink-0">
-            {shareError}
-          </div>
-        )}
 
         {/* Compact Search, Novel & Chapter Filter Toolbar */}
         <div className="flex flex-wrap items-center gap-1.5 mb-1.5 shrink-0 font-sans">
@@ -1589,24 +1067,31 @@ export function BookmarksHighlightsModal({
             )}
 
             {booksWithSavedItems.length > 0 && (
-              <select
+              <SearchableBookDropdown
                 value={bookFilter}
-                onChange={(e) => setBookFilter(e.target.value)}
-                aria-label="Filter by novel"
-                className={cn(
-                  'h-7 rounded-md border px-1.5 text-[11px] font-sans max-w-[165px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600 shrink-0',
-                  isDarkMode
-                    ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
-                    : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
+                onChange={setBookFilter}
+                isDarkMode={isDarkMode}
+                ariaLabel="Filter by novel"
+                placeholder="Search novels…"
+                allOption={{
+                  value: 'all',
+                  label: 'All Novels',
+                  count: booksWithSavedItems.length,
+                }}
+                options={booksWithSavedItems.map((book) => ({
+                  value: book.id,
+                  label: book.title,
+                  count: book.activeCount,
+                }))}
+                className="max-w-[185px] shrink-0"
+                triggerClassName={cn(
+                  'h-7 px-2 text-[11px]',
+                  bookFilter === 'all' &&
+                    (isDarkMode
+                      ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
+                      : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]'),
                 )}
-              >
-                <option value="all">All Novels ({booksWithSavedItems.length})</option>
-                {booksWithSavedItems.map((book) => (
-                  <option key={book.id} value={book.id}>
-                    {book.title} ({book.activeCount})
-                  </option>
-                ))}
-              </select>
+              />
             )}
 
             {availableChapters.length > 0 && (
@@ -1908,23 +1393,32 @@ export function BookmarksHighlightsModal({
                             <Pencil className="w-3 h-3 mr-1" />
                             <span>{bookmark.note || bookmark.tags?.length ? 'Edit' : 'Note'}</span>
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-gray-400 hover:text-[#241910] dark:hover:text-white h-6 w-6 cursor-pointer"
-                            onClick={() =>
-                              setShareMenuTarget((prev) =>
-                                prev === `bookmark:${bookmark.id}` ? null : `bookmark:${bookmark.id}`,
-                              )
-                            }
-                            title="Share bookmark"
-                          >
-                            {shareFeedback?.targetId === `bookmark:${bookmark.id}` ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
-                            ) : (
+                          {onShareQuoteImage && bookmark.previewText?.trim() && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="text-amber-700 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 h-6 w-6 cursor-pointer"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onShareQuoteImage({
+                                  text: bookmark.previewText.trim(),
+                                  bookTitle:
+                                    novelMetaMap.get(bookmark.novelId)?.title ||
+                                    bookmark.novelId,
+                                  author:
+                                    novelMetaMap.get(bookmark.novelId)?.author ||
+                                    '',
+                                  chapterTitle: bookmark.chapterTitle,
+                                  coverImage:
+                                    novelMetaMap.get(bookmark.novelId)?.coverImage,
+                                });
+                              }}
+                              title="Share quote card"
+                              aria-label="Share quote card"
+                            >
                               <Share2 className="w-3 h-3" />
-                            )}
-                          </Button>
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon"
@@ -1996,40 +1490,6 @@ export function BookmarksHighlightsModal({
                               </button>
                             );
                           })}
-                        </div>
-                      )}
-
-                      {shareMenuTarget === `bookmark:${bookmark.id}` && (
-                        <div
-                          className={cn(
-                            'mt-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5',
-                            isDarkMode
-                              ? 'bg-[#171310] border-[#3d342b]'
-                              : 'bg-[#d4bc97] border-[#dcd0bf]',
-                          )}
-                        >
-                          <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400 mr-1">
-                            Share via:
-                          </span>
-                          {renderShareOptions(
-                            getBookmarkSharePayload(bookmark),
-                            `bookmark:${bookmark.id}`,
-                            'inline',
-                            bookmark.previewText?.trim()
-                              ? {
-                                  text: bookmark.previewText.trim(),
-                                  bookTitle:
-                                    novelMetaMap.get(bookmark.novelId)?.title ||
-                                    bookmark.novelId,
-                                  author:
-                                    novelMetaMap.get(bookmark.novelId)?.author ||
-                                    '',
-                                  chapterTitle: bookmark.chapterTitle,
-                                  coverImage:
-                                    novelMetaMap.get(bookmark.novelId)?.coverImage,
-                                }
-                              : undefined,
-                          )}
                         </div>
                       )}
 
@@ -2306,8 +1766,6 @@ export function BookmarksHighlightsModal({
                   const isEditing = editingKey === `highlight:${highlight.id}`;
                   const isInsightExpanded = expandedInsightIds.has(highlight.id);
                   const showNovelLabel = !hideBookBadge;
-                  const highlightSharePayload = getHighlightSharePayload(highlight);
-                  const highlightShareTargetId = `highlight:${highlight.id}`;
                   const highlightQuoteCardPayload: QuoteSharePayload = {
                     text: highlight.text,
                     bookTitle:
@@ -2316,27 +1774,6 @@ export function BookmarksHighlightsModal({
                     chapterTitle: highlight.chapterTitle,
                     coverImage: novelMetaMap.get(highlight.novelId)?.coverImage,
                   };
-                  const highlightXHref = buildXShareIntentUrl(
-                    highlightSharePayload.quoteText,
-                    highlightSharePayload.shortContext,
-                  );
-                  const highlightThreadsHref = buildThreadsShareIntentUrl(
-                    highlightSharePayload.quoteText,
-                    highlightSharePayload.shortContext,
-                  );
-                  const highlightBlueskyHref = buildBlueskyShareIntentUrl(
-                    highlightSharePayload.quoteText,
-                    highlightSharePayload.shortContext,
-                  );
-                  const highlightIMessageHref = buildSmsShareIntentUrl(
-                    highlightSharePayload.fullText,
-                  );
-                  const isHighlightShareExpanded =
-                    shareMenuTarget === highlightShareTargetId;
-                  const activeHighlightShareFeedback =
-                    shareFeedback?.targetId === highlightShareTargetId
-                      ? shareFeedback.label
-                      : null;
 
                   const highlightChapterKey = makeChapterKey(
                     highlight.novelId,
@@ -2575,11 +2012,10 @@ export function BookmarksHighlightsModal({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setShareMenuTarget(null);
                                 onShareQuoteImage(highlightQuoteCardPayload);
                               }}
-                              title="Create quote card for Facebook, Instagram, X, or Pinterest"
-                              aria-label="Create quote card"
+                              title="Share quote card"
+                              aria-label="Share quote card"
                               className={cn(
                                 'inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
                                 isDarkMode
@@ -2587,156 +2023,9 @@ export function BookmarksHighlightsModal({
                                   : 'bg-[#d5bd97] border-[#9f8157] text-[#24170c] hover:bg-[#c6aa80]',
                               )}
                             >
-                              <ImageIcon className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span>Quote Card</span>
+                              <Share2 className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span>Share</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={facebookShareBusyId === highlightShareTargetId}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleShareCardToFacebook(
-                                highlightQuoteCardPayload,
-                                highlightShareTargetId,
-                                false,
-                              );
-                            }}
-                            title="Open a Facebook post with this highlight card preview"
-                            aria-label="Share highlight card on Facebook"
-                            className={cn(
-                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60',
-                              isDarkMode
-                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
-                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
-                            )}
-                          >
-                            {facebookShareBusyId === highlightShareTargetId ? (
-                              <Loader2 className="w-3 h-3 animate-spin text-[#1877F2] shrink-0" />
-                            ) : (
-                              <FacebookBrandIcon className="w-3 h-3 text-[#1877F2] shrink-0" />
-                            )}
-                            <span className="hidden sm:inline">Facebook</span>
-                          </button>
-                          <a
-                            href={highlightXHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              notifyShareAction(highlightShareTargetId, 'Opened X', false);
-                            }}
-                            title="Share quote on X"
-                            aria-label="Share quote on X"
-                            className={cn(
-                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                              isDarkMode
-                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
-                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
-                            )}
-                          >
-                            <XBrandIcon className="w-3 h-3 shrink-0" />
-                            <span className="hidden sm:inline">X</span>
-                          </a>
-                          <a
-                            href={highlightThreadsHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              notifyShareAction(highlightShareTargetId, 'Opened Threads', false);
-                            }}
-                            title="Share quote on Threads"
-                            aria-label="Share quote on Threads"
-                            className={cn(
-                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                              isDarkMode
-                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
-                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
-                            )}
-                          >
-                            <ThreadsBrandIcon className="w-3 h-3 shrink-0" />
-                            <span className="hidden md:inline">Threads</span>
-                          </a>
-                          <a
-                            href={highlightBlueskyHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              notifyShareAction(highlightShareTargetId, 'Opened Bluesky', false);
-                            }}
-                            title="Share quote on Bluesky"
-                            aria-label="Share quote on Bluesky"
-                            className={cn(
-                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                              isDarkMode
-                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
-                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
-                            )}
-                          >
-                            <BlueskyBrandIcon className="w-3 h-3 text-sky-500 dark:text-sky-400 shrink-0" />
-                            <span className="hidden lg:inline">Bluesky</span>
-                          </a>
-                          <a
-                            href={highlightIMessageHref}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              notifyShareAction(highlightShareTargetId, 'iMessage opened', false);
-                            }}
-                            title="Share quote via iMessage"
-                            aria-label="Share quote via iMessage"
-                            className={cn(
-                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                              isDarkMode
-                                ? 'text-[#cfc3b3] hover:text-white hover:bg-white/10'
-                                : 'text-[#3a2a1c] hover:text-[#1b1109] hover:bg-black/8',
-                            )}
-                          >
-                            <MessageCircle className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                            <span className="hidden sm:inline">iMessage</span>
-                          </a>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setShareMenuTarget((prev) =>
-                                prev === highlightShareTargetId ? null : highlightShareTargetId,
-                              );
-                            }}
-                            aria-expanded={isHighlightShareExpanded}
-                            title="More social sharing options (WhatsApp, Reddit, Gmail, Copy, Download)"
-                            aria-label="More sharing options"
-                            className={cn(
-                              'inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                              isHighlightShareExpanded
-                                ? isDarkMode
-                                  ? 'bg-amber-600/20 text-amber-200'
-                                  : 'bg-[#c5aa80] text-[#1b1109]'
-                                : isDarkMode
-                                  ? 'text-[#a89b8b] hover:text-white hover:bg-white/10'
-                                  : 'text-[#5b4733] hover:text-[#1b1109] hover:bg-black/8',
-                            )}
-                          >
-                            <Share2 className="w-3 h-3 shrink-0" />
-                            <span>More</span>
-                          </button>
-                          {activeHighlightShareFeedback && (
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400 ml-1">
-                              <Check className="w-3 h-3 shrink-0" />
-                              <span>{activeHighlightShareFeedback}</span>
-                            </span>
-                          )}
-                          {facebookReadyLink?.targetId === highlightShareTargetId && (
-                            <a
-                              href={facebookReadyLink.facebookShareUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-0.5 text-[10.5px] font-medium underline underline-offset-2 text-[#1877F2] hover:opacity-80 ml-1 whitespace-nowrap"
-                            >
-                              <span>Open Post</span>
-                            </a>
                           )}
                         </div>
                         <div className="flex items-center gap-1 ml-auto">
@@ -2802,29 +2091,6 @@ export function BookmarksHighlightsModal({
                           </Button>
                         </div>
                       </div>
-
-                      {isHighlightShareExpanded && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className={cn(
-                            'mt-1.5 p-2 rounded-md border flex items-center flex-wrap gap-1.5',
-                            isDarkMode
-                              ? 'bg-[#171310] border-[#3d342b]'
-                              : 'bg-[#d4bc97] border-[#b2956b]',
-                          )}
-                        >
-                          <span className="text-[10px] font-sans font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-400 mr-0.5">
-                            More ways:
-                          </span>
-                          {renderShareOptions(
-                            highlightSharePayload,
-                            highlightShareTargetId,
-                            'inline',
-                            highlightQuoteCardPayload,
-                            { excludePrimarySocials: true },
-                          )}
-                        </div>
-                      )}
                     </div>
                   );
                 };

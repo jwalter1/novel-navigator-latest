@@ -21,6 +21,7 @@ import {
   SlidersHorizontal,
   Terminal,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -32,10 +33,13 @@ import {
   getBookImportJob,
   markHeadlessItemFirestoreSynced,
   pauseHeadlessImportBatch,
+  pruneHeadlessAlreadyImported,
   publishBookImportJob,
   publishHeadlessReviewItem,
+  rectifyImportJobQueue,
   resumeHeadlessImportBatch,
   retryFailedHeadlessImportItems,
+  rollbackImportQueueRectification,
   runBookImportJobInBackground,
   skipHeadlessImportItem,
   updateHeadlessImportSettings,
@@ -47,7 +51,10 @@ import {
 } from "../services/importService";
 import { saveImportedCatalogRecord } from "../services/novelService";
 import { invalidateClientNovelCache } from "../data/bookData";
-import { updateImportQueueItem } from "../services/importQueueService";
+import {
+  syncImportQueueFromCloud,
+  updateImportQueueItem,
+} from "../services/importQueueService";
 import { formatUsd } from "../lib/importCostEstimator";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
 import type { BookImportDraft } from "./BookImporterTab";
@@ -149,6 +156,89 @@ function getStatusDisplay(
   }
 }
 
+function getStableJobKey(job: UnifiedImportJobDto): string {
+  if (job.batchId && job.batchItemId) {
+    return `batch:${job.batchId}:${job.batchItemId}`;
+  }
+  return job.id;
+}
+
+const JOB_STATUS_GROUP_RANK: Record<UnifiedImportJobStatus, number> = {
+  running: 0,
+  awaiting_review: 1,
+  paused: 2,
+  queued: 3,
+  failed: 10,
+  completed: 10,
+  cancelled: 10,
+  skipped: 10,
+};
+
+/**
+ * Preserves the exact relative order of jobs whose status has not changed
+ * since the previous snapshot, while letting jobs whose status changed (or
+ * newly arrived jobs) take their server-sorted position in their status group.
+ */
+function stabilizeJobOrder(
+  incomingJobs: UnifiedImportJobDto[],
+  prevPositions: Map<string, { status: UnifiedImportJobStatus; index: number }>,
+): UnifiedImportJobDto[] {
+  if (prevPositions.size === 0 || incomingJobs.length <= 1) {
+    prevPositions.clear();
+    incomingJobs.forEach((job, idx) => {
+      prevPositions.set(getStableJobKey(job), { status: job.status, index: idx });
+    });
+    return incomingJobs;
+  }
+
+  const groupBuckets = new Map<number, UnifiedImportJobDto[]>();
+  const groupOrder: number[] = [];
+  for (const job of incomingJobs) {
+    const groupRank = JOB_STATUS_GROUP_RANK[job.status] ?? 10;
+    let bucket = groupBuckets.get(groupRank);
+    if (!bucket) {
+      bucket = [];
+      groupBuckets.set(groupRank, bucket);
+      groupOrder.push(groupRank);
+    }
+    bucket.push(job);
+  }
+  groupOrder.sort((a, b) => a - b);
+
+  const stabilized: UnifiedImportJobDto[] = [];
+  for (const groupRank of groupOrder) {
+    const bucket = groupBuckets.get(groupRank)!;
+    const unchangedSlots: number[] = [];
+    const unchangedEntries: Array<{ job: UnifiedImportJobDto; prevIndex: number }> = [];
+
+    bucket.forEach((job, slotIdx) => {
+      const prev = prevPositions.get(getStableJobKey(job));
+      if (prev && prev.status === job.status) {
+        unchangedSlots.push(slotIdx);
+        unchangedEntries.push({ job, prevIndex: prev.index });
+      }
+    });
+
+    if (unchangedEntries.length <= 1) {
+      stabilized.push(...bucket);
+      continue;
+    }
+
+    unchangedEntries.sort((a, b) => a.prevIndex - b.prevIndex);
+    const merged = [...bucket];
+    unchangedSlots.forEach((slotIdx, i) => {
+      merged[slotIdx] = unchangedEntries[i].job;
+    });
+    stabilized.push(...merged);
+  }
+
+  prevPositions.clear();
+  stabilized.forEach((job, idx) => {
+    prevPositions.set(getStableJobKey(job), { status: job.status, index: idx });
+  });
+  return stabilized;
+}
+
 export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   isDarkMode = true,
   onOpenBook,
@@ -170,11 +260,18 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   const [expandedBatchIds, setExpandedBatchIds] = useState<Set<string>>(() => new Set());
   const [busyJobIds, setBusyJobIds] = useState<Set<string>>(() => new Set());
   const [isBatchActionBusy, setIsBatchActionBusy] = useState(false);
+  const [batchConcurrencyInput, setBatchConcurrencyInput] = useState<string>("1");
+  const [isRectifying, setIsRectifying] = useState(false);
+  const [lastRectifyRunId, setLastRectifyRunId] = useState<string | null>(null);
+  const [isRollingBackRectify, setIsRollingBackRectify] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const syncedJobIdsRef = useRef<Set<string>>(new Set());
   const syncingJobIdsRef = useRef<Set<string>>(new Set());
+  const stableOrderRef = useRef<Map<string, { status: UnifiedImportJobStatus; index: number }>>(
+    new Map(),
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -182,6 +279,13 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  const serverBatchConcurrency = overview?.headlessBatch?.state?.settings?.concurrency;
+  useEffect(() => {
+    if (typeof serverBatchConcurrency === "number" && Number.isFinite(serverBatchConcurrency)) {
+      setBatchConcurrencyInput(String(Math.max(1, Math.round(serverBatchConcurrency))));
+    }
+  }, [serverBatchConcurrency]);
 
   const reconcileCompletedBatchItems = useCallback(
     async (data: UnifiedImportOverviewResponseDto) => {
@@ -228,20 +332,27 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     [onBookImported],
   );
 
+  const overviewInFlightRef = useRef(false);
+
   const loadOverview = useCallback(
     async (forceRefresh = false, showSpinner = false) => {
+      if (!forceRefresh && overviewInFlightRef.current) return;
+      overviewInFlightRef.current = true;
       if (showSpinner) setIsRefreshing(true);
       try {
         const data = await fetchUnifiedImportOverview(forceRefresh);
         if (!mountedRef.current) return;
-        setOverview(data);
+        const stabilizedJobs = stabilizeJobOrder(data.jobs, stableOrderRef.current);
+        const stabilizedData = { ...data, jobs: stabilizedJobs };
+        setOverview(stabilizedData);
         setErrorBanner(null);
         onHeadlessStatusSync?.(data.headlessBatch);
-        void reconcileCompletedBatchItems(data);
+        void reconcileCompletedBatchItems(stabilizedData);
       } catch (err: any) {
         if (!mountedRef.current) return;
         setErrorBanner(err?.message || "Failed to load import job overview.");
       } finally {
+        overviewInFlightRef.current = false;
         if (mountedRef.current) {
           setIsLoading(false);
           setIsRefreshing(false);
@@ -252,7 +363,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   );
 
   useEffect(() => {
-    void loadOverview(true, false);
+    void loadOverview(false, false);
   }, [loadOverview]);
 
   const hasAnyActiveJob = Boolean(
@@ -265,7 +376,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   );
 
   useEffect(() => {
-    const intervalMs = hasAnyActiveJob ? 3000 : 12000;
+    const intervalMs = hasAnyActiveJob ? 4000 : 12000;
     const timer = window.setInterval(() => {
       void loadOverview(false, false);
     }, intervalMs);
@@ -282,7 +393,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   };
 
   const handleBatchControl = async (
-    action: "pause" | "resume" | "skip" | "retry_failed" | "clear",
+    action: "pause" | "resume" | "skip" | "retry_failed" | "clear" | "prune_imported",
   ) => {
     if (isBatchActionBusy) return;
     setIsBatchActionBusy(true);
@@ -294,10 +405,26 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       else if (action === "resume") res = await resumeHeadlessImportBatch();
       else if (action === "skip") res = await skipHeadlessImportItem();
       else if (action === "retry_failed") res = await retryFailedHeadlessImportItems();
-      else res = await clearHeadlessImportBatch();
+      else if (action === "prune_imported") {
+        const pruneRes = await pruneHeadlessAlreadyImported();
+        res = pruneRes;
+        setNoticeBanner(
+          pruneRes.removedCount > 0 || pruneRes.modeChangedToImport
+            ? `Removed ${pruneRes.removedCount} already-imported book${pruneRes.removedCount === 1 ? "" : "s"} from active batch (${pruneRes.remainingCount} remaining; reimport disabled).`
+            : "No already-imported books found in the active batch.",
+        );
+      } else res = await clearHeadlessImportBatch();
 
       onHeadlessStatusSync?.(res);
+      if (action === "pause") {
+        setNoticeBanner(
+          res.state.status === "paused"
+            ? "Batch paused (S3 checkpoints preserved)."
+            : "Pause signal sent — active books will pause cleanly at their current checkpoint.",
+        );
+      }
       await loadOverview(true, false);
+      void syncImportQueueFromCloud({ force: true });
     } catch (err: any) {
       setErrorBanner(err?.message || "Failed to update server batch.");
     } finally {
@@ -306,14 +433,16 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   };
 
   const handleBatchConcurrencyChange = async (nextConcurrency: number) => {
-    const clamped = Math.max(1, Math.min(10, Math.round(nextConcurrency)));
+    if (!Number.isFinite(nextConcurrency) || nextConcurrency < 1) return;
+    const normalized = Math.max(1, Math.round(nextConcurrency));
     if (isBatchActionBusy) return;
     setIsBatchActionBusy(true);
     setErrorBanner(null);
     try {
-      const res = await updateHeadlessImportSettings({ concurrency: clamped });
+      const res = await updateHeadlessImportSettings({ concurrency: normalized });
       onHeadlessStatusSync?.(res);
-      setNoticeBanner(`Updated batch concurrency to ${clamped}× parallel.`);
+      setBatchConcurrencyInput(String(normalized));
+      setNoticeBanner(`Updated batch concurrency to ${normalized}× parallel.`);
       await loadOverview(true, false);
     } catch (err: any) {
       setErrorBanner(err?.message || "Failed to update concurrency setting.");
@@ -322,9 +451,91 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     }
   };
 
+  const handleRectifyQueue = async () => {
+    if (isRectifying) return;
+    setIsRectifying(true);
+    setErrorBanner(null);
+    setNoticeBanner(null);
+    setLastRectifyRunId(null);
+    try {
+      const r = await rectifyImportJobQueue();
+      const parts: string[] = [];
+      if (r.repairedScratchPlans > 0) {
+        parts.push(`${r.repairedScratchPlans} plan${r.repairedScratchPlans === 1 ? "" : "s"} repaired from S3 artifacts`);
+      }
+      if (r.reconstructedBatchItems > 0) {
+        parts.push(`${r.reconstructedBatchItems} queue item${r.reconstructedBatchItems === 1 ? "" : "s"} reconstructed from S3 scratch`);
+      }
+      if (r.prunedOrphanScratchFolders > 0) {
+        parts.push(`${r.prunedOrphanScratchFolders} orphan scratch folder${r.prunedOrphanScratchFolders === 1 ? "" : "s"} invalidated`);
+      }
+      if (r.removedDuplicateScratchJobs > 0) {
+        parts.push(`${r.removedDuplicateScratchJobs} duplicate scratch job${r.removedDuplicateScratchJobs === 1 ? "" : "s"} invalidated`);
+      }
+      if (r.prunedPublishedScratchJobs > 0) {
+        parts.push(`${r.prunedPublishedScratchJobs} already-published scratch folder${r.prunedPublishedScratchJobs === 1 ? "" : "s"} invalidated`);
+      }
+      if (r.prunedDuplicateArchives > 0) {
+        parts.push(`${r.prunedDuplicateArchives} duplicate archive${r.prunedDuplicateArchives === 1 ? "" : "s"} invalidated`);
+      }
+      if (r.mergedDuplicateBatchItems > 0) {
+        parts.push(`${r.mergedDuplicateBatchItems} duplicate queue item${r.mergedDuplicateBatchItems === 1 ? "" : "s"} merged`);
+      }
+      if (r.relinkedBatchItems > 0) {
+        parts.push(`${r.relinkedBatchItems} queue item${r.relinkedBatchItems === 1 ? "" : "s"} relinked`);
+      }
+      const totalReset = r.resetStuckScratchPlans + r.resetStuckBatchItems;
+      if (totalReset > 0) {
+        parts.push(`${totalReset} stuck running status${totalReset === 1 ? "" : "es"} reset to paused`);
+      }
+      if (r.syncedCompletedBatchItems > 0) {
+        parts.push(`${r.syncedCompletedBatchItems} completed item${r.syncedCompletedBatchItems === 1 ? "" : "s"} synced`);
+      }
+      if (r.dedupedHistoryItems > 0) {
+        parts.push(`${r.dedupedHistoryItems} duplicate history record${r.dedupedHistoryItems === 1 ? "" : "s"} cleaned`);
+      }
+      const scanPrefix =
+        r.scannedScratchFolders > 0
+          ? `Scanned ${r.scannedScratchFolders} S3 scratch folder${r.scannedScratchFolders === 1 ? "" : "s"}`
+          : "Queue rectified";
+      if (r.runId && parts.length > 0) {
+        setLastRectifyRunId(r.runId);
+      }
+      setNoticeBanner(
+        parts.length > 0
+          ? `${scanPrefix}: ${parts.join(", ")} (zero files deleted; logged as ${r.runId || "reversible snapshot"}).`
+          : `${scanPrefix} — all plans and queue entries are consistent.`,
+      );
+      await loadOverview(true, false);
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to rectify import job queue.");
+    } finally {
+      if (mountedRef.current) setIsRectifying(false);
+    }
+  };
+
+  const handleRollbackRectification = async () => {
+    if (!lastRectifyRunId || isRollingBackRectify) return;
+    setIsRollingBackRectify(true);
+    setErrorBanner(null);
+    try {
+      const s = await rollbackImportQueueRectification(lastRectifyRunId);
+      setLastRectifyRunId(null);
+      setNoticeBanner(
+        `Reversed rectification ${s.runId}: restored ${s.restoredScratchFolders} invalidated scratch folder${s.restoredScratchFolders === 1 ? "" : "s"}, ${s.restoredModifiedPlans} plan${s.restoredModifiedPlans === 1 ? "" : "s"}, and ${s.restoredArchives} archive${s.restoredArchives === 1 ? "" : "s"}.`,
+      );
+      await loadOverview(true, true);
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to reverse queue rectification.");
+    } finally {
+      if (mountedRef.current) setIsRollingBackRectify(false);
+    }
+  };
+
   const handleRunSingleInBackground = async (job: UnifiedImportJobDto) => {
-    if (!job.jobId || busyJobIds.has(job.id)) return;
-    setJobBusy(job.id, true);
+    const stableKey = getStableJobKey(job);
+    if (!job.jobId || busyJobIds.has(stableKey)) return;
+    setJobBusy(stableKey, true);
     setErrorBanner(null);
     setNoticeBanner(null);
     try {
@@ -334,13 +545,14 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     } catch (err: any) {
       setErrorBanner(err?.message || `Failed to start "${job.title}" in background.`);
     } finally {
-      if (mountedRef.current) setJobBusy(job.id, false);
+      if (mountedRef.current) setJobBusy(stableKey, false);
     }
   };
 
   const handlePublishJob = async (job: UnifiedImportJobDto) => {
-    if (busyJobIds.has(job.id)) return;
-    setJobBusy(job.id, true);
+    const stableKey = getStableJobKey(job);
+    if (busyJobIds.has(stableKey)) return;
+    setJobBusy(stableKey, true);
     setErrorBanner(null);
     setNoticeBanner(null);
     try {
@@ -360,13 +572,14 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     } catch (err: any) {
       setErrorBanner(err?.message || `Failed to publish "${job.title}".`);
     } finally {
-      if (mountedRef.current) setJobBusy(job.id, false);
+      if (mountedRef.current) setJobBusy(stableKey, false);
     }
   };
 
   const handleRetryBatchItem = async (job: UnifiedImportJobDto) => {
-    if (!job.batchItemId || busyJobIds.has(job.id)) return;
-    setJobBusy(job.id, true);
+    const stableKey = getStableJobKey(job);
+    if (!job.batchItemId || busyJobIds.has(stableKey)) return;
+    setJobBusy(stableKey, true);
     setErrorBanner(null);
     setNoticeBanner(null);
     try {
@@ -377,24 +590,26 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     } catch (err: any) {
       setErrorBanner(err?.message || `Failed to retry "${job.title}".`);
     } finally {
-      if (mountedRef.current) setJobBusy(job.id, false);
+      if (mountedRef.current) setJobBusy(stableKey, false);
     }
   };
 
   const handleDiscardScratch = async (job: UnifiedImportJobDto) => {
-    if (!job.jobId || busyJobIds.has(job.id)) return;
-    setJobBusy(job.id, true);
+    const stableKey = getStableJobKey(job);
+    if (!job.jobId || busyJobIds.has(stableKey)) return;
+    setJobBusy(stableKey, true);
     setConfirmDiscardJobId(null);
     setErrorBanner(null);
     setNoticeBanner(null);
     try {
       await discardBookImportJob(job.jobId);
       setNoticeBanner(`Discarded S3 scratch checkpoint for "${job.title}".`);
+      void syncImportQueueFromCloud({ force: true });
       await loadOverview(true, false);
     } catch (err: any) {
       setErrorBanner(err?.message || `Failed to discard checkpoint for "${job.title}".`);
     } finally {
-      if (mountedRef.current) setJobBusy(job.id, false);
+      if (mountedRef.current) setJobBusy(stableKey, false);
     }
   };
 
@@ -432,8 +647,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       if (
         statusFilter === "failed" &&
         job.status !== "failed" &&
-        job.status !== "cancelled" &&
-        job.status !== "skipped"
+        job.status !== "cancelled"
       ) {
         return false;
       }
@@ -449,6 +663,27 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       );
     });
   }, [overview?.jobs, originFilter, searchQuery, statusFilter]);
+
+  const runningBookKeys = useMemo(() => {
+    const keys = new Set<string>();
+    const normalize = (v?: string | null) =>
+      String(v || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+    for (const j of overview?.jobs || []) {
+      if (j.status !== "running") continue;
+      if (j.novelId) keys.add(`novel:${j.novelId.trim().toLowerCase()}`);
+      const baseTitle = String(j.title || "").split(/\s*(?::|—|–| - |;|\()\s*/)[0] || j.title;
+      const normTitle = normalize(baseTitle) || normalize(j.title);
+      if (normTitle) {
+        keys.add(`book:${normTitle}|${normalize(j.author)}`);
+      }
+    }
+    return keys;
+  }, [overview?.jobs]);
 
   const filteredBatches = useMemo(() => {
     const list = overview?.batchHistory || [];
@@ -491,6 +726,15 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     : 0;
 
   const summary = overview?.summary;
+  const failedOrStoppedCount = useMemo(() => {
+    if (!summary) return 0;
+    if (typeof summary.cancelled === "number") {
+      return summary.failed + summary.cancelled;
+    }
+    return (overview?.jobs || []).filter(
+      (j) => j.status === "failed" || j.status === "cancelled",
+    ).length;
+  }, [overview?.jobs, summary]);
 
   return (
     <div className="space-y-4">
@@ -548,9 +792,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
           {
             key: "failed" as StatusFilter,
             label: "Failed / Stopped",
-            value: summary
-              ? String(summary.failed + summary.cancelledOrSkipped)
-              : "—",
+            value: summary ? String(failedOrStoppedCount) : "—",
             accent:
               (summary?.failed || 0) > 0
                 ? isDarkMode
@@ -645,37 +887,99 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <label
-              className={cn(
-                "inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border text-xs whitespace-nowrap shrink-0",
-                isDarkMode
-                  ? "bg-[#221d18] border-[#352e27] text-[#c7beb0]"
-                  : "bg-[#decaa9] border-[#d9d2c5] text-[#4a433a]",
-              )}
-              title="Parallel batch concurrency (1 to 10 books at once)"
-            >
-              <span className={mutedText}>Parallel:</span>
-              <select
-                value={Math.max(1, Math.min(10, Math.round(currentBatch.settings?.concurrency || 1)))}
-                disabled={isBatchActionBusy}
-                onChange={(e) => void handleBatchConcurrencyChange(Number(e.target.value))}
-                aria-label="Batch parallel concurrency"
-                className={cn(
-                  "bg-transparent font-semibold tabular-nums focus:outline-none cursor-pointer",
-                  isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]",
-                )}
-              >
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => (
-                  <option
-                    key={n}
-                    value={n}
-                    className={isDarkMode ? "bg-[#1a1612] text-[#ece6dd]" : "bg-[#decaa9] text-[#1b1109]"}
+            {(() => {
+              const savedConcurrency = Math.max(
+                1,
+                Math.round(currentBatch.settings?.concurrency || 1),
+              );
+              const parsedDraft = Math.round(Number(batchConcurrencyInput));
+              const draftIsValid =
+                batchConcurrencyInput.trim() !== "" &&
+                Number.isFinite(parsedDraft) &&
+                parsedDraft >= 1;
+              const draftChanged = draftIsValid && parsedDraft !== savedConcurrency;
+              const commitBatchConcurrency = () => {
+                if (!draftIsValid) {
+                  setBatchConcurrencyInput(String(savedConcurrency));
+                  return;
+                }
+                const next = Math.max(1, parsedDraft);
+                setBatchConcurrencyInput(String(next));
+                if (next !== savedConcurrency) {
+                  void handleBatchConcurrencyChange(next);
+                }
+              };
+              return (
+                <div className="inline-flex items-center gap-1.5 shrink-0">
+                  <label
+                    className={cn(
+                      "inline-flex items-center gap-1.5 h-8 px-2 rounded-lg border text-xs whitespace-nowrap shrink-0",
+                      isDarkMode
+                        ? "bg-[#221d18] border-[#352e27] text-[#c7beb0]"
+                        : "bg-[#decaa9] border-[#d9d2c5] text-[#4a433a]",
+                    )}
+                    title="Parallel batch concurrency (enter any number of books at once)"
                   >
-                    {n}×
-                  </option>
-                ))}
-              </select>
-            </label>
+                    <span className={mutedText}>Parallel:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      inputMode="numeric"
+                      value={batchConcurrencyInput}
+                      disabled={isBatchActionBusy}
+                      onChange={(e) => setBatchConcurrencyInput(e.target.value)}
+                      onBlur={commitBatchConcurrency}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitBatchConcurrency();
+                        } else if (e.key === "Escape") {
+                          setBatchConcurrencyInput(String(savedConcurrency));
+                        }
+                      }}
+                      aria-label="Batch parallel concurrency"
+                      className={cn(
+                        "w-12 bg-transparent font-semibold tabular-nums text-right focus:outline-none",
+                        isDarkMode ? "text-[#ece6dd]" : "text-[#1b1109]",
+                      )}
+                    />
+                    <span className={cn("text-[11px] font-semibold select-none", mutedText)}>
+                      ×
+                    </span>
+                  </label>
+                  {draftChanged && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={isBatchActionBusy}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={commitBatchConcurrency}
+                      className="h-8 px-2.5 text-xs rounded-lg bg-amber-600 hover:bg-amber-500 text-white cursor-pointer"
+                    >
+                      Set
+                    </Button>
+                  )}
+                </div>
+              );
+            })()}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isBatchActionBusy}
+              onClick={() => void handleBatchControl("prune_imported")}
+              title="Remove books already in the library from this active batch and prevent any reimports"
+              className={cn(
+                "h-8 px-2.5 text-xs rounded-lg gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
+                isDarkMode
+                  ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+                  : "bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]",
+              )}
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Prune Imported</span>
+            </Button>
             {currentBatchRunning ? (
               <>
                 <Button
@@ -700,8 +1004,13 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                 <Button
                   type="button"
                   size="sm"
-                  disabled={isBatchActionBusy || currentBatch.status === "pausing"}
+                  disabled={isBatchActionBusy}
                   onClick={() => void handleBatchControl("pause")}
+                  title={
+                    currentBatch.status === "pausing"
+                      ? "Pause requested — click again to re-send pause signal or force pause if worker is stalled"
+                      : "Pause the server batch cleanly at the next checkpoint"
+                  }
                   className="h-8 px-3 text-xs font-semibold rounded-lg gap-1.5 bg-amber-600 hover:bg-amber-700 text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Pause className="w-3.5 h-3.5" />
@@ -819,14 +1128,34 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span className="truncate">{noticeBanner}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setNoticeBanner(null)}
-            aria-label="Dismiss notice"
-            className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {lastRectifyRunId && (
+              <button
+                type="button"
+                disabled={isRollingBackRectify}
+                onClick={() => void handleRollbackRectification()}
+                className={cn(
+                  "px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer transition-colors",
+                  isDarkMode
+                    ? "border-emerald-700/70 bg-emerald-900/40 hover:bg-emerald-900/70 text-emerald-100"
+                    : "border-emerald-300 bg-emerald-100 hover:bg-emerald-200 text-emerald-900",
+                )}
+              >
+                {isRollingBackRectify ? "Reversing…" : "Undo"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setNoticeBanner(null);
+                setLastRectifyRunId(null);
+              }}
+              aria-label="Dismiss notice"
+              className="p-1 opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -849,7 +1178,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                 {
                   id: "failed",
                   label: "Failed",
-                  count: summary ? summary.failed + summary.cancelledOrSkipped : undefined,
+                  count: summary ? failedOrStoppedCount : undefined,
                 },
                 {
                   id: "batches",
@@ -958,6 +1287,27 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
               </button>
             )}
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isRectifying || isRefreshing}
+            onClick={() => void handleRectifyQueue()}
+            title="Scan S3 scratch space bottom-up, soft-invalidate duplicates/orphans without deleting files, and log a reversible snapshot"
+            className={cn(
+              "h-8 px-2.5 text-xs rounded-lg gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
+              isDarkMode
+                ? "bg-[#1f1b17] border-[#352e27] text-amber-300 hover:bg-[#2a241e]"
+                : "bg-[#decaa9] border-[#d9d2c5] text-[#5c3d16] hover:bg-[#e6d7be]",
+            )}
+          >
+            {isRectifying ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Wrench className="w-3.5 h-3.5" />
+            )}
+            <span>Rectify Queue</span>
+          </Button>
           <Button
             type="button"
             size="sm"
@@ -1193,8 +1543,9 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
         /* Unified Job Rows */
         <div className={cn("rounded-xl border divide-y", borderTone, surfaceBg, divideTone)}>
           {filteredJobs.map((job) => {
-            const isExpanded = expandedIds.has(job.id);
-            const isBusy = busyJobIds.has(job.id);
+            const stableKey = getStableJobKey(job);
+            const isExpanded = expandedIds.has(stableKey);
+            const isBusy = busyJobIds.has(stableKey);
             const statusDisplay = getStatusDisplay(job.status, isDarkMode);
             const showProgressBar =
               job.status === "running" ||
@@ -1202,11 +1553,32 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
               job.status === "awaiting_review" ||
               (job.status === "failed" && job.progressPercent > 0 && job.progressPercent < 100);
 
+            const anotherJobRunningForSameBook = (() => {
+              if (job.status === "running") return false;
+              if (job.novelId && runningBookKeys.has(`novel:${job.novelId.trim().toLowerCase()}`)) {
+                return true;
+              }
+              const normalize = (v?: string | null) =>
+                String(v || "")
+                  .normalize("NFD")
+                  .replace(/[\u0300-\u036f]/g, "")
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, " ")
+                  .trim();
+              const baseTitle =
+                String(job.title || "").split(/\s*(?::|—|–| - |;|\()\s*/)[0] || job.title;
+              const normTitle = normalize(baseTitle) || normalize(job.title);
+              return Boolean(
+                normTitle && runningBookKeys.has(`book:${normTitle}|${normalize(job.author)}`),
+              );
+            })();
+
             const canRunBackground =
               Boolean(job.jobId) &&
               job.hasScratchCheckpoint &&
               !job.backgroundRunning &&
               !job.isCurrentBatch &&
+              !anotherJobRunningForSameBook &&
               (job.status === "paused" || job.status === "queued" || job.status === "failed");
 
             const canPublish =
@@ -1227,7 +1599,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
 
             return (
               <div
-                key={job.id}
+                key={stableKey}
                 className={cn(
                   "px-4 py-3 transition-colors",
                   job.status === "running"
@@ -1454,7 +1826,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                     {(job.logs.length > 0 || job.error || job.sourceUrl) && (
                       <button
                         type="button"
-                        onClick={() => toggleExpand(job.id)}
+                        onClick={() => toggleExpand(stableKey)}
                         title={isExpanded ? "Hide logs & details" : "Show logs & details"}
                         className={cn(
                           "h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0",

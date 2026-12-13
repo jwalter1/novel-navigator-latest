@@ -1,22 +1,9 @@
 import {
   auth,
-  db,
-  doc,
-  setDoc,
-  deleteDoc,
-  collection,
-  getDocs,
-  getDocsFromServer,
-  onSnapshot,
-  query,
-  where,
-  limit,
-  writeBatch,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-  User,
+  getLegacyFirestoreForMigration,
+  type User,
 } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 import { NovelMetadata } from '../types';
 import { lookupGreatestBooksEntry } from '../data/greatestBooksScores';
 import { NOVELS_METADATA } from '../data/novels/metadata';
@@ -57,7 +44,7 @@ const inFlightCloudDeletes = new Set<string>();
 
 const CURATED_IMPORT_QUEUE_SEED_VERSION = 'top20_2026_12_v1';
 
-export type ImportQueueStatus = 'queued' | 'in_progress' | 'imported' | 'archived';
+export type ImportQueueStatus = 'queued' | 'in_progress' | 'reimport' | 'imported' | 'archived';
 export type ImportQueuePriority = 'high' | 'normal' | 'low';
 
 export interface ImportQueueItem {
@@ -121,6 +108,7 @@ const SEED_VERSION_KEY = 'visual_library_import_queue_seed_version_v1';
 const REQUESTED_ADDITIONS_VERSION_KEY = 'visual_library_import_queue_requested_version_v1';
 const HUGO_NEBULA_REQUEUE_VERSION_KEY = 'visual_library_import_queue_hn_requeue_version_v1';
 const HUGO_NEBULA_INDIVIDUAL_REQUEUE_VERSION = 'hugo_nebula_masters_individual_v1';
+const IMPORT_QUEUE_NEON_MIGRATED_KEY = 'visual_library_import_queue_neon_migrated_v1';
 const MAX_STORED_ITEMS = 1200;
 const CLOUD_QUERY_LIMIT = 1000;
 const ID_REGEX = /^[a-zA-Z0-9_\-]+$/;
@@ -138,6 +126,7 @@ let lastCloudItems: ImportQueueItem[] | null = null;
 let inFlightSync: Promise<ImportQueueItem[]> | null = null;
 let isPromotingLocalItems = false;
 let isSyncingRequeuedCloudItems = false;
+let legacyQueueMigrationInFlight: Promise<number> | null = null;
 const pendingCloudRequeueItems = new Map<string, ImportQueueItem>();
 
 function notifyQueueChange(): void {
@@ -332,7 +321,15 @@ function sanitizePriority(raw: unknown): ImportQueuePriority {
 }
 
 function sanitizeStatus(raw: unknown): ImportQueueStatus {
-  if (raw === 'in_progress' || raw === 'imported' || raw === 'queued' || raw === 'archived') return raw;
+  if (
+    raw === 'in_progress' ||
+    raw === 'reimport' ||
+    raw === 'imported' ||
+    raw === 'queued' ||
+    raw === 'archived'
+  ) {
+    return raw;
+  }
   return 'queued';
 }
 
@@ -483,8 +480,9 @@ const PRIORITY_RANK: Record<ImportQueuePriority, number> = {
 const STATUS_RANK: Record<ImportQueueStatus, number> = {
   in_progress: 0,
   queued: 1,
-  imported: 2,
-  archived: 3,
+  reimport: 2,
+  imported: 3,
+  archived: 4,
 };
 
 const HUGO_NEBULA_AWARD_REGEX = /\b(hugo|nebula)\s+award/i;
@@ -939,7 +937,7 @@ async function applyCuratedSeedBatchIfNeeded(
 
 function reconcileDeletedCloudItems(cloudItems: ImportQueueItem[]): void {
   const user = getEffectiveUser();
-  if (!user || !user.emailVerified || isFirestoreQuotaExceeded || isNavigatorOffline()) {
+  if (!user || !user.emailVerified || isNavigatorOffline()) {
     return;
   }
   const deleted = getDeletedIds();
@@ -949,18 +947,26 @@ function reconcileDeletedCloudItems(cloudItems: ImportQueueItem[]): void {
       !inFlightCloudDeletes.has(item.id) &&
       canDeleteImportQueueItem(item, user),
   );
-  for (const item of toPurge) {
-    inFlightCloudDeletes.add(item.id);
-    void deleteDoc(doc(db, 'importQueue', item.id))
-      .catch((err) => {
-        if (!isOfflineFirestoreError(err)) {
-          console.warn(`Background cleanup failed for importQueue/${item.id}:`, err);
-        }
-      })
-      .finally(() => {
-        inFlightCloudDeletes.delete(item.id);
-      });
+  if (toPurge.length === 0) return;
+  const ids = toPurge.map((item) => item.id);
+  for (const id of ids) {
+    inFlightCloudDeletes.add(id);
   }
+  void apiFetch('/api/import-queue/batch-delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids }),
+  })
+    .catch((err) => {
+      if (!isOfflineFirestoreError(err)) {
+        console.warn('Background cleanup failed for importQueue batch delete:', err);
+      }
+    })
+    .finally(() => {
+      for (const id of ids) {
+        inFlightCloudDeletes.delete(id);
+      }
+    });
 }
 
 function mergeCloudAndLocalItems(
@@ -1017,7 +1023,7 @@ export function getImportQueueItems(): ImportQueueItem[] {
 
 export function getQueuedBooksCount(novels?: NovelMetadata[]): number {
   return readLocalItems().filter((item) => {
-    if (item.status === 'archived') return false;
+    if (item.status === 'archived' || item.status === 'reimport') return false;
     const isAnthologyOnlyLink = item.importedNovelId === 'hugo-and-nebula-masters';
     if (item.status === 'imported' && !isAnthologyOnlyLink) return false;
     if (novels && novels.length > 0) {
@@ -1043,37 +1049,147 @@ function getEffectiveUser(): User | null {
   return activeUser ?? auth.currentUser ?? null;
 }
 
+async function fetchImportQueueFromNeon(): Promise<{
+  backend: 'neon' | 'unconfigured';
+  items: ImportQueueItem[];
+}> {
+  const res = await fetch('/api/import-queue');
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    throw new Error(errData?.error || `Failed to load import queue (${res.status})`);
+  }
+  const data = await res.json().catch(() => null);
+  const backend: 'neon' | 'unconfigured' =
+    data?.backend === 'neon' ? 'neon' : 'unconfigured';
+  const rawItems: unknown[] = Array.isArray(data?.items) ? data.items : [];
+  const items: ImportQueueItem[] = [];
+  for (const raw of rawItems) {
+    const clean = sanitizeImportQueueItem(raw, { forceLocalOnly: false });
+    if (clean) items.push(clean);
+  }
+  return { backend, items };
+}
+
+/**
+ * One-time automatic migration: if signed in as verified admin and not yet run
+ * in this browser, reads any legacy Firestore `importQueue` documents and imports
+ * missing ones into Neon via POST /api/import-queue/migrate.
+ */
+async function migrateLegacyFirestoreImportQueueOnce(
+  existingNeonIds: Set<string>,
+): Promise<number> {
+  if (typeof localStorage === 'undefined') return 0;
+  if (localStorage.getItem(IMPORT_QUEUE_NEON_MIGRATED_KEY) === '1') return 0;
+  const user = getEffectiveUser();
+  if (!isAdminUser(user) || isNavigatorOffline()) return 0;
+  if (legacyQueueMigrationInFlight) return legacyQueueMigrationInFlight;
+
+  legacyQueueMigrationInFlight = (async () => {
+    try {
+      const { db, fs } = await getLegacyFirestoreForMigration();
+      const queueQuery = fs.query(
+        fs.collection(db, 'importQueue'),
+        fs.where('status', 'in', ['queued', 'in_progress', 'imported', 'archived']),
+        fs.limit(CLOUD_QUERY_LIMIT),
+      );
+      const snapshot = await fs.getDocs(queueQuery);
+      const legacyItems: Record<string, string | number | boolean>[] = [];
+      snapshot.forEach((docSnap) => {
+        const clean = sanitizeImportQueueItem(
+          { id: docSnap.id, ...docSnap.data() },
+          { forceLocalOnly: false },
+        );
+        if (!clean || existingNeonIds.has(clean.id)) return;
+        legacyItems.push(toFirestorePayload(clean, clean.createdByUid || user!.uid));
+      });
+
+      let migratedCount = 0;
+      if (legacyItems.length > 0) {
+        const res = await apiFetch('/api/import-queue/migrate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: legacyItems }),
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          migratedCount = Number(data?.migratedCount || 0);
+          localStorage.setItem(IMPORT_QUEUE_NEON_MIGRATED_KEY, '1');
+        }
+      } else {
+        localStorage.setItem(IMPORT_QUEUE_NEON_MIGRATED_KEY, '1');
+      }
+      return migratedCount;
+    } catch (err) {
+      console.warn('[ImportQueue] One-time Firestore -> Neon migration skipped:', err);
+      return 0;
+    } finally {
+      legacyQueueMigrationInFlight = null;
+    }
+  })();
+
+  return legacyQueueMigrationInFlight;
+}
+
 async function pushItemToFirestore(
   item: ImportQueueItem,
-  operation: OperationType.CREATE | OperationType.UPDATE,
+  operation: 'create' | 'update',
 ): Promise<boolean> {
   const user = getEffectiveUser();
-  if (!user || !user.emailVerified || isFirestoreQuotaExceeded || isNavigatorOffline()) {
+  if (!user || !user.emailVerified || isNavigatorOffline()) {
     return false;
   }
 
   const ownerUid =
-    operation === OperationType.CREATE ? user.uid : item.createdByUid === 'local' ? user.uid : item.createdByUid;
-  const docPath = `importQueue/${item.id}`;
+    operation === 'create'
+      ? user.uid
+      : item.createdByUid === 'local'
+        ? user.uid
+        : item.createdByUid;
   const payload = toFirestorePayload(item, ownerUid);
 
   try {
-    await setDoc(doc(db, 'importQueue', item.id), payload);
+    const res = await apiFetch('/api/import-queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item: payload }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      const message = errData?.error || `Unable to save to cloud queue (${res.status}).`;
+      cloudSyncError = message;
+      notifyQueueChange();
+      throw new Error(message);
+    }
+    cloudSyncError = null;
     return true;
   } catch (error) {
-    if (isOfflineFirestoreError(error)) {
+    if (isNavigatorOffline() || isOfflineFirestoreError(error)) {
       return false;
     }
-    try {
-      handleFirestoreError(error, operation, docPath);
-    } catch (wrapped) {
-      cloudSyncError =
-        wrapped instanceof Error ? wrapped.message : 'Unable to save to cloud queue.';
-      notifyQueueChange();
-      throw wrapped;
-    }
+    throw error;
+  }
+}
+
+async function pushBatchToNeon(
+  items: ImportQueueItem[],
+  resolveOwnerUid: (item: ImportQueueItem) => string,
+): Promise<boolean> {
+  const user = getEffectiveUser();
+  if (!user || !user.emailVerified || isNavigatorOffline()) {
     return false;
   }
+  const payloads = items.map((item) => toFirestorePayload(item, resolveOwnerUid(item)));
+  const res = await apiFetch('/api/import-queue/batch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ items: payloads }),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    throw new Error(errData?.error || `Unable to save batch to cloud queue (${res.status}).`);
+  }
+  cloudSyncError = null;
+  return true;
 }
 
 async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
@@ -1081,7 +1197,6 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
     isPromotingLocalItems ||
     !cloudSyncReady ||
     !user.emailVerified ||
-    isFirestoreQuotaExceeded ||
     isNavigatorOffline()
   ) {
     return;
@@ -1122,7 +1237,7 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
       toPromote.push(item);
     }
 
-    const BATCH_SIZE = 40;
+    const BATCH_SIZE = 100;
     for (let start = 0; start < toPromote.length; start += BATCH_SIZE) {
       const liveDeleted = getDeletedIds();
       const liveDeletedBooks = getDeletedBookKeys();
@@ -1144,21 +1259,17 @@ async function promoteLocalOnlyItemsToCloud(user: User): Promise<void> {
       }));
 
       try {
-        const batch = writeBatch(db);
-        for (const promoted of promotedChunk) {
-          batch.set(doc(db, 'importQueue', promoted.id), toFirestorePayload(promoted, user.uid));
-        }
-        await batch.commit();
+        await pushBatchToNeon(promotedChunk, () => user.uid);
         next.push(...promotedChunk);
         changed = true;
       } catch {
-        // Fall back to per-item promotion so one invalid/conflicting doc never blocks the rest
+        // Fall back to per-item promotion so one invalid/conflicting row never blocks the rest
         for (let i = 0; i < chunk.length; i++) {
           const item = chunk[i];
           const promoted = promotedChunk[i];
           if (getDeletedIds().has(item.id) || isPermanentlyRemovedId(item.id)) continue;
           try {
-            const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
+            const ok = await pushItemToFirestore(promoted, 'create');
             if (ok) {
               next.push(promoted);
               changed = true;
@@ -1190,7 +1301,6 @@ async function flushPendingCloudRequeueItems(user: User): Promise<void> {
     pendingCloudRequeueItems.size === 0 ||
     !cloudSyncReady ||
     !isAdminUser(user) ||
-    isFirestoreQuotaExceeded ||
     isNavigatorOffline()
   ) {
     return;
@@ -1199,23 +1309,20 @@ async function flushPendingCloudRequeueItems(user: User): Promise<void> {
   isSyncingRequeuedCloudItems = true;
   try {
     const itemsToUpdate = Array.from(pendingCloudRequeueItems.values());
-    const BATCH_SIZE = 40;
+    const BATCH_SIZE = 100;
     for (let start = 0; start < itemsToUpdate.length; start += BATCH_SIZE) {
       const chunk = itemsToUpdate.slice(start, start + BATCH_SIZE);
       try {
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          const ownerUid = item.createdByUid === 'local' ? user.uid : item.createdByUid;
-          batch.set(doc(db, 'importQueue', item.id), toFirestorePayload(item, ownerUid));
-        }
-        await batch.commit();
+        await pushBatchToNeon(chunk, (item) =>
+          item.createdByUid === 'local' ? user.uid : item.createdByUid,
+        );
         for (const item of chunk) {
           pendingCloudRequeueItems.delete(item.id);
         }
       } catch {
         for (const item of chunk) {
           try {
-            const ok = await pushItemToFirestore(item, OperationType.UPDATE);
+            const ok = await pushItemToFirestore(item, 'update');
             if (ok) pendingCloudRequeueItems.delete(item.id);
           } catch {
             // Keep pending for retry
@@ -1231,98 +1338,78 @@ async function flushPendingCloudRequeueItems(user: User): Promise<void> {
   }
 }
 
+const NEON_POLL_INTERVAL_MS = 30_000;
+const NEON_FOCUS_REFRESH_MIN_MS = 15_000;
+
 export function startImportQueueRealtimeListener(): () => void {
   if (cloudListenerActive && cloudListenerUnsubscribe) {
     return cloudListenerUnsubscribe;
   }
-  if (isFirestoreQuotaExceeded) {
-    cloudSyncReady = true;
-    void applyCuratedSeedBatchIfNeeded(readLocalItems()).then((seeded) => {
-      if (seeded.addedAny) {
-        writeLocalItems(seeded.items);
-        notifyQueueChange();
-      }
-    });
-    return () => {};
-  }
 
   cloudListenerActive = true;
-  const queueQuery = query(
-    collection(db, 'importQueue'),
-    where('status', 'in', ['queued', 'in_progress', 'imported', 'archived']),
-    limit(CLOUD_QUERY_LIMIT),
-  );
 
-  cloudListenerUnsubscribe = onSnapshot(
-    queueQuery,
-    (snapshot) => {
-      void (async () => {
-        try {
-          const cloudItems: ImportQueueItem[] = [];
-          snapshot.forEach((docSnap) => {
-            const clean = sanitizeImportQueueItem(
-              { id: docSnap.id, ...docSnap.data() },
-              { forceLocalOnly: false },
-            );
-            if (clean) cloudItems.push(clean);
-          });
+  if (!cloudSyncReady) {
+    void syncImportQueueFromCloud({ force: true });
+  }
 
-          lastCloudItems = cloudItems;
-          cloudSyncReady = true;
-          cloudSyncError = null;
-          reconcileDeletedCloudItems(cloudItems);
-          const merged = mergeCloudAndLocalItems(cloudItems, readLocalItems());
-          const { items: finalItems, addedAny, requeuedCloudAny } =
-            await applyCuratedSeedBatchIfNeeded(merged, {
-              cloudHasItems: cloudItems.length > 0,
-            });
-          writeLocalItems(finalItems);
-          notifyQueueChange();
-
-          if (addedAny || requeuedCloudAny || pendingCloudRequeueItems.size > 0) {
-            const user = getEffectiveUser();
-            if (user && user.emailVerified) {
-              queueMicrotask(() => {
-                void promoteLocalOnlyItemsToCloud(user);
-                void flushPendingCloudRequeueItems(user);
-              });
-            }
+  const pollTimer =
+    typeof window !== 'undefined'
+      ? window.setInterval(() => {
+          if (
+            typeof document !== 'undefined' &&
+            document.visibilityState !== 'visible'
+          ) {
+            return;
           }
-        } catch (err) {
-          console.warn('Error processing importQueue snapshot:', err);
-        }
-      })();
-    },
-    (error) => {
-      if (isOfflineFirestoreError(error)) {
-        cloudSyncReady = true;
-        return;
-      }
-      cloudSyncReady = true;
-      cloudSyncError = 'Live cloud sync unavailable. Showing locally cached queue.';
-      try {
-        handleFirestoreError(error, OperationType.LIST, 'importQueue');
-      } catch {
-        // Handled softly so the library never crashes if permissions or network lag
-      }
-      notifyQueueChange();
-    },
-  );
+          if (isNavigatorOffline()) return;
+          void syncImportQueueFromCloud({ force: true });
+        }, NEON_POLL_INTERVAL_MS)
+      : null;
 
-  return () => {
-    if (cloudListenerUnsubscribe) {
-      cloudListenerUnsubscribe();
-      cloudListenerUnsubscribe = null;
+  const handleFocusOrVisible = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      return;
     }
+    if (isNavigatorOffline()) return;
+    if (Date.now() - lastCloudSyncAt < NEON_FOCUS_REFRESH_MIN_MS) return;
+    void syncImportQueueFromCloud({ force: true });
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', handleFocusOrVisible);
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+  }
+
+  const stop = () => {
+    if (pollTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(pollTimer);
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', handleFocusOrVisible);
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    }
+    cloudListenerUnsubscribe = null;
     cloudListenerActive = false;
   };
+
+  cloudListenerUnsubscribe = stop;
+  return stop;
 }
 
 let lastCloudSyncAt = 0;
-const CLOUD_SYNC_MIN_INTERVAL_MS = 60_000;
+const CLOUD_SYNC_MIN_INTERVAL_MS = 30_000;
 
-export async function syncImportQueueFromCloud(options?: { force?: boolean }): Promise<ImportQueueItem[]> {
-  if (isFirestoreQuotaExceeded || isNavigatorOffline()) {
+export async function syncImportQueueFromCloud(options?: {
+  force?: boolean;
+}): Promise<ImportQueueItem[]> {
+  if (isNavigatorOffline()) {
     cloudSyncReady = true;
     const seeded = await applyCuratedSeedBatchIfNeeded(readLocalItems());
     if (seeded.addedAny) {
@@ -1330,9 +1417,6 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       notifyQueueChange();
     }
     return seeded.items;
-  }
-  if (!options?.force && cloudListenerActive && cloudSyncReady) {
-    return readLocalItems();
   }
   if (
     !options?.force &&
@@ -1346,33 +1430,19 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
 
   const task = (async () => {
     try {
-      const queueQuery = query(
-        collection(db, 'importQueue'),
-        where('status', 'in', ['queued', 'in_progress', 'imported', 'archived']),
-        limit(CLOUD_QUERY_LIMIT),
-      );
-      let snapshot;
-      if (options?.force) {
-        try {
-          snapshot = await getDocsFromServer(queueQuery);
-        } catch (serverErr) {
-          if (isOfflineFirestoreError(serverErr)) {
-            snapshot = await getDocs(queueQuery);
-          } else {
-            throw serverErr;
-          }
-        }
-      } else {
-        snapshot = await getDocs(queueQuery);
-      }
-      const cloudItems: ImportQueueItem[] = [];
-      snapshot.forEach((docSnap) => {
-        const clean = sanitizeImportQueueItem(
-          { id: docSnap.id, ...docSnap.data() },
-          { forceLocalOnly: false },
+      let { backend, items: cloudItems } = await fetchImportQueueFromNeon();
+
+      // One-time admin auto-migration from legacy Firestore `importQueue` -> Neon
+      if (backend === 'neon') {
+        const migrated = await migrateLegacyFirestoreImportQueueOnce(
+          new Set(cloudItems.map((i) => i.id)),
         );
-        if (clean) cloudItems.push(clean);
-      });
+        if (migrated > 0) {
+          const refreshed = await fetchImportQueueFromNeon();
+          cloudItems = refreshed.items;
+        }
+      }
+
       lastCloudItems = cloudItems;
       cloudSyncReady = true;
       cloudSyncError = null;
@@ -1391,7 +1461,7 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       }
 
       const user = getEffectiveUser();
-      if (user && user.emailVerified) {
+      if (user && user.emailVerified && backend === 'neon') {
         if (finalItems.some((item) => item.localOnly)) {
           void promoteLocalOnlyItemsToCloud(user);
         }
@@ -1402,12 +1472,9 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       return finalItems;
     } catch (error) {
       cloudSyncReady = true;
-      if (!isOfflineFirestoreError(error)) {
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'importQueue');
-        } catch {
-          // soft fallback to local cache
-        }
+      if (!isNavigatorOffline() && !isOfflineFirestoreError(error)) {
+        cloudSyncError = 'Live cloud sync unavailable. Showing locally cached queue.';
+        notifyQueueChange();
       }
       const seeded = await applyCuratedSeedBatchIfNeeded(readLocalItems());
       if (seeded.addedAny) {
@@ -1419,7 +1486,9 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
       if (inFlightSync === task) {
         inFlightSync = null;
       }
-      startImportQueueRealtimeListener();
+      if (!cloudListenerActive) {
+        startImportQueueRealtimeListener();
+      }
     }
   })();
 
@@ -1429,12 +1498,20 @@ export async function syncImportQueueFromCloud(options?: { force?: boolean }): P
 
 export function setActiveImportQueueUser(user: User | null): void {
   activeUser = user;
-  if (user && user.emailVerified && cloudSyncReady) {
-    if (lastCloudItems) {
-      reconcileDeletedCloudItems(lastCloudItems);
+  if (user && user.emailVerified) {
+    if (
+      isAdminUser(user) &&
+      typeof localStorage !== 'undefined' &&
+      localStorage.getItem(IMPORT_QUEUE_NEON_MIGRATED_KEY) !== '1'
+    ) {
+      void syncImportQueueFromCloud({ force: true });
+    } else if (cloudSyncReady) {
+      if (lastCloudItems) {
+        reconcileDeletedCloudItems(lastCloudItems);
+      }
+      void promoteLocalOnlyItemsToCloud(user);
+      void flushPendingCloudRequeueItems(user);
     }
-    void promoteLocalOnlyItemsToCloud(user);
-    void flushPendingCloudRequeueItems(user);
   }
   notifyQueueChange();
 }
@@ -1489,7 +1566,7 @@ export async function addImportQueueItem(
 
   let synced = false;
   try {
-    synced = await pushItemToFirestore(sanitized, OperationType.CREATE);
+    synced = await pushItemToFirestore(sanitized, 'create');
   } catch (error) {
     // Keep as localOnly if cloud write failed, rethrow so UI can show message
     const fallbackItem: ImportQueueItem = { ...sanitized, localOnly: true };
@@ -1523,12 +1600,7 @@ export async function addImportQueueItemsBatch(
 
   const now = Date.now();
   const user = getEffectiveUser();
-  const canWriteCloud = Boolean(
-    user &&
-      user.emailVerified &&
-      !isFirestoreQuotaExceeded &&
-      !isNavigatorOffline(),
-  );
+  const canWriteCloud = Boolean(user && user.emailVerified && !isNavigatorOffline());
 
   const existing = readLocalItems();
   const combinedForDedup: ImportQueueItem[] = [...existing];
@@ -1597,11 +1669,7 @@ export async function addImportQueueItemsBatch(
   }
 
   try {
-    const batch = writeBatch(db);
-    for (const item of created) {
-      batch.set(doc(db, 'importQueue', item.id), toFirestorePayload(item, user.uid));
-    }
-    await batch.commit();
+    await pushBatchToNeon(created, () => user.uid);
     return { items: created, syncedToCloud: true };
   } catch (error) {
     const createdIds = new Set(created.map((item) => item.id));
@@ -1612,18 +1680,13 @@ export async function addImportQueueItemsBatch(
     writeLocalItems(updatedList);
     notifyQueueChange();
 
-    if (isOfflineFirestoreError(error)) {
+    if (isNavigatorOffline() || isOfflineFirestoreError(error)) {
       return { items: fallbackItems, syncedToCloud: false };
     }
-    try {
-      handleFirestoreError(error, OperationType.CREATE, 'importQueue');
-    } catch (wrapped) {
-      cloudSyncError =
-        wrapped instanceof Error ? wrapped.message : 'Unable to save batch to cloud queue.';
-      notifyQueueChange();
-      throw wrapped;
-    }
-    return { items: fallbackItems, syncedToCloud: false };
+    cloudSyncError =
+      error instanceof Error ? error.message : 'Unable to save batch to cloud queue.';
+    notifyQueueChange();
+    throw error;
   }
 }
 
@@ -1711,7 +1774,7 @@ export async function updateImportQueueItem(
         localOnly: false,
       };
       try {
-        const ok = await pushItemToFirestore(promoted, OperationType.CREATE);
+        const ok = await pushItemToFirestore(promoted, 'create');
         if (ok) {
           writeLocalItems(
             readLocalItems().map((item) => (item.id === id ? promoted : item)),
@@ -1726,7 +1789,7 @@ export async function updateImportQueueItem(
     return sanitized;
   }
 
-  await pushItemToFirestore(sanitized, OperationType.UPDATE);
+  await pushItemToFirestore(sanitized, 'update');
   return sanitized;
 }
 
@@ -1762,13 +1825,8 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
   if (existsInCloud && !canDeleteImportQueueItem(existing, user)) {
     throw new Error('You do not have permission to remove this queued book.');
   }
-  if (existsInCloud) {
-    if (isNavigatorOffline()) {
-      throw new Error('Cannot remove a synced queue item while offline. Reconnect and try again.');
-    }
-    if (isFirestoreQuotaExceeded) {
-      throw new Error('Cloud sync quota exceeded. Try removing this book again after quota resets.');
-    }
+  if (existsInCloud && isNavigatorOffline()) {
+    throw new Error('Cannot remove a synced queue item while offline. Reconnect and try again.');
   }
 
   addDeletedId(id);
@@ -1783,18 +1841,21 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
     return;
   }
 
-  // Always attempt cloud delete when signed in (even if marked localOnly, in case an
-  // in-flight batch promotion already created the Firestore document).
-  const docPath = `importQueue/${id}`;
   inFlightCloudDeletes.add(id);
   try {
-    await deleteDoc(doc(db, 'importQueue', id));
+    const res = await apiFetch(`/api/import-queue/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => null);
+      throw new Error(errData?.error || `Failed to remove book from cloud queue (${res.status}).`);
+    }
   } catch (error) {
     if (!existsInCloud) {
-      // Purely local item whose doc never existed in Firestore — keep it deleted locally.
+      // Purely local item that never existed in Neon — keep it deleted locally.
       return;
     }
-    // Restore local item if cloud delete did not succeed so UI stays faithful to Firestore
+    // Restore local item if cloud delete did not succeed so UI stays faithful to Neon
     removeDeletedId(id);
     removeDeletedBookKey(existing.title, existing.author);
     if (lastCloudItems) {
@@ -1804,13 +1865,124 @@ export async function deleteImportQueueItem(id: string): Promise<void> {
       writeLocalItems([existing, ...readLocalItems()]);
     }
     notifyQueueChange();
-    if (isOfflineFirestoreError(error)) {
+    if (isNavigatorOffline() || isOfflineFirestoreError(error)) {
       throw new Error('Unable to remove this book from the cloud queue while offline.');
     }
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+    throw error;
   } finally {
     inFlightCloudDeletes.delete(id);
   }
+}
+
+export async function deleteImportQueueItems(
+  ids: string[],
+): Promise<{ removedIds: string[] }> {
+  const uniqueIds = Array.from(
+    new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)),
+  );
+  if (uniqueIds.length === 0) return { removedIds: [] };
+
+  const currentList = readLocalItems();
+  const localById = new Map(currentList.map((item) => [item.id, item]));
+  const cloudById = new Map((lastCloudItems || []).map((item) => [item.id, item]));
+
+  const targets: Array<{ item: ImportQueueItem; existsInCloud: boolean }> = [];
+  for (const id of uniqueIds) {
+    const existing = localById.get(id) ?? cloudById.get(id);
+    if (!existing) continue;
+    const existsInCloud = Boolean(!existing.localOnly || cloudById.has(id));
+    targets.push({ item: existing, existsInCloud });
+  }
+  if (targets.length === 0) return { removedIds: [] };
+
+  const user = getEffectiveUser();
+  const cloudTargets = targets.filter((t) => t.existsInCloud);
+  for (const t of cloudTargets) {
+    if (!canDeleteImportQueueItem(t.item, user)) {
+      throw new Error('You do not have permission to remove one or more selected queued books.');
+    }
+  }
+  if (cloudTargets.length > 0 && isNavigatorOffline()) {
+    throw new Error('Cannot remove synced queue items while offline. Reconnect and try again.');
+  }
+
+  const targetIdSet = new Set(targets.map((t) => t.item.id));
+  for (const t of targets) {
+    addDeletedId(t.item.id);
+    addDeletedBookKey(t.item.title, t.item.author);
+  }
+  writeLocalItems(currentList.filter((item) => !targetIdSet.has(item.id)));
+  if (lastCloudItems) {
+    lastCloudItems = lastCloudItems.filter((item) => !targetIdSet.has(item.id));
+  }
+  notifyQueueChange();
+
+  if (!user || !user.emailVerified || cloudTargets.length === 0) {
+    return { removedIds: targets.map((t) => t.item.id) };
+  }
+
+  const CHUNK_SIZE = 400;
+  const succeededIds = new Set<string>(
+    targets.filter((t) => !t.existsInCloud).map((t) => t.item.id),
+  );
+  const failedTargets: ImportQueueItem[] = [];
+  let lastError: unknown = null;
+
+  for (let i = 0; i < cloudTargets.length; i += CHUNK_SIZE) {
+    const chunk = cloudTargets.slice(i, i + CHUNK_SIZE);
+    for (const t of chunk) {
+      inFlightCloudDeletes.add(t.item.id);
+    }
+    try {
+      const res = await apiFetch('/api/import-queue/batch-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: chunk.map((t) => t.item.id) }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(
+          errData?.error || `Failed to remove selected books from cloud queue (${res.status}).`,
+        );
+      }
+      for (const t of chunk) {
+        succeededIds.add(t.item.id);
+      }
+    } catch (error) {
+      lastError = error;
+      for (const t of chunk) {
+        failedTargets.push(t.item);
+      }
+    } finally {
+      for (const t of chunk) {
+        inFlightCloudDeletes.delete(t.item.id);
+      }
+    }
+  }
+
+  if (failedTargets.length > 0) {
+    for (const item of failedTargets) {
+      removeDeletedId(item.id);
+      removeDeletedBookKey(item.title, item.author);
+    }
+    if (lastCloudItems) {
+      lastCloudItems = [...failedTargets, ...lastCloudItems];
+      writeLocalItems(
+        mergeCloudAndLocalItems(lastCloudItems, [...failedTargets, ...readLocalItems()]),
+      );
+    } else {
+      writeLocalItems([...failedTargets, ...readLocalItems()]);
+    }
+    notifyQueueChange();
+    if (isNavigatorOffline() || isOfflineFirestoreError(lastError)) {
+      throw new Error('Unable to remove selected books from the cloud queue while offline.');
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Unable to remove selected books from the cloud queue.');
+  }
+
+  return { removedIds: Array.from(succeededIds) };
 }
 
 const BOOK_KEY_CACHE_LIMIT = 8000;
@@ -1868,6 +2040,7 @@ function extractPrimaryBookTitle(title: string): string {
 
 const GENERIC_AUTHOR_KEYS = new Set([
   'unknown',
+  'unknown author',
   'anonymous',
   'traditional',
   'various',
@@ -1877,6 +2050,12 @@ const GENERIC_AUTHOR_KEYS = new Set([
   'folklore',
   'folk tale',
   'folktale',
+  'wikisource public domain',
+  'wikisource',
+  'public domain',
+  'project gutenberg',
+  'internet archive',
+  'standard ebooks',
 ]);
 
 function getParsedAuthorInfo(author: string): ParsedAuthorInfo {

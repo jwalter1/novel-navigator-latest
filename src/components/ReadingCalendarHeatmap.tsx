@@ -28,6 +28,7 @@ import {
   shiftLocalDateKey,
 } from '../services/readingStatsService';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 
 export type CalendarDisplayMetric = 'dialogs' | 'pages' | 'time';
 
@@ -1164,24 +1165,30 @@ export const ReadingCalendarHeatmap: React.FC<ReadingCalendarHeatmapProps> = ({
           </div>
 
           {distinctBooks.length > 1 && (
-            <select
+            <SearchableBookDropdown
               value={bookFilter}
-              onChange={(e) => setBookFilter(e.target.value)}
-              aria-label="Filter calendar by book"
-              className={cn(
-                'h-8 rounded-md border px-2.5 text-xs font-sans max-w-[190px] truncate cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600',
-                isDarkMode
-                  ? 'bg-[#171310] border-[#2e2822] text-[#ece6dd]'
-                  : 'bg-[#dcc7a5] border-[#e2dad0] text-[#21150c]',
+              onChange={setBookFilter}
+              isDarkMode={isDarkMode}
+              ariaLabel="Filter calendar by book"
+              placeholder="Search books…"
+              align="right"
+              allOption={{
+                value: 'all',
+                label: 'All Books',
+                count: distinctBooks.length,
+              }}
+              options={distinctBooks.map((book) => ({
+                value: book.id,
+                label: book.title,
+              }))}
+              className="max-w-[205px]"
+              triggerClassName={cn(
+                bookFilter === 'all' &&
+                  (isDarkMode
+                    ? 'bg-[#171310] border-[#2e2822] text-[#ece6dd]'
+                    : 'bg-[#dcc7a5] border-[#e2dad0] text-[#21150c]'),
               )}
-            >
-              <option value="all">All Books ({distinctBooks.length})</option>
-              {distinctBooks.map((book) => (
-                <option key={book.id} value={book.id}>
-                  {book.title}
-                </option>
-              ))}
-            </select>
+            />
           )}
         </div>
 

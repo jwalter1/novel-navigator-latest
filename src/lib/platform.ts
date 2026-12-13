@@ -272,6 +272,27 @@ export function isNativeAndroid(): boolean {
 }
 
 /**
+ * Returns true when opening a dropdown list should auto-focus its filter/search textbox.
+ * Returns false on mobile viewports, touch-primary devices, and native mobile shells so
+ * opening a dropdown does not automatically pop up the soft keyboard until the user taps
+ * the textbox.
+ */
+export function shouldAutoFocusDropdownInput(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isNativeApp()) return false;
+  if (typeof window.matchMedia === 'function') {
+    if (
+      window.matchMedia('(max-width: 767px)').matches ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      window.matchMedia('(hover: none)').matches
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Normalized backend origin configured via `VITE_API_BASE_URL` (no trailing slash).
  * Only applied inside native Capacitor shells (iOS / Android), where relative paths
  * cannot reach the Express backend. On web builds (including AI Studio preview and

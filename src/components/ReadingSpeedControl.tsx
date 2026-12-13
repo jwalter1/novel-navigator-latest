@@ -38,7 +38,7 @@ export interface ReadingSpeedControlProps {
   onChangeSpeed: (speed: number) => void;
   isAudioEnabled?: boolean;
   isDarkMode?: boolean;
-  variant?: "footer" | "stage";
+  variant?: "footer" | "stage" | "toolbar";
   className?: string;
 }
 
@@ -78,7 +78,7 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
     }
     if (left < margin) left = margin;
 
-    // Prefer opening above when sitting in bottom footer, below when sitting in top stage header
+    // Prefer opening above when sitting in bottom footer, below when sitting in top header
     let top: number;
     if (variant === "footer") {
       const aboveTop = rect.top - popoverEstHeight - 8;
@@ -147,16 +147,27 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
             ? "border-amber-400/50 text-amber-200 hover:bg-[#241e18]/90"
             : "border-[#96784e]/25 text-[#ece6dd]/90 hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45",
         )
-      : cn(
-          "h-8 px-2.5 border text-xs font-mono font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
-          isCustomSpeed
-            ? darkSurface
-              ? "border-amber-500/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20"
-              : "border-[#b88946] bg-[#d2b688] text-[#5c3d14] hover:bg-[#eddcc0]"
-            : darkSurface
-              ? "border-[#332b23] bg-[#1b1714] text-[#ece6dd] hover:bg-[#28221c]"
-              : "border-[#a4875e] bg-[#decaa9] text-[#21150c] hover:bg-[#bca076]",
-        );
+      : variant === "toolbar"
+        ? cn(
+            "h-7 px-2 rounded-none border text-[11px] font-mono font-semibold tabular-nums inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
+            isCustomSpeed
+              ? isDarkMode
+                ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
+              : isDarkMode
+                ? "border-[#332b23] bg-[#1b1714] text-[#d6cdc0] hover:bg-[#28221c] hover:text-white"
+                : "light-vellum-btn",
+          )
+        : cn(
+            "h-8 px-2.5 border text-xs font-mono font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
+            isCustomSpeed
+              ? darkSurface
+                ? "border-amber-500/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20"
+                : "border-[#b88946] bg-[#d2b688] text-[#5c3d14] hover:bg-[#eddcc0]"
+              : darkSurface
+                ? "border-[#332b23] bg-[#1b1714] text-[#ece6dd] hover:bg-[#28221c]"
+                : "border-[#a4875e] bg-[#decaa9] text-[#21150c] hover:bg-[#bca076]",
+          );
 
   return (
     <>
@@ -176,7 +187,11 @@ export const ReadingSpeedControl: React.FC<ReadingSpeedControlProps> = ({
         <Gauge
           className={cn(
             "shrink-0",
-            variant === "stage" ? "w-3 h-3 text-[#d4c5b0]" : "w-3.5 h-3.5 opacity-80",
+            variant === "stage"
+              ? "w-3 h-3 text-[#d4c5b0]"
+              : variant === "toolbar"
+                ? "w-3 h-3 opacity-80"
+                : "w-3.5 h-3.5 opacity-80",
           )}
           aria-hidden="true"
         />

@@ -103,16 +103,28 @@ function isRateLimited(clientKey: string): boolean {
   return false;
 }
 
-function resolvePublicOrigin(req: express.Request): string {
-  const envAppUrl = (process.env.APP_URL || "").trim();
-  if (envAppUrl) {
+const CANONICAL_PUBLIC_ORIGIN = "https://novelnavigator.app";
+
+function isInternalOrRunAppHost(host: string): boolean {
+  const lower = host.toLowerCase();
+  return (
+    lower.includes(".run.app") ||
+    lower.startsWith("localhost") ||
+    lower.startsWith("127.0.0.1") ||
+    lower.startsWith("0.0.0.0")
+  );
+}
+
+function resolvePublicOrigin(req: express.Request, preferCanonical = false): string {
+  const explicitShareOrigin = (process.env.PUBLIC_SHARE_ORIGIN || "").trim();
+  if (explicitShareOrigin) {
     try {
-      const parsed = new URL(envAppUrl);
+      const parsed = new URL(explicitShareOrigin);
       if (parsed.protocol === "https:" || parsed.protocol === "http:") {
         return parsed.origin;
       }
     } catch {
-      // Fall back to request headers
+      // Ignore malformed PUBLIC_SHARE_ORIGIN
     }
   }
 
@@ -127,6 +139,30 @@ function resolvePublicOrigin(req: express.Request): string {
   const safeHost = /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)
     ? rawHost
     : "localhost:3000";
+
+  // Always honor a clean custom domain on the incoming request (e.g. novelnavigator.app)
+  if (!isInternalOrRunAppHost(safeHost)) {
+    return `${proto}://${safeHost}`;
+  }
+
+  // When persisted to shared S3 storage, serve public Facebook share links from the clean
+  // canonical domain so Facebook never displays an internal Cloud Run service hostname.
+  if (preferCanonical) {
+    return CANONICAL_PUBLIC_ORIGIN;
+  }
+
+  const envAppUrl = (process.env.APP_URL || "").trim();
+  if (envAppUrl) {
+    try {
+      const parsed = new URL(envAppUrl);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall back to request headers
+    }
+  }
+
   return `${proto}://${safeHost}`;
 }
 
@@ -149,7 +185,7 @@ async function persistQuoteCard(
   deps: QuoteShareRouteDeps,
   meta: StoredQuoteShareMetadata,
   png: Buffer,
-): Promise<void> {
+): Promise<boolean> {
   setMemoryCard(meta.id, { meta, png });
 
   const s3Client = deps.getS3Client();
@@ -178,7 +214,7 @@ async function persistQuoteCard(
           }),
         ),
       ]);
-      return;
+      return true;
     } catch (err) {
       console.warn("[QuoteShare] S3 persist failed, falling back to local disk:", err);
     }
@@ -187,13 +223,14 @@ async function persistQuoteCard(
   const baseDir = getLocalShareBaseDir();
   const pngPath = resolveConfinedShareFilePath(`${meta.id}.png`);
   const jsonPath = resolveConfinedShareFilePath(`${meta.id}.json`);
-  if (!pngPath || !jsonPath) return;
+  if (!pngPath || !jsonPath) return false;
 
   await fs.promises.mkdir(baseDir, { recursive: true });
   await Promise.all([
     fs.promises.writeFile(pngPath, png),
     fs.promises.writeFile(jsonPath, jsonBytes),
   ]);
+  return false;
 }
 
 async function loadQuoteCardMetadata(
@@ -477,9 +514,9 @@ export function registerQuoteShareRoutes(
         createdAt: Date.now(),
       };
 
-      await persistQuoteCard(deps, meta, pngBuffer);
+      const persistedToS3 = await persistQuoteCard(deps, meta, pngBuffer);
 
-      const origin = resolvePublicOrigin(req);
+      const origin = resolvePublicOrigin(req, persistedToS3);
       const shareUrl = `${origin}/share/quote/${encodeURIComponent(id)}`;
       const imageUrl = `${origin}/share/quote/${encodeURIComponent(id)}/image.png`;
       const attribution = author ? `${bookTitle} by ${author}` : bookTitle;
@@ -531,7 +568,8 @@ export function registerQuoteShareRoutes(
       return res.status(404).type("text/plain").send("Quote card not found.");
     }
 
-    const origin = resolvePublicOrigin(req);
+    const hasS3 = Boolean(deps.getS3Client() && deps.getS3Bucket());
+    const origin = resolvePublicOrigin(req, hasS3);
     const html = renderSharedQuoteHtml(meta, origin);
 
     res.removeHeader("Pragma");

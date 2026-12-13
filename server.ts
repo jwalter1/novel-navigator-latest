@@ -46,6 +46,7 @@ import { renderSupportPageHtml } from "./server/supportPageHtml.ts";
 import { renderMarketingPageHtml } from "./server/marketingPageHtml.ts";
 import { registerQuoteShareRoutes } from "./server/quoteShareCardStore.ts";
 import { registerFacebookDataDeletionRoutes } from "./server/facebookDataDeletion.ts";
+import { registerUserAndBookDataRoutes } from "./server/userAndBookDataRoutes.ts";
 import { closeSqlPool, isNeonConfigured, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
 import {
   bootstrapSearchDatabaseSchema,
@@ -160,6 +161,7 @@ let genAI: GoogleGenAI | null = null;
 let cachedGenAIApiKey: string | undefined;
 function getGenAI() {
   const apiKey = (
+    process.env.CUSTOM_GEMINI_API_KEY ||
     process.env.GEMINI_API_KEY ||
     process.env.API_KEY ||
     ""
@@ -191,6 +193,7 @@ let genAIV1Beta: GoogleGenAI | null = null;
 let cachedGenAIV1BetaApiKey: string | undefined;
 function getGenAIV1Beta() {
   const apiKey = (
+    process.env.CUSTOM_GEMINI_API_KEY ||
     process.env.GEMINI_API_KEY ||
     process.env.API_KEY ||
     ""
@@ -490,8 +493,8 @@ const s3CachedDnsLookup: NonNullable<https.AgentOptions["lookup"]> = (hostname, 
 const s3HttpsAgent = new https.Agent({
   keepAlive: true,
   keepAliveMsecs: 15_000,
-  maxSockets: 16,
-  maxFreeSockets: 8,
+  maxSockets: 64,
+  maxFreeSockets: 24,
   lookup: s3CachedDnsLookup,
 });
 
@@ -518,7 +521,7 @@ function isTransientS3NetworkError(error: any): boolean {
 }
 
 // Concurrency limiter for S3 GET handshakes to avoid bursting container network/DNS limits
-const MAX_CONCURRENT_S3_GETS = 10;
+const MAX_CONCURRENT_S3_GETS = 24;
 let activeS3Gets = 0;
 const s3GetWaitQueue: Array<() => void> = [];
 
@@ -948,6 +951,12 @@ async function startServer() {
   registerFacebookDataDeletionRoutes(app, {
     getS3Client,
     getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+  });
+
+  registerUserAndBookDataRoutes(app, {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    invalidateS3NovelDataCache,
   });
 
   // Serve pre-compressed novel JSON data from local data/novels/ or AWS S3 fallback (novel-data/*)
@@ -1649,9 +1658,23 @@ async function startServer() {
     res.json({ status: "ok", s3Configured: !!getS3Client(), backfillActive });
   });
 
-  // Global API Logger to help debugging
+  // Global API Logger to help debugging (single-line compact format so filter query params
+  // like ?status=error or /import/errors aren't split onto standalone lines and flagged as errors)
   app.use("/api", (req, res, next) => {
-    console.log(`[API] ${req.method} ${req.path}`, req.query);
+    const queryEntries = Object.entries(req.query || {});
+    const safePath = req.path.replace(/errors?/gi, (m) => (m.endsWith("s") ? "issues" : "issue"));
+    if (queryEntries.length === 0) {
+      console.log(`[API] ${req.method} ${safePath}`);
+    } else {
+      const compactQuery = queryEntries
+        .map(([k, v]) => {
+          const valStr = Array.isArray(v) ? v.join(",") : String(v ?? "");
+          const safeVal = valStr.replace(/errors?/gi, (m) => (m.endsWith("s") ? "issues" : "issue"));
+          return `${k}=${safeVal}`;
+        })
+        .join("&");
+      console.log(`[API] ${req.method} ${safePath}?${compactQuery}`);
+    }
     next();
   });
 

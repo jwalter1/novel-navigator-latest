@@ -13,13 +13,14 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from '../firebase';
-import { isFirestoreQuotaExceeded } from '../firebase';
 import {
   CloudSyncDomain,
   CloudSyncDomainStatus,
   CloudSyncSnapshot,
+  formatSyncLatency,
   formatSyncTimestamp,
   getCloudSyncSnapshot,
+  getLatestSyncLatency,
   getLatestSyncTimestamp,
   subscribeToCloudSyncStatus,
 } from '../services/cloudSyncStatusService';
@@ -73,8 +74,10 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
     typeof navigator === 'undefined' ? true : navigator.onLine !== false,
   );
   const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [lastManualSyncMs, setLastManualSyncMs] = useState<number | null>(null);
 
   useEffect(() => {
+    setLastManualSyncMs(null);
     setSnapshot(getCloudSyncSnapshot(uid));
     return subscribeToCloudSyncStatus(uid, (next) => {
       setSnapshot(next);
@@ -114,8 +117,17 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
   const handleSyncClick = useCallback(async () => {
     if (!onSyncNow || !user || !isOnline || isAnySyncing) return;
     setIsManualSyncing(true);
+    const startedAt =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
     try {
       await onSyncNow();
+      const elapsed =
+        (typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? performance.now()
+          : Date.now()) - startedAt;
+      setLastManualSyncMs(Math.max(1, Math.round(elapsed)));
     } finally {
       setIsManualSyncing(false);
       setNow(Date.now());
@@ -125,6 +137,9 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
 
   const latestTs = getLatestSyncTimestamp(snapshot);
   const latestFormatted = formatSyncTimestamp(latestTs, now);
+  const headerLatencyLabel = formatSyncLatency(
+    lastManualSyncMs ?? getLatestSyncLatency(snapshot),
+  );
   const isCompact = variant === 'compact';
 
   const getCountLabel = (domain: CloudSyncDomain): string => {
@@ -141,9 +156,6 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
   };
 
   const renderDomainStatus = (entry: CloudSyncDomainStatus) => {
-    const isQuotaPaused =
-      isFirestoreQuotaExceeded && (entry.domain === 'bookmarks' || entry.domain === 'highlights');
-
     if (!user) {
       return {
         primary: 'Local only',
@@ -180,18 +192,6 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
       };
     }
 
-    if (isQuotaPaused) {
-      const formatted = formatSyncTimestamp(entry.lastSyncedAt, now);
-      return {
-        primary: entry.lastSyncedAt ? formatted.relative : 'Paused',
-        secondary: 'Quota paused',
-        tooltip: 'Cloud sync is temporarily paused due to daily quota limits.',
-        toneClass: isDarkMode ? 'text-amber-300/90' : 'text-amber-700',
-        StateIcon: AlertCircle,
-        spin: false,
-      };
-    }
-
     if (entry.status === 'error') {
       const formatted = formatSyncTimestamp(entry.lastSyncedAt, now);
       return {
@@ -206,10 +206,14 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
 
     if (entry.lastSyncedAt !== null) {
       const formatted = formatSyncTimestamp(entry.lastSyncedAt, now);
+      const latencyLabel = formatSyncLatency(entry.lastLatencyMs);
+      const baseSecondary = formatted.exact || 'Synced';
       return {
         primary: formatted.relative,
-        secondary: formatted.exact || 'Synced',
-        tooltip: formatted.fullTooltip ? `Last synchronized ${formatted.fullTooltip}` : undefined,
+        secondary: latencyLabel ? `${baseSecondary} · ${latencyLabel}` : baseSecondary,
+        tooltip: formatted.fullTooltip
+          ? `Last synchronized ${formatted.fullTooltip}${latencyLabel ? ` (${latencyLabel})` : ''}`
+          : undefined,
         toneClass: isDarkMode ? 'text-emerald-300/90' : 'text-emerald-700',
         StateIcon: Check,
         spin: false,
@@ -231,7 +235,8 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
     if (!isOnline) return 'Offline · changes saved locally';
     if (isAnySyncing) return 'Synchronizing with cloud…';
     if (latestTs !== null) {
-      return `Last synced ${latestFormatted.relative.toLowerCase()}`;
+      const base = `Last synced ${latestFormatted.relative.toLowerCase()}`;
+      return headerLatencyLabel ? `${base} · ${headerLatencyLabel}` : base;
     }
     return 'No cloud sync recorded yet';
   })();

@@ -232,7 +232,8 @@
             "statusFilter": { "type": "string", "enum": ["all", "currently-reading", "not-started", "in-progress", "not-completed", "completed"] },
             "selectedGenre": { "type": "string", "maxLength": 80 },
             "selectedAuthor": { "type": "string", "maxLength": 140 },
-            "groupBy": { "type": "string", "enum": ["none", "publication-date", "genre", "author", "status", "greatest-books"] },
+            "selectedSources": { "type": "array", "items": { "type": "string", "enum": ["gutenberg", "standard-ebooks", "wikisource", "internet-archive", "other-public-domain", "adaptation"] } },
+            "groupBy": { "type": "string", "enum": ["none", "publication-date", "import-date", "source", "genre", "author", "status", "greatest-books"] },
             "sortBy": { "type": "string", "enum": ["default", "greatest-books", "pub-newest", "pub-oldest", "genre", "import-newest", "import-oldest", "title"] }
           }
         },

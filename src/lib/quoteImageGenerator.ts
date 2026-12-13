@@ -785,6 +785,7 @@ export async function downloadQuoteCardPng(
 export async function copyQuoteCardImageToClipboard(
   payload: QuoteSharePayload,
   options: QuoteCardRenderOptions,
+  prestartedBlobPromise?: Promise<Blob>,
 ): Promise<boolean> {
   if (
     typeof navigator === "undefined" ||
@@ -794,12 +795,24 @@ export async function copyQuoteCardImageToClipboard(
   ) {
     return false;
   }
+  const blobPromise =
+    prestartedBlobPromise ?? exportQuoteCardPngBlob(payload, options);
   try {
-    const blob = await exportQuoteCardPngBlob(payload, options);
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    // Pass Promise<Blob> directly so Safari preserves user-gesture activation
+    await navigator.clipboard.write([
+      new ClipboardItem({ "image/png": blobPromise }),
+    ]);
     return true;
   } catch {
-    return false;
+    try {
+      const blob = await blobPromise;
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -934,12 +947,40 @@ export function openExternalUrlInNewTab(url: string): void {
   }
 }
 
+export function isAppleDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod|Macintosh/i.test(ua)) return true;
+  const platform = navigator.platform || "";
+  if (platform === "MacIntel" && (navigator.maxTouchPoints ?? 0) > 1) return true;
+  return false;
+}
+
+export function buildIMessageShareUrl(body: string): string {
+  const trimmed =
+    body.length > 1800 ? `${body.slice(0, 1799).trimEnd()}…` : body;
+  const separator = isAppleDevice() ? "&" : "?";
+  return `sms:${separator}body=${encodeURIComponent(trimmed)}`;
+}
+
+export function openSmsShareUrl(smsUrl: string): void {
+  if (typeof document === "undefined") return;
+  if (!smsUrl.startsWith("sms:")) return;
+  const anchor = document.createElement("a");
+  anchor.href = smsUrl;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+}
+
 export async function publishQuoteCardShareLink(
   payload: QuoteSharePayload,
   options: QuoteCardRenderOptions,
+  prestartedBlobPromise?: Promise<Blob>,
 ): Promise<PublishedQuoteCardLink> {
   const preset = getQuotePlatform(options.platformId);
-  const blob = await exportQuoteCardPngBlob(payload, options);
+  const blob = await (prestartedBlobPromise ?? exportQuoteCardPngBlob(payload, options));
   const imageDataUrl = await blobToDataUrl(blob);
 
   const response = await fetch("/api/share-quote-card", {

@@ -182,11 +182,17 @@ export async function bootstrapSearchDatabaseSchema(): Promise<{
     `);
     await run(`CREATE INDEX IF NOT EXISTS search_vocabulary_trgm_idx ON search_vocabulary USING GIN (word gin_trgm_ops)`);
 
+    const { ensureImportNeonSchema } = await import('./importStore.ts');
+    await ensureImportNeonSchema();
+
+    const { ensureUserNeonSchema } = await import('./userStore.ts');
+    await ensureUserNeonSchema();
+
     const extRes = await run(
       `SELECT extname FROM pg_extension WHERE extname IN ('unaccent', 'pg_trgm', 'vector') ORDER BY extname`,
     );
     const tblRes = await run(
-      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('users', 'indexed_books', 'book_passages', 'book_sections', 'book_characters', 'search_vocabulary') ORDER BY table_name`,
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('users', 'user_bookmarks', 'user_highlights', 'user_book_chats', 'user_book_chat_messages', 'user_vocabulary', 'user_reading_goals', 'user_daily_reading_activity', 'user_reading_sessions', 'user_reading_history_entries', 'indexed_books', 'book_passages', 'book_sections', 'book_characters', 'search_vocabulary', 'import_queue_items', 'imported_novels', 'archived_books', 'reimport_queue_state', 'import_error_queue', 'import_jobs', 'headless_batch_state', 'headless_batch_control', 'headless_batch_history') ORDER BY table_name`,
     );
 
     return {

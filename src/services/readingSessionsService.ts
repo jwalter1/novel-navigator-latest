@@ -1,21 +1,11 @@
-import {
-  auth,
-  db,
-  doc,
-  setDoc,
-  deleteDoc,
-  collection,
-  getDocs,
-  onSnapshot,
-  query,
-  where,
-  limit,
-  writeBatch,
-  handleFirestoreError,
-  OperationType,
-  isFirestoreQuotaExceeded,
-} from '../firebase';
+import { auth } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 import { BookVersion } from '../types';
+import { getReadingHistoryEntries } from './readingHistoryService';
+import {
+  enqueueReadingSessionSync,
+  removeOutboxSessions,
+} from './syncOutboxService';
 
 export interface ReadingSessionRecord {
   id: string;
@@ -31,6 +21,9 @@ export interface ReadingSessionRecord {
   endedAt: number;
   chapterTitle?: string;
   sceneTitle?: string;
+  chapterIndex?: number;
+  sceneIndex?: number;
+  dialogueIndex?: number;
 }
 
 export interface ReadingSessionInput {
@@ -46,6 +39,9 @@ export interface ReadingSessionInput {
   endedAt: number;
   chapterTitle?: string;
   sceneTitle?: string;
+  chapterIndex?: number;
+  sceneIndex?: number;
+  dialogueIndex?: number;
 }
 
 const SESSIONS_STORAGE_KEY = 'visual_library_reading_sessions_v1';
@@ -74,12 +70,11 @@ function isNavigatorOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-function isOfflineFirestoreError(error: unknown): boolean {
-  const code = (error as any)?.code;
+function isOfflineNetworkError(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   return (
-    code === 'unavailable' ||
-    msg.includes('the client is offline') ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
     msg.includes('client is offline')
   );
 }
@@ -201,6 +196,17 @@ function sanitizeSessionRecord(
       ? raw.sceneTitle.trim().slice(0, 250)
       : undefined;
 
+  const parseOptionalIndex = (val: unknown): number | undefined => {
+    if (val === null || val === undefined || val === '') return undefined;
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) return undefined;
+    return Math.min(1_000_000, Math.floor(num));
+  };
+
+  const chapterIndex = parseOptionalIndex(raw.chapterIndex);
+  const sceneIndex = parseOptionalIndex(raw.sceneIndex);
+  const dialogueIndex = parseOptionalIndex(raw.dialogueIndex);
+
   return {
     id: rawId,
     ...(uidCandidate ? { uid: uidCandidate } : {}),
@@ -215,6 +221,9 @@ function sanitizeSessionRecord(
     endedAt,
     ...(chapterTitle ? { chapterTitle } : {}),
     ...(sceneTitle ? { sceneTitle } : {}),
+    ...(chapterIndex !== undefined ? { chapterIndex } : {}),
+    ...(sceneIndex !== undefined ? { sceneIndex } : {}),
+    ...(dialogueIndex !== undefined ? { dialogueIndex } : {}),
   };
 }
 
@@ -332,27 +341,118 @@ function buildFirestoreSessionPayload(
   if (record.sceneTitle) {
     payload.sceneTitle = record.sceneTitle.slice(0, 250);
   }
+  if (typeof record.chapterIndex === 'number' && Number.isFinite(record.chapterIndex) && record.chapterIndex >= 0) {
+    payload.chapterIndex = Math.floor(record.chapterIndex);
+  }
+  if (typeof record.sceneIndex === 'number' && Number.isFinite(record.sceneIndex) && record.sceneIndex >= 0) {
+    payload.sceneIndex = Math.floor(record.sceneIndex);
+  }
+  if (typeof record.dialogueIndex === 'number' && Number.isFinite(record.dialogueIndex) && record.dialogueIndex >= 0) {
+    payload.dialogueIndex = Math.floor(record.dialogueIndex);
+  }
 
   return payload;
 }
 
-async function writeSessionToCloud(
+export interface ResolvedSessionLocation {
+  novelId: string;
+  version: BookVersion;
+  chapterIndex: number;
+  sceneIndex: number;
+  dialogueIndex: number;
+  chapterTitle?: string;
+  sceneTitle?: string;
+  matchText?: string;
+}
+
+/**
+ * Resolves the last reading location for a session record:
+ * 1) Uses exact coordinates saved on the session record when available.
+ * 2) Otherwise finds the most recent reading history entry for the same book within the
+ *    session's `[startedAt - 60s, endedAt + 60s]` window (so historical sessions jump to
+ *    their exact last passage too).
+ * Returns `null` if neither source has coordinates (caller can then match chapter/scene
+ * titles or fall back to saved book progress).
+ */
+export function resolveSessionReadingLocation(
+  session: ReadingSessionRecord,
+  uidOverride?: string | null,
+): ResolvedSessionLocation | null {
+  if (
+    typeof session.chapterIndex === 'number' &&
+    Number.isFinite(session.chapterIndex) &&
+    session.chapterIndex >= 0
+  ) {
+    return {
+      novelId: session.novelId,
+      version: session.version,
+      chapterIndex: Math.floor(session.chapterIndex),
+      sceneIndex:
+        typeof session.sceneIndex === 'number' && Number.isFinite(session.sceneIndex) && session.sceneIndex >= 0
+          ? Math.floor(session.sceneIndex)
+          : 0,
+      dialogueIndex:
+        typeof session.dialogueIndex === 'number' && Number.isFinite(session.dialogueIndex) && session.dialogueIndex >= 0
+          ? Math.floor(session.dialogueIndex)
+          : 0,
+      ...(session.chapterTitle ? { chapterTitle: session.chapterTitle } : {}),
+      ...(session.sceneTitle ? { sceneTitle: session.sceneTitle } : {}),
+    };
+  }
+
+  const effectiveUid =
+    uidOverride !== undefined ? uidOverride : resolveEffectiveUid(session.uid);
+  const history = getReadingHistoryEntries(effectiveUid);
+  if (history.length > 0) {
+    const windowStart = session.startedAt - 60_000;
+    const windowEnd = session.endedAt + 60_000;
+    let bestSameVersion: (typeof history)[number] | null = null;
+    let bestAnyVersion: (typeof history)[number] | null = null;
+
+    for (const entry of history) {
+      if (entry.novelId !== session.novelId) continue;
+      if (entry.readAt < windowStart || entry.readAt > windowEnd) continue;
+      if (entry.version === session.version) {
+        if (!bestSameVersion || entry.readAt > bestSameVersion.readAt) {
+          bestSameVersion = entry;
+        }
+      }
+      if (!bestAnyVersion || entry.readAt > bestAnyVersion.readAt) {
+        bestAnyVersion = entry;
+      }
+    }
+
+    const matched = bestSameVersion || bestAnyVersion;
+    if (matched) {
+      return {
+        novelId: session.novelId,
+        version: matched.version || session.version,
+        chapterIndex: matched.chapterIndex,
+        sceneIndex: matched.sceneIndex,
+        dialogueIndex: matched.dialogueIndex,
+        ...(matched.chapterTitle || session.chapterTitle
+          ? { chapterTitle: matched.chapterTitle || session.chapterTitle }
+          : {}),
+        ...(matched.sceneTitle || session.sceneTitle
+          ? { sceneTitle: matched.sceneTitle || session.sceneTitle }
+          : {}),
+        ...(matched.text ? { matchText: matched.text } : {}),
+      };
+    }
+  }
+
+  return null;
+}
+
+function writeSessionToCloud(
   uid: string,
   record: ReadingSessionRecord,
-): Promise<void> {
-  if (!uid || isFirestoreQuotaExceeded || isNavigatorOffline()) return;
-  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
-  if (auth.currentUser.emailVerified !== true) return;
+): void {
+  if (!uid) return;
+  if (auth.currentUser && auth.currentUser.uid !== uid) return;
 
-  const path = `users/${uid}/readingSessions/${record.id}`;
   const payload = buildFirestoreSessionPayload(record, uid);
-
-  try {
-    await setDoc(doc(db, path), payload);
-  } catch (error) {
-    if (isOfflineFirestoreError(error)) return;
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  enqueueReadingSessionSync(uid, record.id, payload);
 }
 
 export function recordReadingSession(
@@ -397,6 +497,9 @@ export async function deleteReadingSession(
     uidOverride !== undefined ? uidOverride : resolveEffectiveUid();
 
   addDeletedSessionId(sessionId);
+  if (effectiveUid) {
+    removeOutboxSessions(effectiveUid, [sessionId]);
+  }
   const remaining = getReadingSessions(effectiveUid).filter(
     (s) => s.id !== sessionId,
   );
@@ -404,53 +507,50 @@ export async function deleteReadingSession(
 
   if (
     !effectiveUid ||
-    isFirestoreQuotaExceeded ||
     isNavigatorOffline() ||
     !auth.currentUser ||
-    auth.currentUser.uid !== effectiveUid ||
-    auth.currentUser.emailVerified !== true
+    auth.currentUser.uid !== effectiveUid
   ) {
     return;
   }
 
-  const path = `users/${effectiveUid}/readingSessions/${sessionId}`;
   try {
-    await deleteDoc(doc(db, path));
+    await apiFetch(
+      `/api/user/reading-sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    );
   } catch (error) {
-    if (isOfflineFirestoreError(error)) return;
-    handleFirestoreError(error, OperationType.DELETE, path);
+    if (isOfflineNetworkError(error)) return;
+    console.warn('Reading session cloud delete failed:', error);
   }
 }
 
 function canMutateCloudSessions(effectiveUid: string | null): effectiveUid is string {
   return Boolean(
     effectiveUid &&
-      !isFirestoreQuotaExceeded &&
       !isNavigatorOffline() &&
       auth.currentUser &&
-      auth.currentUser.uid === effectiveUid &&
-      auth.currentUser.emailVerified === true,
+      auth.currentUser.uid === effectiveUid,
   );
 }
 
 async function commitCloudSessionBatchDeletes(
-  uid: string,
+  _uid: string,
   sessionIds: string[],
 ): Promise<void> {
   if (sessionIds.length === 0) return;
   const CHUNK_SIZE = 400;
   for (let i = 0; i < sessionIds.length; i += CHUNK_SIZE) {
     const chunk = sessionIds.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-    for (const id of chunk) {
-      batch.delete(doc(db, `users/${uid}/readingSessions/${id}`));
-    }
-    const path = `users/${uid}/readingSessions`;
     try {
-      await batch.commit();
+      await apiFetch('/api/user/reading-sessions/batch-delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: chunk }),
+      });
     } catch (error) {
-      if (isOfflineFirestoreError(error)) return;
-      handleFirestoreError(error, OperationType.DELETE, path);
+      if (isOfflineNetworkError(error)) return;
+      console.warn('Reading session batch delete failed:', error);
     }
   }
 }
@@ -471,6 +571,9 @@ export async function deleteReadingSessionsBatch(
   const idSet = new Set(validIds);
 
   addDeletedSessionIds(validIds);
+  if (effectiveUid) {
+    removeOutboxSessions(effectiveUid, validIds);
+  }
   const current = getReadingSessions(effectiveUid);
   const remaining = current.filter((s) => !idSet.has(s.id));
   const deletedLocalCount = current.length - remaining.length;
@@ -489,41 +592,32 @@ export async function deleteAllReadingSessions(
   const effectiveUid =
     uidOverride !== undefined ? uidOverride : resolveEffectiveUid();
   const currentLocal = getReadingSessions(effectiveUid);
-  const allIds = new Set<string>(currentLocal.map((s) => s.id));
+  const localIds = currentLocal.map((s) => s.id);
 
+  addDeletedSessionIds(localIds);
+  if (effectiveUid) {
+    removeOutboxSessions(effectiveUid);
+  }
+  saveLocalReadingSessions([], effectiveUid);
+
+  let serverDeletedCount = 0;
   if (canMutateCloudSessions(effectiveUid)) {
-    const path = `users/${effectiveUid}/readingSessions`;
     try {
-      const snap = await getDocs(
-        query(
-          collection(db, path),
-          where('uid', '==', effectiveUid),
-          limit(MAX_STORED_SESSIONS),
-        ),
-      );
-      snap.forEach((docSnap) => {
-        if (SESSION_ID_REGEX.test(docSnap.id)) {
-          allIds.add(docSnap.id);
-        }
+      const res = await apiFetch('/api/user/reading-sessions', {
+        method: 'DELETE',
       });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        serverDeletedCount = Number(data?.deletedCount || 0);
+      }
     } catch (error) {
-      if (!isOfflineFirestoreError(error)) {
-        handleFirestoreError(error, OperationType.LIST, path);
+      if (!isOfflineNetworkError(error)) {
+        console.warn('Clear all reading sessions failed:', error);
       }
     }
   }
 
-  const idsToDelete = Array.from(allIds);
-  if (idsToDelete.length === 0) return 0;
-
-  addDeletedSessionIds(idsToDelete);
-  saveLocalReadingSessions([], effectiveUid);
-
-  if (canMutateCloudSessions(effectiveUid)) {
-    await commitCloudSessionBatchDeletes(effectiveUid, idsToDelete);
-  }
-
-  return idsToDelete.length;
+  return Math.max(localIds.length, serverDeletedCount);
 }
 
 function mergeSessionLists(
@@ -571,8 +665,8 @@ function mergeSessionLists(
   };
 }
 
-function attachReadingSessionsSnapshot(uid: string): void {
-  if (!uid || isFirestoreQuotaExceeded) return;
+function attachReadingSessionsRefreshListener(uid: string): void {
+  if (!uid || typeof document === 'undefined') return;
   if (snapshotUid === uid && snapshotUnsubscribe) return;
 
   if (snapshotUnsubscribe) {
@@ -581,49 +675,21 @@ function attachReadingSessionsSnapshot(uid: string): void {
     snapshotUid = null;
   }
 
-  const path = `users/${uid}/readingSessions`;
-  const sessionsQuery = query(
-    collection(db, path),
-    where('uid', '==', uid),
-    limit(MAX_STORED_SESSIONS),
-  );
+  let lastRefreshAt = Date.now();
+  const handleVisibility = () => {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - lastRefreshAt < 45_000) return;
+    lastRefreshAt = Date.now();
+    if (activeUserId === uid && !isNavigatorOffline()) {
+      void fetchAndMergeReadingSessions(uid);
+    }
+  };
 
+  document.addEventListener('visibilitychange', handleVisibility);
   snapshotUid = uid;
-  snapshotUnsubscribe = onSnapshot(
-    sessionsQuery,
-    (snap) => {
-      try {
-        const cloudSessions: ReadingSessionRecord[] = [];
-        snap.forEach((docSnap) => {
-          const clean = sanitizeSessionRecord(
-            { id: docSnap.id, ...docSnap.data() },
-            uid,
-          );
-          if (clean) cloudSessions.push(clean);
-        });
-
-        const currentLocal = getReadingSessions(uid);
-        const { merged, changedFromLocal } = mergeSessionLists(
-          currentLocal,
-          cloudSessions,
-          uid,
-        );
-        if (changedFromLocal) {
-          saveLocalReadingSessions(merged, uid);
-        }
-      } catch (err) {
-        console.warn('Error processing readingSessions snapshot:', err);
-      }
-    },
-    (error) => {
-      if (isOfflineFirestoreError(error)) return;
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch {
-        // Never throw synchronously inside a Firestore onSnapshot callback
-      }
-    },
-  );
+  snapshotUnsubscribe = () => {
+    document.removeEventListener('visibilitychange', handleVisibility);
+  };
 }
 
 export function setActiveReadingSessionsUser(uid: string | null): void {
@@ -643,73 +709,66 @@ export function setActiveReadingSessionsUser(uid: string | null): void {
   }
 }
 
+async function fetchAndMergeReadingSessions(
+  uid: string,
+): Promise<ReadingSessionRecord[]> {
+  const res = await apiFetch('/api/user/reading-sessions', { method: 'GET' });
+  if (!res.ok) {
+    throw new Error(`Reading sessions fetch failed (${res.status})`);
+  }
+  const data = await res.json();
+  const rawSessions = Array.isArray(data?.sessions) ? data.sessions : [];
+  const cloudSessions: ReadingSessionRecord[] = [];
+  for (const item of rawSessions) {
+    const clean = sanitizeSessionRecord(item, uid);
+    if (clean) cloudSessions.push(clean);
+  }
+
+  const freshLocal = getReadingSessions(uid);
+  const { merged, localOnly } = mergeSessionLists(
+    freshLocal,
+    cloudSessions,
+    uid,
+  );
+
+  saveLocalReadingSessions(merged, uid);
+
+  // Push up to 40 unsynced local sessions to cloud
+  if (localOnly.length > 0) {
+    await Promise.all(
+      localOnly.slice(0, 40).map((s) => writeSessionToCloud(uid, s)),
+    );
+  }
+
+  return merged;
+}
+
 export async function syncReadingSessionsFromCloud(
   uid: string,
 ): Promise<ReadingSessionRecord[]> {
   if (!uid) return getReadingSessions(null);
   setActiveReadingSessionsUser(uid);
 
-  if (snapshotUid === uid && snapshotUnsubscribe) {
-    return getReadingSessions(uid);
-  }
-
   const existing = inFlightHydration.get(uid);
   if (existing) return existing;
 
   const task = (async (): Promise<ReadingSessionRecord[]> => {
     const initialLocal = getReadingSessions(uid);
-    if (isFirestoreQuotaExceeded || isNavigatorOffline()) {
+    if (isNavigatorOffline()) {
       return initialLocal;
     }
 
-    const path = `users/${uid}/readingSessions`;
     try {
-      const sessionsQuery = query(
-        collection(db, path),
-        where('uid', '==', uid),
-        limit(MAX_STORED_SESSIONS),
-      );
-      const snap = await getDocs(sessionsQuery);
-      const cloudSessions: ReadingSessionRecord[] = [];
-      snap.forEach((docSnap) => {
-        const clean = sanitizeSessionRecord(
-          { id: docSnap.id, ...docSnap.data() },
-          uid,
-        );
-        if (clean) cloudSessions.push(clean);
-      });
-
-      const freshLocal = getReadingSessions(uid);
-      const { merged, localOnly } = mergeSessionLists(
-        freshLocal,
-        cloudSessions,
-        uid,
-      );
-
-      saveLocalReadingSessions(merged, uid);
-
-      // Push up to 40 unsynced local sessions to cloud
-      if (localOnly.length > 0) {
-        await Promise.all(
-          localOnly.slice(0, 40).map((s) => writeSessionToCloud(uid, s)),
-        );
-      }
-
-      return merged;
+      return await fetchAndMergeReadingSessions(uid);
     } catch (error) {
-      if (isOfflineFirestoreError(error)) {
-        return getReadingSessions(uid);
-      }
-      try {
-        handleFirestoreError(error, OperationType.LIST, path);
-      } catch {
-        // Keep local sessions if cloud sync fails
+      if (!isOfflineNetworkError(error)) {
+        console.warn('Reading sessions cloud sync failed:', error);
       }
       return getReadingSessions(uid);
     } finally {
       inFlightHydration.delete(uid);
       if (activeUserId === uid) {
-        attachReadingSessionsSnapshot(uid);
+        attachReadingSessionsRefreshListener(uid);
       }
     }
   })();

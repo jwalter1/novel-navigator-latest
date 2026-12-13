@@ -22,6 +22,7 @@ import {
 } from '../lib/highlightMatcher';
 import type { Highlight } from '../services/cacheService';
 import type { NovelMetadata } from '../types';
+import { SearchableBookDropdown } from './SearchableBookDropdown';
 
 export interface ImportPopularHighlightsPanelProps {
   novels: NovelMetadata[];
@@ -397,25 +398,33 @@ export function ImportPopularHighlightsPanel({
       <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
         <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
           <BookOpen className="w-3 h-3 text-amber-700 dark:text-amber-400 shrink-0" />
-          <select
+          <SearchableBookDropdown
             value={targetNovelId}
-            onChange={(e) => handleSelectNovel(e.target.value)}
-            aria-label="Choose book for highlight import"
-            className={cn(
-              'flex-1 min-w-0 h-7 rounded-md border px-2 text-[11px] font-sans cursor-pointer focus:outline-none focus:ring-1 focus:ring-amber-600',
+            onChange={handleSelectNovel}
+            isDarkMode={isDarkMode}
+            ariaLabel="Choose book for highlight import"
+            placeholder="Search books by title or author…"
+            showIcon={false}
+            allowClear={false}
+            options={sortedNovels.map((n) => ({
+              value: n.id,
+              label: n.title,
+              subtitle: [
+                n.author,
+                n.translatedBy ? `tr. ${n.translatedBy}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ') || undefined,
+              searchText: [n.title, n.author, n.translatedBy].filter(Boolean).join(' '),
+            }))}
+            className="flex-1 min-w-0"
+            triggerClassName={cn(
+              'h-7 px-2 text-[11px]',
               isDarkMode
                 ? 'bg-[#211c18] border-[#3d342b] text-[#ece6dd]'
                 : 'bg-[#decaa9] border-[#dfd4c5] text-[#21150c]',
             )}
-          >
-            {sortedNovels.map((n) => (
-              <option key={n.id} value={n.id}>
-                {n.title}
-                {n.author ? ` — ${n.author}` : ''}
-                {n.translatedBy ? ` (tr. ${n.translatedBy})` : ''}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <select

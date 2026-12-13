@@ -32,15 +32,61 @@ import type {
   DiscoveredBookSource,
   SourceCleaningOptions,
 } from "./sourceDiscoveryAndCleaning.ts";
+import { normalizeBookComparisonKey } from "../src/lib/bookComparisonKey.ts";
+import {
+  normalizeOpenLibraryWorkId,
+  normalizeWikidataId,
+  workAuthorityIdsConflict,
+} from "../src/lib/workAuthorityId.ts";
+import {
+  isImportNeonReady,
+  markImportQueueMatchingBookImportedInNeon,
+  markImportQueueMatchingBookInProgressInNeon,
+  markImportQueueMatchingBookQueuedInNeon,
+  readHeadlessBatchStateFromNeon,
+  writeHeadlessBatchStateInNeon,
+  readHeadlessBatchControlFromNeon,
+  writeHeadlessBatchControlInNeon,
+  readHeadlessBatchHistoryFromNeon,
+  upsertHeadlessBatchHistoryInNeon,
+  replaceHeadlessBatchHistoryInNeon,
+} from "../src/db/importStore.ts";
+import {
+  clearImportQuotaHalt,
+  getImportQuotaHaltEvent,
+  isCreditOrQuotaError,
+  isImportQuotaHaltError,
+  isImportQuotaHalted,
+  onImportQuotaHalt,
+  runWithImportContext,
+  tripImportQuotaHalt,
+  type ImportQuotaHaltEvent,
+} from "./importQuotaGuard.ts";
 
 export const HEADLESS_WORKER_STATE_S3_KEY = "import-scratch/headless-worker/state.json";
+export const HEADLESS_WORKER_CONTROL_S3_KEY = "import-scratch/headless-worker/control.json";
 export const HEADLESS_WORKER_BATCH_HISTORY_S3_KEY =
   "import-scratch/headless-worker/batch-history.json";
+export const HEADLESS_WORKER_PRUNE_LOGS_PREFIX =
+  "import-scratch/headless-worker/prune-logs";
+
+interface HeadlessWorkerControlSignal {
+  batchId: string | null;
+  pauseRequestedAt: number | null;
+  resumeRequestedAt: number | null;
+  pauseAllSingleJobsAt?: number | null;
+  prunedItemIds?: string[];
+  disallowReimportAt?: number | null;
+  updatedAt: number;
+}
 
 const MAX_BATCH_ITEMS = 250;
 const MAX_BATCH_HISTORY_ENTRIES = 100;
 const MAX_ITEM_LOGS = 80;
 const STEP_MAX_RETRIES = 4;
+const WORKER_LEASE_TTL_MS = 90_000;
+const WORKER_HEARTBEAT_INTERVAL_MS = 20_000;
+const CONTROL_SYNC_THROTTLE_MS = 1500;
 
 export type HeadlessWorkerStatus =
   | "idle"
@@ -77,6 +123,40 @@ export interface HeadlessBatchSettings {
   reimportOptions: ReimportPreservationOptions;
 }
 
+export type HeadlessErrorCategory = "source_not_found" | "in_process_error";
+
+const SOURCE_NOT_FOUND_ERROR_RE =
+  /no\s+(?:usable|matching|downloadable)?\s*public[- ]domain\s+(?:source|text|edition)|source\s+not\s+found|unable\s+to\s+find\s+(?:a\s+)?source|could\s+not\s+(?:resolve|find)\s+(?:a\s+)?source|no\s+matching\s+public[- ]domain|no\s+source\s+url|source\s+discovery\s+failed|no\s+archive\s+candidates|no\s+downloadable\s+source/i;
+
+export function classifyImportErrorCategory(
+  error?: string | null,
+  stage?: string | null,
+): HeadlessErrorCategory {
+  const s = String(stage || "").trim().toLowerCase();
+  const msg = String(error || "").trim();
+  if (s === "source_resolve" || s === "source_discovery") {
+    return "source_not_found";
+  }
+  if (msg && SOURCE_NOT_FOUND_ERROR_RE.test(msg)) {
+    return "source_not_found";
+  }
+  return "in_process_error";
+}
+
+export interface InProcessTargetInput {
+  jobId?: string;
+  queueItemId?: string;
+  novelId?: string;
+  batchItemId?: string;
+  title: string;
+  author: string;
+  year?: string;
+  sourceUrl?: string;
+  mode?: BatchImportMode;
+  error?: string | null;
+  errorCategory?: HeadlessErrorCategory | null;
+}
+
 export interface HeadlessBatchItemState {
   item: BatchQueueItem;
   status: HeadlessBatchItemStatus;
@@ -91,6 +171,10 @@ export interface HeadlessBatchItemState {
   completedChapters?: number;
   totalChapters?: number;
   error: string | null;
+  errorCategory?: HeadlessErrorCategory | null;
+  retriedWithWebSearch?: boolean;
+  supersededByBatchId?: string | null;
+  detachedReason?: string | null;
   publishedNovelId?: string;
   publishedCatalogRecord?: ImportedCatalogRecord;
   firestoreSynced?: boolean;
@@ -108,6 +192,8 @@ export interface HeadlessWorkerState {
   updatedAt: number;
   finishedAt: number | null;
   startedByUid?: string;
+  ownerInstanceId?: string | null;
+  ownerHeartbeatAt?: number | null;
   activeItemId: string | null;
   activeItemIds: string[];
   skipRequestedItemId: string | null;
@@ -119,6 +205,7 @@ export interface HeadlessWorkerState {
 
 export interface HeadlessBatchHistoryItemSummary {
   itemId: string;
+  queueItemId?: string;
   jobId?: string;
   novelId?: string;
   title: string;
@@ -131,6 +218,10 @@ export interface HeadlessBatchHistoryItemSummary {
   completedChapters?: number;
   totalChapters?: number;
   error: string | null;
+  errorCategory?: HeadlessErrorCategory | null;
+  retriedWithWebSearch?: boolean;
+  supersededByBatchId?: string | null;
+  detachedReason?: string | null;
   publishedNovelId?: string;
   updatedAt: number;
 }
@@ -175,6 +266,7 @@ export interface HeadlessAnalyzeBookResult {
 export interface HeadlessJobSnapshotLike {
   jobId: string;
   novelId: string;
+  queueItemId?: string;
   title: string;
   author: string;
   status: "queued" | "running" | "awaiting_review" | "completed" | "failed" | "cancelled";
@@ -251,6 +343,7 @@ export interface HeadlessImportWorkerDeps {
       reimportOptions?: Partial<ReimportPreservationOptions>;
       options?: Partial<ImportPipelineOptions>;
       importedByUid?: string;
+      queueItemId?: string;
     },
     entryOverride?: unknown,
   ) => Promise<HeadlessJobSnapshotLike>;
@@ -263,17 +356,61 @@ export interface HeadlessImportWorkerDeps {
     reasonMessage?: string,
   ) => Promise<HeadlessJobSnapshotLike>;
   getBookImportJob: (jobId: string) => Promise<HeadlessJobSnapshotLike | null>;
+  findRecoverableScratchJob?: (criteria: {
+    novelId?: string;
+    title?: string;
+    author?: string;
+    isReimport?: boolean;
+  }) => Promise<HeadlessJobSnapshotLike | null>;
+  findRecoverableScratchJobsForItems?: (
+    items: Array<{
+      itemId: string;
+      novelId?: string;
+      title?: string;
+      author?: string;
+      isReimport?: boolean;
+    }>,
+    excludeJobIds?: Set<string>,
+  ) => Promise<Map<string, HeadlessJobSnapshotLike>>;
+  listLibraryCatalogBooks?: (forceRefresh?: boolean) => Promise<LibraryCatalogLookupEntry[]>;
+}
+
+export interface LibraryCatalogLookupEntry {
+  id: string;
+  title: string;
+  author: string;
+  wikidataId?: string;
+  openLibraryWorkId?: string;
+}
+
+export interface PrunedBatchItemSummary {
+  itemId: string;
+  jobId?: string;
+  title: string;
+  author: string;
+  previousStatus: HeadlessBatchItemStatus;
+  matchedNovelId: string;
+  matchedTitle: string;
+}
+
+export interface PruneAlreadyImportedResult {
+  removedCount: number;
+  removedItems: PrunedBatchItemSummary[];
+  remainingCount: number;
+  modeChangedToImport: boolean;
+  pruneLogS3Key: string | null;
+  status: HeadlessWorkerStatusResponse;
 }
 
 export const MIN_BATCH_CONCURRENCY = 1;
-export const MAX_BATCH_CONCURRENCY = 10;
 
 function clampBatchConcurrency(value: unknown, fallback = 1): number {
   const num = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(num)) {
-    return Math.max(MIN_BATCH_CONCURRENCY, Math.min(MAX_BATCH_CONCURRENCY, Math.round(fallback)));
+    const safeFallback = Number.isFinite(fallback) ? fallback : MIN_BATCH_CONCURRENCY;
+    return Math.max(MIN_BATCH_CONCURRENCY, Math.round(safeFallback));
   }
-  return Math.max(MIN_BATCH_CONCURRENCY, Math.min(MAX_BATCH_CONCURRENCY, Math.round(num)));
+  return Math.max(MIN_BATCH_CONCURRENCY, Math.round(num));
 }
 
 const DEFAULT_HEADLESS_BATCH_SETTINGS: HeadlessBatchSettings = {
@@ -297,6 +434,10 @@ const RETRYABLE_ERROR_RE =
   /econnreset|etimedout|socket hang up|temporarily unavailable|timed?\s*out|rate limit|too many requests|429|overloaded|bad gateway|gateway timeout|service unavailable|500|502|503|504|connection terminated|fetch failed|network|currently busy|already running/i;
 
 function isRetryableServerError(err: any): boolean {
+  if (err?.code === "DUPLICATE_BOOK_ACTIVE") return false;
+  if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err) || isImportQuotaHalted()) {
+    return false;
+  }
   const status = typeof err?.status === "number" ? err.status : null;
   if (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429) {
     return false;
@@ -456,6 +597,8 @@ function createEmptyWorkerState(): HeadlessWorkerState {
     startedAt: null,
     updatedAt: Date.now(),
     finishedAt: null,
+    ownerInstanceId: null,
+    ownerHeartbeatAt: null,
     activeItemId: null,
     activeItemIds: [],
     skipRequestedItemId: null,
@@ -464,6 +607,185 @@ function createEmptyWorkerState(): HeadlessWorkerState {
     settings: normalizeHeadlessSettings(null),
     items: [],
   };
+}
+
+function normalizeBookLockText(value?: string | null): string {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function stripBookLockSubtitle(title?: string | null): string {
+  const raw = String(title || "").trim();
+  const base = raw.split(/\s*(?::|—|–| - |;|\()\s*/)[0] || raw;
+  return normalizeBookLockText(base);
+}
+
+function buildBookLockKeys(params: {
+  novelId?: string | null;
+  title?: string | null;
+  author?: string | null;
+  jobId?: string | null;
+}): string[] {
+  const keys = new Set<string>();
+  const cleanNovelId = String(params.novelId || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (cleanNovelId.length >= 2) {
+    keys.add(`novel:${cleanNovelId}`);
+  }
+  const normTitle = stripBookLockSubtitle(params.title) || normalizeBookLockText(params.title);
+  const normAuthor = normalizeBookLockText(params.author);
+  if (normTitle) {
+    keys.add(`book:${normTitle}|${normAuthor}`);
+  }
+  const cleanJobId = String(params.jobId || "").trim();
+  if (cleanJobId) {
+    keys.add(`job:${cleanJobId}`);
+  }
+  return Array.from(keys);
+}
+
+const GENERIC_AUTHOR_LABELS = new Set([
+  "",
+  "unknown",
+  "anonymous",
+  "various",
+  "various authors",
+  "traditional",
+  "n a",
+  "none",
+]);
+
+function slugifyLookupNovelId(value?: string | null): string {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function extractAuthorSurnames(author?: string | null): {
+  norm: string;
+  isGeneric: boolean;
+  surnames: string[];
+} {
+  const norm = normalizeBookLockText(author);
+  if (GENERIC_AUTHOR_LABELS.has(norm)) {
+    return { norm: "", isGeneric: true, surnames: [] };
+  }
+  const tokens = norm.split(/\s+/).filter(Boolean);
+  const surnames = tokens.filter((t) => t.length >= 4);
+  return { norm, isGeneric: false, surnames };
+}
+
+function authorsCompatible(
+  a: { norm: string; isGeneric: boolean; surnames: string[] },
+  b: { norm: string; isGeneric: boolean; surnames: string[] },
+): boolean {
+  if (a.isGeneric || b.isGeneric) return true;
+  if (a.norm === b.norm) return true;
+  if (a.norm.includes(b.norm) || b.norm.includes(a.norm)) return true;
+  const aLast = a.norm.split(/\s+/).pop() || "";
+  const bLast = b.norm.split(/\s+/).pop() || "";
+  if (aLast.length >= 3 && aLast === bLast) return true;
+  const bSet = new Set(b.surnames);
+  return a.surnames.some((s) => bSet.has(s));
+}
+
+function findLibraryMatchForBatchItem(
+  candidate: {
+    novelId?: string | null;
+    publishedNovelId?: string | null;
+    title?: string | null;
+    author?: string | null;
+    wikidataId?: string | null;
+    openLibraryWorkId?: string | null;
+  },
+  libraryBooks: LibraryCatalogLookupEntry[],
+): LibraryCatalogLookupEntry | null {
+  if (!Array.isArray(libraryBooks) || libraryBooks.length === 0) return null;
+
+  const candidateIds = new Set<string>();
+  const id1 = slugifyLookupNovelId(candidate.novelId);
+  const id2 = slugifyLookupNovelId(candidate.publishedNovelId);
+  if (id1.length >= 2) candidateIds.add(id1);
+  if (id2.length >= 2) candidateIds.add(id2);
+
+  if (candidateIds.size > 0) {
+    for (const book of libraryBooks) {
+      const bookId = slugifyLookupNovelId(book.id);
+      if (bookId && candidateIds.has(bookId)) {
+        return book;
+      }
+    }
+  }
+
+  const candQid = normalizeWikidataId(candidate.wikidataId);
+  const candOl = normalizeOpenLibraryWorkId(candidate.openLibraryWorkId);
+  const candAuthority =
+    candQid || candOl ? { wikidataId: candQid, openLibraryWorkId: candOl } : null;
+
+  if (candQid) {
+    for (const book of libraryBooks) {
+      const bookQid = normalizeWikidataId(book.wikidataId);
+      if (bookQid && bookQid === candQid) {
+        return book;
+      }
+    }
+  }
+  if (candOl) {
+    for (const book of libraryBooks) {
+      const bookOl = normalizeOpenLibraryWorkId(book.openLibraryWorkId);
+      if (bookOl && bookOl === candOl && !workAuthorityIdsConflict(candAuthority, book)) {
+        return book;
+      }
+    }
+  }
+
+  const rawTitle = String(candidate.title || "").trim();
+  const normFullTitle = normalizeBookComparisonKey(rawTitle);
+  const baseTitleRaw = rawTitle.split(/\s*(?::|—|–| - |;|\()\s*/)[0] || rawTitle;
+  const normBaseTitle = normalizeBookComparisonKey(baseTitleRaw);
+  if (!normFullTitle && !normBaseTitle) return null;
+
+  const candAuthor = extractAuthorSurnames(candidate.author);
+
+  for (const book of libraryBooks) {
+    if (candAuthority && workAuthorityIdsConflict(candAuthority, book)) {
+      continue;
+    }
+    const bookRawTitle = String(book.title || "").trim();
+    const bookFull = normalizeBookComparisonKey(bookRawTitle);
+    const bookBaseRaw = bookRawTitle.split(/\s*(?::|—|–| - |;|\()\s*/)[0] || bookRawTitle;
+    const bookBase = normalizeBookComparisonKey(bookBaseRaw);
+
+    const exactFullMatch = normFullTitle.length >= 2 && bookFull === normFullTitle;
+    const exactBaseMatch =
+      normBaseTitle.length >= 4 &&
+      bookBase.length >= 4 &&
+      (bookBase === normBaseTitle || bookFull === normBaseTitle || normFullTitle === bookBase);
+
+    if (!exactFullMatch && !exactBaseMatch) continue;
+
+    const bookAuthor = extractAuthorSurnames(book.author);
+    const sameAuthor = !candAuthor.isGeneric && !bookAuthor.isGeneric && authorsCompatible(candAuthor, bookAuthor);
+    const compatible = authorsCompatible(candAuthor, bookAuthor);
+
+    if (exactFullMatch && compatible && (normFullTitle.length >= 4 || sameAuthor)) {
+      return book;
+    }
+    if (exactBaseMatch && sameAuthor) {
+      return book;
+    }
+  }
+
+  return null;
 }
 
 async function sleepWithInterrupt(
@@ -483,22 +805,82 @@ async function sleepWithInterrupt(
 
 export class HeadlessImportWorker {
   private readonly deps: HeadlessImportWorkerDeps;
+  private readonly workerInstanceId = `worker_${process.env.K_REVISION || "local"}_${process.pid}_${crypto.randomBytes(4).toString("hex")}`;
   private state: HeadlessWorkerState = createEmptyWorkerState();
   private stateLoadedFromS3 = false;
+  private lastStateLoadedAt = 0;
+  private stateLoadInFlight: Promise<HeadlessWorkerState> | null = null;
+  private batchHistoryCache: { expiresAt: number; batches: HeadlessBatchHistoryEntry[] } | null =
+    null;
+  private batchHistoryInFlight: Promise<HeadlessBatchHistoryEntry[]> | null = null;
   private saveChain: Promise<void> = Promise.resolve();
   private persistQueued = false;
   private activeLoopPromise: Promise<void> | null = null;
+  private activeLoopGeneration = 0;
+  private batchGeneration = 0;
+  private pauseItemIds = new Set<string>();
   private loopWakeResolvers: Array<() => void> = [];
   private lastControlSyncAt = 0;
   private controlSyncInFlight: Promise<void> | null = null;
   private pauseRequested = false;
+  private quotaAutoPauseNotice: string | null = null;
+  private leaseLost = false;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  // Per-book mutual exclusion locks spanning both batch slots and single-job background loops
+  private activeBookLocks = new Map<string, { ownerId: string; jobId?: string; title: string }>();
 
   // Single-book background job tracking (for BookImporterTab "Run in Background")
   private singleJobLoops = new Map<string, Promise<void>>();
   private singleJobStopRequested = new Set<string>();
 
+  // One-time legacy S3 -> Neon backfill sentinels
+  private neonStateBackfilledFromS3 = false;
+  private neonControlBackfilledFromS3 = false;
+  private neonHistoryBackfilledFromS3 = false;
+
   constructor(deps: HeadlessImportWorkerDeps) {
     this.deps = deps;
+    onImportQuotaHalt((event) => {
+      this.handleImportQuotaHalt(event);
+    });
+  }
+
+  private handleImportQuotaHalt(event: ImportQuotaHaltEvent): void {
+    const bookSuffix = event.title ? ` while importing "${event.title}"` : "";
+    const notice = `Auto-paused: ${event.provider} credits/quota limit${bookSuffix} (${event.reason}). All in-flight jobs and API calls stopped — S3 checkpoints preserved. Top up credits/quota and click Resume.`;
+    this.quotaAutoPauseNotice = notice;
+    this.pauseRequested = true;
+    this.stopAllLocalSingleJobLoops();
+
+    const now = Date.now();
+    const hasActiveBatch =
+      Boolean(this.activeLoopPromise) ||
+      this.state.status === "running" ||
+      this.state.status === "pausing";
+
+    if (hasActiveBatch) {
+      this.state.status = "pausing";
+      this.state.notice = notice;
+      this.state.updatedAt = now;
+    } else if (this.state.batchId) {
+      this.state.notice = notice;
+      this.state.updatedAt = now;
+    }
+
+    this.wakeBatchLoop();
+
+    void this.writeControlSignalToS3({
+      batchId: this.state.batchId,
+      pauseRequestedAt: now,
+      resumeRequestedAt: null,
+      pauseAllSingleJobsAt: now,
+      updatedAt: now,
+    }).catch(() => {});
+
+    if (hasActiveBatch || this.state.batchId) {
+      void this.persistState().catch(() => {});
+    }
   }
 
   private appendItemLog(entry: HeadlessBatchItemState, line: string): void {
@@ -512,7 +894,85 @@ export class HeadlessImportWorker {
     entry.logs = jobLogs.slice(-MAX_ITEM_LOGS);
   }
 
-  private async readStateFromS3(): Promise<HeadlessWorkerState | null> {
+  private normalizeLoadedWorkerState(parsed: any): HeadlessWorkerState | null {
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
+      return null;
+    }
+    const activeItemIds: string[] = Array.isArray(parsed.activeItemIds)
+      ? parsed.activeItemIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+      : typeof parsed.activeItemId === "string" && parsed.activeItemId
+        ? [parsed.activeItemId]
+        : [];
+    const skipRequestedItemIds: string[] = Array.isArray(parsed.skipRequestedItemIds)
+      ? parsed.skipRequestedItemIds.filter(
+          (id: unknown): id is string => typeof id === "string" && id.length > 0,
+        )
+      : typeof parsed.skipRequestedItemId === "string" && parsed.skipRequestedItemId
+        ? [parsed.skipRequestedItemId]
+        : [];
+    return {
+      version: 1,
+      batchId: typeof parsed.batchId === "string" ? parsed.batchId : null,
+      mode: parsed.mode === "reimport" ? "reimport" : "import",
+      status:
+        parsed.status === "running" ||
+        parsed.status === "pausing" ||
+        parsed.status === "paused" ||
+        parsed.status === "completed" ||
+        parsed.status === "failed"
+          ? parsed.status
+          : "idle",
+      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : null,
+      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+      finishedAt: typeof parsed.finishedAt === "number" ? parsed.finishedAt : null,
+      ...(typeof parsed.startedByUid === "string" ? { startedByUid: parsed.startedByUid } : {}),
+      ownerInstanceId:
+        typeof parsed.ownerInstanceId === "string" && parsed.ownerInstanceId
+          ? parsed.ownerInstanceId
+          : null,
+      ownerHeartbeatAt:
+        typeof parsed.ownerHeartbeatAt === "number" && Number.isFinite(parsed.ownerHeartbeatAt)
+          ? parsed.ownerHeartbeatAt
+          : null,
+      activeItemId: activeItemIds[0] ?? null,
+      activeItemIds,
+      skipRequestedItemId: skipRequestedItemIds[0] ?? null,
+      skipRequestedItemIds,
+      notice: typeof parsed.notice === "string" ? parsed.notice : null,
+      settings: normalizeHeadlessSettings(parsed.settings),
+      items: parsed.items.filter(
+        (entry: any) =>
+          entry &&
+          typeof entry === "object" &&
+          entry.item &&
+          typeof entry.item === "object" &&
+          typeof entry.item.id === "string",
+      ),
+    };
+  }
+
+  private normalizeLoadedControlSignal(parsed: any): HeadlessWorkerControlSignal | null {
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      batchId: typeof parsed.batchId === "string" ? parsed.batchId : null,
+      pauseRequestedAt:
+        typeof parsed.pauseRequestedAt === "number" ? parsed.pauseRequestedAt : null,
+      resumeRequestedAt:
+        typeof parsed.resumeRequestedAt === "number" ? parsed.resumeRequestedAt : null,
+      pauseAllSingleJobsAt:
+        typeof parsed.pauseAllSingleJobsAt === "number" ? parsed.pauseAllSingleJobsAt : null,
+      prunedItemIds: Array.isArray(parsed.prunedItemIds)
+        ? parsed.prunedItemIds.filter(
+            (id: unknown): id is string => typeof id === "string" && id.length > 0,
+          )
+        : [],
+      disallowReimportAt:
+        typeof parsed.disallowReimportAt === "number" ? parsed.disallowReimportAt : null,
+      updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
+    };
+  }
+
+  private async readStateFromLegacyS3(): Promise<HeadlessWorkerState | null> {
     const s3 = this.deps.getS3Client();
     const bucket = this.deps.getS3Bucket();
     if (!s3 || !bucket) return null;
@@ -525,46 +985,7 @@ export class HeadlessImportWorker {
       );
       const bodyStr = await resp.Body?.transformToString("utf8");
       if (!bodyStr) return null;
-      const parsed = JSON.parse(bodyStr);
-      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.items)) {
-        return null;
-      }
-      const activeItemIds: string[] = Array.isArray(parsed.activeItemIds)
-        ? parsed.activeItemIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
-        : typeof parsed.activeItemId === "string" && parsed.activeItemId
-          ? [parsed.activeItemId]
-          : [];
-      const skipRequestedItemIds: string[] = Array.isArray(parsed.skipRequestedItemIds)
-        ? parsed.skipRequestedItemIds.filter(
-            (id: unknown): id is string => typeof id === "string" && id.length > 0,
-          )
-        : typeof parsed.skipRequestedItemId === "string" && parsed.skipRequestedItemId
-          ? [parsed.skipRequestedItemId]
-          : [];
-      return {
-        version: 1,
-        batchId: typeof parsed.batchId === "string" ? parsed.batchId : null,
-        mode: parsed.mode === "reimport" ? "reimport" : "import",
-        status:
-          parsed.status === "running" ||
-          parsed.status === "pausing" ||
-          parsed.status === "paused" ||
-          parsed.status === "completed" ||
-          parsed.status === "failed"
-            ? parsed.status
-            : "idle",
-        startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : null,
-        updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
-        finishedAt: typeof parsed.finishedAt === "number" ? parsed.finishedAt : null,
-        ...(typeof parsed.startedByUid === "string" ? { startedByUid: parsed.startedByUid } : {}),
-        activeItemId: activeItemIds[0] ?? null,
-        activeItemIds,
-        skipRequestedItemId: skipRequestedItemIds[0] ?? null,
-        skipRequestedItemIds,
-        notice: typeof parsed.notice === "string" ? parsed.notice : null,
-        settings: normalizeHeadlessSettings(parsed.settings),
-        items: parsed.items,
-      };
+      return this.normalizeLoadedWorkerState(JSON.parse(bodyStr));
     } catch (err: any) {
       if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
         return null;
@@ -574,24 +995,270 @@ export class HeadlessImportWorker {
     }
   }
 
-  private async ensureStateLoaded(forceRefresh = false): Promise<HeadlessWorkerState> {
+  private async readStateFromS3(): Promise<HeadlessWorkerState | null> {
+    if (isImportNeonReady()) {
+      try {
+        const neonState = await readHeadlessBatchStateFromNeon<any>();
+        const normalized = this.normalizeLoadedWorkerState(neonState);
+        if (normalized) {
+          this.neonStateBackfilledFromS3 = true;
+          return normalized;
+        }
+        if (!this.neonStateBackfilledFromS3) {
+          this.neonStateBackfilledFromS3 = true;
+          const legacy = await this.readStateFromLegacyS3();
+          if (legacy) {
+            await writeHeadlessBatchStateInNeon(legacy).catch(() => {});
+            console.log(
+              `[HeadlessImportWorker] Backfilled batch state (${legacy.batchId || "idle"}) from S3 into Neon.`,
+            );
+            return legacy;
+          }
+        }
+        return null;
+      } catch (err: any) {
+        console.warn(
+          "[HeadlessImportWorker] Failed to read state from Neon, falling back to S3:",
+          err?.message || err,
+        );
+      }
+    }
+    return this.readStateFromLegacyS3();
+  }
+
+  private async readControlSignalFromLegacyS3(): Promise<HeadlessWorkerControlSignal | null> {
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (!s3 || !bucket) return null;
+    try {
+      const resp = await s3.send(
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: HEADLESS_WORKER_CONTROL_S3_KEY,
+        }),
+      );
+      const bodyStr = await resp.Body?.transformToString("utf8");
+      if (!bodyStr) return null;
+      return this.normalizeLoadedControlSignal(JSON.parse(bodyStr));
+    } catch (err: any) {
+      if (err?.name === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+        return null;
+      }
+      return null;
+    }
+  }
+
+  private async readControlSignalFromS3(): Promise<HeadlessWorkerControlSignal | null> {
+    if (isImportNeonReady()) {
+      try {
+        const neonControl = await readHeadlessBatchControlFromNeon();
+        const normalized = this.normalizeLoadedControlSignal(neonControl);
+        if (normalized) {
+          this.neonControlBackfilledFromS3 = true;
+          return normalized;
+        }
+        if (!this.neonControlBackfilledFromS3) {
+          this.neonControlBackfilledFromS3 = true;
+          const legacy = await this.readControlSignalFromLegacyS3();
+          if (legacy) {
+            await writeHeadlessBatchControlInNeon(legacy).catch(() => {});
+            return legacy;
+          }
+        }
+        return null;
+      } catch (err: any) {
+        console.warn(
+          "[HeadlessImportWorker] Failed to read control signal from Neon, falling back to S3:",
+          err?.message || err,
+        );
+      }
+    }
+    return this.readControlSignalFromLegacyS3();
+  }
+
+  private async writeControlSignalToS3(signal: HeadlessWorkerControlSignal): Promise<void> {
+    if (isImportNeonReady()) {
+      try {
+        await writeHeadlessBatchControlInNeon(signal);
+        this.neonControlBackfilledFromS3 = true;
+        return;
+      } catch (err: any) {
+        console.warn(
+          "[HeadlessImportWorker] Failed to persist control signal to Neon, falling back to S3:",
+          err?.message || err,
+        );
+      }
+    }
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (!s3 || !bucket) return;
+    try {
+      await s3.send(
+        new PutObjectCommand({
+          Bucket: bucket,
+          Key: HEADLESS_WORKER_CONTROL_S3_KEY,
+          Body: JSON.stringify(signal),
+          ContentType: "application/json",
+        }),
+      );
+    } catch (err: any) {
+      console.warn(
+        "[HeadlessImportWorker] Failed to persist control signal to S3:",
+        err?.message || err,
+      );
+    }
+  }
+
+  private isControlSignalPausing(
+    control: HeadlessWorkerControlSignal | null,
+    batchId: string | null,
+  ): boolean {
+    if (!control || !control.pauseRequestedAt) return false;
+    if (control.resumeRequestedAt && control.resumeRequestedAt >= control.pauseRequestedAt) {
+      return false;
+    }
+    if (control.batchId && batchId && control.batchId !== batchId) {
+      return false;
+    }
+    return true;
+  }
+
+  private stopAllLocalSingleJobLoops(): string[] {
+    const stopped: string[] = [];
+    for (const jobId of this.singleJobLoops.keys()) {
+      this.singleJobStopRequested.add(jobId);
+      stopped.push(jobId);
+    }
+    return stopped;
+  }
+
+  private async ensureStateLoaded(
+    forceRefresh = false,
+    bypassFreshness = false,
+  ): Promise<HeadlessWorkerState> {
     if (this.stateLoadedFromS3 && (!forceRefresh || Boolean(this.activeLoopPromise))) {
       return this.state;
     }
-    const loaded = await this.readStateFromS3();
-    if (loaded) {
-      this.state = loaded;
+    if (
+      !bypassFreshness &&
+      this.stateLoadedFromS3 &&
+      Date.now() - this.lastStateLoadedAt < 1500
+    ) {
+      return this.state;
     }
-    this.stateLoadedFromS3 = true;
-    return this.state;
+    if (!bypassFreshness && this.stateLoadInFlight) {
+      return this.stateLoadInFlight;
+    }
+    const loader = (async () => {
+      try {
+        const loaded = await this.readStateFromS3();
+        if (loaded) {
+          this.state = loaded;
+        }
+        this.stateLoadedFromS3 = true;
+        this.lastStateLoadedAt = Date.now();
+        return this.state;
+      } finally {
+        if (this.stateLoadInFlight === loader) {
+          this.stateLoadInFlight = null;
+        }
+      }
+    })();
+    this.stateLoadInFlight = loader;
+    return loader;
+  }
+
+  private isOwnedByAnotherLiveInstance(state: HeadlessWorkerState = this.state): boolean {
+    if (state.status !== "running" && state.status !== "pausing") return false;
+    if (state.ownerInstanceId && state.ownerInstanceId === this.workerInstanceId) {
+      return false;
+    }
+    const lastAliveAt = Math.max(state.ownerHeartbeatAt || 0, state.updatedAt || 0);
+    if (lastAliveAt <= 0) return false;
+    return Date.now() - lastAliveAt < WORKER_LEASE_TTL_MS;
   }
 
   private isRemotelyActive(): boolean {
-    if (this.activeLoopPromise) return true;
-    return (
-      (this.state.status === "running" || this.state.status === "pausing") &&
-      Date.now() - this.state.updatedAt < 5 * 60_000
-    );
+    if (this.activeLoopPromise && !this.leaseLost) return true;
+    return this.isOwnedByAnotherLiveInstance(this.state);
+  }
+
+  private async tryAcquireBatchLease(): Promise<boolean> {
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (!s3 || !bucket) {
+      this.leaseLost = false;
+      this.state.ownerInstanceId = this.workerInstanceId;
+      this.state.ownerHeartbeatAt = Date.now();
+      return true;
+    }
+
+    const remote = await this.readStateFromS3();
+    if (remote && this.isOwnedByAnotherLiveInstance(remote)) {
+      console.log(
+        `[HeadlessImportWorker] Batch ${remote.batchId} is actively owned by ${remote.ownerInstanceId || "another instance"} — skipping duplicate start on ${this.workerInstanceId}.`,
+      );
+      return false;
+    }
+
+    this.leaseLost = false;
+    this.state.ownerInstanceId = this.workerInstanceId;
+    this.state.ownerHeartbeatAt = Date.now();
+    await this.persistState({ forceClaimLease: true });
+
+    // Optimistic fencing pause so two containers booting simultaneously resolve to one winner
+    await new Promise((resolve) => setTimeout(resolve, 450));
+
+    const verified = await this.readStateFromS3();
+    if (
+      verified &&
+      verified.ownerInstanceId &&
+      verified.ownerInstanceId !== this.workerInstanceId
+    ) {
+      console.warn(
+        `[HeadlessImportWorker] Lost optimistic batch lease race to ${verified.ownerInstanceId} — standing down on ${this.workerInstanceId}.`,
+      );
+      this.leaseLost = true;
+      return false;
+    }
+
+    return true;
+  }
+
+  private isBookLockedByOther(
+    keys: string[],
+    ownerId: string,
+  ): { ownerId: string; jobId?: string; title: string } | null {
+    for (const key of keys) {
+      const existing = this.activeBookLocks.get(key);
+      if (existing && existing.ownerId !== ownerId) {
+        return existing;
+      }
+    }
+    return null;
+  }
+
+  private acquireBookLock(
+    keys: string[],
+    ownerId: string,
+    title: string,
+    jobId?: string,
+  ): boolean {
+    if (this.isBookLockedByOther(keys, ownerId)) {
+      return false;
+    }
+    for (const key of keys) {
+      this.activeBookLocks.set(key, { ownerId, jobId, title });
+    }
+    return true;
+  }
+
+  private releaseBookLock(ownerId: string): void {
+    for (const [key, lock] of this.activeBookLocks.entries()) {
+      if (lock.ownerId === ownerId) {
+        this.activeBookLocks.delete(key);
+      }
+    }
   }
 
   private wakeBatchLoop(): void {
@@ -623,21 +1290,110 @@ export class HeadlessImportWorker {
     );
   }
 
-  private async syncExternalControlSignalsFromS3(): Promise<void> {
+  private async syncExternalControlSignalsFromS3(force = false): Promise<void> {
     const now = Date.now();
-    if (now - this.lastControlSyncAt < 3000) return;
+    if (!force && now - this.lastControlSyncAt < CONTROL_SYNC_THROTTLE_MS) return;
     if (this.controlSyncInFlight) {
       await this.controlSyncInFlight;
-      return;
+      if (!force) return;
     }
-    this.controlSyncInFlight = (async () => {
+    const syncPromise = (async () => {
       try {
         this.lastControlSyncAt = Date.now();
-        const remote = await this.readStateFromS3();
-        if (!remote || remote.batchId !== this.state.batchId) return;
+        const [control, remote] = await Promise.all([
+          this.readControlSignalFromS3(),
+          this.readStateFromS3(),
+        ]);
+
+        // Always honor the dedicated S3 control signal first (immune to state.json overwrite races)
+        if (this.isControlSignalPausing(control, this.state.batchId)) {
+          this.pauseRequested = true;
+          if (this.state.status === "running") {
+            this.state.status = "pausing";
+            if (!this.quotaAutoPauseNotice) {
+              this.state.notice =
+                "Pause requested — stopping active books cleanly at next checkpoint…";
+            }
+          }
+          this.stopAllLocalSingleJobLoops();
+          this.wakeBatchLoop();
+        }
+
+        const prunedSetForBatch = new Set<string>(
+          control &&
+            (!control.batchId || !this.state.batchId || control.batchId === this.state.batchId) &&
+            Array.isArray(control.prunedItemIds)
+            ? control.prunedItemIds
+            : [],
+        );
+        if (
+          control &&
+          control.disallowReimportAt &&
+          (!control.batchId || !this.state.batchId || control.batchId === this.state.batchId)
+        ) {
+          if (this.state.mode === "reimport") {
+            this.state.mode = "import";
+          }
+          for (const entry of this.state.items) {
+            if (entry.item.mode === "reimport") {
+              entry.item.mode = "import";
+            }
+          }
+        }
+        if (prunedSetForBatch.size > 0) {
+          const prevLen = this.state.items.length;
+          const nextSkips = new Set<string>(this.state.skipRequestedItemIds || []);
+          for (const entry of this.state.items) {
+            if (prunedSetForBatch.has(entry.item.id)) {
+              nextSkips.add(entry.item.id);
+              if (entry.jobId && this.singleJobLoops.has(entry.jobId)) {
+                this.singleJobStopRequested.add(entry.jobId);
+              }
+            }
+          }
+          this.state.items = this.state.items.filter((e) => !prunedSetForBatch.has(e.item.id));
+          if (this.state.items.length !== prevLen) {
+            this.setActiveItemIds(
+              (this.state.activeItemIds || []).filter((id) => !prunedSetForBatch.has(id)),
+            );
+            this.setSkipRequestedItemIds(Array.from(nextSkips));
+            this.wakeBatchLoop();
+          }
+        }
+
+        if (!remote) return;
+
+        // If another live instance took ownership of S3 state (or started a newer batch),
+        // yield immediately and never overwrite its state.json.
+        if (
+          remote.ownerInstanceId &&
+          remote.ownerInstanceId !== this.workerInstanceId &&
+          Date.now() - Math.max(remote.ownerHeartbeatAt || 0, remote.updatedAt || 0) <
+            WORKER_LEASE_TTL_MS
+        ) {
+          console.warn(
+            `[HeadlessImportWorker] Detected live batch lease owned by ${remote.ownerInstanceId}; yielding worker loop on ${this.workerInstanceId}.`,
+          );
+          this.leaseLost = true;
+          this.pauseRequested = true;
+          this.wakeBatchLoop();
+          return;
+        }
+
+        if (remote.batchId !== this.state.batchId) {
+          this.leaseLost = true;
+          this.pauseRequested = true;
+          this.wakeBatchLoop();
+          return;
+        }
+
         if (remote.status === "pausing" || remote.status === "paused") {
           this.pauseRequested = true;
-          this.state.status = "pausing";
+          if (this.state.status === "running") {
+            this.state.status = "pausing";
+          }
+          this.stopAllLocalSingleJobLoops();
+          this.wakeBatchLoop();
         }
         const mergedSkips = new Set<string>(this.state.skipRequestedItemIds || []);
         for (const sid of remote.skipRequestedItemIds || []) {
@@ -647,6 +1403,33 @@ export class HeadlessImportWorker {
         if (mergedSkips.size !== (this.state.skipRequestedItemIds?.length || 0)) {
           this.setSkipRequestedItemIds(Array.from(mergedSkips));
         }
+
+        // Merge newly appended items or externally retried failed/skipped items from another container
+        const localById = new Map(this.state.items.map((e) => [e.item.id, e]));
+        let itemsChanged = false;
+        for (const remoteEntry of remote.items || []) {
+          if (prunedSetForBatch.has(remoteEntry.item.id)) continue;
+          const localEntry = localById.get(remoteEntry.item.id);
+          if (!localEntry) {
+            this.state.items.push(remoteEntry);
+            localById.set(remoteEntry.item.id, remoteEntry);
+            itemsChanged = true;
+          } else if (
+            (localEntry.status === "failed" || localEntry.status === "skipped") &&
+            (remoteEntry.status === "pending" || remoteEntry.status === "paused") &&
+            remoteEntry.updatedAt > localEntry.updatedAt
+          ) {
+            localEntry.status = remoteEntry.status;
+            localEntry.error = null;
+            localEntry.statusMessage = remoteEntry.statusMessage;
+            localEntry.updatedAt = remoteEntry.updatedAt;
+            itemsChanged = true;
+          }
+        }
+        if (itemsChanged) {
+          this.wakeBatchLoop();
+        }
+
         if (remote.settings) {
           const prevConcurrency = this.state.settings.concurrency;
           this.state.settings = normalizeHeadlessSettings(remote.settings, this.state.settings);
@@ -655,14 +1438,29 @@ export class HeadlessImportWorker {
           }
         }
       } finally {
-        this.controlSyncInFlight = null;
+        if (this.controlSyncInFlight === syncPromise) {
+          this.controlSyncInFlight = null;
+        }
       }
     })();
-    await this.controlSyncInFlight;
+    this.controlSyncInFlight = syncPromise;
+    await syncPromise;
   }
 
-  private persistState(): Promise<void> {
-    this.state.updatedAt = Date.now();
+  private persistState(opts?: { forceClaimLease?: boolean }): Promise<void> {
+    if (this.leaseLost && !opts?.forceClaimLease) {
+      return this.saveChain;
+    }
+    const now = Date.now();
+    // Never revert "pausing" back to "running" once a pause has been requested
+    if (this.pauseRequested && this.state.status === "running") {
+      this.state.status = "pausing";
+    }
+    this.state.updatedAt = now;
+    if (opts?.forceClaimLease || (this.activeLoopPromise && !this.leaseLost)) {
+      this.state.ownerInstanceId = this.workerInstanceId;
+      this.state.ownerHeartbeatAt = now;
+    }
     if (this.persistQueued) {
       return this.saveChain;
     }
@@ -671,6 +1469,19 @@ export class HeadlessImportWorker {
       .catch(() => {})
       .then(async () => {
         this.persistQueued = false;
+        if (this.leaseLost && !opts?.forceClaimLease) return;
+        if (isImportNeonReady()) {
+          try {
+            await writeHeadlessBatchStateInNeon(this.state);
+            this.neonStateBackfilledFromS3 = true;
+            return;
+          } catch (err: any) {
+            console.error(
+              "[HeadlessImportWorker] Failed to persist state to Neon, falling back to S3:",
+              err?.message || err,
+            );
+          }
+        }
         const s3 = this.deps.getS3Client();
         const bucket = this.deps.getS3Bucket();
         if (!s3 || !bucket) return;
@@ -703,7 +1514,10 @@ export class HeadlessImportWorker {
     let pausedOrPendingCount = 0;
     let totalCostUsd = 0;
 
-    const items: HeadlessBatchHistoryItemSummary[] = state.items.map((e) => {
+    const validStateItems = (state.items || []).filter(
+      (e) => e && e.item && typeof e.item.id === "string",
+    );
+    const items: HeadlessBatchHistoryItemSummary[] = validStateItems.map((e) => {
       if (e.status === "completed") completedCount++;
       else if (e.status === "awaiting_review") awaitingReviewCount++;
       else if (e.status === "failed") failedCount++;
@@ -712,24 +1526,33 @@ export class HeadlessImportWorker {
       totalCostUsd += Number(e.actualCostUsd || 0);
       return {
         itemId: e.item.id,
+        ...(e.item.queueItemId ? { queueItemId: e.item.queueItemId } : {}),
         ...(e.jobId ? { jobId: e.jobId } : {}),
         ...(e.publishedNovelId || e.item.novelId
           ? { novelId: e.publishedNovelId || e.item.novelId }
           : {}),
-        title: e.item.title,
-        author: e.item.author,
-        mode: e.item.mode,
+        title: e.item.title || "Untitled",
+        author: e.item.author || "Unknown Author",
+        mode: e.item.mode || "import",
         status: e.status,
-        statusMessage: e.statusMessage,
-        progressPercent: e.progressPercent,
+        statusMessage: e.statusMessage || "",
+        progressPercent: Number(e.progressPercent || 0),
         actualCostUsd: Number(e.actualCostUsd || 0),
         ...(typeof e.completedChapters === "number"
           ? { completedChapters: e.completedChapters }
           : {}),
         ...(typeof e.totalChapters === "number" ? { totalChapters: e.totalChapters } : {}),
-        error: e.error,
+        error: e.error ?? null,
+        ...(e.errorCategory
+          ? { errorCategory: e.errorCategory }
+          : e.status === "failed"
+            ? { errorCategory: classifyImportErrorCategory(e.error, e.stage) }
+            : {}),
+        ...(e.retriedWithWebSearch ? { retriedWithWebSearch: true } : {}),
+        ...(e.supersededByBatchId ? { supersededByBatchId: e.supersededByBatchId } : {}),
+        ...(e.detachedReason ? { detachedReason: e.detachedReason } : {}),
         ...(e.publishedNovelId ? { publishedNovelId: e.publishedNovelId } : {}),
-        updatedAt: e.updatedAt,
+        updatedAt: e.updatedAt || Date.now(),
       };
     });
 
@@ -740,7 +1563,7 @@ export class HeadlessImportWorker {
       startedAt: state.startedAt || state.updatedAt || Date.now(),
       updatedAt: state.updatedAt || Date.now(),
       finishedAt: state.finishedAt,
-      totalItems: state.items.length,
+      totalItems: validStateItems.length,
       completedCount,
       awaitingReviewCount,
       failedCount,
@@ -752,7 +1575,7 @@ export class HeadlessImportWorker {
     };
   }
 
-  private async readBatchHistoryFromS3(): Promise<HeadlessBatchHistoryEntry[]> {
+  private async readBatchHistoryFromLegacyS3(): Promise<HeadlessBatchHistoryEntry[]> {
     const s3 = this.deps.getS3Client();
     const bucket = this.deps.getS3Bucket();
     if (!s3 || !bucket) return [];
@@ -764,45 +1587,134 @@ export class HeadlessImportWorker {
         }),
       );
       const text = await res.Body?.transformToString("utf-8");
-      if (!text) return [];
-      const parsed = JSON.parse(text);
-      return Array.isArray(parsed?.batches) ? (parsed.batches as HeadlessBatchHistoryEntry[]) : [];
+      const parsed = text ? JSON.parse(text) : null;
+      return Array.isArray(parsed?.batches)
+        ? (parsed.batches as HeadlessBatchHistoryEntry[])
+        : [];
     } catch (err: any) {
       if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
-        console.warn("[HeadlessImportWorker] Failed to read batch history:", err?.message || err);
+        console.warn("[HeadlessImportWorker] Failed to read batch history from S3:", err?.message || err);
       }
       return [];
     }
   }
 
-  private async upsertBatchHistory(stateToRecord: HeadlessWorkerState): Promise<void> {
-    const entry = this.buildBatchHistoryEntry(stateToRecord);
-    if (!entry) return;
+  private async readBatchHistoryFromS3(forceRefresh = false): Promise<HeadlessBatchHistoryEntry[]> {
+    if (
+      !forceRefresh &&
+      this.batchHistoryCache &&
+      this.batchHistoryCache.expiresAt > Date.now()
+    ) {
+      return this.batchHistoryCache.batches;
+    }
+    if (this.batchHistoryInFlight) {
+      return this.batchHistoryInFlight;
+    }
+
+    this.batchHistoryInFlight = (async () => {
+      try {
+        if (isImportNeonReady()) {
+          let batches = await readHeadlessBatchHistoryFromNeon<HeadlessBatchHistoryEntry>(
+            MAX_BATCH_HISTORY_ENTRIES,
+          );
+          if (batches.length === 0 && !this.neonHistoryBackfilledFromS3) {
+            this.neonHistoryBackfilledFromS3 = true;
+            const legacy = await this.readBatchHistoryFromLegacyS3();
+            if (legacy.length > 0) {
+              batches = legacy
+                .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
+                .slice(0, MAX_BATCH_HISTORY_ENTRIES);
+              await replaceHeadlessBatchHistoryInNeon(batches).catch(() => {});
+              console.log(
+                `[HeadlessImportWorker] Backfilled ${batches.length} batch history entries from S3 into Neon.`,
+              );
+            }
+          } else if (batches.length > 0) {
+            this.neonHistoryBackfilledFromS3 = true;
+          }
+          this.batchHistoryCache = {
+            expiresAt: Date.now() + 15_000,
+            batches,
+          };
+          return batches;
+        }
+        const batches = await this.readBatchHistoryFromLegacyS3();
+        this.batchHistoryCache = {
+          expiresAt: Date.now() + 15_000,
+          batches,
+        };
+        return batches;
+      } catch (err: any) {
+        console.warn("[HeadlessImportWorker] Failed to read batch history:", err?.message || err);
+        return this.batchHistoryCache?.batches || [];
+      } finally {
+        this.batchHistoryInFlight = null;
+      }
+    })();
+    return this.batchHistoryInFlight;
+  }
+
+  private async writeBatchHistoryList(batches: HeadlessBatchHistoryEntry[]): Promise<void> {
+    const trimmed = [...batches]
+      .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
+      .slice(0, MAX_BATCH_HISTORY_ENTRIES);
+    if (isImportNeonReady()) {
+      await replaceHeadlessBatchHistoryInNeon(trimmed);
+      this.neonHistoryBackfilledFromS3 = true;
+      this.batchHistoryCache = {
+        expiresAt: Date.now() + 15_000,
+        batches: trimmed,
+      };
+      return;
+    }
     const s3 = this.deps.getS3Client();
     const bucket = this.deps.getS3Bucket();
     if (!s3 || !bucket) return;
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: bucket,
+        Key: HEADLESS_WORKER_BATCH_HISTORY_S3_KEY,
+        Body: JSON.stringify({ version: 1, updatedAt: Date.now(), batches: trimmed }),
+        ContentType: "application/json",
+      }),
+    );
+    this.batchHistoryCache = {
+      expiresAt: Date.now() + 15_000,
+      batches: trimmed,
+    };
+  }
+
+  private async upsertBatchHistory(stateToRecord: HeadlessWorkerState): Promise<void> {
+    const entry = this.buildBatchHistoryEntry(stateToRecord);
+    if (!entry) return;
     try {
-      const existing = await this.readBatchHistoryFromS3();
+      if (isImportNeonReady()) {
+        await upsertHeadlessBatchHistoryInNeon(entry, MAX_BATCH_HISTORY_ENTRIES);
+        this.neonHistoryBackfilledFromS3 = true;
+        const cached = this.batchHistoryCache?.batches || [];
+        const next = [entry, ...cached.filter((b) => b.batchId !== entry.batchId)]
+          .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
+          .slice(0, MAX_BATCH_HISTORY_ENTRIES);
+        this.batchHistoryCache = {
+          expiresAt: Date.now() + 15_000,
+          batches: next,
+        };
+        return;
+      }
+      const existing = await this.readBatchHistoryFromS3(true);
       const filtered = existing.filter((b) => b.batchId !== entry.batchId);
       const next = [entry, ...filtered]
         .sort((a, b) => (b.startedAt || b.updatedAt) - (a.startedAt || a.updatedAt))
         .slice(0, MAX_BATCH_HISTORY_ENTRIES);
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: HEADLESS_WORKER_BATCH_HISTORY_S3_KEY,
-          Body: JSON.stringify({ version: 1, updatedAt: Date.now(), batches: next }),
-          ContentType: "application/json",
-        }),
-      );
+      await this.writeBatchHistoryList(next);
     } catch (err: any) {
       console.warn("[HeadlessImportWorker] Failed to save batch history:", err?.message || err);
     }
   }
 
-  public async getBatchHistory(): Promise<HeadlessBatchHistoryEntry[]> {
-    await this.ensureStateLoaded(true);
-    const archived = await this.readBatchHistoryFromS3();
+  public async getBatchHistory(forceRefresh = false): Promise<HeadlessBatchHistoryEntry[]> {
+    await this.ensureStateLoaded(forceRefresh);
+    const archived = await this.readBatchHistoryFromS3(forceRefresh);
     const current = this.buildBatchHistoryEntry(this.state);
     if (!current) return archived;
     const merged = [current, ...archived.filter((b) => b.batchId !== current.batchId)];
@@ -813,8 +1725,25 @@ export class HeadlessImportWorker {
 
   public async getStatus(): Promise<HeadlessWorkerStatusResponse> {
     await this.ensureStateLoaded(true);
+    let effectiveState = this.state;
+    if (this.state.status === "running") {
+      if (this.pauseRequested) {
+        this.state.status = "pausing";
+      } else if (!this.activeLoopPromise) {
+        const control = await this.readControlSignalFromS3().catch(() => null);
+        if (this.isControlSignalPausing(control, this.state.batchId)) {
+          effectiveState = {
+            ...this.state,
+            status: "pausing",
+            notice:
+              this.state.notice ||
+              "Pause requested — stopping active books cleanly at next checkpoint…",
+          };
+        }
+      }
+    }
     return {
-      state: this.state,
+      state: effectiveState,
       activeLoopRunning: this.isRemotelyActive(),
       activeSingleJobIds: Array.from(this.singleJobLoops.keys()),
     };
@@ -824,22 +1753,574 @@ export class HeadlessImportWorker {
     return this.singleJobLoops.has(jobId);
   }
 
+  public isJobBackgroundRunning(jobId: string): boolean {
+    if (this.singleJobLoops.has(jobId)) return true;
+    const batchLive =
+      Boolean(this.activeLoopPromise) ||
+      this.isRemotelyActive() ||
+      this.state.status === "running" ||
+      this.state.status === "pausing";
+    if (!batchLive) return false;
+    return this.state.items.some(
+      (entry) =>
+        entry.jobId === jobId &&
+        !entry.supersededByBatchId &&
+        (entry.status === "running" || entry.status === "resolving"),
+    );
+  }
+
+  public isBatchOwnedByAnotherLiveInstance(): boolean {
+    return this.isOwnedByAnotherLiveInstance(this.state);
+  }
+
+  private deduplicateStateItems(): number {
+    const items = this.state.items;
+    if (items.length <= 1) return 0;
+
+    const statusPriority: Record<HeadlessBatchItemStatus, number> = {
+      completed: 0,
+      running: 1,
+      resolving: 2,
+      awaiting_review: 3,
+      paused: 4,
+      pending: 5,
+      failed: 6,
+      skipped: 7,
+    };
+
+    const keySets = items.map((e) =>
+      new Set(
+        buildBookLockKeys({
+          novelId: e.publishedNovelId || e.item.novelId,
+          title: e.item.title,
+          author: e.item.author,
+          jobId: e.jobId,
+        }),
+      ),
+    );
+
+    // Union-Find grouping by shared book/job keys
+    const n = items.length;
+    const parent = Array.from({ length: n }, (_, i) => i);
+    const find = (x: number): number => {
+      while (parent[x] !== x) {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+      }
+      return x;
+    };
+    const union = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[rb] = ra;
+    };
+
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        for (const k of keySets[i]) {
+          if (keySets[j].has(k)) {
+            union(i, j);
+            break;
+          }
+        }
+      }
+    }
+
+    const groups = new Map<number, number[]>();
+    for (let i = 0; i < n; i++) {
+      const root = find(i);
+      const arr = groups.get(root) || [];
+      arr.push(i);
+      groups.set(root, arr);
+    }
+
+    if (groups.size === n) return 0;
+
+    const winningIndices = new Set<number>();
+    for (const group of groups.values()) {
+      if (group.length === 1) {
+        winningIndices.add(group[0]);
+        continue;
+      }
+      group.sort((ia, ib) => {
+        const a = items[ia];
+        const b = items[ib];
+        const pd = statusPriority[a.status] - statusPriority[b.status];
+        if (pd !== 0) return pd;
+        const aCh = Number(a.completedChapters || 0);
+        const bCh = Number(b.completedChapters || 0);
+        if (bCh !== aCh) return bCh - aCh;
+        if (b.progressPercent !== a.progressPercent) return b.progressPercent - a.progressPercent;
+        const aJob = a.jobId ? 1 : 0;
+        const bJob = b.jobId ? 1 : 0;
+        if (bJob !== aJob) return bJob - aJob;
+        return (b.updatedAt || 0) - (a.updatedAt || 0);
+      });
+      winningIndices.add(group[0]);
+    }
+
+    const removed = n - winningIndices.size;
+    // Preserve original queue order of surviving items
+    this.state.items = items.filter((_, idx) => winningIndices.has(idx));
+    const survivingIds = new Set(this.state.items.map((e) => e.item.id));
+    this.setActiveItemIds((this.state.activeItemIds || []).filter((id) => survivingIds.has(id)));
+    this.setSkipRequestedItemIds(
+      (this.state.skipRequestedItemIds || []).filter((id) => survivingIds.has(id)),
+    );
+    return removed;
+  }
+
+  public async rectifyBatchState(params: {
+    scratchPlansByJobId: Map<
+      string,
+      {
+        jobId: string;
+        novelId: string;
+        title: string;
+        author: string;
+        year?: string;
+        sourceUrl?: string;
+        isReimport?: boolean;
+        status: string;
+        stage: string;
+        stageLabel: string;
+        progressPercent: number;
+        completedChapters: number;
+        totalChapters: number;
+        actualCostUsd: number;
+        updatedAt: number;
+      }
+    >;
+    survivingUnfinishedScratchPlans?: Array<{
+      jobId: string;
+      novelId: string;
+      title: string;
+      author: string;
+      year?: string;
+      sourceUrl?: string;
+      isReimport?: boolean;
+      status: string;
+      stage: string;
+      stageLabel: string;
+      progressPercent: number;
+      completedChapters: number;
+      totalChapters: number;
+      actualCostUsd: number;
+      updatedAt: number;
+    }>;
+    findCanonicalScratchForBook: (criteria: {
+      novelId?: string;
+      title?: string;
+      author?: string;
+    }) => {
+      jobId: string;
+      novelId: string;
+      title: string;
+      author: string;
+      year?: string;
+      sourceUrl?: string;
+      isReimport?: boolean;
+      status: string;
+      stage: string;
+      stageLabel: string;
+      progressPercent: number;
+      completedChapters: number;
+      totalChapters: number;
+      actualCostUsd: number;
+      updatedAt: number;
+    } | null;
+    completedNovelIds: Set<string>;
+    liveRunningJobIds: Set<string>;
+  }): Promise<{
+    mergedDuplicateBatchItems: number;
+    relinkedBatchItems: number;
+    reconstructedBatchItems: number;
+    resetStuckBatchItems: number;
+    syncedCompletedBatchItems: number;
+    dedupedHistoryItems: number;
+    stateChanged: boolean;
+    historyChanged: boolean;
+    preBatchStateSnapshot: HeadlessWorkerState;
+    preBatchHistorySnapshot: HeadlessBatchHistoryEntry[] | null;
+  }> {
+    await this.ensureStateLoaded(true);
+
+    const preBatchStateSnapshot: HeadlessWorkerState = JSON.parse(
+      JSON.stringify(this.state),
+    );
+    const s3ForSnap = this.deps.getS3Client();
+    const bucketForSnap = this.deps.getS3Bucket();
+    const preBatchHistoryRaw =
+      isImportNeonReady() || (s3ForSnap && bucketForSnap)
+        ? await this.readBatchHistoryFromS3()
+        : null;
+    const preBatchHistorySnapshot: HeadlessBatchHistoryEntry[] | null = preBatchHistoryRaw
+      ? JSON.parse(JSON.stringify(preBatchHistoryRaw))
+      : null;
+
+    let stateChanged = false;
+    const clampedConcurrency = clampBatchConcurrency(this.state.settings.concurrency, 1);
+    if (this.state.settings.concurrency !== clampedConcurrency) {
+      this.state.settings.concurrency = clampedConcurrency;
+      stateChanged = true;
+    }
+
+    const mergedDuplicateBatchItems = this.deduplicateStateItems();
+    if (mergedDuplicateBatchItems > 0) stateChanged = true;
+
+    let relinkedBatchItems = 0;
+    let reconstructedBatchItems = 0;
+    let resetStuckBatchItems = 0;
+    let syncedCompletedBatchItems = 0;
+
+    const locallyActiveIds = new Set(this.activeLoopPromise ? this.state.activeItemIds || [] : []);
+
+    for (const entry of this.state.items) {
+      const linkedPlan = entry.jobId ? params.scratchPlansByJobId.get(entry.jobId) || null : null;
+      const canonicalPlan =
+        linkedPlan ||
+        params.findCanonicalScratchForBook({
+          novelId: entry.publishedNovelId || entry.item.novelId,
+          title: entry.item.title,
+          author: entry.item.author,
+        });
+
+      if (canonicalPlan) {
+        if (entry.jobId !== canonicalPlan.jobId) {
+          entry.jobId = canonicalPlan.jobId;
+          relinkedBatchItems += 1;
+          stateChanged = true;
+        }
+        entry.hasScratchCheckpoint = canonicalPlan.status !== "completed";
+        if (entry.progressPercent !== canonicalPlan.progressPercent) {
+          entry.progressPercent = canonicalPlan.progressPercent;
+          stateChanged = true;
+        }
+        if ((entry.completedChapters || 0) !== canonicalPlan.completedChapters) {
+          entry.completedChapters = canonicalPlan.completedChapters;
+          stateChanged = true;
+        }
+        if (canonicalPlan.totalChapters > 0 && entry.totalChapters !== canonicalPlan.totalChapters) {
+          entry.totalChapters = canonicalPlan.totalChapters;
+          stateChanged = true;
+        }
+        if (entry.stage !== canonicalPlan.stage) {
+          entry.stage = canonicalPlan.stage;
+          entry.stageLabel = canonicalPlan.stageLabel;
+          stateChanged = true;
+        }
+        if (canonicalPlan.actualCostUsd > (entry.actualCostUsd || 0)) {
+          entry.actualCostUsd = canonicalPlan.actualCostUsd;
+          stateChanged = true;
+        }
+
+        if (canonicalPlan.status === "completed" && entry.status !== "completed") {
+          entry.status = "completed";
+          entry.progressPercent = 100;
+          entry.stage = "completed";
+          entry.stageLabel = canonicalPlan.stageLabel || "Published to S3";
+          entry.publishedNovelId = canonicalPlan.novelId;
+          entry.error = null;
+          entry.statusMessage =
+            entry.item.mode === "reimport"
+              ? "Reimported & published to S3"
+              : "Imported & published to S3";
+          syncedCompletedBatchItems += 1;
+          stateChanged = true;
+          continue;
+        }
+        if (canonicalPlan.status === "awaiting_review" && entry.status !== "awaiting_review") {
+          entry.status = "awaiting_review";
+          entry.stage = "awaiting_review";
+          entry.stageLabel = canonicalPlan.stageLabel || "Ready at Review Gate";
+          entry.statusMessage = "Ready at Review Gate — approve or inspect in Importer";
+          entry.error = null;
+          stateChanged = true;
+          continue;
+        }
+      } else if (entry.jobId && entry.hasScratchCheckpoint !== false && entry.status !== "completed") {
+        // Pointed to a scratch job that no longer exists in S3
+        entry.hasScratchCheckpoint = false;
+        entry.jobId = undefined;
+        stateChanged = true;
+      }
+
+      // If a non-reimport item is already published in catalog/manifest.json with no active scratch, mark completed
+      const cleanNovelId = (entry.publishedNovelId || entry.item.novelId || "").trim().toLowerCase();
+      if (
+        !canonicalPlan &&
+        entry.status !== "completed" &&
+        entry.item.mode !== "reimport" &&
+        cleanNovelId &&
+        params.completedNovelIds.has(cleanNovelId)
+      ) {
+        entry.status = "completed";
+        entry.progressPercent = 100;
+        entry.stage = "completed";
+        entry.publishedNovelId = cleanNovelId;
+        entry.error = null;
+        entry.statusMessage = "Already published in cloud catalog";
+        syncedCompletedBatchItems += 1;
+        stateChanged = true;
+        continue;
+      }
+
+      // Reset stuck running/resolving items that are not genuinely executing right now
+      if (entry.status === "running" || entry.status === "resolving") {
+        const isGenuinelyLive =
+          locallyActiveIds.has(entry.item.id) ||
+          Boolean(entry.jobId && params.liveRunningJobIds.has(entry.jobId));
+        if (!isGenuinelyLive) {
+          if (entry.jobId && canonicalPlan) {
+            entry.status = "paused";
+            entry.statusMessage = `Paused at ${canonicalPlan.stageLabel || entry.stageLabel || "checkpoint"} (rectified)`;
+          } else {
+            entry.status = "pending";
+            entry.statusMessage = "Queued for server worker (rectified)";
+          }
+          entry.error = null;
+          resetStuckBatchItems += 1;
+          stateChanged = true;
+        }
+      }
+    }
+
+    // Bottom-up reconstruction: add any surviving unfinished S3 scratch workspace missing from state.items
+    const survivingUnfinished = params.survivingUnfinishedScratchPlans || [];
+    if (survivingUnfinished.length > 0) {
+      const coveredKeys = new Set<string>();
+      for (const entry of this.state.items) {
+        for (const k of buildBookLockKeys({
+          novelId: entry.publishedNovelId || entry.item.novelId,
+          title: entry.item.title,
+          author: entry.item.author,
+          jobId: entry.jobId,
+        })) {
+          coveredKeys.add(k);
+        }
+      }
+
+      const now = Date.now();
+      for (const plan of survivingUnfinished) {
+        if (this.state.items.length >= MAX_BATCH_ITEMS) break;
+        const planKeys = buildBookLockKeys({
+          novelId: plan.novelId,
+          title: plan.title,
+          author: plan.author,
+          jobId: plan.jobId,
+        });
+        if (planKeys.some((k) => coveredKeys.has(k))) continue;
+
+        const reconstructedStatus: HeadlessBatchItemStatus =
+          plan.status === "awaiting_review"
+            ? "awaiting_review"
+            : params.liveRunningJobIds.has(plan.jobId)
+              ? "running"
+              : "paused";
+
+        this.state.items.push({
+          item: {
+            id: `recovered_${plan.jobId}`,
+            mode: plan.isReimport ? "reimport" : "import",
+            title: plan.title,
+            author: plan.author,
+            novelId: plan.novelId,
+            ...(plan.year ? { year: plan.year } : {}),
+            ...(plan.sourceUrl ? { sourceUrl: plan.sourceUrl } : {}),
+          },
+          status: reconstructedStatus,
+          statusMessage:
+            reconstructedStatus === "awaiting_review"
+              ? "Ready at Review Gate — reconstructed from S3 scratch"
+              : `Reconstructed from S3 scratch (${plan.completedChapters}/${plan.totalChapters} ch, ${plan.progressPercent}%)`,
+          jobId: plan.jobId,
+          hasScratchCheckpoint: true,
+          stage: plan.stage,
+          stageLabel: plan.stageLabel,
+          progressPercent: plan.progressPercent,
+          completedChapters: plan.completedChapters,
+          totalChapters: plan.totalChapters,
+          actualCostUsd: plan.actualCostUsd,
+          error: null,
+          logs: [
+            `Reconstructed queue entry bottom-up from S3 scratch workspace ${plan.jobId} (${plan.completedChapters}/${plan.totalChapters} chapters verified in S3).`,
+          ],
+          updatedAt: plan.updatedAt || now,
+        });
+        for (const k of planKeys) coveredKeys.add(k);
+        reconstructedBatchItems += 1;
+        stateChanged = true;
+      }
+
+      if (reconstructedBatchItems > 0 && !this.state.batchId) {
+        this.state.batchId = `batch_rectified_${now.toString(36)}`;
+        this.state.startedAt = now;
+        this.state.finishedAt = null;
+        this.state.status = "paused";
+        this.state.notice = `Reconstructed ${reconstructedBatchItems} book${reconstructedBatchItems === 1 ? "" : "s"} bottom-up from S3 scratch checkpoints.`;
+        stateChanged = true;
+      }
+    }
+
+    // Re-run dedupe in case relinking or reconstructing matched any book keys
+    const postRelinkMerged = this.deduplicateStateItems();
+    if (postRelinkMerged > 0) stateChanged = true;
+
+    // Reconcile activeItemIds & batch-level status if no live loop is running
+    const validActiveIds = this.state.items
+      .filter((e) => e.status === "running" || e.status === "resolving")
+      .map((e) => e.item.id);
+    if (
+      validActiveIds.length !== (this.state.activeItemIds?.length || 0) ||
+      validActiveIds.some((id, idx) => this.state.activeItemIds[idx] !== id)
+    ) {
+      this.setActiveItemIds(validActiveIds);
+      stateChanged = true;
+    }
+
+    if (!this.activeLoopPromise && !this.isOwnedByAnotherLiveInstance(this.state)) {
+      if (this.state.ownerInstanceId || this.state.ownerHeartbeatAt) {
+        this.state.ownerInstanceId = null;
+        this.state.ownerHeartbeatAt = null;
+        stateChanged = true;
+      }
+      if (this.state.status === "running" || this.state.status === "pausing") {
+        if (this.state.items.length === 0) {
+          this.state.status = "idle";
+        } else {
+          this.finalizeBatchStatus();
+        }
+        this.state.notice =
+          "Queue reconstructed bottom-up from S3 scratch — stale active jobs reset cleanly with checkpoints preserved.";
+        stateChanged = true;
+      } else if (
+        reconstructedBatchItems > 0 &&
+        (this.state.status === "completed" || this.state.status === "idle" || this.state.status === "failed")
+      ) {
+        this.state.status = "paused";
+        this.state.finishedAt = null;
+        this.state.notice =
+          "Queue reconstructed bottom-up from S3 scratch — click Resume to continue paused checkpoints.";
+        stateChanged = true;
+      }
+    }
+
+    if (stateChanged) {
+      await this.persistState();
+    }
+
+    // Also deduplicate items inside historical batch-history records
+    let dedupedHistoryItems = 0;
+    let historyChanged = false;
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (isImportNeonReady() || (s3 && bucket)) {
+      const history = preBatchHistoryRaw
+        ? (JSON.parse(JSON.stringify(preBatchHistoryRaw)) as HeadlessBatchHistoryEntry[])
+        : await this.readBatchHistoryFromS3();
+      for (const batch of history) {
+        if (!Array.isArray(batch.items) || batch.items.length <= 1) continue;
+        const seenKeys = new Set<string>();
+        const cleaned = [];
+        for (const it of batch.items) {
+          const keys = buildBookLockKeys({
+            novelId: it.publishedNovelId || it.novelId,
+            title: it.title,
+            author: it.author,
+            jobId: it.jobId,
+          });
+          if (keys.some((k) => seenKeys.has(k))) {
+            dedupedHistoryItems += 1;
+            historyChanged = true;
+            continue;
+          }
+          for (const k of keys) seenKeys.add(k);
+          cleaned.push(it);
+        }
+        batch.items = cleaned;
+        batch.totalItems = cleaned.length;
+      }
+      if (historyChanged) {
+        await this.writeBatchHistoryList(history).catch(() => {});
+      }
+    }
+
+    return {
+      mergedDuplicateBatchItems: mergedDuplicateBatchItems + postRelinkMerged,
+      relinkedBatchItems,
+      reconstructedBatchItems,
+      resetStuckBatchItems,
+      syncedCompletedBatchItems,
+      dedupedHistoryItems,
+      stateChanged,
+      historyChanged,
+      preBatchStateSnapshot,
+      preBatchHistorySnapshot,
+    };
+  }
+
+  public async restoreBatchSnapshot(params: {
+    batchState?: HeadlessWorkerState | null;
+    batchHistory?: HeadlessBatchHistoryEntry[] | null;
+  }): Promise<{ restoredState: boolean; restoredHistory: boolean }> {
+    await this.ensureStateLoaded(true);
+    let restoredState = false;
+    let restoredHistory = false;
+
+    if (params.batchState) {
+      this.state = JSON.parse(JSON.stringify(params.batchState));
+      this.state.updatedAt = Date.now();
+      await this.persistState();
+      restoredState = true;
+    }
+
+    if (Array.isArray(params.batchHistory)) {
+      const s3 = this.deps.getS3Client();
+      const bucket = this.deps.getS3Bucket();
+      if (isImportNeonReady() || (s3 && bucket)) {
+        await this.writeBatchHistoryList(params.batchHistory);
+        restoredHistory = true;
+      }
+    }
+
+    return { restoredState, restoredHistory };
+  }
+
   /**
    * Called once on server boot: checks S3 for an interrupted headless batch
    * and automatically resumes from the last S3 scratch checkpoint.
    */
   public async bootstrapAutoResume(): Promise<void> {
     try {
-      const state = await this.ensureStateLoaded();
+      const state = await this.ensureStateLoaded(true);
+      if (state.status !== "running" && state.status !== "pausing") return;
+
+      // CRITICAL: Never hijack a batch that is actively owned by another live server instance
+      // (e.g., autoscaled Cloud Run replica or production vs dev sharing the same S3 bucket).
+      if (this.isOwnedByAnotherLiveInstance(state)) {
+        console.log(
+          `[HeadlessImportWorker] Skipping auto-resume on boot: batch ${state.batchId} is actively running on ${state.ownerInstanceId || "another live instance"}.`,
+        );
+        return;
+      }
+
       if (state.status === "pausing") {
+        const acquired = await this.tryAcquireBatchLease();
+        if (!acquired) return;
         state.status = "paused";
+        state.ownerInstanceId = null;
+        state.ownerHeartbeatAt = null;
         this.setActiveItemIds([]);
         this.setSkipRequestedItemIds([]);
         state.notice = "Paused cleanly before server restart.";
-        await this.persistState();
+        await this.persistState({ forceClaimLease: false });
         return;
       }
-      if (state.status !== "running") return;
+
+      const acquired = await this.tryAcquireBatchLease();
+      if (!acquired) return;
+
+      this.deduplicateStateItems();
 
       let recoveredCount = 0;
       for (const entry of state.items) {
@@ -870,6 +2351,8 @@ export class HeadlessImportWorker {
       );
       if (!hasRunnable) {
         this.finalizeBatchStatus();
+        state.ownerInstanceId = null;
+        state.ownerHeartbeatAt = null;
         await this.persistState();
         return;
       }
@@ -880,9 +2363,9 @@ export class HeadlessImportWorker {
         recoveredCount > 0
           ? "Resumed automatically after server restart from S3 checkpoints."
           : "Resumed headless batch worker from S3 state.";
-      await this.persistState();
+      await this.persistState({ forceClaimLease: true });
       console.log(
-        `[HeadlessImportWorker] Auto-resuming batch ${state.batchId} (${state.items.length} items, concurrency=${state.settings.concurrency}) after server boot.`,
+        `[HeadlessImportWorker] Auto-resuming batch ${state.batchId} (${state.items.length} items, concurrency=${state.settings.concurrency}) on ${this.workerInstanceId}.`,
       );
       this.ensureWorkerLoopRunning();
     } catch (err: any) {
@@ -908,53 +2391,200 @@ export class HeadlessImportWorker {
 
     const sanitizedItems: BatchQueueItem[] = [];
     const seenIds = new Set<string>();
+    const seenBookKeys = new Set<string>();
+    let filteredAlreadyImportedCount = 0;
+    const libraryBooks =
+      mode === "import" && this.deps.listLibraryCatalogBooks
+        ? await this.deps.listLibraryCatalogBooks(true).catch(() => [])
+        : [];
     for (const raw of params.items.slice(0, MAX_BATCH_ITEMS)) {
       const clean = sanitizeBatchQueueItem(raw, mode);
       if (!clean || seenIds.has(clean.id)) continue;
+      if (
+        mode === "import" &&
+        libraryBooks.length > 0 &&
+        findLibraryMatchForBatchItem(
+          {
+            novelId: clean.novelId,
+            title: clean.title,
+            author: clean.author,
+            wikidataId: clean.wikidataId,
+            openLibraryWorkId: clean.openLibraryWorkId,
+          },
+          libraryBooks,
+        )
+      ) {
+        filteredAlreadyImportedCount += 1;
+        continue;
+      }
+      const itemBookKeys = buildBookLockKeys({
+        novelId: clean.novelId,
+        title: clean.title,
+        author: clean.author,
+      });
+      if (itemBookKeys.some((k) => seenBookKeys.has(k))) continue;
       seenIds.add(clean.id);
+      for (const k of itemBookKeys) seenBookKeys.add(k);
       sanitizedItems.push(clean);
     }
 
     if (sanitizedItems.length === 0) {
-      const err: any = new Error("No valid book items provided.");
+      const err: any = new Error(
+        filteredAlreadyImportedCount > 0
+          ? `All ${filteredAlreadyImportedCount} selected book${filteredAlreadyImportedCount === 1 ? " is" : "s are"} already imported in the library (nothing to import).`
+          : "No valid book items provided.",
+      );
       err.status = 400;
       throw err;
     }
 
     const now = Date.now();
-    const toItemState = (item: BatchQueueItem): HeadlessBatchItemState => ({
-      item,
-      status: "pending",
-      statusMessage: "Queued for server worker",
-      progressPercent: 0,
-      actualCostUsd: 0,
-      error: null,
-      logs: [],
-      updatedAt: now,
-    });
+    const normalizeBatchBookKey = (title?: string, author?: string): string =>
+      `${String(title || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()}|${String(author || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()}`;
+
+    const buildItemStatesWithCheckpointLookup = async (
+      itemsToQueue: BatchQueueItem[],
+      excludeJobIds?: Set<string>,
+    ): Promise<HeadlessBatchItemState[]> => {
+      let matchedByItemId = new Map<string, HeadlessJobSnapshotLike>();
+      if (this.deps.findRecoverableScratchJobsForItems && itemsToQueue.length > 0) {
+        try {
+          matchedByItemId = await this.deps.findRecoverableScratchJobsForItems(
+            itemsToQueue.map((item) => ({
+              itemId: item.id,
+              novelId: item.novelId,
+              title: item.title,
+              author: item.author,
+              isReimport: item.mode === "reimport",
+            })),
+            excludeJobIds,
+          );
+        } catch {
+          // Fallback: processSingleBatchItem will still check per-item before discovery
+        }
+      }
+
+      return itemsToQueue.map((item): HeadlessBatchItemState => {
+        const existing = matchedByItemId.get(item.id);
+        if (existing && existing.hasScratchCheckpoint && existing.status !== "completed") {
+          return {
+            item,
+            status: "paused",
+            statusMessage: `Queued to resume existing S3 checkpoint (${existing.stageLabel || existing.stage})`,
+            jobId: existing.jobId,
+            hasScratchCheckpoint: true,
+            stage: existing.stage,
+            stageLabel: existing.stageLabel,
+            progressPercent: existing.progressPercent || 0,
+            completedChapters: existing.completedChapters,
+            totalChapters: existing.totalChapters,
+            actualCostUsd: existing.actualCostUsd || 0,
+            error: null,
+            logs: [
+              `Linked existing recoverable S3 checkpoint ${existing.jobId} (${existing.progressPercent}% complete) — resuming instead of starting a new import.`,
+            ],
+            updatedAt: now,
+          };
+        }
+        return {
+          item,
+          status: "pending",
+          statusMessage: "Queued for server worker",
+          progressPercent: 0,
+          actualCostUsd: 0,
+          error: null,
+          logs: [],
+          updatedAt: now,
+        };
+      });
+    };
 
     if (params.append && this.state.batchId && this.state.items.length > 0) {
-      const existingIds = new Set(this.state.items.map((e) => e.item.id));
-      const additions = sanitizedItems
-        .filter((it) => !existingIds.has(it.id))
-        .slice(0, Math.max(0, MAX_BATCH_ITEMS - this.state.items.length))
-        .map(toItemState);
+      this.deduplicateStateItems();
+      const existingClaimedJobIds = new Set(
+        this.state.items.map((e) => e.jobId).filter((id): id is string => Boolean(id)),
+      );
+
+      const findExistingMatchingEntry = (it: BatchQueueItem): HeadlessBatchItemState | undefined => {
+        const itKeys = new Set(
+          buildBookLockKeys({
+            novelId: it.novelId,
+            title: it.title,
+            author: it.author,
+          }),
+        );
+        return this.state.items.find((e) => {
+          if (e.item.id === it.id) return true;
+          const eKeys = buildBookLockKeys({
+            novelId: e.publishedNovelId || e.item.novelId,
+            title: e.item.title,
+            author: e.item.author,
+            jobId: e.jobId,
+          });
+          return eKeys.some((k) => itKeys.has(k));
+        });
+      };
+
+      let reenabledCount = 0;
+      const filteredToAppend: BatchQueueItem[] = [];
+      for (const it of sanitizedItems) {
+        const existingMatch = findExistingMatchingEntry(it);
+        if (existingMatch) {
+          if (existingMatch.status === "failed" || existingMatch.status === "skipped") {
+            existingMatch.status =
+              existingMatch.jobId && existingMatch.hasScratchCheckpoint ? "paused" : "pending";
+            existingMatch.error = null;
+            existingMatch.statusMessage =
+              existingMatch.jobId && existingMatch.hasScratchCheckpoint
+                ? "Re-queued to resume from S3 checkpoint"
+                : "Re-queued for server worker";
+            existingMatch.updatedAt = now;
+            reenabledCount += 1;
+          }
+          continue;
+        }
+        if (this.state.items.length + filteredToAppend.length >= MAX_BATCH_ITEMS) break;
+        filteredToAppend.push(it);
+      }
+
+      const additions = await buildItemStatesWithCheckpointLookup(
+        filteredToAppend,
+        existingClaimedJobIds,
+      );
 
       if (additions.length > 0) {
         this.state.items = [...this.state.items, ...additions];
       }
+      this.deduplicateStateItems();
+      const totalQueued = additions.length + reenabledCount;
       if (params.settings) {
         this.state.settings = normalizeHeadlessSettings(params.settings, this.state.settings);
       }
       if (!this.activeLoopPromise && !this.isRemotelyActive() && this.state.status !== "running") {
+        clearImportQuotaHalt();
+        this.quotaAutoPauseNotice = null;
         this.pauseRequested = false;
+        this.leaseLost = false;
         this.state.status = "running";
         this.state.finishedAt = null;
-        this.state.notice = `Appended ${additions.length} book${additions.length === 1 ? "" : "s"} and resumed server worker.`;
-        await this.persistState();
+        this.state.notice = `Appended ${totalQueued} book${totalQueued === 1 ? "" : "s"} and resumed server worker.`;
+        await this.writeControlSignalToS3({
+          batchId: this.state.batchId,
+          pauseRequestedAt: null,
+          resumeRequestedAt: Date.now(),
+          pauseAllSingleJobsAt: null,
+          updatedAt: Date.now(),
+        });
+        await this.persistState({ forceClaimLease: true });
         this.ensureWorkerLoopRunning();
       } else {
-        this.state.notice = `Appended ${additions.length} book${additions.length === 1 ? "" : "s"} to running server batch.`;
+        this.state.notice = `Appended ${totalQueued} book${totalQueued === 1 ? "" : "s"} to running server batch.`;
         await this.persistState();
         this.wakeBatchLoop();
       }
@@ -973,7 +2603,12 @@ export class HeadlessImportWorker {
       await this.upsertBatchHistory(this.state);
     }
 
+    const initialItems = await buildItemStatesWithCheckpointLookup(sanitizedItems);
+
+    clearImportQuotaHalt();
+    this.quotaAutoPauseNotice = null;
     this.pauseRequested = false;
+    this.leaseLost = false;
     this.state = {
       version: 1,
       batchId: `batch_${now.toString(36)}_${crypto.randomBytes(3).toString("hex")}`,
@@ -983,36 +2618,87 @@ export class HeadlessImportWorker {
       updatedAt: now,
       finishedAt: null,
       startedByUid: params.startedByUid,
+      ownerInstanceId: this.workerInstanceId,
+      ownerHeartbeatAt: now,
       activeItemId: null,
       activeItemIds: [],
       skipRequestedItemId: null,
       skipRequestedItemIds: [],
       notice: null,
       settings: normalizeHeadlessSettings(params.settings),
-      items: sanitizedItems.map(toItemState),
+      items: initialItems,
     };
 
-    await this.persistState();
+    await this.writeControlSignalToS3({
+      batchId: this.state.batchId,
+      pauseRequestedAt: null,
+      resumeRequestedAt: now,
+      pauseAllSingleJobsAt: null,
+      updatedAt: now,
+    });
+    await this.persistState({ forceClaimLease: true });
     this.ensureWorkerLoopRunning();
     return this.getStatus();
   }
 
   public async pauseBatch(): Promise<HeadlessWorkerStatusResponse> {
-    await this.ensureStateLoaded(true);
+    await this.ensureStateLoaded(true, true);
+    const now = Date.now();
+
+    // 1. Always write the dedicated S3 control signal first so multi-instance Cloud Run workers
+    //    see the pause request immediately and can NEVER clobber it via state.json heartbeats.
+    await this.writeControlSignalToS3({
+      batchId: this.state.batchId,
+      pauseRequestedAt: now,
+      resumeRequestedAt: null,
+      pauseAllSingleJobsAt: now,
+      updatedAt: now,
+    });
+
+    // 2. Also stop any individual single-book background loops running on this container.
+    this.stopAllLocalSingleJobLoops();
+
     if (this.activeLoopPromise || this.isRemotelyActive()) {
       this.pauseRequested = true;
       this.state.status = "pausing";
       this.state.notice =
-        "Pause requested — finishing active steps cleanly and saving S3 checkpoints…";
+        "Pause requested — stopping active books cleanly at their next checkpoint (S3 checkpoints preserved)…";
       await this.persistState();
       this.wakeBatchLoop();
-    } else if (this.state.status === "running" || this.state.status === "pausing") {
+    } else {
+      // No live worker loop owns the lease (either idle, crashed container, or stale lease):
+      // immediately transition any stuck running/resolving items and their S3 scratch plans to paused.
       this.pauseRequested = false;
-      this.state.status = "paused";
-      this.setActiveItemIds([]);
-      this.setSkipRequestedItemIds([]);
-      this.state.notice = "Batch paused (S3 checkpoints preserved).";
-      await this.persistState();
+      const stuckRunningEntries = this.state.items.filter(
+        (e) => e.status === "running" || e.status === "resolving",
+      );
+      for (const entry of stuckRunningEntries) {
+        entry.status = "paused";
+        entry.statusMessage = "Paused by admin (S3 checkpoint preserved)";
+        entry.updatedAt = now;
+        if (entry.jobId) {
+          await this.deps
+            .cancelBookImportJob(
+              entry.jobId,
+              "Paused by admin in headless batch worker (S3 checkpoints preserved).",
+            )
+            .catch(() => {});
+        }
+      }
+      if (
+        this.state.status === "running" ||
+        this.state.status === "pausing" ||
+        stuckRunningEntries.length > 0
+      ) {
+        this.state.status = "paused";
+        this.state.ownerInstanceId = null;
+        this.state.ownerHeartbeatAt = null;
+        this.setActiveItemIds([]);
+        this.setSkipRequestedItemIds([]);
+        this.state.notice = "Batch paused (S3 checkpoints preserved).";
+        await this.persistState();
+        void this.upsertBatchHistory(this.state);
+      }
     }
     return this.getStatus();
   }
@@ -1020,23 +2706,56 @@ export class HeadlessImportWorker {
   public async resumeBatch(
     settingsPatch?: Partial<HeadlessBatchSettings>,
   ): Promise<HeadlessWorkerStatusResponse> {
-    await this.ensureStateLoaded(true);
+    await this.ensureStateLoaded(true, true);
     if (settingsPatch) {
       this.state.settings = normalizeHeadlessSettings(settingsPatch, this.state.settings);
     }
+
+    // If another live server instance is already running this batch (and NOT pausing), do NOT spawn a 2nd loop
+    if (
+      !this.activeLoopPromise &&
+      this.isOwnedByAnotherLiveInstance(this.state) &&
+      this.state.status === "running"
+    ) {
+      if (settingsPatch) {
+        await this.persistState();
+      }
+      return this.getStatus();
+    }
+
+    // For non-reimport batches, automatically prune any books that are already in the library before resuming
+    if (this.state.mode !== "reimport" && this.deps.listLibraryCatalogBooks) {
+      await this.pruneAlreadyImportedItems({
+        disallowReimport: true,
+        trigger: "runtime",
+      }).catch(() => {});
+    }
+
     const hasRunnable = this.state.items.some(
-      (e) => e.status === "pending" || e.status === "paused",
+      (e) =>
+        !e.supersededByBatchId && (e.status === "pending" || e.status === "paused"),
     );
     if (!hasRunnable) {
-      const err: any = new Error("No pending or paused books remain to resume.");
+      const err: any = new Error("No pending or paused books remain to resume in this batch.");
       err.status = 400;
       throw err;
     }
+    const now = Date.now();
+    clearImportQuotaHalt();
+    this.quotaAutoPauseNotice = null;
     this.pauseRequested = false;
+    this.leaseLost = false;
     this.state.status = "running";
     this.state.finishedAt = null;
     this.state.notice = null;
-    await this.persistState();
+    await this.writeControlSignalToS3({
+      batchId: this.state.batchId,
+      pauseRequestedAt: null,
+      resumeRequestedAt: now,
+      pauseAllSingleJobsAt: null,
+      updatedAt: now,
+    });
+    await this.persistState({ forceClaimLease: true });
     this.ensureWorkerLoopRunning();
     return this.getStatus();
   }
@@ -1069,6 +2788,10 @@ export class HeadlessImportWorker {
       throw err;
     }
 
+    if (entry.supersededByBatchId) {
+      return this.getStatus();
+    }
+
     const isCurrentlyActive =
       this.state.activeItemIds.includes(targetId) || this.state.activeItemId === targetId;
 
@@ -1082,7 +2805,15 @@ export class HeadlessImportWorker {
       entry.statusMessage = "Skipped by admin";
       entry.updatedAt = Date.now();
       this.appendItemLog(entry, "Skipped by admin.");
+      if (this.state.mode !== "reimport" && !entry.jobId) {
+        void markImportQueueMatchingBookQueuedInNeon({
+          queueItemId: entry.item.queueItemId,
+          title: entry.item.title,
+          author: entry.item.author,
+        }).catch(() => {});
+      }
       await this.persistState();
+      void this.upsertBatchHistory(this.state);
     }
     return this.getStatus();
   }
@@ -1095,11 +2826,22 @@ export class HeadlessImportWorker {
         ? entry.item.id === itemId
         : entry.status === "failed";
       if (!matchesTarget) continue;
+      if (entry.supersededByBatchId) {
+        if (itemId) {
+          const err: any = new Error(
+            `This book was resumed in batch ${entry.supersededByBatchId} and can no longer be managed by the old batch.`,
+          );
+          err.status = 409;
+          throw err;
+        }
+        continue;
+      }
       if (entry.status !== "failed" && entry.status !== "skipped" && entry.status !== "paused") {
         continue;
       }
       entry.status = entry.jobId && entry.hasScratchCheckpoint ? "paused" : "pending";
       entry.error = null;
+      entry.errorCategory = null;
       entry.statusMessage =
         entry.jobId && entry.hasScratchCheckpoint
           ? "Queued to resume from S3 checkpoint"
@@ -1115,11 +2857,29 @@ export class HeadlessImportWorker {
       throw err;
     }
 
+    // If another live instance owns the running batch, save the item reset without hijacking the lease
+    if (!this.activeLoopPromise && this.isOwnedByAnotherLiveInstance(this.state)) {
+      this.state.notice = `Queued ${resetCount} book${resetCount === 1 ? "" : "s"} for retry on active server worker…`;
+      await this.persistState();
+      return this.getStatus();
+    }
+
+    const now = Date.now();
+    clearImportQuotaHalt();
+    this.quotaAutoPauseNotice = null;
     this.pauseRequested = false;
+    this.leaseLost = false;
     this.state.status = "running";
     this.state.finishedAt = null;
     this.state.notice = `Retrying ${resetCount} book${resetCount === 1 ? "" : "s"}…`;
-    await this.persistState();
+    await this.writeControlSignalToS3({
+      batchId: this.state.batchId,
+      pauseRequestedAt: null,
+      resumeRequestedAt: now,
+      pauseAllSingleJobsAt: null,
+      updatedAt: now,
+    });
+    await this.persistState({ forceClaimLease: true });
     this.ensureWorkerLoopRunning();
     return this.getStatus();
   }
@@ -1130,6 +2890,13 @@ export class HeadlessImportWorker {
     if (!entry || !entry.jobId) {
       const err: any = new Error("Batch item or staged S3 job not found.");
       err.status = 404;
+      throw err;
+    }
+    if (entry.supersededByBatchId) {
+      const err: any = new Error(
+        `This book was moved to batch ${entry.supersededByBatchId} and can no longer be managed by the old batch.`,
+      );
+      err.status = 409;
       throw err;
     }
     if (entry.status !== "awaiting_review") {
@@ -1186,12 +2953,11 @@ export class HeadlessImportWorker {
     const entry = this.state.items.find((e) => e.jobId === jobId);
     if (!entry || entry.firestoreSynced) return;
     entry.firestoreSynced = true;
-    entry.updatedAt = Date.now();
     await this.persistState();
   }
 
   public async clearBatch(): Promise<HeadlessWorkerStatusResponse> {
-    await this.ensureStateLoaded(true);
+    await this.ensureStateLoaded(true, true);
     if (this.activeLoopPromise || this.isRemotelyActive()) {
       const err: any = new Error(
         "Cannot clear batch while the server worker is actively running. Pause it first.",
@@ -1201,20 +2967,785 @@ export class HeadlessImportWorker {
     }
     if (this.state.batchId && this.state.items.length > 0) {
       await this.upsertBatchHistory(this.state);
+      if (this.state.mode !== "reimport") {
+        for (const entry of this.state.items) {
+          if (entry.status !== "completed" && !entry.jobId) {
+            void markImportQueueMatchingBookQueuedInNeon({
+              queueItemId: entry.item.queueItemId,
+              title: entry.item.title,
+              author: entry.item.author,
+            }).catch(() => {});
+          }
+        }
+      }
     }
     this.pauseRequested = false;
     this.state = createEmptyWorkerState();
+    await this.writeControlSignalToS3({
+      batchId: null,
+      pauseRequestedAt: null,
+      resumeRequestedAt: null,
+      pauseAllSingleJobsAt: null,
+      updatedAt: Date.now(),
+    });
     await this.persistState();
     return this.getStatus();
   }
 
+  private doesTargetMatchItemLike(
+    target: InProcessTargetInput,
+    candidate: {
+      itemId?: string;
+      jobId?: string;
+      queueItemId?: string;
+      novelId?: string;
+      title?: string;
+      author?: string;
+    },
+  ): boolean {
+    if (target.jobId && candidate.jobId && target.jobId === candidate.jobId) return true;
+    if (target.batchItemId && candidate.itemId && target.batchItemId === candidate.itemId) return true;
+    if (target.queueItemId && candidate.queueItemId && target.queueItemId === candidate.queueItemId) {
+      return true;
+    }
+    if (target.queueItemId && candidate.itemId && target.queueItemId === candidate.itemId) {
+      return true;
+    }
+    const targetKeys = new Set(
+      buildBookLockKeys({
+        novelId: target.novelId,
+        title: target.title,
+        author: target.author,
+        jobId: target.jobId,
+      }),
+    );
+    const candKeys = buildBookLockKeys({
+      novelId: candidate.novelId,
+      title: candidate.title,
+      author: candidate.author,
+      jobId: candidate.jobId,
+    });
+    if (candKeys.some((k) => targetKeys.has(k))) return true;
+
+    const placeholderAuthors = new Set([
+      "",
+      "unknown",
+      "unknown author",
+      "anonymous",
+      "public domain",
+      "wikisource",
+      "wikisource public domain",
+      "project gutenberg",
+      "internet archive",
+      "standard ebooks",
+    ]);
+    const targetAuthorNorm = normalizeBookLockText(target.author);
+    const candAuthorNorm = normalizeBookLockText(candidate.author);
+    if (placeholderAuthors.has(targetAuthorNorm) || placeholderAuthors.has(candAuthorNorm)) {
+      const targetTitleNorm = normalizeBookLockText(target.title);
+      const candTitleNorm = normalizeBookLockText(candidate.title);
+      if (targetTitleNorm && candTitleNorm && targetTitleNorm === candTitleNorm) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public async pauseSelectedItems(targets: InProcessTargetInput[]): Promise<{
+    pausedCount: number;
+    status: HeadlessWorkerStatusResponse;
+  }> {
+    await this.ensureStateLoaded(true, true);
+    const now = Date.now();
+    let pausedCount = 0;
+
+    // 1. Stop any matching single-book background jobs & cancel their S3 scratch plan cleanly
+    const handledJobIds = new Set<string>();
+    for (const target of targets) {
+      if (target.jobId && !handledJobIds.has(target.jobId)) {
+        handledJobIds.add(target.jobId);
+        if (this.singleJobLoops.has(target.jobId)) {
+          this.singleJobStopRequested.add(target.jobId);
+        }
+        const cancelled = await this.deps
+          .cancelBookImportJob(
+            target.jobId,
+            "Paused by admin via batch pause (S3 checkpoint preserved).",
+          )
+          .catch(() => null);
+        if (cancelled) pausedCount += 1;
+      }
+    }
+
+    // 2. Pause matching entries in the active headless batch
+    let matchedBatchEntries = 0;
+    for (const entry of this.state.items) {
+      if (entry.supersededByBatchId) continue;
+      const matches = targets.some((t) =>
+        this.doesTargetMatchItemLike(t, {
+          itemId: entry.item.id,
+          jobId: entry.jobId,
+          queueItemId: entry.item.queueItemId,
+          novelId: entry.publishedNovelId || entry.item.novelId,
+          title: entry.item.title,
+          author: entry.item.author,
+        }),
+      );
+      if (!matches) continue;
+      if (entry.status === "running" || entry.status === "resolving") {
+        matchedBatchEntries += 1;
+        this.pauseItemIds.add(entry.item.id);
+        if (entry.jobId && !handledJobIds.has(entry.jobId)) {
+          handledJobIds.add(entry.jobId);
+          await this.deps
+            .cancelBookImportJob(
+              entry.jobId,
+              "Paused by admin via batch pause (S3 checkpoint preserved).",
+            )
+            .catch(() => {});
+        }
+        if (!this.activeLoopPromise && !this.isRemotelyActive()) {
+          entry.status = "paused";
+          entry.statusMessage = "Paused by admin (S3 checkpoint preserved)";
+          entry.updatedAt = now;
+        } else {
+          entry.statusMessage = "Pausing at next checkpoint (batch pause)…";
+          entry.updatedAt = now;
+        }
+        this.appendItemLog(entry, "Pause requested by admin (batch pause).");
+        pausedCount += 1;
+      } else if (entry.status === "pending") {
+        matchedBatchEntries += 1;
+        entry.status = "paused";
+        entry.statusMessage = "Paused by admin";
+        entry.updatedAt = now;
+        this.appendItemLog(entry, "Paused by admin before starting.");
+        pausedCount += 1;
+      }
+    }
+
+    if (matchedBatchEntries > 0) {
+      const anyUnpausedActiveOrPending = this.state.items.some(
+        (e) =>
+          !e.supersededByBatchId &&
+          !this.pauseItemIds.has(e.item.id) &&
+          (e.status === "running" || e.status === "resolving" || e.status === "pending"),
+      );
+      if (!anyUnpausedActiveOrPending && (this.activeLoopPromise || this.isRemotelyActive())) {
+        await this.pauseBatch();
+      } else {
+        await this.persistState();
+        void this.upsertBatchHistory(this.state);
+        this.wakeBatchLoop();
+      }
+    }
+
+    return {
+      pausedCount,
+      status: await this.getStatus(),
+    };
+  }
+
+  public async detachTargetsFromBatches(
+    targets: InProcessTargetInput[],
+    opts: {
+      newBatchId?: string;
+      reason: string;
+      skipAlreadyDetached?: boolean;
+      skipActivelyRunning?: boolean;
+    },
+  ): Promise<{
+    detachedFromBatchIds: string[];
+    detachedCount: number;
+    skippedRunningCount: number;
+  }> {
+    await this.ensureStateLoaded(true, true);
+    const now = Date.now();
+    const detachedBatchIds = new Set<string>();
+    let detachedCount = 0;
+    let skippedRunningCount = 0;
+
+    // 1. Detach from current active state if it is a different batch
+    let currentStateChanged = false;
+    if (this.state.batchId && this.state.batchId !== opts.newBatchId) {
+      for (const entry of this.state.items) {
+        if (entry.status === "completed") continue;
+        if (opts.skipAlreadyDetached && entry.status === "skipped") continue;
+        const matches = targets.some((t) =>
+          this.doesTargetMatchItemLike(t, {
+            itemId: entry.item.id,
+            jobId: entry.jobId,
+            queueItemId: entry.item.queueItemId,
+            novelId: entry.publishedNovelId || entry.item.novelId,
+            title: entry.item.title,
+            author: entry.item.author,
+          }),
+        );
+        if (!matches) continue;
+        if (opts.skipActivelyRunning) {
+          const isActivelyRunningInBatch =
+            (entry.status === "running" || entry.status === "resolving") &&
+            (this.state.activeItemIds.includes(entry.item.id) ||
+              (entry.jobId ? this.isJobBackgroundRunning(entry.jobId) : false));
+          if (isActivelyRunningInBatch) {
+            skippedRunningCount += 1;
+            continue;
+          }
+        }
+        entry.supersededByBatchId = opts.newBatchId || null;
+        entry.detachedReason = opts.reason;
+        entry.status = "skipped";
+        entry.statusMessage = opts.newBatchId
+          ? `Moved to batch ${opts.newBatchId} — no longer managed by this batch`
+          : opts.reason;
+        entry.updatedAt = now;
+        this.appendItemLog(entry, entry.statusMessage);
+        if (this.state.activeItemIds.includes(entry.item.id)) {
+          this.setSkipRequestedItemIds(
+            Array.from(new Set([...(this.state.skipRequestedItemIds || []), entry.item.id])),
+          );
+        }
+        detachedBatchIds.add(this.state.batchId);
+        detachedCount += 1;
+        currentStateChanged = true;
+      }
+      if (currentStateChanged) {
+        await this.persistState();
+        await this.upsertBatchHistory(this.state);
+      }
+    }
+
+    // 2. Detach across all historical batches in Neon/S3 so old batches permanently mark ownership transfer
+    const history = await this.readBatchHistoryFromS3(true);
+    let historyChanged = false;
+    for (const histBatch of history) {
+      if (opts.newBatchId && histBatch.batchId === opts.newBatchId) continue;
+      let batchModified = false;
+      for (const histItem of histBatch.items || []) {
+        if (histItem.status === "completed") continue;
+        if (opts.skipAlreadyDetached && histItem.status === "skipped") continue;
+        if (opts.newBatchId && histItem.supersededByBatchId === opts.newBatchId) continue;
+        const matches = targets.some((t) =>
+          this.doesTargetMatchItemLike(t, {
+            itemId: histItem.itemId,
+            jobId: histItem.jobId,
+            queueItemId: histItem.queueItemId,
+            novelId: histItem.publishedNovelId || histItem.novelId,
+            title: histItem.title,
+            author: histItem.author,
+          }),
+        );
+        if (!matches) continue;
+        if (
+          opts.skipActivelyRunning &&
+          histItem.jobId &&
+          this.isJobBackgroundRunning(histItem.jobId)
+        ) {
+          skippedRunningCount += 1;
+          continue;
+        }
+        histItem.supersededByBatchId = opts.newBatchId || histItem.supersededByBatchId || null;
+        histItem.detachedReason = opts.reason;
+        histItem.status = "skipped";
+        histItem.statusMessage = opts.newBatchId
+          ? `Moved to batch ${opts.newBatchId} — no longer managed by this batch`
+          : opts.reason;
+        histItem.updatedAt = now;
+        detachedBatchIds.add(histBatch.batchId);
+        detachedCount += 1;
+        batchModified = true;
+      }
+      if (batchModified) {
+        histBatch.updatedAt = now;
+        histBatch.completedCount = histBatch.items.filter((i) => i.status === "completed").length;
+        histBatch.awaitingReviewCount = histBatch.items.filter(
+          (i) => i.status === "awaiting_review",
+        ).length;
+        histBatch.failedCount = histBatch.items.filter((i) => i.status === "failed").length;
+        histBatch.skippedCount = histBatch.items.filter((i) => i.status === "skipped").length;
+        histBatch.pausedOrPendingCount = histBatch.items.filter(
+          (i) =>
+            i.status === "paused" ||
+            i.status === "pending" ||
+            i.status === "running" ||
+            i.status === "resolving",
+        ).length;
+        historyChanged = true;
+      }
+    }
+    if (historyChanged) {
+      await this.writeBatchHistoryList(history);
+    }
+
+    return {
+      detachedFromBatchIds: Array.from(detachedBatchIds),
+      detachedCount,
+      skippedRunningCount,
+    };
+  }
+
+  public async resumeSelectedIntoNewBatch(params: {
+    targets: InProcessTargetInput[];
+    startedByUid?: string;
+    settings?: Partial<HeadlessBatchSettings>;
+  }): Promise<{
+    newBatchId: string;
+    detachedFromBatchIds: string[];
+    status: HeadlessWorkerStatusResponse;
+  }> {
+    await this.ensureStateLoaded(true, true);
+    const targets = (params.targets || []).filter(
+      (t) => t && typeof t.title === "string" && t.title.trim(),
+    );
+    if (targets.length === 0) {
+      const err: any = new Error("Select at least one in-process book to resume.");
+      err.status = 400;
+      throw err;
+    }
+
+    const now = Date.now();
+    const newBatchId = `batch_${now.toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
+
+    // 1. Stop any running single-book background loops for the selected jobs
+    for (const t of targets) {
+      if (t.jobId && this.singleJobLoops.has(t.jobId)) {
+        this.singleJobStopRequested.add(t.jobId);
+      }
+    }
+
+    // 2. Detach selected items from the currently active batch AND all historical batches
+    //    so old batch runs can NEVER manage these resumed jobs again.
+    const { detachedFromBatchIds } = await this.detachTargetsFromBatches(targets, {
+      newBatchId,
+      reason: `Resumed in new batch ${newBatchId}`,
+    });
+
+    // 3. Pause and archive any currently running old batch cleanly before starting the new batch
+    if (this.state.batchId && this.state.items.length > 0) {
+      if (this.activeLoopPromise || this.isRemotelyActive()) {
+        this.pauseRequested = true;
+        for (const oldEntry of this.state.items) {
+          if (
+            !oldEntry.supersededByBatchId &&
+            (oldEntry.status === "running" || oldEntry.status === "resolving")
+          ) {
+            oldEntry.status = "paused";
+            oldEntry.statusMessage = `Paused when new batch ${newBatchId} started (S3 checkpoint preserved)`;
+            oldEntry.updatedAt = now;
+            if (oldEntry.jobId) {
+              await this.deps
+                .cancelBookImportJob(
+                  oldEntry.jobId,
+                  `Paused because new batch ${newBatchId} started.`,
+                )
+                .catch(() => {});
+            }
+          }
+        }
+        this.state.status = "paused";
+        this.state.ownerInstanceId = null;
+        this.state.ownerHeartbeatAt = null;
+        this.setActiveItemIds([]);
+        this.setSkipRequestedItemIds([]);
+        this.state.notice = `Paused when selected jobs were resumed in new batch ${newBatchId}.`;
+        this.wakeBatchLoop();
+      }
+      await this.upsertBatchHistory(this.state);
+    }
+
+    // 4. Advance generation so any previous loop exits cleanly without touching the new batch state
+    this.batchGeneration += 1;
+    this.pauseItemIds.clear();
+
+    const anyReimport = targets.every((t) => t.mode === "reimport");
+    const batchMode: BatchImportMode = anyReimport ? "reimport" : "import";
+    const anySourceNotFound = targets.some(
+      (t) =>
+        t.errorCategory === "source_not_found" ||
+        classifyImportErrorCategory(t.error, undefined) === "source_not_found",
+    );
+
+    const queueItems: BatchQueueItem[] = targets.map((t, idx) => ({
+      id:
+        (t.queueItemId && t.queueItemId.trim()) ||
+        (t.novelId && t.novelId.trim()) ||
+        `resume_${now.toString(36)}_${idx}`,
+      mode: t.mode === "reimport" ? "reimport" : "import",
+      ...(t.novelId ? { novelId: t.novelId } : {}),
+      ...(t.queueItemId ? { queueItemId: t.queueItemId } : {}),
+      title: t.title.trim(),
+      author: (t.author || "Unknown Author").trim(),
+      ...(t.year ? { year: t.year } : {}),
+      ...(t.sourceUrl ? { sourceUrl: t.sourceUrl } : {}),
+    }));
+
+    // Lookup existing S3 checkpoints by explicit jobId or recoverable lookup
+    let matchedByItemId = new Map<string, HeadlessJobSnapshotLike>();
+    if (this.deps.findRecoverableScratchJobsForItems) {
+      matchedByItemId = await this.deps
+        .findRecoverableScratchJobsForItems(
+          queueItems.map((it) => ({
+            itemId: it.id,
+            novelId: it.novelId,
+            title: it.title,
+            author: it.author,
+            isReimport: it.mode === "reimport",
+          })),
+        )
+        .catch(() => new Map());
+    }
+
+    const newItems: HeadlessBatchItemState[] = [];
+    for (let i = 0; i < queueItems.length; i++) {
+      const qItem = queueItems[i];
+      const target = targets[i];
+      let checkpointJob: HeadlessJobSnapshotLike | null = null;
+      if (target.jobId) {
+        const direct = await this.deps.getBookImportJob(target.jobId).catch(() => null);
+        if (direct && direct.hasScratchCheckpoint && direct.status !== "completed") {
+          checkpointJob = direct;
+        }
+      }
+      if (!checkpointJob) {
+        checkpointJob = matchedByItemId.get(qItem.id) || null;
+      }
+
+      if (checkpointJob && checkpointJob.hasScratchCheckpoint && checkpointJob.status !== "completed") {
+        newItems.push({
+          item: qItem,
+          status: "paused",
+          statusMessage: `Queued in new batch ${newBatchId} to resume S3 checkpoint (${checkpointJob.stageLabel || checkpointJob.stage})`,
+          jobId: checkpointJob.jobId,
+          hasScratchCheckpoint: true,
+          stage: checkpointJob.stage,
+          stageLabel: checkpointJob.stageLabel,
+          progressPercent: checkpointJob.progressPercent || 0,
+          completedChapters: checkpointJob.completedChapters,
+          totalChapters: checkpointJob.totalChapters,
+          actualCostUsd: checkpointJob.actualCostUsd || 0,
+          error: null,
+          errorCategory: null,
+          logs: [
+            `Resumed into new batch ${newBatchId} from S3 checkpoint ${checkpointJob.jobId} (${checkpointJob.progressPercent}% complete). Detached from prior batch runs.`,
+          ],
+          updatedAt: now,
+        });
+      } else {
+        newItems.push({
+          item: qItem,
+          status: "pending",
+          statusMessage: anySourceNotFound
+            ? `Queued in new batch ${newBatchId} (Google Search grounding enabled)`
+            : `Queued in new batch ${newBatchId}`,
+          progressPercent: 0,
+          actualCostUsd: 0,
+          error: null,
+          errorCategory: null,
+          logs: [
+            `Resumed into new batch ${newBatchId}${anySourceNotFound ? " with Google Search grounding enabled" : ""}. Detached from prior batch runs.`,
+          ],
+          updatedAt: now,
+        });
+      }
+
+      if (qItem.mode !== "reimport") {
+        void markImportQueueMatchingBookInProgressInNeon({
+          queueItemId: qItem.queueItemId,
+          title: qItem.title,
+          author: qItem.author,
+        }).catch(() => {});
+      }
+    }
+
+    const baseSettings = normalizeHeadlessSettings(
+      {
+        ...this.state.settings,
+        ...(params.settings || {}),
+        ...(anySourceNotFound ? { includeWebSearch: true } : {}),
+      },
+      this.state.settings,
+    );
+
+    clearImportQuotaHalt();
+    this.quotaAutoPauseNotice = null;
+    this.pauseRequested = false;
+    this.leaseLost = false;
+    this.state = {
+      version: 1,
+      batchId: newBatchId,
+      mode: batchMode,
+      status: "running",
+      startedAt: now,
+      updatedAt: now,
+      finishedAt: null,
+      startedByUid: params.startedByUid,
+      ownerInstanceId: this.workerInstanceId,
+      ownerHeartbeatAt: now,
+      activeItemId: null,
+      activeItemIds: [],
+      skipRequestedItemId: null,
+      skipRequestedItemIds: [],
+      notice: `Started new batch ${newBatchId} for ${newItems.length} resumed book${newItems.length === 1 ? "" : "s"}${
+        detachedFromBatchIds.length > 0
+          ? ` (detached from ${detachedFromBatchIds.length} prior batch${detachedFromBatchIds.length === 1 ? "" : "es"})`
+          : ""
+      }.`,
+      settings: baseSettings,
+      items: newItems,
+    };
+
+    await this.writeControlSignalToS3({
+      batchId: newBatchId,
+      pauseRequestedAt: null,
+      resumeRequestedAt: now,
+      pauseAllSingleJobsAt: null,
+      updatedAt: now,
+    });
+    await this.persistState({ forceClaimLease: true });
+    await this.upsertBatchHistory(this.state);
+    this.ensureWorkerLoopRunning();
+
+    return {
+      newBatchId,
+      detachedFromBatchIds,
+      status: await this.getStatus(),
+    };
+  }
+
+  public async pruneAlreadyImportedItems(options?: {
+    disallowReimport?: boolean;
+    includeCompleted?: boolean;
+    trigger?: "manual" | "boot_auto" | "runtime";
+  }): Promise<PruneAlreadyImportedResult> {
+    await this.ensureStateLoaded(true, true);
+    const disallowReimport = options?.disallowReimport !== false;
+    const includeCompleted = Boolean(options?.includeCompleted);
+    const trigger = options?.trigger || "manual";
+
+    if (!this.state.batchId || this.state.items.length === 0) {
+      return {
+        removedCount: 0,
+        removedItems: [],
+        remainingCount: 0,
+        modeChangedToImport: false,
+        pruneLogS3Key: null,
+        status: await this.getStatus(),
+      };
+    }
+
+    const libraryBooks = this.deps.listLibraryCatalogBooks
+      ? await this.deps.listLibraryCatalogBooks(true).catch(() => [])
+      : [];
+
+    const preStateSnapshot = JSON.parse(JSON.stringify(this.state)) as HeadlessWorkerState;
+    const removedItems: PrunedBatchItemSummary[] = [];
+    const removedIdSet = new Set<string>();
+    const keptItems: HeadlessBatchItemState[] = [];
+    const activeJobIdsToCancel: Array<{ jobId: string; title: string; matchedNovelId: string }> = [];
+
+    for (const entry of this.state.items) {
+      if (!includeCompleted && entry.status === "completed") {
+        keptItems.push(entry);
+        continue;
+      }
+
+      const matched = findLibraryMatchForBatchItem(
+        {
+          novelId: entry.item.novelId,
+          publishedNovelId: entry.publishedNovelId,
+          title: entry.item.title,
+          author: entry.item.author,
+          wikidataId: entry.item.wikidataId,
+          openLibraryWorkId: entry.item.openLibraryWorkId,
+        },
+        libraryBooks,
+      );
+
+      if (matched) {
+        removedIdSet.add(entry.item.id);
+        removedItems.push({
+          itemId: entry.item.id,
+          jobId: entry.jobId,
+          title: entry.item.title,
+          author: entry.item.author,
+          previousStatus: entry.status,
+          matchedNovelId: matched.id,
+          matchedTitle: matched.title,
+        });
+        if (entry.jobId && (entry.status === "running" || entry.status === "resolving")) {
+          activeJobIdsToCancel.push({
+            jobId: entry.jobId,
+            title: entry.item.title,
+            matchedNovelId: matched.id,
+          });
+        }
+      } else {
+        keptItems.push(entry);
+      }
+    }
+
+    let modeChangedToImport = false;
+    if (disallowReimport) {
+      if (this.state.mode === "reimport") {
+        this.state.mode = "import";
+        modeChangedToImport = true;
+      }
+      for (const entry of keptItems) {
+        if (entry.item.mode === "reimport") {
+          entry.item.mode = "import";
+          modeChangedToImport = true;
+        }
+      }
+    }
+
+    if (removedItems.length === 0 && !modeChangedToImport) {
+      return {
+        removedCount: 0,
+        removedItems: [],
+        remainingCount: this.state.items.length,
+        modeChangedToImport: false,
+        pruneLogS3Key: null,
+        status: await this.getStatus(),
+      };
+    }
+
+    const now = Date.now();
+    let pruneLogS3Key: string | null = null;
+    const s3 = this.deps.getS3Client();
+    const bucket = this.deps.getS3Bucket();
+    if (s3 && bucket) {
+      pruneLogS3Key = `${HEADLESS_WORKER_PRUNE_LOGS_PREFIX}/prune_${now.toString(36)}_${crypto
+        .randomBytes(3)
+        .toString("hex")}.json`;
+      await s3
+        .send(
+          new PutObjectCommand({
+            Bucket: bucket,
+            Key: pruneLogS3Key,
+            Body: JSON.stringify({
+              version: 1,
+              trigger,
+              timestamp: now,
+              batchId: this.state.batchId,
+              disallowReimport,
+              modeChangedToImport,
+              removedCount: removedItems.length,
+              remainingCount: keptItems.length,
+              removedItems,
+              preBatchState: preStateSnapshot,
+            }),
+            ContentType: "application/json",
+          }),
+        )
+        .catch((err) => {
+          console.warn("[HeadlessImportWorker] Failed to write prune audit log to S3:", err?.message || err);
+        });
+    }
+
+    // Soft-cancel any active scratch jobs for pruned items (zero S3 files deleted)
+    for (const activeJob of activeJobIdsToCancel) {
+      if (this.singleJobLoops.has(activeJob.jobId)) {
+        this.singleJobStopRequested.add(activeJob.jobId);
+      }
+      await this.deps
+        .cancelBookImportJob(
+          activeJob.jobId,
+          `Removed from active batch — "${activeJob.title}" is already imported in the library (${activeJob.matchedNovelId}).`,
+        )
+        .catch(() => {});
+    }
+
+    const nextSkips = new Set<string>(this.state.skipRequestedItemIds || []);
+    for (const id of removedIdSet) {
+      nextSkips.add(id);
+    }
+
+    this.state.items = keptItems;
+    this.setActiveItemIds(
+      (this.state.activeItemIds || []).filter((id) => !removedIdSet.has(id)),
+    );
+    this.setSkipRequestedItemIds(Array.from(nextSkips));
+
+    const summaryParts: string[] = [];
+    if (removedItems.length > 0) {
+      summaryParts.push(
+        `Removed ${removedItems.length} already-imported book${removedItems.length === 1 ? "" : "s"} from active batch`,
+      );
+    }
+    if (modeChangedToImport) {
+      summaryParts.push("disabled reimport mode for remaining items");
+    }
+    this.state.notice = `${summaryParts.join("; ")} (${keptItems.length} remaining).`;
+
+    const hasRemainingActiveOrRunnable = keptItems.some(
+      (e) =>
+        e.status === "pending" ||
+        e.status === "paused" ||
+        e.status === "running" ||
+        e.status === "resolving",
+    );
+    if (!hasRemainingActiveOrRunnable && (this.state.status === "running" || this.state.status === "paused" || this.state.status === "pausing")) {
+      this.pauseRequested = false;
+      this.finalizeBatchStatus();
+      this.state.ownerInstanceId = null;
+      this.state.ownerHeartbeatAt = null;
+    }
+
+    // Write pruned IDs + disallowReimportAt to the dedicated S3 control signal so any live Cloud Run
+    // instance holding the worker lease drops them immediately and never resurrects them.
+    const existingControl = await this.readControlSignalFromS3();
+    const existingPruned =
+      existingControl && existingControl.batchId === this.state.batchId && Array.isArray(existingControl.prunedItemIds)
+        ? existingControl.prunedItemIds
+        : [];
+    const mergedPruned = Array.from(new Set([...existingPruned, ...Array.from(removedIdSet)]));
+    await this.writeControlSignalToS3({
+      batchId: this.state.batchId,
+      pauseRequestedAt:
+        existingControl && existingControl.batchId === this.state.batchId
+          ? existingControl.pauseRequestedAt
+          : null,
+      resumeRequestedAt:
+        existingControl && existingControl.batchId === this.state.batchId
+          ? existingControl.resumeRequestedAt
+          : null,
+      pauseAllSingleJobsAt:
+        existingControl && existingControl.batchId === this.state.batchId
+          ? existingControl.pauseAllSingleJobsAt ?? null
+          : null,
+      prunedItemIds: mergedPruned,
+      disallowReimportAt: disallowReimport
+        ? now
+        : existingControl && existingControl.batchId === this.state.batchId
+          ? existingControl.disallowReimportAt ?? null
+          : null,
+      updatedAt: now,
+    });
+
+    await this.persistState();
+    void this.upsertBatchHistory(this.state);
+    this.wakeBatchLoop();
+
+    return {
+      removedCount: removedItems.length,
+      removedItems,
+      remainingCount: keptItems.length,
+      modeChangedToImport,
+      pruneLogS3Key,
+      status: await this.getStatus(),
+    };
+  }
+
   private ensureWorkerLoopRunning(): void {
-    if (this.activeLoopPromise) {
+    if (this.activeLoopPromise && this.activeLoopGeneration === this.batchGeneration) {
       this.wakeBatchLoop();
       return;
     }
-    this.activeLoopPromise = this.runBatchLoop()
+    const myGen = this.batchGeneration;
+    this.activeLoopGeneration = myGen;
+    this.activeLoopPromise = this.runBatchLoop(myGen)
       .catch((err) => {
+        if (myGen !== this.batchGeneration) return;
         console.error("[HeadlessImportWorker] Unhandled loop error:", err);
         this.state.status = "failed";
         this.state.notice = err?.message || "Headless worker encountered an unexpected error.";
@@ -1223,7 +3754,9 @@ export class HeadlessImportWorker {
         void this.persistState();
       })
       .finally(() => {
-        this.activeLoopPromise = null;
+        if (myGen === this.batchGeneration) {
+          this.activeLoopPromise = null;
+        }
         this.wakeBatchLoop();
       });
   }
@@ -1240,7 +3773,9 @@ export class HeadlessImportWorker {
 
     if (this.pauseRequested || anyPendingOrPaused) {
       this.state.status = "paused";
-      if (!this.state.notice) {
+      if (this.quotaAutoPauseNotice) {
+        this.state.notice = this.quotaAutoPauseNotice;
+      } else if (!this.state.notice) {
         this.state.notice = `Paused — ${completed} published, ${
           items.filter((e) => e.status === "pending" || e.status === "paused").length
         } remaining.`;
@@ -1284,15 +3819,48 @@ export class HeadlessImportWorker {
     }
   }
 
-  private async runBatchLoop(): Promise<void> {
-    this.state.status = "running";
-    await this.persistState();
+  private async runBatchLoop(myGeneration = this.batchGeneration): Promise<void> {
+    if (myGeneration !== this.batchGeneration) return;
+    if (this.state.ownerInstanceId !== this.workerInstanceId) {
+      const acquired = await this.tryAcquireBatchLease();
+      if (!acquired) return;
+    } else {
+      this.leaseLost = false;
+    }
+
+    this.state.status = this.pauseRequested ? "pausing" : "running";
+    await this.persistState({ forceClaimLease: true });
+
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+    }
+    this.heartbeatTimer = setInterval(() => {
+      if (this.leaseLost || !this.activeLoopPromise) return;
+      void (async () => {
+        await this.syncExternalControlSignalsFromS3(true).catch(() => {});
+        if (this.leaseLost || !this.activeLoopPromise) return;
+        this.state.ownerInstanceId = this.workerInstanceId;
+        this.state.ownerHeartbeatAt = Date.now();
+        await this.persistState();
+      })();
+    }, WORKER_HEARTBEAT_INTERVAL_MS);
 
     const runningTasks = new Map<string, Promise<void>>();
     let stopSchedulingAfterError = false;
 
     const launchEntry = (entry: HeadlessBatchItemState) => {
       const itemId = entry.item.id;
+      const lockOwnerId = `batch:${itemId}`;
+      const initialLockKeys = buildBookLockKeys({
+        novelId: entry.publishedNovelId || entry.item.novelId,
+        title: entry.item.title,
+        author: entry.item.author,
+        jobId: entry.jobId,
+      });
+      if (!this.acquireBookLock(initialLockKeys, lockOwnerId, entry.item.title, entry.jobId)) {
+        return;
+      }
+
       const wasPausedWithCheckpoint = Boolean(
         entry.status === "paused" && entry.jobId && entry.hasScratchCheckpoint !== false,
       );
@@ -1308,8 +3876,15 @@ export class HeadlessImportWorker {
 
       this.setActiveItemIds([...runningTasks.keys(), itemId]);
       void this.persistState();
+      if (this.state.mode !== "reimport" && entry.item.mode !== "reimport") {
+        void markImportQueueMatchingBookInProgressInNeon({
+          queueItemId: entry.item.queueItemId,
+          title: entry.item.title,
+          author: entry.item.author,
+        }).catch(() => {});
+      }
 
-      const task = this.processSingleBatchItem(entry, wasPausedWithCheckpoint)
+      const task = this.processSingleBatchItem(entry, wasPausedWithCheckpoint, lockOwnerId)
         .then((outcome) => {
           if (outcome === "failed" && !this.state.settings.continueOnError) {
             stopSchedulingAfterError = true;
@@ -1317,6 +3892,28 @@ export class HeadlessImportWorker {
           }
         })
         .catch((err: any) => {
+          if (this.leaseLost) return;
+          if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err) || isImportQuotaHalted()) {
+            const haltEvent = isImportQuotaHaltError(err)
+              ? err.event
+              : isImportQuotaHalted()
+                ? getImportQuotaHaltEvent()!
+                : tripImportQuotaHalt({
+                    provider: "API",
+                    err,
+                    jobId: entry.jobId,
+                    novelId: entry.publishedNovelId || entry.item.novelId,
+                    title: entry.item.title,
+                  });
+            entry.status = "paused";
+            entry.error = null;
+            entry.statusMessage = "Auto-paused (credits/quota limit) — S3 checkpoint preserved";
+            this.appendItemLog(
+              entry,
+              `AUTO-PAUSED (${haltEvent.provider} credits/quota): ${haltEvent.reason}`,
+            );
+            return;
+          }
           entry.status = "failed";
           entry.error = err?.message || "Unexpected worker error";
           entry.statusMessage = "Failed — click Retry or open in Single Importer";
@@ -1328,51 +3925,114 @@ export class HeadlessImportWorker {
         })
         .finally(() => {
           runningTasks.delete(itemId);
+          this.releaseBookLock(lockOwnerId);
+          this.pauseItemIds.delete(itemId);
+          if (myGeneration !== this.batchGeneration) {
+            this.wakeBatchLoop();
+            return;
+          }
           this.setActiveItemIds(Array.from(runningTasks.keys()));
           if (this.isItemSkipRequested(itemId)) {
             this.setSkipRequestedItemIds(
               (this.state.skipRequestedItemIds || []).filter((id) => id !== itemId),
             );
           }
-          void this.persistState();
+          if (!this.leaseLost) {
+            void this.persistState();
+            void this.upsertBatchHistory(this.state);
+          }
           this.wakeBatchLoop();
         });
 
       runningTasks.set(itemId, task);
     };
 
-    while (true) {
-      await this.syncExternalControlSignalsFromS3();
-      const targetConcurrency = clampBatchConcurrency(this.state.settings.concurrency, 1);
+    try {
+      while (myGeneration === this.batchGeneration) {
+        await this.syncExternalControlSignalsFromS3();
+        if (myGeneration !== this.batchGeneration) break;
+        const targetConcurrency = clampBatchConcurrency(this.state.settings.concurrency, 1);
 
-      while (
-        !this.pauseRequested &&
-        !stopSchedulingAfterError &&
-        runningTasks.size < targetConcurrency
-      ) {
-        const nextEntry = this.state.items.find(
-          (e) =>
-            (e.status === "pending" || e.status === "paused") &&
-            !runningTasks.has(e.item.id),
-        );
-        if (!nextEntry) break;
-        launchEntry(nextEntry);
+        while (
+          myGeneration === this.batchGeneration &&
+          !this.pauseRequested &&
+          !isImportQuotaHalted() &&
+          !this.leaseLost &&
+          !stopSchedulingAfterError &&
+          runningTasks.size < targetConcurrency
+        ) {
+          const nextEntry = this.state.items.find((e) => {
+            if (e.supersededByBatchId) return false;
+            if (this.pauseItemIds.has(e.item.id)) return false;
+            if (e.status !== "pending" && e.status !== "paused") return false;
+            if (runningTasks.has(e.item.id)) return false;
+            const keys = buildBookLockKeys({
+              novelId: e.publishedNovelId || e.item.novelId,
+              title: e.item.title,
+              author: e.item.author,
+              jobId: e.jobId,
+            });
+            return !this.isBookLockedByOther(keys, `batch:${e.item.id}`);
+          });
+          if (!nextEntry) break;
+          launchEntry(nextEntry);
+        }
+
+        if (runningTasks.size === 0) {
+          // If runnable items are only blocked by an active single-job background loop, wait for it
+          const hasBlockedRunnable =
+            !this.pauseRequested &&
+            !this.leaseLost &&
+            !stopSchedulingAfterError &&
+            this.singleJobLoops.size > 0 &&
+            this.state.items.some((e) => e.status === "pending" || e.status === "paused");
+          if (!hasBlockedRunnable) {
+            break;
+          }
+          const wakePromise = new Promise<void>((resolve) => {
+            this.loopWakeResolvers.push(resolve);
+          });
+          await Promise.race([...this.singleJobLoops.values(), wakePromise]);
+          continue;
+        }
+
+        // Wait for any active book to finish OR a live concurrency increase / append / pause signal
+        const wakePromise = new Promise<void>((resolve) => {
+          this.loopWakeResolvers.push(resolve);
+        });
+        await Promise.race([...runningTasks.values(), wakePromise]);
       }
-
-      if (runningTasks.size === 0) {
-        break;
+    } finally {
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
       }
+    }
 
-      // Wait for any active book to finish OR a live concurrency increase / append / pause signal
-      const wakePromise = new Promise<void>((resolve) => {
-        this.loopWakeResolvers.push(resolve);
-      });
-      await Promise.race([...runningTasks.values(), wakePromise]);
+    if (this.leaseLost || myGeneration !== this.batchGeneration) {
+      if (myGeneration === this.batchGeneration) {
+        this.pauseRequested = false;
+      }
+      return;
+    }
+
+    if (this.pauseRequested) {
+      for (const entry of this.state.items) {
+        if (entry.status === "running" || entry.status === "resolving") {
+          entry.status = "paused";
+          entry.statusMessage = this.quotaAutoPauseNotice
+            ? "Auto-paused (credits/quota limit) — S3 checkpoint preserved"
+            : `Paused at ${entry.stageLabel || "checkpoint"} (resumable)`;
+          entry.updatedAt = Date.now();
+        }
+      }
     }
 
     this.setActiveItemIds([]);
     this.setSkipRequestedItemIds([]);
     this.finalizeBatchStatus();
+    this.state.ownerInstanceId = null;
+    this.state.ownerHeartbeatAt = null;
     this.pauseRequested = false;
     await this.persistState();
   }
@@ -1380,31 +4040,270 @@ export class HeadlessImportWorker {
   private async processSingleBatchItem(
     entry: HeadlessBatchItemState,
     resumeFromPausedCheckpoint = false,
+    lockOwnerId = `batch:${entry.item.id}`,
+  ): Promise<"completed" | "awaiting_review" | "failed" | "skipped" | "paused"> {
+    return runWithImportContext(
+      {
+        jobId: entry.jobId,
+        novelId: entry.publishedNovelId || entry.item.novelId,
+        title: entry.item.title,
+        source: "batch",
+      },
+      () => this.processSingleBatchItemImpl(entry, resumeFromPausedCheckpoint, lockOwnerId),
+    );
+  }
+
+  private async processSingleBatchItemImpl(
+    entry: HeadlessBatchItemState,
+    resumeFromPausedCheckpoint = false,
+    lockOwnerId = `batch:${entry.item.id}`,
   ): Promise<"completed" | "awaiting_review" | "failed" | "skipped" | "paused"> {
     const item = entry.item;
-    const isReimport = item.mode === "reimport";
-    const isSkipped = () => this.isItemSkipRequested(item.id);
-    const isPaused = () => this.pauseRequested;
+    const isReimport = this.state.mode === "reimport" && item.mode === "reimport";
+    const isSkipped = () =>
+      this.isItemSkipRequested(item.id) || Boolean(entry.supersededByBatchId);
+    const isPaused = () =>
+      this.pauseRequested ||
+      this.leaseLost ||
+      isImportQuotaHalted() ||
+      this.pauseItemIds.has(item.id);
 
     try {
+      // Never reimport a book that is already in the library when this batch is not in reimport mode
+      if (!isReimport && this.deps.listLibraryCatalogBooks) {
+        const libraryBooks = await this.deps.listLibraryCatalogBooks(false).catch(() => []);
+        const libraryMatch = findLibraryMatchForBatchItem(
+          {
+            novelId: entry.publishedNovelId || item.novelId,
+            title: item.title,
+            author: item.author,
+            wikidataId: item.wikidataId,
+            openLibraryWorkId: item.openLibraryWorkId,
+          },
+          libraryBooks,
+        );
+        if (libraryMatch) {
+          this.state.items = this.state.items.filter((e) => e.item.id !== entry.item.id);
+          this.setActiveItemIds(
+            (this.state.activeItemIds || []).filter((id) => id !== entry.item.id),
+          );
+          await this.persistState();
+          return "skipped";
+        }
+      }
+
+      // Skip if another entry for the exact same book already completed in this batch
+      const itemKeys = new Set(
+        buildBookLockKeys({
+          novelId: entry.publishedNovelId || item.novelId,
+          title: item.title,
+          author: item.author,
+          jobId: entry.jobId,
+        }),
+      );
+      const alreadyCompletedSibling = this.state.items.find((other) => {
+        if (other.item.id === entry.item.id || other.status !== "completed") return false;
+        const otherKeys = buildBookLockKeys({
+          novelId: other.publishedNovelId || other.item.novelId,
+          title: other.item.title,
+          author: other.item.author,
+          jobId: other.jobId,
+        });
+        return otherKeys.some((k) => itemKeys.has(k));
+      });
+      if (alreadyCompletedSibling) {
+        entry.status = "skipped";
+        entry.publishedNovelId = alreadyCompletedSibling.publishedNovelId;
+        entry.jobId = entry.jobId || alreadyCompletedSibling.jobId;
+        entry.statusMessage = "Already completed earlier in this batch";
+        this.appendItemLog(
+          entry,
+          `Skipping duplicate entry — "${item.title}" was already completed earlier in this batch.`,
+        );
+        await this.persistState();
+        return "skipped";
+      }
+
       let currentJob: HeadlessJobSnapshotLike | null = null;
 
-      // Resume directly from existing S3 scratch checkpoint when possible
-      if (
-        entry.jobId &&
-        entry.hasScratchCheckpoint !== false &&
-        (resumeFromPausedCheckpoint || entry.status === "paused" || entry.status === "failed")
-      ) {
+      // 1a. Resume directly from entry's linked S3 scratch checkpoint when available
+      if (entry.jobId && entry.hasScratchCheckpoint !== false) {
+        const inflightSingleForLinked = this.singleJobLoops.get(entry.jobId);
+        if (inflightSingleForLinked) {
+          entry.status = "running";
+          entry.statusMessage = `Attached to already-running background import (${entry.jobId})…`;
+          this.appendItemLog(
+            entry,
+            `Attached to existing active background job ${entry.jobId} instead of stepping concurrently.`,
+          );
+          await this.persistState();
+          await inflightSingleForLinked.catch(() => {});
+        }
         const existingJob = await this.deps.getBookImportJob(entry.jobId).catch(() => null);
+        if (existingJob?.status === "completed") {
+          entry.status = "completed";
+          entry.progressPercent = 100;
+          entry.stage = "completed";
+          entry.stageLabel = existingJob.stageLabel;
+          entry.publishedNovelId = existingJob.novelId;
+          entry.publishedCatalogRecord = existingJob.result?.record;
+          entry.actualCostUsd = existingJob.actualCostUsd || entry.actualCostUsd;
+          entry.statusMessage = isReimport
+            ? "Reimported & published to S3"
+            : "Imported & published to S3";
+          return "completed";
+        }
         if (existingJob && existingJob.hasScratchCheckpoint && existingJob.status !== "completed") {
+          const jobKeys = buildBookLockKeys({
+            novelId: existingJob.novelId,
+            title: existingJob.title,
+            author: existingJob.author,
+            jobId: existingJob.jobId,
+          });
+          if (!this.acquireBookLock(jobKeys, lockOwnerId, existingJob.title, existingJob.jobId)) {
+            entry.status = "skipped";
+            entry.statusMessage = `Already running in another active slot (${existingJob.jobId})`;
+            this.appendItemLog(
+              entry,
+              `Skipping duplicate — job ${existingJob.jobId} is already locked by another active worker.`,
+            );
+            await this.persistState();
+            return "skipped";
+          }
           currentJob = existingJob;
           entry.status = "running";
           entry.error = null;
           entry.stage = existingJob.stage;
           entry.stageLabel = existingJob.stageLabel;
+          entry.progressPercent = existingJob.progressPercent || entry.progressPercent;
+          entry.completedChapters = existingJob.completedChapters;
+          entry.totalChapters = existingJob.totalChapters;
+          entry.actualCostUsd = existingJob.actualCostUsd || entry.actualCostUsd;
           entry.statusMessage = `Resuming from S3 checkpoint (${existingJob.stageLabel || "in progress"})…`;
           this.appendItemLog(entry, `Resuming scratch job ${entry.jobId} from S3 checkpoint.`);
           await this.persistState();
+        }
+      }
+
+      // 1b. Before running discovery or starting a new job, check S3 for ANY existing paused,
+      //     failed, awaiting_review, or interrupted scratch checkpoint for this same book.
+      if (!currentJob && this.deps.findRecoverableScratchJob) {
+        const recoverable = await this.deps
+          .findRecoverableScratchJob({
+            novelId: item.novelId,
+            title: item.title,
+            author: item.author,
+            isReimport,
+          })
+          .catch(() => null);
+
+        if (recoverable && recoverable.hasScratchCheckpoint && recoverable.status !== "completed") {
+          // If another batch item already owns this checkpoint, don't duplicate it
+          const claimedByOtherBatchItem = this.state.items.some(
+            (other) =>
+              other.item.id !== entry.item.id &&
+              other.jobId === recoverable.jobId &&
+              (other.status === "running" ||
+                other.status === "resolving" ||
+                other.status === "paused" ||
+                other.status === "awaiting_review"),
+          );
+          if (claimedByOtherBatchItem) {
+            entry.jobId = recoverable.jobId;
+            entry.hasScratchCheckpoint = true;
+            entry.status = "skipped";
+            entry.statusMessage = `Already queued/running in this batch (${recoverable.jobId})`;
+            this.appendItemLog(
+              entry,
+              `Skipping duplicate entry — S3 checkpoint ${recoverable.jobId} is already active in this batch.`,
+            );
+            await this.persistState();
+            return "skipped";
+          }
+
+          // If this checkpoint is already being driven by a single-job background loop, attach & wait
+          const inflightSingleLoop = this.singleJobLoops.get(recoverable.jobId);
+          if (inflightSingleLoop) {
+            entry.jobId = recoverable.jobId;
+            entry.hasScratchCheckpoint = true;
+            entry.status = "running";
+            entry.error = null;
+            entry.stage = recoverable.stage;
+            entry.stageLabel = recoverable.stageLabel;
+            entry.progressPercent = recoverable.progressPercent || entry.progressPercent;
+            entry.completedChapters = recoverable.completedChapters;
+            entry.totalChapters = recoverable.totalChapters;
+            entry.actualCostUsd = recoverable.actualCostUsd || entry.actualCostUsd;
+            entry.statusMessage = `Attached to already-running background import (${recoverable.jobId})…`;
+            this.appendItemLog(
+              entry,
+              `Attached to existing active background job ${recoverable.jobId} instead of starting a duplicate import.`,
+            );
+            await this.persistState();
+            await inflightSingleLoop.catch(() => {});
+            const refreshed = await this.deps
+              .getBookImportJob(recoverable.jobId)
+              .catch(() => null);
+            if (refreshed?.status === "completed") {
+              entry.status = "completed";
+              entry.progressPercent = 100;
+              entry.stage = "completed";
+              entry.stageLabel = refreshed.stageLabel;
+              entry.publishedNovelId = refreshed.novelId;
+              entry.publishedCatalogRecord = refreshed.result?.record;
+              entry.actualCostUsd = refreshed.actualCostUsd || entry.actualCostUsd;
+              entry.statusMessage = isReimport
+                ? "Reimported & published to S3"
+                : "Imported & published to S3";
+              return "completed";
+            }
+            if (refreshed && refreshed.hasScratchCheckpoint && refreshed.status !== "completed") {
+              currentJob = refreshed;
+            }
+          } else {
+            const recoverableKeys = buildBookLockKeys({
+              novelId: recoverable.novelId,
+              title: recoverable.title,
+              author: recoverable.author,
+              jobId: recoverable.jobId,
+            });
+            if (
+              !this.acquireBookLock(
+                recoverableKeys,
+                lockOwnerId,
+                recoverable.title,
+                recoverable.jobId,
+              )
+            ) {
+              entry.jobId = recoverable.jobId;
+              entry.hasScratchCheckpoint = true;
+              entry.status = "skipped";
+              entry.statusMessage = `Already running in another active slot (${recoverable.jobId})`;
+              this.appendItemLog(
+                entry,
+                `Skipping duplicate — S3 checkpoint ${recoverable.jobId} is already locked by another active worker.`,
+              );
+              await this.persistState();
+              return "skipped";
+            }
+            currentJob = recoverable;
+            entry.jobId = recoverable.jobId;
+            entry.hasScratchCheckpoint = true;
+            entry.status = "running";
+            entry.error = null;
+            entry.stage = recoverable.stage;
+            entry.stageLabel = recoverable.stageLabel;
+            entry.progressPercent = recoverable.progressPercent || entry.progressPercent;
+            entry.completedChapters = recoverable.completedChapters;
+            entry.totalChapters = recoverable.totalChapters;
+            entry.actualCostUsd = recoverable.actualCostUsd || entry.actualCostUsd;
+            entry.statusMessage = `Resuming existing S3 checkpoint (${recoverable.stageLabel || recoverable.status})…`;
+            this.appendItemLog(
+              entry,
+              `Found existing recoverable S3 checkpoint ${recoverable.jobId} (${recoverable.progressPercent}% complete) — resuming instead of starting a new import.`,
+            );
+            await this.persistState();
+          }
         }
       }
 
@@ -1715,21 +4614,109 @@ export class HeadlessImportWorker {
             }
           }
 
+          // Straight-through batch auto-retry ONCE with Google Search grounding when source cannot be found
+          if (
+            !analysisResult &&
+            !cfg.includeWebSearch &&
+            !isSkipped() &&
+            !isPaused()
+          ) {
+            const query = item.author ? `${item.title} ${item.author}` : item.title;
+            entry.retriedWithWebSearch = true;
+            entry.statusMessage =
+              "Source not found in primary archives — retrying once with Google Search grounding…";
+            entry.progressPercent = 6;
+            this.appendItemLog(
+              entry,
+              `Primary archives returned no usable source for "${query}" — automatically retrying once with Google Search grounding enabled.`,
+            );
+            await this.persistState();
+
+            try {
+              const groundedSearchRes = await this.deps.searchMultiArchiveSources({
+                query,
+                includeWebSearch: true,
+                gAI: this.deps.getGenAI(),
+              });
+              const groundedMatched = pickBestMatchingArchiveSources(
+                groundedSearchRes.results as any,
+                item.title,
+                item.author,
+                3,
+              ).filter((m) => !seenCandidateUrls.has(m.textUrl.trim()));
+
+              this.appendItemLog(
+                entry,
+                `Google Search grounding retry returned ${groundedSearchRes.results.length} raw results → ${groundedMatched.length} new candidate${
+                  groundedMatched.length === 1 ? "" : "s"
+                }.`,
+              );
+
+              for (const m of groundedMatched) {
+                if (isSkipped() || isPaused()) break;
+                seenCandidateUrls.add(m.textUrl.trim());
+                try {
+                  const label = `${m.sourceLabel} · ${m.format.toUpperCase()} (Search Grounding)`;
+                  entry.statusMessage = `Fetching & analyzing ${label}…`;
+                  entry.progressPercent = 7;
+                  this.appendItemLog(entry, `Analyzing grounded candidate ${label} (${m.textUrl})`);
+                  await this.persistState();
+                  const analyzed = await this.deps.analyzeBookSource({
+                    sourceUrl: m.textUrl,
+                    titleHint: item.title,
+                    authorHint: item.author,
+                    yearHint: item.year || undefined,
+                    cleaningOptions: {
+                      stripFrontBackMatter: true,
+                      scrubOcrArtifacts: true,
+                      startMarker: "",
+                      endMarker: "",
+                    },
+                    useAdaptiveSourceParser: isReimport
+                      ? cfg.reimportOptions.useAdaptiveSourceParser
+                      : true,
+                    reimportReason: isReimport ? item.reimportReason || null : null,
+                    reimportOptions: isReimport ? cfg.reimportOptions : undefined,
+                    options: basePipelineOptions,
+                  });
+                  analysisResult = analyzed;
+                  resolvedSourceLabel = label;
+                  break;
+                } catch (err: any) {
+                  lastAnalyzeError = err?.message || "Search grounding candidate failed";
+                  this.appendItemLog(
+                    entry,
+                    `Search grounding candidate failed: ${lastAnalyzeError}`,
+                  );
+                }
+              }
+            } catch (groundErr: any) {
+              lastAnalyzeError = groundErr?.message || lastAnalyzeError || "Google Search grounding failed";
+              this.appendItemLog(
+                entry,
+                `Google Search grounding retry error: ${lastAnalyzeError}`,
+              );
+            }
+          }
+
           if (!analysisResult && !isSkipped() && !isPaused()) {
             if (cfg.fallbackToAdaptationIfMissing) {
               analysisResult = await runAdaptationAnalysis(
                 "No matching public-domain text found (fallback enabled)",
               );
             } else {
-              throw new Error(
+              const sourceErr: any = new Error(
                 lastAnalyzeError
-                  ? `No usable public-domain source found (${lastAnalyzeError}). Open in Single Importer to pick or upload a source manually.`
-                  : "No matching public-domain source found in archives. Open in Single Importer to pick a source, upload a file, or switch to Editorial Adaptation.",
+                  ? `No usable public-domain source found after Google Search grounding retry (${lastAnalyzeError}). Open in Single Importer to pick or upload a source manually.`
+                  : "No matching public-domain source found in archives or Google Search grounding. Open in Single Importer to pick a source, upload a file, or switch to Editorial Adaptation.",
               );
+              sourceErr.errorCategory = "source_not_found";
+              throw sourceErr;
             }
           }
         }
 
+        await this.syncExternalControlSignalsFromS3();
         if (isSkipped()) {
           entry.status = "skipped";
           entry.statusMessage = "Skipped by admin";
@@ -1762,6 +4749,44 @@ export class HeadlessImportWorker {
 
         const targetNovelId =
           isReimport && item.novelId ? item.novelId : analysisResult.metrics.suggestedId;
+
+        if (!isReimport && this.deps.listLibraryCatalogBooks) {
+          const libraryBooks = await this.deps.listLibraryCatalogBooks(false).catch(() => []);
+          const resolvedLibraryMatch = findLibraryMatchForBatchItem(
+            {
+              novelId: targetNovelId,
+              title: analysisResult.metrics.title || item.title,
+              author: analysisResult.metrics.author || item.author,
+              wikidataId: item.wikidataId,
+              openLibraryWorkId: item.openLibraryWorkId,
+            },
+            libraryBooks,
+          );
+          if (resolvedLibraryMatch) {
+            this.state.items = this.state.items.filter((e) => e.item.id !== entry.item.id);
+            this.setActiveItemIds(
+              (this.state.activeItemIds || []).filter((id) => id !== entry.item.id),
+            );
+            await this.persistState();
+            return "skipped";
+          }
+        }
+
+        const resolvedBookKeys = buildBookLockKeys({
+          novelId: targetNovelId,
+          title: analysisResult.metrics.title || item.title,
+          author: analysisResult.metrics.author || item.author,
+        });
+        if (!this.acquireBookLock(resolvedBookKeys, lockOwnerId, item.title)) {
+          entry.status = "skipped";
+          entry.statusMessage = `Another import for "${targetNovelId}" is already running`;
+          this.appendItemLog(
+            entry,
+            `Skipping duplicate — another worker slot is already importing "${targetNovelId}".`,
+          );
+          await this.persistState();
+          return "skipped";
+        }
 
         const finalBookScore =
           resolvedBookScore ?? analysisResult.metrics.suggestedGreatestBooksScore ?? null;
@@ -1809,9 +4834,28 @@ export class HeadlessImportWorker {
             reimportOptions: isReimport ? cfg.reimportOptions : undefined,
             options: finalJobOptions,
             importedByUid: this.state.startedByUid,
+            queueItemId: item.queueItemId,
           },
           analysisResult.entry,
         );
+
+        const createdKeys = buildBookLockKeys({
+          novelId: currentJob.novelId,
+          title: currentJob.title,
+          author: currentJob.author,
+          jobId: currentJob.jobId,
+        });
+        if (!this.acquireBookLock(createdKeys, lockOwnerId, currentJob.title, currentJob.jobId)) {
+          entry.jobId = currentJob.jobId;
+          entry.status = "skipped";
+          entry.statusMessage = `Already running in another active slot (${currentJob.jobId})`;
+          this.appendItemLog(
+            entry,
+            `Skipping duplicate — job ${currentJob.jobId} is already active in another slot.`,
+          );
+          await this.persistState();
+          return "skipped";
+        }
 
         entry.jobId = currentJob.jobId;
         entry.hasScratchCheckpoint = currentJob.hasScratchCheckpoint;
@@ -1829,6 +4873,10 @@ export class HeadlessImportWorker {
       // 2. Drive the resumable server step loop until completion, review gate, pause, skip, or error
       while (true) {
         await this.syncExternalControlSignalsFromS3();
+        if (this.leaseLost) {
+          // Another live server instance now owns the batch — exit cleanly without cancelling the job
+          return "paused";
+        }
         if (isSkipped()) {
           await this.deps
             .cancelBookImportJob(currentJob.jobId, "Skipped by admin in headless batch worker.")
@@ -1876,7 +4924,13 @@ export class HeadlessImportWorker {
         entry.actualCostUsd = job.actualCostUsd || 0;
         entry.statusMessage = job.stageLabel || entry.statusMessage;
         this.mergeJobLogs(entry, job.logs);
-        await this.persistState();
+
+        // Sync control signals IMMEDIATELY after each step BEFORE persisting state.json or auto-publishing,
+        // so a pause request sent to another Cloud Run instance is detected immediately and never overwritten.
+        await this.syncExternalControlSignalsFromS3(true);
+        if (this.leaseLost) {
+          return "paused";
+        }
 
         if (job.status === "completed") {
           entry.status = "completed";
@@ -1887,11 +4941,79 @@ export class HeadlessImportWorker {
             ? "Reimported & published to S3"
             : "Imported & published to S3";
           entry.actualCostUsd = job.actualCostUsd || 0;
+          if (!isReimport) {
+            void markImportQueueMatchingBookImportedInNeon({
+              queueItemId: item.queueItemId,
+              novelId: job.novelId,
+              title: item.title,
+              author: item.author,
+            }).catch(() => {});
+          }
+          await this.persistState();
           return "completed";
         }
 
+        if (isSkipped()) {
+          await this.deps
+            .cancelBookImportJob(job.jobId, "Skipped by admin in headless batch worker.")
+            .catch(() => {});
+          entry.status = "skipped";
+          entry.statusMessage = "Skipped by admin (checkpoint saved in S3)";
+          await this.persistState();
+          return "skipped";
+        }
+
+        if (isPaused()) {
+          if (job.status !== "awaiting_review" && job.status !== "cancelled") {
+            const haltEvent = getImportQuotaHaltEvent();
+            await this.deps
+              .cancelBookImportJob(
+                job.jobId,
+                haltEvent
+                  ? `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`
+                  : "Paused by admin in headless batch worker (S3 checkpoints preserved).",
+              )
+              .catch(() => null);
+          }
+          entry.status = "paused";
+          entry.statusMessage = isImportQuotaHalted()
+            ? "Auto-paused (credits/quota limit) — S3 checkpoint preserved"
+            : `Paused at ${entry.stageLabel || "checkpoint"} (resumable)`;
+          await this.persistState();
+          return "paused";
+        }
+
+        await this.persistState();
+
         if (job.status === "awaiting_review") {
           if (this.state.settings.autoPublish) {
+            if (!isReimport && this.deps.listLibraryCatalogBooks) {
+              const libraryBooks = await this.deps.listLibraryCatalogBooks(false).catch(() => []);
+              const prePublishMatch = findLibraryMatchForBatchItem(
+                {
+                  novelId: job.novelId,
+                  title: job.title || item.title,
+                  author: job.author || item.author,
+                  wikidataId: item.wikidataId,
+                  openLibraryWorkId: item.openLibraryWorkId,
+                },
+                libraryBooks,
+              );
+              if (prePublishMatch) {
+                await this.deps
+                  .cancelBookImportJob(
+                    job.jobId,
+                    `Skipped publish — "${job.title || item.title}" is already imported in the library (${prePublishMatch.id}).`,
+                  )
+                  .catch(() => {});
+                this.state.items = this.state.items.filter((e) => e.item.id !== entry.item.id);
+                this.setActiveItemIds(
+                  (this.state.activeItemIds || []).filter((id) => id !== entry.item.id),
+                );
+                await this.persistState();
+                return "skipped";
+              }
+            }
             this.appendItemLog(
               entry,
               "Straight-through processing active — auto-approving & publishing book…",
@@ -1921,6 +5043,14 @@ export class HeadlessImportWorker {
               ? "Auto-approved · Reimported & published to S3"
               : "Auto-approved · Imported & published to S3";
             this.mergeJobLogs(entry, published.logs);
+            if (!isReimport) {
+              void markImportQueueMatchingBookImportedInNeon({
+                queueItemId: item.queueItemId,
+                novelId: published.novelId,
+                title: item.title,
+                author: item.author,
+              }).catch(() => {});
+            }
             return "completed";
           }
 
@@ -1935,7 +5065,9 @@ export class HeadlessImportWorker {
 
         if (job.status === "cancelled") {
           entry.status = "paused";
-          entry.statusMessage = "Paused — S3 checkpoint saved";
+          entry.statusMessage = isImportQuotaHalted()
+            ? "Auto-paused (credits/quota limit) — S3 checkpoint preserved"
+            : "Paused — S3 checkpoint saved";
           return "paused";
         }
 
@@ -1947,7 +5079,43 @@ export class HeadlessImportWorker {
       if (isSkipped()) {
         entry.status = "skipped";
         entry.statusMessage = "Skipped by admin";
+        if (!isReimport && !entry.jobId) {
+          void markImportQueueMatchingBookQueuedInNeon({
+            queueItemId: item.queueItemId,
+            title: item.title,
+            author: item.author,
+          }).catch(() => {});
+        }
         return "skipped";
+      }
+      if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err) || isImportQuotaHalted()) {
+        const haltEvent = isImportQuotaHaltError(err)
+          ? err.event
+          : isImportQuotaHalted()
+            ? getImportQuotaHaltEvent()!
+            : tripImportQuotaHalt({
+                provider: "API",
+                err,
+                jobId: entry.jobId,
+                novelId: entry.publishedNovelId || item.novelId,
+                title: item.title,
+              });
+        if (entry.jobId) {
+          await this.deps
+            .cancelBookImportJob(
+              entry.jobId,
+              `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`,
+            )
+            .catch(() => {});
+        }
+        entry.status = "paused";
+        entry.error = null;
+        entry.statusMessage = "Auto-paused (credits/quota limit) — S3 checkpoint preserved";
+        this.appendItemLog(
+          entry,
+          `AUTO-PAUSED (${haltEvent.provider} credits/quota): ${haltEvent.reason}`,
+        );
+        return "paused";
       }
       if (isPaused()) {
         entry.status = "paused";
@@ -1955,10 +5123,18 @@ export class HeadlessImportWorker {
         return "paused";
       }
       const message = err?.message || "Unexpected error while importing book";
+      const errCategory: HeadlessErrorCategory =
+        err?.errorCategory === "source_not_found"
+          ? "source_not_found"
+          : classifyImportErrorCategory(message, entry.stage || (!entry.jobId ? "source_resolve" : undefined));
       entry.status = "failed";
       entry.error = message;
-      entry.statusMessage = "Failed — click Retry or open in Single Importer";
-      this.appendItemLog(entry, `ERROR: ${message}`);
+      entry.errorCategory = errCategory;
+      entry.statusMessage =
+        errCategory === "source_not_found"
+          ? "Source not found — open in Single Importer (Search Grounding enabled) or retry"
+          : "Failed — click Resume or open in Single Importer";
+      this.appendItemLog(entry, `ERROR [${errCategory}]: ${message}`);
       return "failed";
     }
   }
@@ -1971,6 +5147,7 @@ export class HeadlessImportWorker {
     jobId: string,
     opts?: { autoPublish?: boolean },
   ): Promise<{ job: HeadlessJobSnapshotLike; backgroundRunning: boolean }> {
+    await this.ensureStateLoaded(true);
     const existingJob = await this.deps.getBookImportJob(jobId);
     if (!existingJob) {
       const err: any = new Error("Import job not found.");
@@ -1984,47 +5161,190 @@ export class HeadlessImportWorker {
       return { job: existingJob, backgroundRunning: true };
     }
 
+    // If this exact jobId is already actively running inside the headless batch worker, return cleanly
+    const activeBatchEntryForSameJob =
+      this.isRemotelyActive() &&
+      this.state.items.some(
+        (e) => e.jobId === jobId && (e.status === "running" || e.status === "resolving"),
+      );
+    if (activeBatchEntryForSameJob) {
+      return { job: existingJob, backgroundRunning: true };
+    }
+
+    const ownerId = `single:${jobId}`;
+    const lockKeys = buildBookLockKeys({
+      novelId: existingJob.novelId,
+      title: existingJob.title,
+      author: existingJob.author,
+      jobId,
+    });
+
+    const localConflict = this.isBookLockedByOther(lockKeys, ownerId);
+    if (localConflict) {
+      const err: any = new Error(
+        `Another import for "${existingJob.title}"${localConflict.jobId ? ` (${localConflict.jobId})` : ""} is already running.`,
+      );
+      err.status = 409;
+      err.code = "DUPLICATE_BOOK_ACTIVE";
+      throw err;
+    }
+
+    // Also block starting a single job if another live instance's batch is actively running the same book
+    if (this.isRemotelyActive()) {
+      const lockKeySet = new Set(lockKeys);
+      const remoteConflict = this.state.items.find((e) => {
+        if (e.status !== "running" && e.status !== "resolving") return false;
+        if (e.jobId === jobId) return false;
+        const otherKeys = buildBookLockKeys({
+          novelId: e.publishedNovelId || e.item.novelId,
+          title: e.item.title,
+          author: e.item.author,
+          jobId: e.jobId,
+        });
+        return otherKeys.some((k) => lockKeySet.has(k));
+      });
+      if (remoteConflict) {
+        const err: any = new Error(
+          `Another import for "${existingJob.title}"${remoteConflict.jobId ? ` (${remoteConflict.jobId})` : ""} is already running in the active batch.`,
+        );
+        err.status = 409;
+        err.code = "DUPLICATE_BOOK_ACTIVE";
+        throw err;
+      }
+    }
+
+    if (!this.acquireBookLock(lockKeys, ownerId, existingJob.title, jobId)) {
+      const err: any = new Error(`Another import for "${existingJob.title}" is already running.`);
+      err.status = 409;
+      err.code = "DUPLICATE_BOOK_ACTIVE";
+      throw err;
+    }
+
+    clearImportQuotaHalt();
+    this.quotaAutoPauseNotice = null;
     this.singleJobStopRequested.delete(jobId);
     const autoPublish =
       typeof opts?.autoPublish === "boolean"
         ? opts.autoPublish
         : !existingJob.options?.pauseForReview;
 
-    const loopPromise = (async () => {
-      try {
-        while (!this.singleJobStopRequested.has(jobId)) {
-          const { job, hasMoreSteps } = await this.runWithRetry(
-            () => this.deps.stepBookImportJob(jobId),
-            () => this.singleJobStopRequested.has(jobId),
-            () => {},
-          );
-          if (job.status === "completed") {
-            break;
-          }
-          if (job.status === "awaiting_review") {
-            if (autoPublish) {
-              await this.runWithRetry(
-                () => this.deps.publishBookImportJob(jobId),
-                () => this.singleJobStopRequested.has(jobId),
-                () => {},
-              );
-            }
-            break;
-          }
-          if (job.status === "failed" || job.status === "cancelled" || !hasMoreSteps) {
-            break;
-          }
-        }
-      } catch (err: any) {
-        console.error(
-          `[HeadlessImportWorker] Single background job ${jobId} stopped with error:`,
-          err?.message || err,
-        );
-      } finally {
-        this.singleJobLoops.delete(jobId);
-        this.singleJobStopRequested.delete(jobId);
+    const singleLoopStartedAt = Date.now();
+    const shouldStopSingleJob = async (): Promise<boolean> => {
+      if (this.singleJobStopRequested.has(jobId) || isImportQuotaHalted()) return true;
+      const control = await this.readControlSignalFromS3().catch(() => null);
+      if (control?.pauseAllSingleJobsAt && control.pauseAllSingleJobsAt >= singleLoopStartedAt) {
+        this.singleJobStopRequested.add(jobId);
+        return true;
       }
-    })();
+      return false;
+    };
+
+    const loopPromise = runWithImportContext(
+      {
+        jobId,
+        novelId: existingJob.novelId,
+        title: existingJob.title,
+        source: "single-bg",
+      },
+      async () => {
+        try {
+          while (!(await shouldStopSingleJob())) {
+            const { job, hasMoreSteps } = await this.runWithRetry(
+              () => this.deps.stepBookImportJob(jobId),
+              () => this.singleJobStopRequested.has(jobId) || isImportQuotaHalted(),
+              () => {},
+            );
+            if (job.status === "completed") {
+              await this.detachTargetsFromBatches(
+                [
+                  {
+                    jobId: job.jobId,
+                    queueItemId: job.queueItemId,
+                    novelId: job.novelId,
+                    title: job.title,
+                    author: job.author,
+                  },
+                ],
+                { reason: "Published via single-book import" },
+              ).catch(() => {});
+              break;
+            }
+            if (await shouldStopSingleJob()) {
+              if (job.status !== "awaiting_review" && job.status !== "cancelled") {
+                const haltEvent = getImportQuotaHaltEvent();
+                await this.deps
+                  .cancelBookImportJob(
+                    jobId,
+                    haltEvent
+                      ? `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`
+                      : "Paused by admin (S3 checkpoints preserved).",
+                  )
+                  .catch(() => {});
+              }
+              break;
+            }
+            if (job.status === "awaiting_review") {
+              if (autoPublish) {
+                const published = await this.runWithRetry(
+                  () => this.deps.publishBookImportJob(jobId),
+                  () => this.singleJobStopRequested.has(jobId) || isImportQuotaHalted(),
+                  () => {},
+                );
+                await this.detachTargetsFromBatches(
+                  [
+                    {
+                      jobId: published.jobId,
+                      queueItemId: published.queueItemId || job.queueItemId,
+                      novelId: published.novelId,
+                      title: published.title,
+                      author: published.author,
+                    },
+                  ],
+                  { reason: "Published via single-book import" },
+                ).catch(() => {});
+              }
+              break;
+            }
+            if (job.status === "failed" || job.status === "cancelled" || !hasMoreSteps) {
+              break;
+            }
+          }
+        } catch (err: any) {
+          if (isImportQuotaHaltError(err) || isCreditOrQuotaError(err) || isImportQuotaHalted()) {
+            const haltEvent = isImportQuotaHaltError(err)
+              ? err.event
+              : isImportQuotaHalted()
+                ? getImportQuotaHaltEvent()!
+                : tripImportQuotaHalt({
+                    provider: "API",
+                    err,
+                    jobId,
+                    novelId: existingJob.novelId,
+                    title: existingJob.title,
+                  });
+            await this.deps
+              .cancelBookImportJob(
+                jobId,
+                `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`,
+              )
+              .catch(() => {});
+            console.warn(
+              `[HeadlessImportWorker] Single background job ${jobId} auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`,
+            );
+          } else {
+            console.error(
+              `[HeadlessImportWorker] Single background job ${jobId} stopped with error:`,
+              err?.message || err,
+            );
+          }
+        } finally {
+          this.singleJobLoops.delete(jobId);
+          this.singleJobStopRequested.delete(jobId);
+          this.releaseBookLock(ownerId);
+          this.wakeBatchLoop();
+        }
+      },
+    );
 
     this.singleJobLoops.set(jobId, loopPromise);
     return { job: existingJob, backgroundRunning: true };
@@ -2032,5 +5352,14 @@ export class HeadlessImportWorker {
 
   public stopSingleJobBackground(jobId: string): void {
     this.singleJobStopRequested.add(jobId);
+    for (const entry of this.state.items) {
+      if (
+        entry.jobId === jobId &&
+        !entry.supersededByBatchId &&
+        (entry.status === "running" || entry.status === "resolving")
+      ) {
+        this.pauseItemIds.add(entry.item.id);
+      }
+    }
   }
 }

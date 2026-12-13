@@ -41,7 +41,12 @@ let cachedClient: GoogleGenAI | null = null;
 let cachedKey = '';
 
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+  const apiKey = (
+    process.env.CUSTOM_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    process.env.API_KEY ||
+    ''
+  ).trim();
   if (!apiKey) return null;
   if (!cachedClient || cachedKey !== apiKey) {
     cachedKey = apiKey;
@@ -60,7 +65,14 @@ function getGeminiClient(): GoogleGenAI | null {
 }
 
 export function isGeminiSemanticConfigured(): boolean {
-  return Boolean((process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim());
+  return Boolean(
+    (
+      process.env.CUSTOM_GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      process.env.API_KEY ||
+      ''
+    ).trim(),
+  );
 }
 
 function l2Normalize(vec: number[]): number[] {
@@ -186,8 +198,11 @@ async function withExponentialBackoff<T>(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fn();
-    } catch (err) {
+    } catch (err: any) {
       lastErr = err;
+      if (err?.code === 'IMPORT_QUOTA_HALT' || err?.isQuotaHalt === true) {
+        throw err;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       const isNonRetryableBillingOrAuth =
         msg.includes('402') ||
@@ -873,8 +888,10 @@ export async function runPassageEmbeddingBackfill(options?: {
             : etaMin >= 60
               ? `${Math.floor(etaMin / 60)}h ${etaMin % 60}m`
               : `${etaMin}m`;
+        const skippedPart =
+          snap.failedBatches > 0 ? ` | skipped batches: ${snap.failedBatches}` : '';
         console.log(
-          `[Embeddings] Progress: ${booksNow}/${totalBooks} books | ${embeddedNow.toLocaleString()}/${totalPassages.toLocaleString()} passages (${pct}%) | ${rate.toLocaleString()}/min | ETA ~${etaText} | active: ${snap.currentNovelId || 'starting'} | errors: ${snap.failedBatches}`,
+          `[Embeddings] Progress: ${booksNow}/${totalBooks} books | ${embeddedNow.toLocaleString()}/${totalPassages.toLocaleString()} passages (${pct}%) | ${rate.toLocaleString()}/min | ETA ~${etaText} | active: ${snap.currentNovelId || 'starting'}${skippedPart}`,
         );
       }, 30_000);
       heartbeatTimer.unref?.();
@@ -989,8 +1006,10 @@ export async function runPassageEmbeddingBackfill(options?: {
       lastEmbeddingJob.currentNovelId = null;
       lastEmbeddingJob.finishedAt = new Date().toISOString();
       const finalSnap = getEmbeddingJobSnapshot();
+      const skippedSuffix =
+        finalSnap.failedBatches > 0 ? ` (${finalSnap.failedBatches} skipped batches)` : '';
       console.log(
-        `[Embeddings] Backfill ${stopRequested ? 'stopped' : 'finished'}: +${finalSnap.booksProcessed} books, +${finalSnap.passagesEmbedded.toLocaleString()} passages this run (${finalSnap.failedBatches} errors).`,
+        `[Embeddings] Backfill ${stopRequested ? 'stopped' : 'finished'}: +${finalSnap.booksProcessed} books, +${finalSnap.passagesEmbedded.toLocaleString()} passages this run${skippedSuffix}.`,
       );
       options?.onProgress?.(finalSnap);
     }

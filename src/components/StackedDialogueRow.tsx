@@ -806,7 +806,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                       cIdx,
                     );
                   }}
-                  title="Share Quote Image (Instagram, X, Pinterest)"
+                  title="Share quote card"
                   className={cn(
                     "h-6 w-6 border inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors",
                     isDarkMode

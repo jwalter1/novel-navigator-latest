@@ -8,6 +8,16 @@ import type { NextFunction, Request, Response } from "express";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { isSqlConfigured, queryWithRetry } from "../src/db/index.ts";
+import {
+  ImportQuotaHaltError,
+  assertImportQuotaNotHalted,
+  combineWithImportAbortSignal,
+  isCreditOrQuotaError,
+  isImportQuotaHaltError,
+  isInsideImportContext,
+  raceWithImportAbort,
+  tripImportQuotaHalt,
+} from "./importQuotaGuard.ts";
 
 export type ApiCostProvider = "gemini" | "elevenlabs";
 
@@ -1385,6 +1395,10 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
 
         if (prop === "generateContent" && typeof value === "function") {
           return async function instrumentedGenerateContent(params: any, ...rest: any[]) {
+            const inImport = isInsideImportContext();
+            if (inImport) {
+              assertImportQuotaNotHalted();
+            }
             const startedAt = Date.now();
             const model = normalizeModelName(params?.model);
             const config = params?.config;
@@ -1397,8 +1411,22 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                 ? "search-grounded"
                 : ctx.callType || "text";
 
+            const effectiveParams =
+              inImport && params && typeof params === "object"
+                ? {
+                    ...params,
+                    config: {
+                      ...(params.config || {}),
+                      abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
+                    },
+                  }
+                : params;
+
             try {
-              const response = await value.call(target, params, ...rest);
+              const rawPromise = value.call(target, effectiveParams, ...rest);
+              const response = inImport
+                ? await raceWithImportAbort(rawPromise)
+                : await rawPromise;
               const durationMs = Date.now() - startedAt;
               const usage = extractUsageMetadata(response);
               const detectedImages = countResponseImages(response);
@@ -1436,15 +1464,21 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
 
               return response;
             } catch (err: any) {
-              recordApiCostEvent({
-                provider: "gemini",
-                model,
-                callType,
-                searchGrounded,
-                durationMs: Date.now() - startedAt,
-                status: "error",
-                errorMessage: err?.message || String(err),
-              });
+              if (!isImportQuotaHaltError(err)) {
+                recordApiCostEvent({
+                  provider: "gemini",
+                  model,
+                  callType,
+                  searchGrounded,
+                  durationMs: Date.now() - startedAt,
+                  status: "error",
+                  errorMessage: err?.message || String(err),
+                });
+                if (inImport && isCreditOrQuotaError(err)) {
+                  const evt = tripImportQuotaHalt({ provider: "Gemini", err });
+                  throw new ImportQuotaHaltError(evt);
+                }
+              }
               throw err;
             }
           };
@@ -1452,6 +1486,10 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
 
         if (prop === "generateContentStream" && typeof value === "function") {
           return async function instrumentedGenerateContentStream(params: any, ...rest: any[]) {
+            const inImport = isInsideImportContext();
+            if (inImport) {
+              assertImportQuotaNotHalted();
+            }
             const startedAt = Date.now();
             const model = normalizeModelName(params?.model);
             const config = params?.config;
@@ -1462,14 +1500,31 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
               : ctx.callType || "text";
             const capturedCtx = { ...ctx };
 
+            const effectiveParams =
+              inImport && params && typeof params === "object"
+                ? {
+                    ...params,
+                    config: {
+                      ...(params.config || {}),
+                      abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
+                    },
+                  }
+                : params;
+
             try {
-              const stream = await value.call(target, params, ...rest);
+              const rawPromise = value.call(target, effectiveParams, ...rest);
+              const stream = inImport
+                ? await raceWithImportAbort(rawPromise)
+                : await rawPromise;
               const wrappedStream = {
                 async *[Symbol.asyncIterator]() {
                   let lastUsage = extractUsageMetadata(null);
                   let streamedTextLen = 0;
                   try {
                     for await (const chunk of stream) {
+                      if (inImport) {
+                        assertImportQuotaNotHalted();
+                      }
                       const chunkUsage = extractUsageMetadata(chunk);
                       if (chunkUsage.hasApiMetadata) {
                         lastUsage = chunkUsage;
@@ -1509,32 +1564,44 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                       status: "success",
                     });
                   } catch (streamErr: any) {
-                    recordApiCostEvent({
-                      ...capturedCtx,
-                      provider: "gemini",
-                      model,
-                      callType,
-                      searchGrounded,
-                      durationMs: Date.now() - startedAt,
-                      status: "error",
-                      errorMessage: streamErr?.message || String(streamErr),
-                    });
+                    if (!isImportQuotaHaltError(streamErr)) {
+                      recordApiCostEvent({
+                        ...capturedCtx,
+                        provider: "gemini",
+                        model,
+                        callType,
+                        searchGrounded,
+                        durationMs: Date.now() - startedAt,
+                        status: "error",
+                        errorMessage: streamErr?.message || String(streamErr),
+                      });
+                      if (inImport && isCreditOrQuotaError(streamErr)) {
+                        const evt = tripImportQuotaHalt({ provider: "Gemini", err: streamErr });
+                        throw new ImportQuotaHaltError(evt);
+                      }
+                    }
                     throw streamErr;
                   }
                 },
               };
               return wrappedStream;
             } catch (err: any) {
-              recordApiCostEvent({
-                ...capturedCtx,
-                provider: "gemini",
-                model,
-                callType,
-                searchGrounded,
-                durationMs: Date.now() - startedAt,
-                status: "error",
-                errorMessage: err?.message || String(err),
-              });
+              if (!isImportQuotaHaltError(err)) {
+                recordApiCostEvent({
+                  ...capturedCtx,
+                  provider: "gemini",
+                  model,
+                  callType,
+                  searchGrounded,
+                  durationMs: Date.now() - startedAt,
+                  status: "error",
+                  errorMessage: err?.message || String(err),
+                });
+                if (inImport && isCreditOrQuotaError(err)) {
+                  const evt = tripImportQuotaHalt({ provider: "Gemini", err });
+                  throw new ImportQuotaHaltError(evt);
+                }
+              }
               throw err;
             }
           };
@@ -1542,11 +1609,28 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
 
         if (prop === "embedContent" && typeof value === "function") {
           return async function instrumentedEmbedContent(params: any, ...rest: any[]) {
+            const inImport = isInsideImportContext();
+            if (inImport) {
+              assertImportQuotaNotHalted();
+            }
             const startedAt = Date.now();
             const model = normalizeModelName(params?.model || "gemini-embedding-2");
             const inputChars = extractTextCharsFromContents(params?.contents);
+            const effectiveParams =
+              inImport && params && typeof params === "object"
+                ? {
+                    ...params,
+                    config: {
+                      ...(params.config || {}),
+                      abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
+                    },
+                  }
+                : params;
             try {
-              const response = await value.call(target, params, ...rest);
+              const rawPromise = value.call(target, effectiveParams, ...rest);
+              const response = inImport
+                ? await raceWithImportAbort(rawPromise)
+                : await rawPromise;
               const durationMs = Date.now() - startedAt;
               const usage = extractUsageMetadata(response);
               const inputTokens = usage.hasApiMetadata
@@ -1564,14 +1648,20 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
               });
               return response;
             } catch (err: any) {
-              recordApiCostEvent({
-                provider: "gemini",
-                model,
-                callType: "embedding",
-                durationMs: Date.now() - startedAt,
-                status: "error",
-                errorMessage: err?.message || String(err),
-              });
+              if (!isImportQuotaHaltError(err)) {
+                recordApiCostEvent({
+                  provider: "gemini",
+                  model,
+                  callType: "embedding",
+                  durationMs: Date.now() - startedAt,
+                  status: "error",
+                  errorMessage: err?.message || String(err),
+                });
+                if (inImport && isCreditOrQuotaError(err)) {
+                  const evt = tripImportQuotaHalt({ provider: "Gemini", err });
+                  throw new ImportQuotaHaltError(evt);
+                }
+              }
               throw err;
             }
           };

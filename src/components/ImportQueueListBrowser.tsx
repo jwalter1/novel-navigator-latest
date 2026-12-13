@@ -19,6 +19,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { shouldAutoFocusDropdownInput } from '../lib/platform';
 import { NovelMetadata } from '../types';
 import {
   addImportQueueItemsBatch,
@@ -36,6 +37,7 @@ import {
   ensureAuxiliaryCatalogLoaded,
   subscribeCatalogHydration,
 } from '../lib/catalogDataLoader';
+import { BookPremiseTooltip, resolveBookPremise } from './BookPremiseTooltip';
 
 interface ImportQueueListBrowserProps {
   novels: NovelMetadata[];
@@ -138,6 +140,7 @@ const SearchableListSelect: React.FC<SearchableListSelectProps> = ({
       ? entries.findIndex((e) => e.list.id === selectedListId)
       : 0;
     setHighlightedIndex(idx >= 0 ? idx : 0);
+    if (!shouldAutoFocusDropdownInput()) return;
     const id = window.setTimeout(() => {
       searchRef.current?.focus();
     }, 15);
@@ -1131,9 +1134,20 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                               </span>
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                  <span className="font-serif font-bold text-[15px] leading-snug">
-                                    {book.title}
-                                  </span>
+                                  <BookPremiseTooltip
+                                    premise={resolveBookPremise({
+                                      title: book.title,
+                                      author: book.author,
+                                      notes: book.notes || book.matchedQueueItem?.notes,
+                                      matchedNovel: book.matchedNovel,
+                                      listNote: book.listNote,
+                                    })}
+                                    isDarkMode={isDarkMode}
+                                  >
+                                    <span className="font-serif font-bold text-[15px] leading-snug">
+                                      {book.title}
+                                    </span>
+                                  </BookPremiseTooltip>
                                   {book.year && (
                                     <span className={cn('text-xs tabular-nums', mutedText)}>
                                       {book.year}
@@ -1222,9 +1236,20 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                           </span>
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                              <span className="font-serif font-bold text-[15px] leading-snug">
-                                {book.title}
-                              </span>
+                              <BookPremiseTooltip
+                                premise={resolveBookPremise({
+                                  title: book.title,
+                                  author: book.author,
+                                  notes: book.notes || book.matchedQueueItem?.notes,
+                                  matchedNovel: book.matchedNovel,
+                                  listNote: book.listNote,
+                                })}
+                                isDarkMode={isDarkMode}
+                              >
+                                <span className="font-serif font-bold text-[15px] leading-snug">
+                                  {book.title}
+                                </span>
+                              </BookPremiseTooltip>
                               {book.year && (
                                 <span className={cn('text-xs tabular-nums', mutedText)}>
                                   {book.year}
@@ -1337,9 +1362,20 @@ export const ImportQueueListBrowser: React.FC<ImportQueueListBrowserProps> = ({
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <span className="font-serif font-bold text-[15px] leading-snug">
-                                  {book.title}
-                                </span>
+                                <BookPremiseTooltip
+                                  premise={resolveBookPremise({
+                                    title: book.title,
+                                    author: book.author,
+                                    notes: book.notes || book.matchedQueueItem?.notes,
+                                    matchedNovel: book.matchedNovel,
+                                    listNote: book.listNote,
+                                  })}
+                                  isDarkMode={isDarkMode}
+                                >
+                                  <span className="font-serif font-bold text-[15px] leading-snug">
+                                    {book.title}
+                                  </span>
+                                </BookPremiseTooltip>
                                 {book.year && (
                                   <span className={cn('text-xs tabular-nums', mutedText)}>
                                     {book.year}

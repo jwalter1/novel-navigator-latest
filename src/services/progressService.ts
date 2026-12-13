@@ -11,8 +11,17 @@ import {
   computeProgressCoreHash,
 } from '../lib/progressChecksums';
 import { BookVersion } from '../types';
+import {
+  getCatalogHydrationVersion,
+  subscribeCatalogHydration,
+} from '../lib/catalogHydration';
+import {
+  getDynamicCatalogVersion,
+  subscribeDynamicCatalog,
+} from '../lib/dynamicCatalog';
 import { beginCloudSyncOperation } from './cloudSyncStatusService';
 import { countWords, WORDS_PER_PAGE } from './readingStatsService';
+import { enqueueProgressSync, removeOutboxProgress } from './syncOutboxService';
 
 
 export interface ProgressSummary {
@@ -141,6 +150,15 @@ function notifyProgressChange() {
   progressEmitter.dispatchEvent(new Event('change'));
 }
 
+// Whenever core catalog or dynamic S3 manifest page counts hydrate/update (e.g., after a reimport),
+// invalidate cached landing page counts immediately and notify listeners so progress bars refresh.
+const handleCatalogPageCountsUpdated = () => {
+  invalidateLandingEntry();
+  notifyProgressChange();
+};
+subscribeCatalogHydration(handleCatalogPageCountsUpdated);
+subscribeDynamicCatalog(handleCatalogPageCountsUpdated);
+
 function getNovelKey(novelId: string, version?: string) {
   return `${PROGRESS_PREFIX}${novelId}${version ? `_${version}` : ''}`;
 }
@@ -261,6 +279,16 @@ function isValidProgressSummary(
     return false;
   }
 
+  const catalogBookPages = getNovelBookPageCount(novelId, version || 'unabridged');
+  if (
+    catalogBookPages > 0 &&
+    (typeof s.totalBookPages !== 'number' ||
+      s.totalBookPages <= 0 ||
+      s.totalBookPages !== catalogBookPages)
+  ) {
+    return false;
+  }
+
   return true;
 }
 
@@ -291,6 +319,8 @@ function backfillLocalProgressSummary(
       existing.readSegments === summary.readSegments &&
       existing.rawReadPages === summary.rawReadPages &&
       existing.totalSegments === summary.totalSegments &&
+      existing.readBookPages === summary.readBookPages &&
+      existing.totalBookPages === summary.totalBookPages &&
       existing.percent === summary.percent &&
       existing.chapterTitle === summary.chapterTitle &&
       existing.sceneTitle === summary.sceneTitle
@@ -375,71 +405,85 @@ function isTransientNetworkOrAbortError(error: unknown): boolean {
   return name === 'AbortError' || error instanceof TypeError;
 }
 
-export async function syncProgressToCloud(uid: string, novelId: string, progress: ProgressData, version?: string) {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return;
-  }
-  const novelKey = novelId + (version ? `_${version}` : '');
-  const key = `users/${uid}/progress/${novelKey}.json`;
-  const op = beginCloudSyncOperation(uid, 'progress');
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
-  try {
-    // If progress is empty, delete the document to ensure a true clean state across browsers
-    if (Object.keys(progress.sceneProgress).length === 0) {
-      const deleteRes = await fetch('/api/s3/delete', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key }),
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-      if (deleteRes.ok || deleteRes.status === 404) {
-        op.succeed('push');
-      } else {
-        op.fail('Could not update cloud progress');
-      }
-      return;
-    }
+function buildProgressApiUrl(novelId: string, version?: string): string {
+  const base = `/api/user/progress/${encodeURIComponent(novelId)}`;
+  return version ? `${base}?version=${encodeURIComponent(version)}` : base;
+}
 
-    // Otherwise, overwrite entirely without merge so deletions/resets propagate
-    const jsonStr = JSON.stringify({
-      ...progress,
-      uid,
-      novelId,
-      version: version || 'abridged',
-      updatedAt: new Date().toISOString()
-    });
-    
-    const putRes = await fetch('/api/s3/put-object-post', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        key,
-        data: jsonStr,
-        contentType: 'application/json'
-      }),
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    if (putRes.ok) {
-      op.succeed('push');
-    } else {
-      op.fail('Could not save progress to cloud');
-    }
-  } catch (error) {
-    if ((error as { name?: string })?.name === 'AbortError') {
-      op.fail('Request timed out');
-    } else {
-      op.fail('Connection interrupted');
-    }
-    if (!isTransientNetworkOrAbortError(error)) {
-      console.error(`Failed to sync progress for ${novelKey}:`, error);
-    }
-  } finally {
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-    op.cancel();
+function mergeCloudProgressIntoLocal(
+  novelId: string,
+  version: string | undefined,
+  cloudProgress: ProgressData,
+  options?: { silent?: boolean; onChanged?: () => void },
+): { merged: ProgressData; changed: boolean } {
+  const localProgress = getProgress(novelId, version);
+
+  // Validate cloud summary against both progress and structure checksums;
+  // if cloud is a legacy/stale record whose core progress matches a valid local summary, preserve local summary
+  let mergedCloudProgress: ProgressData;
+  if (isValidProgressSummary(cloudProgress.summary, cloudProgress, novelId, version)) {
+    mergedCloudProgress = cloudProgress;
+  } else if (isValidProgressSummary(localProgress.summary, cloudProgress, novelId, version)) {
+    mergedCloudProgress = { ...cloudProgress, summary: localProgress.summary };
+  } else if (cloudProgress.summary !== undefined) {
+    const { summary: _staleSummary, ...withoutStaleSummary } = cloudProgress;
+    mergedCloudProgress = withoutStaleSummary;
+  } else {
+    mergedCloudProgress = cloudProgress;
   }
+
+  const isIdentical = JSON.stringify(mergedCloudProgress) === JSON.stringify(localProgress);
+
+  if (mergedCloudProgress.lastPosition && localProgress.lastPosition) {
+    const cloudTime = new Date(mergedCloudProgress.updatedAt || 0).getTime();
+    const localTime = new Date(localProgress.updatedAt || 0).getTime();
+
+    if (cloudTime >= localTime) {
+      if (!isIdentical) {
+        localStorage.setItem(getNovelKey(novelId, version), JSON.stringify(mergedCloudProgress));
+        invalidateLandingEntry(novelId);
+        options?.onChanged?.();
+        if (!options?.silent) notifyProgressChange();
+        return { merged: mergedCloudProgress, changed: true };
+      }
+      return { merged: mergedCloudProgress, changed: false };
+    }
+    return { merged: localProgress, changed: false };
+  }
+
+  if (!isIdentical) {
+    localStorage.setItem(getNovelKey(novelId, version), JSON.stringify(mergedCloudProgress));
+    invalidateLandingEntry(novelId);
+    options?.onChanged?.();
+    if (!options?.silent) notifyProgressChange();
+    return { merged: mergedCloudProgress, changed: true };
+  }
+  return { merged: mergedCloudProgress, changed: false };
+}
+
+export async function syncProgressToCloud(
+  uid: string,
+  novelId: string,
+  progress: ProgressData,
+  version?: string,
+  options?: { immediate?: boolean; overwrite?: boolean },
+) {
+  if (!uid || !novelId) return;
+  const isEmpty = Object.keys(progress.sceneProgress).length === 0;
+  enqueueProgressSync(
+    uid,
+    {
+      novelId,
+      version: version || '',
+      sceneProgress: progress.sceneProgress,
+      ...(progress.lastPosition ? { lastPosition: progress.lastPosition } : {}),
+      updatedAt: progress.updatedAt || new Date().toISOString(),
+      ...(progress.summary ? { summary: progress.summary as unknown as Record<string, unknown> } : {}),
+      ...(isEmpty ? { deleted: true } : {}),
+      ...(options?.overwrite ? { overwrite: true } : {}),
+    },
+    { immediate: Boolean(options?.immediate || isEmpty) },
+  );
 }
 
 export async function loadProgressFromCloud(
@@ -458,7 +502,6 @@ export async function loadProgressFromCloud(
     return getProgress(novelId, version);
   }
   const novelKey = novelId + (version ? `_${version}` : '');
-  const key = `users/${uid}/progress/${novelKey}.json`;
   const timeoutMs = options?.timeoutMs ?? 8000;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeoutId =
@@ -468,70 +511,42 @@ export async function loadProgressFromCloud(
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'progress');
 
   try {
-    const res = await fetch(`/api/s3/get-object-post`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key }),
+    const res = await fetch(buildProgressApiUrl(novelId, version), {
+      method: 'GET',
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (res.ok) {
-      const cloudProgress = await res.json() as ProgressData;
-      const localProgress = getProgress(novelId, version);
-
-      // Validate cloud summary against both progress and structure checksums;
-      // if cloud is a legacy/stale record whose core progress matches a valid local summary, preserve local summary
-      let mergedCloudProgress: ProgressData;
-      if (isValidProgressSummary(cloudProgress.summary, cloudProgress, novelId, version)) {
-        mergedCloudProgress = cloudProgress;
-      } else if (isValidProgressSummary(localProgress.summary, cloudProgress, novelId, version)) {
-        mergedCloudProgress = { ...cloudProgress, summary: localProgress.summary };
-      } else if (cloudProgress.summary !== undefined) {
-        const { summary: _staleSummary, ...withoutStaleSummary } = cloudProgress;
-        mergedCloudProgress = withoutStaleSummary;
-      } else {
-        mergedCloudProgress = cloudProgress;
-      }
-
-      const isIdentical = JSON.stringify(mergedCloudProgress) === JSON.stringify(localProgress);
-
-      if (mergedCloudProgress.lastPosition && localProgress.lastPosition) {
-        const cloudTime = new Date(mergedCloudProgress.updatedAt || 0).getTime();
-        const localTime = new Date(localProgress.updatedAt || 0).getTime();
-
-        if (cloudTime >= localTime) {
-          if (!isIdentical) {
-            localStorage.setItem(getNovelKey(novelId, version), JSON.stringify(mergedCloudProgress));
-            invalidateLandingEntry(novelId);
-            options?.onChanged?.();
-            if (!options?.silent) notifyProgressChange();
-          }
-          op?.succeed('pull');
-          options?.onSyncOutcome?.(true);
-          return mergedCloudProgress;
-        } else {
-          op?.succeed('pull');
-          options?.onSyncOutcome?.(true);
-          return localProgress;
-        }
-      }
-
-      if (!isIdentical) {
-        localStorage.setItem(getNovelKey(novelId, version), JSON.stringify(mergedCloudProgress));
-        invalidateLandingEntry(novelId);
-        options?.onChanged?.();
-        if (!options?.silent) notifyProgressChange();
-      }
-      op?.succeed('pull');
-      options?.onSyncOutcome?.(true);
-      return mergedCloudProgress;
-    } else {
-      if (res.status === 404) {
+      const payload = (await res.json()) as { progress?: ProgressData | null };
+      const raw = payload?.progress;
+      if (!raw || typeof raw !== 'object') {
         op?.succeed('pull');
         options?.onSyncOutcome?.(true);
-      } else {
-        op?.fail('Could not check cloud progress');
-        options?.onSyncOutcome?.(false);
+        return getProgress(novelId, version);
       }
+      const cloudProgress: ProgressData = {
+        sceneProgress: raw.sceneProgress || {},
+        ...(raw.lastPosition ? { lastPosition: raw.lastPosition } : {}),
+        ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
+        ...(raw.summary ? { summary: raw.summary } : {}),
+      };
+      const { merged } = mergeCloudProgressIntoLocal(novelId, version, cloudProgress, {
+        silent: options?.silent,
+        onChanged: options?.onChanged,
+      });
+      op?.succeed('pull');
+      options?.onSyncOutcome?.(true);
+      return merged;
+    } else if (res.status === 404) {
+      op?.succeed('pull');
+      options?.onSyncOutcome?.(true);
+      return getProgress(novelId, version);
+    } else if (res.status === 401 || res.status === 403) {
+      op?.cancel();
+      options?.onSyncOutcome?.(false);
+      return getProgress(novelId, version);
+    } else {
+      op?.fail('Could not check cloud progress');
+      options?.onSyncOutcome?.(false);
       return getProgress(novelId, version);
     }
   } catch (error) {
@@ -665,7 +680,7 @@ export function resetProgress(novelId: string, uid?: string, version?: string) {
   invalidateLandingEntry(novelId);
   notifyProgressChange();
   if (uid) {
-    syncProgressToCloud(uid, novelId, emptyProgress, version);
+    void syncProgressToCloud(uid, novelId, emptyProgress, version, { immediate: true, overwrite: true });
   }
 }
 
@@ -702,53 +717,21 @@ function partitionByPriorityOrder<T>(
   return { prioritized, remaining };
 }
 
-type ListCloudProgressKeysResult =
-  | { status: 'ok'; keys: Set<string> }
-  | { status: 'unauthorized' }
-  | { status: 'error'; message: string };
-
-async function listCloudProgressKeys(uid: string): Promise<ListCloudProgressKeysResult> {
-  const prefix = `users/${uid}/progress/`;
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
-  try {
-    const res = await fetch(`/api/s3/list?prefix=${encodeURIComponent(prefix)}`, {
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    if (res.status === 401 || res.status === 403) {
-      return { status: 'unauthorized' };
-    }
-    if (!res.ok) {
-      return { status: 'error', message: 'Could not reach cloud storage' };
-    }
-    const payload = (await res.json()) as {
-      items?: Array<{ key?: string }>;
-    };
-    const keys = new Set<string>();
-    for (const item of payload.items || []) {
-      if (typeof item?.key === 'string' && item.key.endsWith('.json')) {
-        keys.add(item.key);
-      }
-    }
-    return { status: 'ok', keys };
-  } catch (error) {
-    if ((error as { name?: string })?.name === 'AbortError') {
-      return { status: 'error', message: 'Cloud request timed out' };
-    }
-    return { status: 'error', message: 'Connection interrupted' };
-  } finally {
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-  }
+interface CloudProgressListItem {
+  novelId: string;
+  version?: string;
+  sceneProgress: Record<string, number>;
+  lastPosition?: ProgressData['lastPosition'];
+  updatedAt?: string;
+  summary?: ProgressSummary;
 }
 
 const inFlightProgressSyncByUser = new Map<string, Promise<void>>();
 
 export async function syncAllProgressFromCloud(
   uid: string,
-  allMetadata: any[],
-  options?: { priorityNovelIds?: string[] },
+  _allMetadata: any[],
+  _options?: { priorityNovelIds?: string[] },
 ) {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
@@ -761,132 +744,69 @@ export async function syncAllProgressFromCloud(
 
   const run = (async () => {
     const op = beginCloudSyncOperation(uid, 'progress');
-    let priorityChanged = false;
-    let remainingChanged = false;
+    let anyChanged = false;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 15000) : null;
 
     try {
-      // Discover existing cloud progress keys in one GET call instead of blindly
-      // issuing 100+ POST requests for novels the user has never opened.
-      const listResult = await listCloudProgressKeys(uid);
-      if (listResult.status === 'unauthorized') {
+      // Single indexed Neon SQL query fetches every book's progress in one round-trip
+      // (with automatic one-time server-side backfill from any legacy S3 progress files).
+      const res = await fetch('/api/user/progress', {
+        method: 'GET',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+
+      if (res.status === 401 || res.status === 403) {
         op.cancel();
         return;
       }
-      if (listResult.status === 'error') {
-        op.fail(listResult.message);
+      if (!res.ok) {
+        op.fail('Could not sync library progress');
         return;
       }
 
-      const existingCloudKeys = listResult.keys;
-      if (existingCloudKeys.size === 0) {
-        op.succeed('pull');
-        return;
-      }
+      const payload = (await res.json()) as { items?: CloudProgressListItem[] };
+      const items = Array.isArray(payload.items) ? payload.items : [];
 
-      const hasCloudKey = (novelId: string, version: string): boolean => {
-        const novelKey = novelId + (version ? `_${version}` : '');
-        return existingCloudKeys.has(`users/${uid}/progress/${novelKey}.json`);
-      };
-
-      const { prioritized, remaining } = partitionByPriorityOrder(
-        allMetadata,
-        options?.priorityNovelIds,
-        (m) => m.id,
-      );
-
-      let totalChecked = 0;
-      let totalSucceeded = 0;
-
-      // Phase 1: Sync Currently Reading / priority books first and notify immediately
-      const priorityTasks: Array<{ novelId: string; version: string }> = [];
-      for (const metadata of prioritized) {
-        const versionsToCheck = (metadata.allowedVersions || ['abridged', 'unabridged']).filter(
-          (version: string) => hasCloudKey(metadata.id, version),
+      for (const item of items) {
+        if (!item?.novelId || !item.sceneProgress) continue;
+        const version =
+          item.version === 'abridged' || item.version === 'unabridged'
+            ? item.version
+            : undefined;
+        const cloudProgress: ProgressData = {
+          sceneProgress: item.sceneProgress,
+          ...(item.lastPosition ? { lastPosition: item.lastPosition } : {}),
+          ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+          ...(item.summary ? { summary: item.summary } : {}),
+        };
+        const { changed } = mergeCloudProgressIntoLocal(
+          item.novelId,
+          version,
+          cloudProgress,
+          { silent: true },
         );
-        for (const version of versionsToCheck) {
-          priorityTasks.push({ novelId: metadata.id, version });
+        if (changed) {
+          anyChanged = true;
         }
       }
 
-      const batchSize = 6;
-      for (let i = 0; i < priorityTasks.length; i += batchSize) {
-        const batch = priorityTasks.slice(i, i + batchSize);
-        await Promise.all(
-          batch.map(async ({ novelId, version }) => {
-            totalChecked += 1;
-            try {
-              await loadProgressFromCloud(uid, novelId, version, {
-                silent: true,
-                trackStatus: false,
-                onChanged: () => {
-                  priorityChanged = true;
-                },
-                onSyncOutcome: (ok) => {
-                  if (ok) totalSucceeded += 1;
-                },
-              });
-            } catch (e) {
-              if (!isTransientNetworkOrAbortError(e)) {
-                console.warn(`Failed to sync priority progress for ${novelId}_${version}:`, e);
-              }
-            }
-          }),
-        );
-      }
-
-      if (priorityChanged) {
-        notifyProgressChange();
-      }
-
-      // Phase 2: Bounded parallel batches for remaining library books that exist in cloud storage
-      const remainingTasks: Array<{ novelId: string; version: string }> = [];
-      for (const metadata of remaining) {
-        const versionsToCheck = (metadata.allowedVersions || ['abridged', 'unabridged']).filter(
-          (version: string) => hasCloudKey(metadata.id, version),
-        );
-        for (const version of versionsToCheck) {
-          remainingTasks.push({ novelId: metadata.id, version });
-        }
-      }
-
-      for (let i = 0; i < remainingTasks.length; i += batchSize) {
-        const batch = remainingTasks.slice(i, i + batchSize);
-        await Promise.all(
-          batch.map(async ({ novelId, version }) => {
-            totalChecked += 1;
-            try {
-              await loadProgressFromCloud(uid, novelId, version, {
-                silent: true,
-                trackStatus: false,
-                onChanged: () => {
-                  remainingChanged = true;
-                },
-                onSyncOutcome: (ok) => {
-                  if (ok) totalSucceeded += 1;
-                },
-              });
-            } catch (e) {
-              if (!isTransientNetworkOrAbortError(e)) {
-                console.warn(`Failed to sync individual progress for ${novelId}_${version}:`, e);
-              }
-            }
-          }),
-        );
-      }
-
-      if (totalChecked === 0 || totalSucceeded > 0) {
-        op.succeed('pull');
+      op.succeed('pull');
+    } catch (error) {
+      if ((error as { name?: string })?.name === 'AbortError') {
+        op.fail('Cloud request timed out');
       } else {
         op.fail('Could not sync library progress');
       }
-    } catch (error) {
-      op.fail('Could not sync library progress');
       if (!isTransientNetworkOrAbortError(error)) {
-        console.error("Failed to batch sync progress from cloud:", error);
+        console.error('Failed to batch sync progress from cloud:', error);
       }
     } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
       op.cancel();
-      if (remainingChanged) {
+      if (anyChanged) {
         notifyProgressChange();
       }
     }
@@ -924,62 +844,58 @@ async function resolveProgressSummary(
   return null;
 }
 
+function getPrimaryLandingVersion(metadata: { allowedVersions?: string[] }): BookVersion {
+  return metadata.allowedVersions && !metadata.allowedVersions.includes('unabridged')
+    ? 'abridged'
+    : 'unabridged';
+}
+
 export async function getTotalPagesRead(): Promise<number> {
   let total = 0;
-  
-  // We strictly iterate through the actual chapters/scenes (via cached summary or fallback) to bypass orphaned progress keys
+
+  // Strictly evaluate the primary landing edition (unabridged, or abridged for abridged-only books)
   for (const metadata of NOVELS_METADATA) {
-    for (const version of ['abridged', 'unabridged'] as BookVersion[]) {
-      const progress = getProgress(metadata.id, version);
-      if (progress && progress.sceneProgress && Object.keys(progress.sceneProgress).length > 0) {
-        try {
-          const summary = await resolveProgressSummary(metadata.id, version, progress);
-          if (summary) {
-            total += summary.rawReadPages ?? summary.readSegments;
-          }
-        } catch (e) {
-          console.warn(`Failed to load novel data for pages count: ${metadata.id}`, e);
+    const version = getPrimaryLandingVersion(metadata);
+    const progress = getProgress(metadata.id, version);
+    if (progress && progress.sceneProgress && Object.keys(progress.sceneProgress).length > 0) {
+      try {
+        const summary = await resolveProgressSummary(metadata.id, version, progress);
+        if (summary) {
+          total += summary.rawReadPages ?? summary.readSegments;
         }
+      } catch (e) {
+        console.warn(`Failed to load novel data for pages count: ${metadata.id}`, e);
       }
     }
   }
-  
+
   return total;
 }
 
 export async function getCompletedNovelIds(): Promise<string[]> {
   const completedIds: string[] = [];
-  
+
   for (const metadata of NOVELS_METADATA) {
-    const versionsToCheck = metadata.allowedVersions || ['abridged', 'unabridged'];
-    let allVersionsComplete = true;
-    
-    for (const version of versionsToCheck) {
-      const progress = getProgress(metadata.id, version);
-      // If no progress at all, it's definitely not complete
-      if (!progress || Object.keys(progress.sceneProgress).length === 0) {
-        allVersionsComplete = false;
-        break;
-      }
-      
-      try {
-        const summary = await resolveProgressSummary(metadata.id, version as BookVersion, progress);
-        if (!summary || summary.percent < 100) {
-          allVersionsComplete = false;
-          break;
-        }
-      } catch (e) {
-        console.warn(`Failed to load novel data for completion check: ${metadata.id}`, e);
-        allVersionsComplete = false;
-        break;
-      }
+    const version = getPrimaryLandingVersion(metadata);
+    const progress = getProgress(metadata.id, version);
+    if (!progress || Object.keys(progress.sceneProgress).length === 0) {
+      continue;
     }
-    
-    if (allVersionsComplete) {
-      completedIds.push(metadata.id);
+
+    try {
+      const summary = await resolveProgressSummary(metadata.id, version, progress);
+      if (
+        summary &&
+        (summary.percent >= 100 ||
+          (summary.totalSegments > 0 && summary.readSegments >= summary.totalSegments))
+      ) {
+        completedIds.push(metadata.id);
+      }
+    } catch (e) {
+      console.warn(`Failed to load novel data for completion check: ${metadata.id}`, e);
     }
   }
-  
+
   return completedIds;
 }
 
@@ -987,46 +903,35 @@ export type NovelStatus = 'not-started' | 'in-progress' | 'completed';
 
 export async function getNovelsStatus(): Promise<Record<string, NovelStatus>> {
   const statusMap: Record<string, NovelStatus> = {};
-  
+
   for (const metadata of NOVELS_METADATA) {
-    const versionsToCheck = metadata.allowedVersions || ['abridged', 'unabridged'];
-    let anyProgress = false;
-    let allComplete = true;
-    
-    for (const version of versionsToCheck) {
-      const progress = getProgress(metadata.id, version);
-      const hasProgressRecord = progress && Object.keys(progress.sceneProgress).length > 0;
-      
-      if (hasProgressRecord) {
-        try {
-          const summary = await resolveProgressSummary(metadata.id, version as BookVersion, progress);
-          if (summary) {
-            if (summary.percent >= 2) {
-              anyProgress = true;
-            }
-            if (summary.percent < 100) {
-              allComplete = false;
-            }
-          } else {
-            allComplete = false;
-          }
-        } catch (e) {
-          allComplete = false;
-        }
-      } else {
-        allComplete = false;
-      }
+    const version = getPrimaryLandingVersion(metadata);
+    const progress = getProgress(metadata.id, version);
+    const hasProgressRecord = progress && Object.keys(progress.sceneProgress).length > 0;
+
+    if (!hasProgressRecord) {
+      statusMap[metadata.id] = 'not-started';
+      continue;
     }
-    
-    if (allComplete) {
-      statusMap[metadata.id] = 'completed';
-    } else if (anyProgress) {
-      statusMap[metadata.id] = 'in-progress';
-    } else {
+
+    try {
+      const summary = await resolveProgressSummary(metadata.id, version, progress);
+      if (
+        summary &&
+        (summary.percent >= 100 ||
+          (summary.totalSegments > 0 && summary.readSegments >= summary.totalSegments))
+      ) {
+        statusMap[metadata.id] = 'completed';
+      } else if (summary && summary.percent >= 2) {
+        statusMap[metadata.id] = 'in-progress';
+      } else {
+        statusMap[metadata.id] = 'not-started';
+      }
+    } catch {
       statusMap[metadata.id] = 'not-started';
     }
   }
-  
+
   return statusMap;
 }
 
@@ -1049,23 +954,20 @@ export async function getNovelsCompletion(precalculatedProgress?: Record<string,
 
 export function getNovelsLastOpened(): Record<string, number> {
   const lastOpenedMap: Record<string, number> = {};
-  
+
   for (const metadata of NOVELS_METADATA) {
-    const versionsToCheck = metadata.allowedVersions || ['abridged', 'unabridged'];
+    const version = getPrimaryLandingVersion(metadata);
+    const progress = getProgress(metadata.id, version);
     let maxTime = 0;
-    
-    for (const version of versionsToCheck) {
-      const progress = getProgress(metadata.id, version);
-      if (progress && progress.updatedAt) {
-        const time = new Date(progress.updatedAt).getTime();
-        if (time > maxTime) {
-          maxTime = time;
-        }
+    if (progress && progress.updatedAt) {
+      const time = new Date(progress.updatedAt).getTime();
+      if (Number.isFinite(time) && time > maxTime) {
+        maxTime = time;
       }
     }
     lastOpenedMap[metadata.id] = maxTime;
   }
-  
+
   return lastOpenedMap;
 }
 
@@ -1156,156 +1058,110 @@ function computeNovelLandingEntrySync(
   metadata: any,
   existingKeys: Set<string> | null,
 ): CachedNovelLandingEntry {
-  const versionsToCheck = metadata.allowedVersions || ['abridged', 'unabridged'];
-  const primaryVersion: BookVersion =
-    metadata.allowedVersions && !metadata.allowedVersions.includes('unabridged')
-      ? 'abridged'
-      : 'unabridged';
+  // All landing page status and progress are based strictly on the unabridged edition
+  // (falling back to abridged only for books that explicitly disallow unabridged).
+  const primaryVersion = getPrimaryLandingVersion(metadata);
 
   let pagesReadContribution = 0;
   let anyProgress = false;
-  let allVersionsComplete = true;
+  let isCompleted = false;
   let maxLastOpened = 0;
   let primaryRead = 0;
   let primaryTotal = 0;
   let primaryPercent: number | null = null;
+  let chapterTitle: string | undefined;
+  let sceneTitle: string | undefined;
+  let updatedAt: string | undefined;
 
-  let bestEdition: ActiveReadingEditionInfo | null = null;
-  let bestEditionTime = -1;
   const pendingResolutions: Array<{
     novelId: string;
     version: BookVersion;
     progress: ProgressData;
   }> = [];
 
-  for (const version of versionsToCheck) {
-    const typedVersion = version as BookVersion;
-    const storageKey = getNovelKey(metadata.id, version);
-    if (existingKeys && !existingKeys.has(storageKey)) {
-      allVersionsComplete = false;
-      continue;
-    }
+  const storageKey = getNovelKey(metadata.id, primaryVersion);
+  const hasStoredKey = !existingKeys || existingKeys.has(storageKey);
 
-    const progress = getProgress(metadata.id, version);
+  if (hasStoredKey) {
+    const progress = getProgress(metadata.id, primaryVersion);
+    updatedAt = progress?.updatedAt;
     const editionTime = progress?.updatedAt ? new Date(progress.updatedAt).getTime() : 0;
-    if (editionTime > maxLastOpened) {
+    if (Number.isFinite(editionTime) && editionTime > maxLastOpened) {
       maxLastOpened = editionTime;
     }
 
     const sceneKeys = progress?.sceneProgress ? Object.keys(progress.sceneProgress) : [];
-    if (sceneKeys.length === 0) {
-      allVersionsComplete = false;
-      continue;
-    }
-
-    if (isValidProgressSummary(progress.summary, progress, metadata.id, version)) {
-      const summary = progress.summary;
-      const catalogBookPages = getNovelBookPageCount(metadata.id, typedVersion);
-      const totalBookPages =
-        typeof summary.totalBookPages === 'number' && summary.totalBookPages > 0
-          ? summary.totalBookPages
-          : catalogBookPages;
-      const readBookPages =
-        typeof summary.readBookPages === 'number'
-          ? summary.readBookPages
-          : summary.percent >= 100
-            ? totalBookPages
-            : totalBookPages > 0 && summary.totalSegments > 0
-              ? Math.min(
-                  totalBookPages,
-                  Math.round((summary.readSegments / summary.totalSegments) * totalBookPages),
-                )
-              : 0;
-      const completion = summary.percent;
-      pagesReadContribution += readBookPages;
-
-      if (completion >= 2) {
-        anyProgress = true;
-      }
-      if (completion < 100) {
-        allVersionsComplete = false;
-      }
-
-      if (typedVersion === primaryVersion) {
+    if (sceneKeys.length > 0) {
+      if (isValidProgressSummary(progress.summary, progress, metadata.id, primaryVersion)) {
+        const summary = progress.summary;
+        const catalogBookPages = getNovelBookPageCount(metadata.id, primaryVersion);
+        const totalBookPages =
+          typeof summary.totalBookPages === 'number' && summary.totalBookPages > 0
+            ? summary.totalBookPages
+            : catalogBookPages;
+        const readBookPages =
+          typeof summary.readBookPages === 'number'
+            ? summary.readBookPages
+            : summary.percent >= 100
+              ? totalBookPages
+              : totalBookPages > 0 && summary.totalSegments > 0
+                ? Math.min(
+                    totalBookPages,
+                    Math.round((summary.readSegments / summary.totalSegments) * totalBookPages),
+                  )
+                : 0;
+        const completion = summary.percent;
+        pagesReadContribution = readBookPages;
         primaryRead = readBookPages;
         primaryTotal = totalBookPages;
         primaryPercent = completion;
-      }
+        chapterTitle = summary.chapterTitle;
+        sceneTitle = summary.sceneTitle;
 
-      const editionCandidate: ActiveReadingEditionInfo = {
-        version: typedVersion,
-        read: readBookPages,
-        total: totalBookPages,
-        percent: completion,
-        chapterTitle: summary.chapterTitle,
-        sceneTitle: summary.sceneTitle,
-        updatedAt: progress.updatedAt,
-      };
+        isCompleted =
+          completion >= 100 ||
+          (summary.totalSegments > 0 && summary.readSegments >= summary.totalSegments);
+        anyProgress = isCompleted || completion >= 2;
+      } else {
+        // Queue for async resolution (missing or drifted summary) while providing an immediate estimate
+        pendingResolutions.push({
+          novelId: metadata.id,
+          version: primaryVersion,
+          progress,
+        });
 
-      if (
-        !bestEdition ||
-        editionTime > bestEditionTime ||
-        (editionTime === bestEditionTime && typedVersion === primaryVersion)
-      ) {
-        bestEdition = editionCandidate;
-        bestEditionTime = editionTime;
-      }
-    } else {
-      // Queue for async resolution (missing or drifted summary) while providing an immediate estimate
-      allVersionsComplete = false;
-      pendingResolutions.push({
-        novelId: metadata.id,
-        version: typedVersion,
-        progress,
-      });
-
-      let rawRead = 0;
-      for (let i = 0; i < sceneKeys.length; i++) {
-        const val = progress.sceneProgress[sceneKeys[i]];
-        if (typeof val === 'number' && val >= 0) {
-          rawRead += val + 1;
+        let rawRead = 0;
+        for (let i = 0; i < sceneKeys.length; i++) {
+          const val = progress.sceneProgress[sceneKeys[i]];
+          if (typeof val === 'number' && val >= 0) {
+            rawRead += val + 1;
+          }
         }
-      }
-      const fallbackSegmentTotal = getNovelDefaultTotalPages(metadata.id, typedVersion);
-      const clampedSegmentRead =
-        fallbackSegmentTotal > 0 ? Math.min(fallbackSegmentTotal, rawRead) : rawRead;
-      const fallbackPercent =
-        fallbackSegmentTotal > 0
-          ? Math.min(100, Math.round((clampedSegmentRead / fallbackSegmentTotal) * 100))
-          : 0;
-      const fallbackBookPages = getNovelBookPageCount(metadata.id, typedVersion);
-      const estimatedReadBookPages =
-        fallbackBookPages > 0 && fallbackSegmentTotal > 0
-          ? Math.min(
-              fallbackBookPages,
-              Math.round((clampedSegmentRead / fallbackSegmentTotal) * fallbackBookPages),
-            )
-          : 0;
+        const fallbackSegmentTotal = getNovelDefaultTotalPages(metadata.id, primaryVersion);
+        const clampedSegmentRead =
+          fallbackSegmentTotal > 0 ? Math.min(fallbackSegmentTotal, rawRead) : rawRead;
+        const fallbackPercent =
+          fallbackSegmentTotal > 0
+            ? Math.min(100, Math.round((clampedSegmentRead / fallbackSegmentTotal) * 100))
+            : 0;
+        const fallbackBookPages = getNovelBookPageCount(metadata.id, primaryVersion);
+        const estimatedReadBookPages =
+          fallbackBookPages > 0 && fallbackSegmentTotal > 0
+            ? Math.min(
+                fallbackBookPages,
+                Math.round((clampedSegmentRead / fallbackSegmentTotal) * fallbackBookPages),
+              )
+            : 0;
 
-      pagesReadContribution += estimatedReadBookPages;
-      if (fallbackPercent >= 2) {
-        anyProgress = true;
-      }
-      if (typedVersion === primaryVersion) {
+        pagesReadContribution = estimatedReadBookPages;
         primaryRead = estimatedReadBookPages;
         primaryTotal = fallbackBookPages;
         primaryPercent = fallbackPercent;
-      }
 
-      const editionCandidate: ActiveReadingEditionInfo = {
-        version: typedVersion,
-        read: estimatedReadBookPages,
-        total: fallbackBookPages,
-        percent: fallbackPercent,
-        updatedAt: progress.updatedAt,
-      };
-      if (
-        !bestEdition ||
-        editionTime > bestEditionTime ||
-        (editionTime === bestEditionTime && typedVersion === primaryVersion)
-      ) {
-        bestEdition = editionCandidate;
-        bestEditionTime = editionTime;
+        isCompleted =
+          fallbackPercent >= 100 ||
+          (fallbackSegmentTotal > 0 && clampedSegmentRead >= fallbackSegmentTotal);
+        anyProgress = isCompleted || fallbackPercent >= 2;
       }
     }
   }
@@ -1321,14 +1177,17 @@ function computeNovelLandingEntrySync(
         ? Math.min(100, Math.round((primaryRead / primaryTotal) * 100))
         : 0;
 
-  const activeEdition: ActiveReadingEditionInfo = bestEdition || {
+  const activeEdition: ActiveReadingEditionInfo = {
     version: primaryVersion,
     read: primaryRead,
     total: primaryTotal,
     percent: completion,
+    ...(chapterTitle ? { chapterTitle } : {}),
+    ...(sceneTitle ? { sceneTitle } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
   };
 
-  const status: NovelStatus = allVersionsComplete
+  const status: NovelStatus = isCompleted
     ? 'completed'
     : anyProgress
       ? 'in-progress'
@@ -1336,7 +1195,7 @@ function computeNovelLandingEntrySync(
 
   return {
     pagesReadContribution,
-    isCompleted: allVersionsComplete,
+    isCompleted,
     status,
     pageProgress: { read: primaryRead, total: primaryTotal },
     completion,
@@ -1348,8 +1207,9 @@ function computeNovelLandingEntrySync(
 
 function getCatalogSignature(sourceMetadata: any[]): string {
   const len = sourceMetadata.length;
-  if (len === 0) return '0';
-  return `${len}:${sourceMetadata[0]?.id ?? ''}:${sourceMetadata[len >> 1]?.id ?? ''}:${sourceMetadata[len - 1]?.id ?? ''}`;
+  const versions = `h${getCatalogHydrationVersion()}:d${getDynamicCatalogVersion()}`;
+  if (len === 0) return `0:${versions}`;
+  return `${len}:${versions}:${sourceMetadata[0]?.id ?? ''}:${sourceMetadata[len >> 1]?.id ?? ''}:${sourceMetadata[len - 1]?.id ?? ''}`;
 }
 
 /**
@@ -1507,14 +1367,7 @@ export async function getLandingProgressSummary(options?: {
 }
 
 export function resetAllProgress(uid?: string) {
-  // Clear all known metadata progress
-  NOVELS_METADATA.forEach(metadata => {
-    ['abridged', 'unabridged'].forEach(version => {
-      resetProgress(metadata.id, uid, version);
-    });
-  });
-  
-  // Also scan for any orphan keys with our prefix and clear them
+  // Clear all local progress keys immediately
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
     if (key && key.startsWith(PROGRESS_PREFIX)) {
@@ -1524,6 +1377,28 @@ export function resetAllProgress(uid?: string) {
   }
   invalidateLandingEntry();
   notifyProgressChange();
+
+  // Drop any queued progress upserts before issuing the cloud clear-all
+  if (uid) {
+    removeOutboxProgress(uid);
+  }
+
+  // Clear all cloud progress rows in a single Neon DELETE request
+  if (uid && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const op = beginCloudSyncOperation(uid, 'progress');
+    void fetch('/api/user/progress', { method: 'DELETE' })
+      .then((res) => {
+        if (res.ok) op.succeed('push');
+        else if (res.status === 401 || res.status === 403) op.cancel();
+        else op.fail('Could not clear cloud progress');
+      })
+      .catch(() => {
+        op.fail('Connection interrupted');
+      })
+      .finally(() => {
+        op.cancel();
+      });
+  }
 }
 
 export function markChapterComplete(
@@ -1565,7 +1440,7 @@ export function markChapterComplete(
     invalidateLandingEntry(novelId);
     notifyProgressChange();
     if (uid) {
-      syncProgressToCloud(uid, novelId, progress, version);
+      void syncProgressToCloud(uid, novelId, progress, version, { immediate: true, overwrite: true });
     }
   }
 }
@@ -1599,7 +1474,7 @@ export function markNovelComplete(novelId: string, chapters: any[], uid?: string
     invalidateLandingEntry(novelId);
     notifyProgressChange();
     if (uid) {
-      syncProgressToCloud(uid, novelId, progress, version);
+      void syncProgressToCloud(uid, novelId, progress, version, { immediate: true, overwrite: true });
     }
   }
 }
@@ -1639,7 +1514,7 @@ export function resetChapterProgress(
     invalidateLandingEntry(novelId);
     notifyProgressChange();
     if (uid) {
-      syncProgressToCloud(uid, novelId, progress, version);
+      void syncProgressToCloud(uid, novelId, progress, version, { immediate: true, overwrite: true });
     }
   }
 }

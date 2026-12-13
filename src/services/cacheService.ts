@@ -1,22 +1,23 @@
-import { db, doc, setDoc, deleteDoc, collection, getDocs, query, limit, handleFirestoreError, OperationType, isFirestoreQuotaExceeded } from '../firebase';
+import { apiFetch } from '../lib/apiAuthFetch';
 import { beginCloudSyncOperation } from './cloudSyncStatusService';
 
-const FIRESTORE_SYNC_TIMEOUT_MS = 20_000;
+const CLOUD_SYNC_TIMEOUT_MS = 20_000;
 
 function isTransientSyncError(error: unknown): boolean {
-  const code = (error as { code?: string })?.code;
   const msg = error instanceof Error ? error.message : String(error || '');
   return (
-    code === 'unavailable' ||
-    code === 'deadline-exceeded' ||
-    code === 'aborted' ||
     msg.includes('timed out') ||
-    msg.includes('the client is offline') ||
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
     msg.includes('client is offline')
   );
 }
 
-function withSyncTimeout<T>(promise: Promise<T>, label: string, timeoutMs = FIRESTORE_SYNC_TIMEOUT_MS): Promise<T> {
+function isOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false;
+}
+
+function withSyncTimeout<T>(promise: Promise<T>, label: string, timeoutMs = CLOUD_SYNC_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(`${label} timed out`));
@@ -380,21 +381,24 @@ export async function saveBookmark(bookmark: Bookmark, uid?: string): Promise<Bo
       request.onerror = () => reject(request.error);
     });
 
-    if (uid && !isFirestoreQuotaExceeded) {
-      const path = `users/${uid}/novels/${sanitizedBookmark.novelId}/bookmarks/${sanitizedBookmark.id}`;
+    if (uid && isOnline()) {
       const op = beginCloudSyncOperation(uid, 'bookmarks');
       try {
-        await withSyncTimeout(
-          setDoc(doc(db, path), {
-            ...sanitizedBookmark,
-            uid
+        const res = await withSyncTimeout(
+          apiFetch(`/api/user/bookmarks/${encodeURIComponent(sanitizedBookmark.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...sanitizedBookmark, uid }),
           }),
           'Bookmark save',
         );
+        if (!res.ok) {
+          throw new Error(`Bookmark save failed (${res.status})`);
+        }
         op.succeed('push');
       } catch (error) {
         op.fail('Could not save bookmark to cloud');
-        handleFirestoreError(error, OperationType.WRITE, path);
+        console.warn('Bookmark cloud save failed:', error);
       } finally {
         op.cancel();
       }
@@ -405,7 +409,7 @@ export async function saveBookmark(bookmark: Bookmark, uid?: string): Promise<Bo
   return sanitizedBookmark;
 }
 
-export async function deleteBookmark(id: string, novelId: string, uid?: string): Promise<void> {
+export async function deleteBookmark(id: string, _novelId: string, uid?: string): Promise<void> {
   try {
     const db_idb = await openDB();
     await new Promise<void>((resolve, reject) => {
@@ -415,15 +419,22 @@ export async function deleteBookmark(id: string, novelId: string, uid?: string):
       request.onerror = () => reject(request.error);
     });
 
-    if (uid && !isFirestoreQuotaExceeded) {
-      const path = `users/${uid}/novels/${novelId}/bookmarks/${id}`;
+    if (uid && isOnline()) {
       const op = beginCloudSyncOperation(uid, 'bookmarks');
       try {
-        await withSyncTimeout(deleteDoc(doc(db, path)), 'Bookmark delete');
+        const res = await withSyncTimeout(
+          apiFetch(`/api/user/bookmarks/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          }),
+          'Bookmark delete',
+        );
+        if (!res.ok) {
+          throw new Error(`Bookmark delete failed (${res.status})`);
+        }
         op.succeed('push');
       } catch (error) {
         op.fail('Could not delete cloud bookmark');
-        handleFirestoreError(error, OperationType.DELETE, path);
+        console.warn('Bookmark cloud delete failed:', error);
       } finally {
         op.cancel();
       }
@@ -438,16 +449,22 @@ export async function syncBookmarksFromCloud(
   novelId: string,
   options?: { trackStatus?: boolean; onSyncOutcome?: (succeeded: boolean) => void },
 ): Promise<Bookmark[]> {
-  if (isFirestoreQuotaExceeded) return getBookmarks(novelId, uid);
-  const path = `users/${uid}/novels/${novelId}/bookmarks`;
+  if (!isOnline()) return getBookmarks(novelId, uid);
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'bookmarks');
   try {
-    const q = query(collection(db, path), limit(200));
-    const querySnapshot = await withSyncTimeout(getDocs(q), 'Bookmark sync');
-    const cloudBookmarks: Bookmark[] = [];
-    querySnapshot.forEach((docSnap) => {
-      cloudBookmarks.push({ ...(docSnap.data() as Bookmark), uid });
-    });
+    const res = await withSyncTimeout(
+      apiFetch(`/api/user/bookmarks?novelId=${encodeURIComponent(novelId)}`, {
+        method: 'GET',
+      }),
+      'Bookmark sync',
+    );
+    if (!res.ok) {
+      throw new Error(`Bookmark sync failed (${res.status})`);
+    }
+    const data = await res.json();
+    const cloudBookmarks: Bookmark[] = Array.isArray(data?.bookmarks)
+      ? data.bookmarks.map((item: Bookmark) => ({ ...item, uid }))
+      : [];
 
     const localBookmarks = await getBookmarks(novelId, uid);
     const mergedMap = new Map<string, Bookmark>();
@@ -478,7 +495,7 @@ export async function syncBookmarksFromCloud(
     if (isTransientSyncError(error)) {
       console.warn(`Bookmark sync skipped for ${novelId}:`, error instanceof Error ? error.message : String(error));
     } else {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`Bookmark sync failed for ${novelId}:`, error);
     }
     return getBookmarks(novelId, uid);
   } finally {
@@ -550,21 +567,24 @@ export async function saveHighlight(highlight: Highlight, uid?: string): Promise
       request.onerror = () => reject(request.error);
     });
 
-    if (uid && !isFirestoreQuotaExceeded) {
-      const path = `users/${uid}/novels/${sanitizedHighlight.novelId}/highlights/${sanitizedHighlight.id}`;
+    if (uid && isOnline()) {
       const op = beginCloudSyncOperation(uid, 'highlights');
       try {
-        await withSyncTimeout(
-          setDoc(doc(db, path), {
-            ...sanitizedHighlight,
-            uid
+        const res = await withSyncTimeout(
+          apiFetch(`/api/user/highlights/${encodeURIComponent(sanitizedHighlight.id)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...sanitizedHighlight, uid }),
           }),
           'Highlight save',
         );
+        if (!res.ok) {
+          throw new Error(`Highlight save failed (${res.status})`);
+        }
         op.succeed('push');
       } catch (error) {
         op.fail('Could not save highlight to cloud');
-        handleFirestoreError(error, OperationType.WRITE, path);
+        console.warn('Highlight cloud save failed:', error);
       } finally {
         op.cancel();
       }
@@ -575,7 +595,7 @@ export async function saveHighlight(highlight: Highlight, uid?: string): Promise
   return sanitizedHighlight;
 }
 
-export async function deleteHighlight(id: string, novelId: string, uid?: string): Promise<void> {
+export async function deleteHighlight(id: string, _novelId: string, uid?: string): Promise<void> {
   try {
     const db_idb = await openDB();
     await new Promise<void>((resolve, reject) => {
@@ -585,15 +605,22 @@ export async function deleteHighlight(id: string, novelId: string, uid?: string)
       request.onerror = () => reject(request.error);
     });
 
-    if (uid && !isFirestoreQuotaExceeded) {
-      const path = `users/${uid}/novels/${novelId}/highlights/${id}`;
+    if (uid && isOnline()) {
       const op = beginCloudSyncOperation(uid, 'highlights');
       try {
-        await withSyncTimeout(deleteDoc(doc(db, path)), 'Highlight delete');
+        const res = await withSyncTimeout(
+          apiFetch(`/api/user/highlights/${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+          }),
+          'Highlight delete',
+        );
+        if (!res.ok) {
+          throw new Error(`Highlight delete failed (${res.status})`);
+        }
         op.succeed('push');
       } catch (error) {
         op.fail('Could not delete cloud highlight');
-        handleFirestoreError(error, OperationType.DELETE, path);
+        console.warn('Highlight cloud delete failed:', error);
       } finally {
         op.cancel();
       }
@@ -608,16 +635,22 @@ export async function syncHighlightsFromCloud(
   novelId: string,
   options?: { trackStatus?: boolean; onSyncOutcome?: (succeeded: boolean) => void },
 ): Promise<Highlight[]> {
-  if (isFirestoreQuotaExceeded) return getHighlights(novelId, uid);
-  const path = `users/${uid}/novels/${novelId}/highlights`;
+  if (!isOnline()) return getHighlights(novelId, uid);
   const op = options?.trackStatus === false ? null : beginCloudSyncOperation(uid, 'highlights');
   try {
-    const q = query(collection(db, path), limit(200));
-    const querySnapshot = await withSyncTimeout(getDocs(q), 'Highlight sync');
-    const cloudHighlights: Highlight[] = [];
-    querySnapshot.forEach((docSnap) => {
-      cloudHighlights.push({ ...(docSnap.data() as Highlight), uid });
-    });
+    const res = await withSyncTimeout(
+      apiFetch(`/api/user/highlights?novelId=${encodeURIComponent(novelId)}`, {
+        method: 'GET',
+      }),
+      'Highlight sync',
+    );
+    if (!res.ok) {
+      throw new Error(`Highlight sync failed (${res.status})`);
+    }
+    const data = await res.json();
+    const cloudHighlights: Highlight[] = Array.isArray(data?.highlights)
+      ? data.highlights.map((item: Highlight) => ({ ...item, uid }))
+      : [];
 
     const localHighlights = await getHighlights(novelId, uid);
     const mergedMap = new Map<string, Highlight>();
@@ -648,7 +681,7 @@ export async function syncHighlightsFromCloud(
     if (isTransientSyncError(error)) {
       console.warn(`Highlight sync skipped for ${novelId}:`, error instanceof Error ? error.message : String(error));
     } else {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`Highlight sync failed for ${novelId}:`, error);
     }
     return getHighlights(novelId, uid);
   } finally {
@@ -663,7 +696,7 @@ const inFlightAnnotationsSyncByUser = new Map<
 
 export async function syncAllBookmarksAndHighlightsFromCloud(
   uid: string,
-  novelIds: string[],
+  _novelIds: string[],
 ): Promise<{ bookmarks: Bookmark[]; highlights: Highlight[] }> {
   const existingPromise = inFlightAnnotationsSyncByUser.get(uid);
   if (existingPromise) {
@@ -671,79 +704,80 @@ export async function syncAllBookmarksAndHighlightsFromCloud(
   }
 
   const run = (async () => {
-    const uniqueIds = Array.from(new Set(novelIds.filter(Boolean)));
-    if (!isFirestoreQuotaExceeded && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    if (isOnline()) {
       const bookmarksOp = beginCloudSyncOperation(uid, 'bookmarks');
       const highlightsOp = beginCloudSyncOperation(uid, 'highlights');
-      let bookmarksChecked = 0;
-      let bookmarksSucceeded = 0;
-      let highlightsChecked = 0;
-      let highlightsSucceeded = 0;
-
       try {
-        if (uniqueIds.length === 0) {
-          bookmarksOp.succeed('pull');
-          highlightsOp.succeed('pull');
-        } else {
-          const batchSize = 2;
-          let consecutiveFailedBatches = 0;
-          for (let i = 0; i < uniqueIds.length; i += batchSize) {
-            if (isFirestoreQuotaExceeded || consecutiveFailedBatches >= 2) break;
-            const batch = uniqueIds.slice(i, i + batchSize);
-            let batchSuccesses = 0;
-            await Promise.all(
-              batch.map(async (nid) => {
-                bookmarksChecked += 1;
-                highlightsChecked += 1;
-                await Promise.all([
-                  syncBookmarksFromCloud(uid, nid, {
-                    trackStatus: false,
-                    onSyncOutcome: (ok) => {
-                      if (ok) {
-                        bookmarksSucceeded += 1;
-                        batchSuccesses += 1;
-                      }
-                    },
-                  }),
-                  syncHighlightsFromCloud(uid, nid, {
-                    trackStatus: false,
-                    onSyncOutcome: (ok) => {
-                      if (ok) {
-                        highlightsSucceeded += 1;
-                        batchSuccesses += 1;
-                      }
-                    },
-                  }),
-                  syncBookChatsFromCloud(uid, nid).catch(() => []),
-                ]);
-              }),
-            );
-            if (batchSuccesses === 0) {
-              consecutiveFailedBatches += 1;
-            } else {
-              consecutiveFailedBatches = 0;
+        const res = await withSyncTimeout(
+          apiFetch('/api/user/annotations', { method: 'GET' }),
+          'Annotations sync',
+        );
+        if (!res.ok) {
+          throw new Error(`Annotations sync failed (${res.status})`);
+        }
+        const data = await res.json();
+        const cloudBookmarks: Bookmark[] = Array.isArray(data?.bookmarks)
+          ? data.bookmarks.map((item: Bookmark) => ({ ...item, uid }))
+          : [];
+        const cloudHighlights: Highlight[] = Array.isArray(data?.highlights)
+          ? data.highlights.map((item: Highlight) => ({ ...item, uid }))
+          : [];
+        const cloudChats: BookChatSession[] = Array.isArray(data?.chats)
+          ? data.chats.map((item: BookChatSession) => ({ ...item, uid }))
+          : [];
+
+        const [localBookmarks, localHighlights, localChats] = await Promise.all([
+          getBookmarks(undefined, uid),
+          getHighlights(undefined, uid),
+          getBookChats(undefined, uid),
+        ]);
+
+        const localBmMap = new Map(localBookmarks.map((b) => [b.id, b]));
+        const localHlMap = new Map(localHighlights.map((h) => [h.id, h]));
+        const localChatMap = new Map(localChats.map((c) => [c.id, c]));
+
+        const db_idb = await openDB();
+        await new Promise<void>((resolve, reject) => {
+          const tx = db_idb.transaction(
+            [STORES.BOOKMARKS, STORES.HIGHLIGHTS, STORES.CHATS],
+            'readwrite',
+          );
+          const bmStore = tx.objectStore(STORES.BOOKMARKS);
+          const hlStore = tx.objectStore(STORES.HIGHLIGHTS);
+          const chatStore = tx.objectStore(STORES.CHATS);
+
+          for (const cb of cloudBookmarks) {
+            const existing = localBmMap.get(cb.id);
+            const cloudTime = cb.updatedAt ?? cb.timestamp;
+            const localTime = existing ? (existing.updatedAt ?? existing.timestamp) : -1;
+            if (!existing || cloudTime > localTime || existing.uid !== uid) {
+              bmStore.put(cb);
             }
           }
-
-          if (bookmarksChecked === 0 || bookmarksSucceeded > 0) {
-            bookmarksOp.succeed('pull');
-          } else if (isFirestoreQuotaExceeded) {
-            bookmarksOp.cancel();
-          } else {
-            bookmarksOp.fail('Could not sync bookmarks from cloud');
+          for (const ch of cloudHighlights) {
+            const existing = localHlMap.get(ch.id);
+            const cloudTime = ch.updatedAt ?? ch.timestamp;
+            const localTime = existing ? (existing.updatedAt ?? existing.timestamp) : -1;
+            if (!existing || cloudTime > localTime || existing.uid !== uid) {
+              hlStore.put(ch);
+            }
           }
-
-          if (highlightsChecked === 0 || highlightsSucceeded > 0) {
-            highlightsOp.succeed('pull');
-          } else if (isFirestoreQuotaExceeded) {
-            highlightsOp.cancel();
-          } else {
-            highlightsOp.fail('Could not sync highlights from cloud');
+          for (const cc of cloudChats) {
+            const existing = localChatMap.get(cc.id);
+            if (!existing || cc.updatedAt > existing.updatedAt || existing.uid !== uid) {
+              chatStore.put(cc);
+            }
           }
-        }
-      } catch {
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+
+        bookmarksOp.succeed('pull');
+        highlightsOp.succeed('pull');
+      } catch (error) {
         bookmarksOp.fail('Could not sync bookmarks from cloud');
         highlightsOp.fail('Could not sync highlights from cloud');
+        console.warn('Bulk annotations sync failed:', error);
       } finally {
         bookmarksOp.cancel();
         highlightsOp.cancel();
@@ -811,8 +845,7 @@ export async function saveBookChat(session: BookChatSession, uid?: string): Prom
       request.onerror = () => reject(request.error);
     });
 
-    if (effectiveUid && !isFirestoreQuotaExceeded) {
-      const path = `users/${effectiveUid}/novels/${sessionToStore.novelId}/chats/${sessionToStore.id}`;
+    if (effectiveUid && isOnline()) {
       const cloudPayload: Record<string, any> = {
         id: sessionToStore.id,
         novelId: sessionToStore.novelId,
@@ -838,9 +871,13 @@ export async function saveBookChat(session: BookChatSession, uid?: string): Prom
       }
 
       try {
-        await setDoc(doc(db, path), cloudPayload);
+        await apiFetch(`/api/user/chats/${encodeURIComponent(sessionToStore.id)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cloudPayload),
+        });
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, path);
+        console.warn('Book chat cloud save failed:', error);
       }
     }
   } catch (e) {
@@ -848,7 +885,7 @@ export async function saveBookChat(session: BookChatSession, uid?: string): Prom
   }
 }
 
-export async function deleteBookChat(id: string, novelId: string, uid?: string): Promise<void> {
+export async function deleteBookChat(id: string, _novelId: string, uid?: string): Promise<void> {
   const effectiveUid = uid ?? activeCacheUid ?? undefined;
   try {
     const db_idb = await openDB();
@@ -859,12 +896,13 @@ export async function deleteBookChat(id: string, novelId: string, uid?: string):
       request.onerror = () => reject(request.error);
     });
 
-    if (effectiveUid && !isFirestoreQuotaExceeded) {
-      const path = `users/${effectiveUid}/novels/${novelId}/chats/${id}`;
+    if (effectiveUid && isOnline()) {
       try {
-        await deleteDoc(doc(db, path));
+        await apiFetch(`/api/user/chats/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
       } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, path);
+        console.warn('Book chat cloud delete failed:', error);
       }
     }
   } catch (e) {
@@ -873,15 +911,21 @@ export async function deleteBookChat(id: string, novelId: string, uid?: string):
 }
 
 export async function syncBookChatsFromCloud(uid: string, novelId: string): Promise<BookChatSession[]> {
-  if (isFirestoreQuotaExceeded) return getBookChats(novelId, uid);
-  const path = `users/${uid}/novels/${novelId}/chats`;
+  if (!isOnline()) return getBookChats(novelId, uid);
   try {
-    const q = query(collection(db, path), limit(100));
-    const querySnapshot = await withSyncTimeout(getDocs(q), 'Book chat sync');
-    const cloudChats: BookChatSession[] = [];
-    querySnapshot.forEach((docSnap) => {
-      cloudChats.push({ ...(docSnap.data() as BookChatSession), uid });
-    });
+    const res = await withSyncTimeout(
+      apiFetch(`/api/user/chats?novelId=${encodeURIComponent(novelId)}`, {
+        method: 'GET',
+      }),
+      'Book chat sync',
+    );
+    if (!res.ok) {
+      throw new Error(`Book chat sync failed (${res.status})`);
+    }
+    const data = await res.json();
+    const cloudChats: BookChatSession[] = Array.isArray(data?.chats)
+      ? data.chats.map((item: BookChatSession) => ({ ...item, uid }))
+      : [];
 
     const localChats = await getBookChats(novelId, uid);
     const mergedMap = new Map<string, BookChatSession>();
@@ -906,7 +950,7 @@ export async function syncBookChatsFromCloud(uid: string, novelId: string): Prom
     if (isTransientSyncError(error)) {
       console.warn(`Book chat sync skipped for ${novelId}:`, error instanceof Error ? error.message : String(error));
     } else {
-      handleFirestoreError(error, OperationType.LIST, path);
+      console.warn(`Book chat sync failed for ${novelId}:`, error);
     }
     return getBookChats(novelId, uid);
   }

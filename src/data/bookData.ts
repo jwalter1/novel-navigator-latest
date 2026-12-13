@@ -8,6 +8,7 @@ import { injectChapterIntros } from '../lib/progressChecksums';
 import {
   getDynamicCatalogRecord,
   getDynamicNovelMetadata,
+  subscribeDynamicCatalog,
   type ImportedCatalogRecord,
 } from '../lib/dynamicCatalog';
 
@@ -22,6 +23,20 @@ const jsonPromiseCache: Record<string, Promise<unknown>> = {};
 const staticNovelPromiseCache: Record<string, Promise<Novel | null>> = {};
 const resolvedNovelCache: Record<string, Novel> = {};
 const resolvedNovelVersionCache: Record<string, ResolvedNovelVersionInfo> = {};
+
+subscribeDynamicCatalog(() => {
+  for (const [cacheKey, cachedNovel] of Object.entries(resolvedNovelCache)) {
+    const id = cachedNovel?.metadata?.id;
+    if (!id) continue;
+    const latestMeta = getDynamicNovelMetadata(id);
+    if (latestMeta && cachedNovel.metadata !== latestMeta) {
+      resolvedNovelCache[cacheKey] = {
+        ...cachedNovel,
+        metadata: latestMeta,
+      };
+    }
+  }
+});
 
 const NOVEL_FALLBACK_CACHE_NAME = 'novel-json-fallback-v1';
 let isPageUnloading = false;
@@ -279,14 +294,23 @@ export function getCachedNovelData(
   id: string,
   version: BookVersion = 'abridged',
 ): Novel | null {
-  return resolvedNovelCache[`${id}:${version}`] || null;
+  const cacheKey = `${id}:${version}`;
+  const cached = resolvedNovelCache[cacheKey];
+  if (!cached) return null;
+  const latestMeta = getDynamicNovelMetadata(id) || BASE_METADATA.find((n) => n.id === id);
+  if (latestMeta && cached.metadata !== latestMeta) {
+    const refreshed: Novel = { ...cached, metadata: latestMeta };
+    resolvedNovelCache[cacheKey] = refreshed;
+    return refreshed;
+  }
+  return cached;
 }
 
 export async function getNovelData(id: string, version: BookVersion = 'abridged'): Promise<Novel | null> {
   const cacheKey = `${id}:${version}`;
   const staticMeta = BASE_METADATA.find((n) => n.id === id);
   const dynamicRecord = getDynamicCatalogRecord(id);
-  const metadata = staticMeta || dynamicRecord?.metadata || getDynamicNovelMetadata(id);
+  const metadata = dynamicRecord?.metadata || staticMeta || getDynamicNovelMetadata(id);
   const preferS3Route = Boolean(staticMeta || (dynamicRecord && dynamicRecord.storageMode === 's3'));
   const versionInfo = resolveNovelVersionInfo(id, version, dynamicRecord, metadata);
   const versionTag = buildNovelVersionTag(versionInfo);
@@ -297,7 +321,13 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
       delete resolvedNovelVersionCache[cacheKey];
       delete staticNovelPromiseCache[cacheKey];
     } else {
-      return resolvedNovelCache[cacheKey];
+      const cached = resolvedNovelCache[cacheKey];
+      if (metadata && cached.metadata !== metadata) {
+        const refreshed: Novel = { ...cached, metadata };
+        resolvedNovelCache[cacheKey] = refreshed;
+        return refreshed;
+      }
+      return cached;
     }
   }
 
@@ -387,23 +417,35 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
     }
   }
 
-  // Otherwise, check legacy Firestore-stored dynamically imported novels
+  // Otherwise, check dynamically imported novels (and wait for catalog hydration if needed)
   try {
-    const imported = await loadImportedNovel(id);
+    const imported = await loadImportedNovel(id, version);
     if (imported) {
       const importedChapters = imported.chapters || [];
+      const resolvedMeta =
+        getDynamicNovelMetadata(id) || staticMeta || imported.metadata;
       const novelObj: Novel = {
         ...imported,
+        metadata: resolvedMeta,
         characters: enrichNovelCharacters(
-          imported.metadata,
+          resolvedMeta,
           imported.characters,
           importedChapters,
         ),
         chapters: paginateChapters(
-          injectChapterIntros(importedChapters, imported.metadata?.hideChapterNumbering),
+          injectChapterIntros(importedChapters, resolvedMeta?.hideChapterNumbering),
         ),
       };
       resolvedNovelCache[cacheKey] = novelObj;
+      const postLoadRecord = getDynamicCatalogRecord(id);
+      if (postLoadRecord) {
+        resolvedNovelVersionCache[cacheKey] = resolveNovelVersionInfo(
+          id,
+          version,
+          postLoadRecord,
+          resolvedMeta,
+        );
+      }
       return novelObj;
     }
   } catch (error) {

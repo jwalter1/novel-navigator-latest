@@ -75,7 +75,7 @@ const TRANSIENT_SQL_ERROR_CODES = new Set([
 ]);
 
 const TRANSIENT_SQL_MESSAGE_RE =
-  /too many connections|connection terminated unexpectedly|timeout exceeded when trying to connect|endpoint is temporarily unavailable|compute is (?:starting|waking)|cannot connect now|the database system is starting up|connection reset|socket hang up|client has encountered a connection error|server closed the connection unexpectedly/i;
+  /too many connections|connection terminated unexpectedly|timeout exceeded when trying to connect|query read timeout|canceling statement due to statement timeout|connection timeout|endpoint is temporarily unavailable|compute is (?:starting|waking)|cannot connect now|the database system is starting up|connection reset|socket hang up|client has encountered a connection error|server closed the connection unexpectedly/i;
 
 /**
  * Returns true for transient connection/cold-start errors (such as Neon waking
@@ -211,9 +211,15 @@ export async function withSinglePooledClient<T>(
   maxRetries = 3,
 ): Promise<T> {
   const client = await connectWithRetry(maxRetries);
+  let shouldDestroy = false;
   try {
     return await fn(client);
+  } catch (err) {
+    if (isTransientSqlConnectionError(err)) {
+      shouldDestroy = true;
+    }
+    throw err;
   } finally {
-    client.release();
+    client.release(shouldDestroy);
   }
 }

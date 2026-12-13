@@ -292,6 +292,38 @@ export async function requireAdminMiddleware(
   next();
 }
 
+/**
+ * Requires any signed-in Firebase user with a verified email address.
+ */
+export async function requireVerifiedAuthMiddleware(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  if (req.authUser === undefined) {
+    const token = extractBearerToken(req);
+    req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+  }
+
+  if (!req.authUser) {
+    res.status(401).json({
+      error: "AUTHENTICATION_REQUIRED",
+      message: "Sign in to perform this action.",
+    });
+    return;
+  }
+
+  if (!req.authUser.emailVerified) {
+    res.status(403).json({
+      error: "EMAIL_VERIFICATION_REQUIRED",
+      message: "A verified email address is required to perform this action.",
+    });
+    return;
+  }
+
+  next();
+}
+
 function normalizeS3ObjectKey(raw: unknown): string {
   if (typeof raw !== "string") return "";
   return raw.trim().replace(/^\/+/, "");

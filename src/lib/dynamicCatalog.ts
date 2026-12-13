@@ -30,6 +30,7 @@ export interface ImportedCatalogRecord {
 
 const dynamicCatalogMap = new Map<string, ImportedCatalogRecord>();
 const listeners = new Set<() => void>();
+let dynamicCatalogVersion = 0;
 
 function normalizeAuthorScoreKey(author: string): string {
   return author
@@ -41,6 +42,7 @@ function normalizeAuthorScoreKey(author: string): string {
 }
 
 function notifyListeners() {
+  dynamicCatalogVersion += 1;
   listeners.forEach((cb) => {
     try {
       cb();
@@ -50,10 +52,25 @@ function notifyListeners() {
   });
 }
 
+export function getDynamicCatalogVersion(): number {
+  return dynamicCatalogVersion;
+}
+
 function applyRecordToRuntimeTables(record: ImportedCatalogRecord): void {
   const id = record.metadata.id;
   if (record.pageCounts && typeof record.pageCounts.total === 'number' && record.pageCounts.total > 0) {
-    NOVEL_PAGE_COUNTS[id] = { ...record.pageCounts };
+    const existing = NOVEL_PAGE_COUNTS[id];
+    NOVEL_PAGE_COUNTS[id] = {
+      ...(existing
+        ? {
+            abridgedBookPages: existing.abridgedBookPages,
+            unabridgedBookPages: existing.unabridgedBookPages,
+            abridgedHash: existing.abridgedHash,
+            unabridgedHash: existing.unabridgedHash,
+          }
+        : {}),
+      ...record.pageCounts,
+    };
   }
   if (record.shortOverview && record.shortOverview.trim()) {
     NOVEL_SHORT_OVERVIEWS[id] = record.shortOverview.trim();

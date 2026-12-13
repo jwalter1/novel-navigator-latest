@@ -20,6 +20,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { shouldAutoFocusDropdownInput } from '../lib/platform';
 import { NovelMetadata } from '../types';
 import {
   compareAuthorsByGreatestScore,
@@ -43,6 +44,7 @@ import {
   ensureAuxiliaryCatalogLoaded,
   subscribeCatalogHydration,
 } from '../lib/catalogDataLoader';
+import { BookPremiseTooltip, resolveBookPremise } from './BookPremiseTooltip';
 
 interface ImportQueueAuthorBrowserProps {
   novels: NovelMetadata[];
@@ -173,6 +175,7 @@ const SearchableAuthorSelect: React.FC<SearchableAuthorSelectProps> = ({
         )
       : 0;
     setHighlightedIndex(idx >= 0 ? idx : 0);
+    if (!shouldAutoFocusDropdownInput()) return;
     const id = window.setTimeout(() => {
       searchRef.current?.focus();
     }, 15);
@@ -1471,9 +1474,19 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                  <span className="font-serif font-bold text-[15px] leading-snug">
-                                    {work.title}
-                                  </span>
+                                  <BookPremiseTooltip
+                                    premise={resolveBookPremise({
+                                      title: work.title,
+                                      author: work.author,
+                                      notes: work.notes || work.matchedQueueItem?.notes,
+                                      matchedNovel: work.matchedNovel,
+                                    })}
+                                    isDarkMode={isDarkMode}
+                                  >
+                                    <span className="font-serif font-bold text-[15px] leading-snug">
+                                      {work.title}
+                                    </span>
+                                  </BookPremiseTooltip>
                                   {work.year && (
                                     <span className={cn('text-xs tabular-nums', mutedText)}>
                                       {work.year}
@@ -1550,9 +1563,19 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                              <span className="font-serif font-bold text-[15px] leading-snug">
-                                {work.title}
-                              </span>
+                              <BookPremiseTooltip
+                                premise={resolveBookPremise({
+                                  title: work.title,
+                                  author: work.author,
+                                  notes: work.notes || work.matchedQueueItem?.notes,
+                                  matchedNovel: work.matchedNovel,
+                                })}
+                                isDarkMode={isDarkMode}
+                              >
+                                <span className="font-serif font-bold text-[15px] leading-snug">
+                                  {work.title}
+                                </span>
+                              </BookPremiseTooltip>
                               {work.year && (
                                 <span className={cn('text-xs tabular-nums', mutedText)}>
                                   {work.year}
@@ -1631,9 +1654,19 @@ export const ImportQueueAuthorBrowser: React.FC<ImportQueueAuthorBrowserProps> =
                             />
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                                <span className="font-serif font-bold text-[15px] leading-snug">
-                                  {work.title}
-                                </span>
+                                <BookPremiseTooltip
+                                  premise={resolveBookPremise({
+                                    title: work.title,
+                                    author: work.author,
+                                    notes: work.notes || work.matchedQueueItem?.notes,
+                                    matchedNovel: work.matchedNovel,
+                                  })}
+                                  isDarkMode={isDarkMode}
+                                >
+                                  <span className="font-serif font-bold text-[15px] leading-snug">
+                                    {work.title}
+                                  </span>
+                                </BookPremiseTooltip>
                                 {work.year && (
                                   <span className={cn('text-xs tabular-nums', mutedText)}>
                                     {work.year}
