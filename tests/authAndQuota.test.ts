@@ -1,3 +1,6 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
 import express from "express";
 import { describe, expect, it } from "vitest";
 import {
@@ -10,6 +13,11 @@ import {
   requireVerifiedAuthMiddleware,
   type VerifiedAuthUser,
 } from "../server/authAndQuota.ts";
+import {
+  createLocalS3EmulatorMiddleware,
+  isValidEmulatorNovelId,
+  resolveSafeLocalS3Path,
+} from "../server/localS3Emulator.ts";
 import { withTestServer as withServer } from "./helpers/httpTestServer.ts";
 
 function attachTestUser(user: VerifiedAuthUser | null) {
@@ -89,7 +97,7 @@ describe("authAndQuota middleware & quota invariants", () => {
     );
   });
 
-  it("enforces S3 namespace isolation in guardS3AccessMiddleware", async () => {
+  it("enforces S3 namespace isolation and traversal blocking in guardS3AccessMiddleware", async () => {
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
@@ -105,13 +113,45 @@ describe("authAndQuota middleware & quota invariants", () => {
     });
     app.use("/api/s3", guardS3AccessMiddleware);
     app.post("/api/s3/put-object-post", (_req, res) => res.json({ ok: true }));
+    app.post("/api/s3/upload-json-post", (_req, res) => res.json({ ok: true }));
+    app.post("/api/s3/copy", (_req, res) => res.json({ ok: true }));
+    app.post("/api/s3/clear-novel", (_req, res) => res.json({ ok: true }));
     app.get("/api/s3/get", (_req, res) => res.json({ ok: true }));
     app.get("/api/s3/list", (_req, res) => res.json({ ok: true }));
 
     await withServer(app, async (baseUrl) => {
-      // Traversal & null-byte blocked
+      // Traversal & null-byte blocked across key, sourceKey, destinationKey, novelId
       const nullByte = await fetch(`${baseUrl}/api/s3/get?key=novels/a%00b.json`);
       expect(nullByte.status).toBe(400);
+
+      const copyTraversal = await fetch(`${baseUrl}/api/s3/copy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-test-role": "admin" },
+        body: JSON.stringify({ sourceKey: "../secret.txt", destinationKey: "novels/a.txt" }),
+      });
+      expect(copyTraversal.status).toBe(400);
+
+      const novelIdTraversal = await fetch(`${baseUrl}/api/s3/clear-novel?novelId=../other`, {
+        method: "POST",
+        headers: { "x-test-role": "admin" },
+      });
+      expect(novelIdTraversal.status).toBe(400);
+
+      // Guest cannot write via /api/s3/upload-json-post
+      const guestUploadJsonPost = await fetch(`${baseUrl}/api/s3/upload-json-post`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: "novels/hamlet/hacked.json", data: {} }),
+      });
+      expect(guestUploadJsonPost.status).toBe(401);
+
+      // Alice cannot write outside users/alice/ via /api/s3/upload-json-post
+      const aliceOutsideUploadJsonPost = await fetch(`${baseUrl}/api/s3/upload-json-post`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-test-role": "alice" },
+        body: JSON.stringify({ key: "novels/hamlet/hacked.json", data: {} }),
+      });
+      expect(aliceOutsideUploadJsonPost.status).toBe(403);
 
       // Alice can write inside users/alice/ but NOT users/bob/
       const ownWrite = await fetch(`${baseUrl}/api/s3/put-object-post`, {
@@ -152,6 +192,60 @@ describe("authAndQuota middleware & quota invariants", () => {
       });
       expect(adminList.status).toBe(200);
     });
+  });
+
+  it("enforces path confinement and route contracts in localS3Emulator", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "novel-nav-s3-emu-"));
+    try {
+      expect(resolveSafeLocalS3Path(tmpDir, "../escape.txt")).toBeNull();
+      expect(resolveSafeLocalS3Path(tmpDir, "a/../../escape.txt")).toBeNull();
+      expect(resolveSafeLocalS3Path(tmpDir, "novels/a\0b.json")).toBeNull();
+      expect(resolveSafeLocalS3Path(tmpDir, "   ")).toBeNull();
+      const safe = resolveSafeLocalS3Path(tmpDir, "users/alice/prefs.json");
+      expect(safe).toBe(path.join(tmpDir, "users", "alice", "prefs.json"));
+
+      expect(isValidEmulatorNovelId("pride-and-prejudice")).toBe(true);
+      expect(isValidEmulatorNovelId("../etc")).toBe(false);
+      expect(isValidEmulatorNovelId("a/b")).toBe(false);
+
+      const app = express();
+      app.use(express.json());
+      app.use(
+        "/api/s3",
+        createLocalS3EmulatorMiddleware({
+          getS3Client: () => null,
+          getS3Bucket: () => undefined,
+          s3LocalDir: tmpDir,
+        }),
+      );
+
+      await withServer(app, async (baseUrl) => {
+        const putRes = await fetch(`${baseUrl}/api/s3/put-object-post`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: "users/alice/prefs.json", data: { theme: "parchment" } }),
+        });
+        expect(putRes.status).toBe(200);
+
+        const existsRes = await fetch(`${baseUrl}/api/s3/exists?key=users/alice/prefs.json`);
+        expect(existsRes.status).toBe(200);
+        expect((await existsRes.json()).exists).toBe(true);
+
+        const getRes = await fetch(`${baseUrl}/api/s3/get?key=users/alice/prefs.json`);
+        expect(getRes.status).toBe(200);
+        expect(await getRes.json()).toEqual({ theme: "parchment" });
+
+        const badClear = await fetch(`${baseUrl}/api/s3/clear-novel?novelId=../escape`, {
+          method: "POST",
+        });
+        expect(badClear.status).toBe(400);
+
+        const badKey = await fetch(`${baseUrl}/api/s3/get?key=../../etc/passwd`);
+        expect(badKey.status).toBe(400);
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("exempts admin from enforceApiQuota and returns unlimited headers & quota status", async () => {

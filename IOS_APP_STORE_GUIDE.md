@@ -2,7 +2,7 @@
 
 This repository is configured with **Capacitor 8** (`com.novelnavigator.app`) to build and ship **Novel Navigator** to the Apple App Store for iPhone.
 
-## What Is Already Configured in This Branch
+## What Is Already Configured
 
 - **Capacitor 8 iOS Project (`ios/`)** using Swift Package Manager (`CapApp-SPM`) with:
   - `@capacitor/app`, `@capacitor/browser`, `@capacitor/haptics`, `@capacitor/share`, `@capacitor/splash-screen`, `@capacitor/status-bar`
@@ -20,13 +20,10 @@ This repository is configured with **Capacitor 8** (`com.novelnavigator.app`) to
 
 ## Step-by-Step Release Checklist (macOS + Xcode)
 
-### 1. Deploy Backend & Updated Firestore Rules (via Google AI Studio)
+### 1. Deploy Backend & Firestore Rules
 
-1. Merge this branch into `main` and sync it into your **Google AI Studio** app (`ai.studio/apps/3b71331b-8d3f-4f58-9a2d-072f4325bcbd`).
-2. Use Google AI Studio's built-in deploy so it automatically updates:
-   - Your Cloud Run backend (`server.ts`, including the new Capacitor CORS middleware)
-   - Your Firestore security rules (`firestore.rules` on database `ai-studio-98776b45-8e7d-4ded-9eb6-0501eed89d81`, enabling in-app account deletion)
-3. Copy your deployed HTTPS Cloud Run URL (e.g. `https://*.run.app`) and verify `https://<your-url>/api/health` returns `{"status":"ok",...}`.
+1. Deploy your Cloud Run backend (`server.ts`, including Capacitor CORS headers and hosted `/privacy`, `/support`, `/marketing`, and `/data-deletion` pages) and your Firestore security rules (`firestore.rules` on database `ai-studio-98776b45-8e7d-4ded-9eb6-0501eed89d81`, enabling in-app account deletion).
+2. Copy your deployed HTTPS backend URL and verify `https://<your-url>/api/health` returns `{"status":"ok",...}`.
 
 *(If you ever deploy Firestore rules manually instead of through AI Studio, publish `firestore.rules` to database **`ai-studio-98776b45-8e7d-4ded-9eb6-0501eed89d81`** in Firebase Console → Firestore Database → Rules.)*
 
@@ -72,7 +69,7 @@ npm run ios:open
 2. Choose **Product → Archive**.
 3. In the Organizer window, click **Distribute App → App Store Connect → Upload**.
 4. In **App Store Connect**:
-   - Fill out App Information, Description, Keywords, Support URL, and a hosted **Privacy Policy URL**.
+   - Fill out App Information, Description, Keywords, **Support URL** (`https://<your-url>/support`), **Marketing URL** (`https://<your-url>/marketing`), and **Privacy Policy URL** (`https://<your-url>/privacy`).
    - Upload iPhone screenshots (6.9" / 6.7" / 6.5" iPhone display sizes).
    - Complete **App Privacy** questionnaire (matching `PrivacyInfo.xcprivacy`: Email Address, Name, User ID — App Functionality, linked to user, not used for tracking).
    - Under **App Review Information**, note that users can test guest reading immediately or sign in with Apple/Google, and can delete their account in-app from the Account menu or Settings.

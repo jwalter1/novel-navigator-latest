@@ -1,6 +1,7 @@
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
+import {AppRouterProvider} from './contexts/AppRouterContext.tsx';
 import App from './App.tsx';
 import {MarketingPage} from './components/MarketingPage.tsx';
 import {PrivacyPolicyPage} from './components/PrivacyPolicyPage.tsx';
@@ -101,7 +102,9 @@ if (standalonePage) {
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App />
+      <AppRouterProvider>
+        <App />
+      </AppRouterProvider>
     </StrictMode>,
   );
 }

@@ -1,6 +1,6 @@
 # Ambient Soundscape Audio Credits (CC0 / Public Domain)
 
-All ambient soundscape files in `/public/audio/` are sourced from **BigSoundBank.com** (recorded by Joseph Sardin) and released under **Creative Commons Zero (CC0 1.0 Universal — Public Domain Dedication)**, processed into seamless normalized loops:
+All ambient soundscape files (hosted in S3 under `ambient-audio/*`, served via `/audio/*`, and staged locally in `static-media/audio/`) are sourced from **BigSoundBank.com** (recorded by Joseph Sardin) and released under **Creative Commons Zero (CC0 1.0 Universal — Public Domain Dedication)**, processed into seamless normalized loops:
 
 - `rainy-street.mp3` — *Rain on concrete* (`s1289`, CC0): https://bigsoundbank.com/rain-on-concrete-s1289.html
 - `crowded-marketplace.mp3` — *Outdoor Market #1* (`s2728`, CC0): https://bigsoundbank.com/outdoor-market-1-s2728.html

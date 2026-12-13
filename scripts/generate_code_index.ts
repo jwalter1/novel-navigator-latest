@@ -34,6 +34,8 @@ interface FileSummary {
 
 interface ContextCardSummary {
   relPath: string;
+  tier: 1 | 2;
+  parentCard?: string;
   lines: number;
   title: string;
 }
@@ -126,25 +128,54 @@ function extractLandmarks(content: string): { label: string; line: number }[] {
   return deduped.slice(0, 35);
 }
 
-function collectContextCards(): ContextCardSummary[] {
+function collectContextCards(): {
+  tier1: ContextCardSummary[];
+  tier2: ContextCardSummary[];
+} {
   const dir = path.join(ROOT, "docs", "context");
-  if (!fs.existsSync(dir)) return [];
-  const entries = fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith(".md"))
-    .sort((a, b) => a.localeCompare(b));
+  if (!fs.existsSync(dir)) return { tier1: [], tier2: [] };
+  const dirEntries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
 
-  return entries.map((name) => {
-    const abs = path.join(dir, name);
-    const content = fs.readFileSync(abs, "utf8");
-    const lines = content.split("\n");
-    const heading = lines.find((l) => l.startsWith("# "));
-    return {
-      relPath: `docs/context/${name}`,
-      lines: lines.length,
-      title: heading ? heading.replace(/^#\s+/, "").trim() : name,
-    };
-  });
+  const tier1: ContextCardSummary[] = [];
+  const tier2: ContextCardSummary[] = [];
+
+  for (const entry of dirEntries) {
+    if (entry.isFile() && entry.name.endsWith(".md")) {
+      const abs = path.join(dir, entry.name);
+      const content = fs.readFileSync(abs, "utf8");
+      const lines = content.split("\n");
+      const heading = lines.find((l) => l.startsWith("# "));
+      tier1.push({
+        relPath: `docs/context/${entry.name}`,
+        tier: 1,
+        lines: lines.length,
+        title: heading ? heading.replace(/^#\s+/, "").trim() : entry.name,
+      });
+    } else if (entry.isDirectory()) {
+      const subDir = path.join(dir, entry.name);
+      const leafFiles = fs
+        .readdirSync(subDir, { withFileTypes: true })
+        .filter((f) => f.isFile() && f.name.endsWith(".md"))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      for (const leaf of leafFiles) {
+        const abs = path.join(subDir, leaf.name);
+        const content = fs.readFileSync(abs, "utf8");
+        const lines = content.split("\n");
+        const heading = lines.find((l) => l.startsWith("# "));
+        tier2.push({
+          relPath: `docs/context/${entry.name}/${leaf.name}`,
+          tier: 2,
+          parentCard: `docs/context/${entry.name}.md`,
+          lines: lines.length,
+          title: heading ? heading.replace(/^#\s+/, "").trim() : leaf.name,
+        });
+      }
+    }
+  }
+
+  return { tier1, tier2 };
 }
 
 function formatExportList(exports: ExportEntry[], max = 8): string {
@@ -193,7 +224,7 @@ function main() {
 
   const sortedBySize = [...summaries].sort((a, b) => b.lines - a.lines);
   const handlerRoutes = allRoutes.filter((r) => !r.isMiddlewareOnly);
-  const contextCards = collectContextCards();
+  const { tier1: tier1Cards, tier2: tier2Cards } = collectContextCards();
 
   const components = summaries
     .filter((s) => s.relPath.startsWith("src/components/"))
@@ -230,7 +261,7 @@ function main() {
   out.push("## 1. Abstract");
   out.push("");
   out.push(
-    `Auto-generated structural inventory of Novel Navigator covering **${summaries.length} TypeScript/TSX files** (${totalLines.toLocaleString()} lines), **${handlerRoutes.length} Express route handlers**, **${contextCards.length} Tier-1 JIT Context Cards**, and line-anchored landmarks for the largest hotspot files. Companion Tier-0 router: [\`ARCHITECTURE.md\`](./ARCHITECTURE.md).`,
+    `Auto-generated structural inventory of Novel Navigator covering **${summaries.length} TypeScript/TSX files** (${totalLines.toLocaleString()} lines), **${handlerRoutes.length} Express route handlers**, **${tier1Cards.length} Tier-1 Domain Cards**, **${tier2Cards.length} Tier-2 Submodule Design Cards**, and line-anchored landmarks for the largest hotspot files. Companion Tier-0 router: [\`ARCHITECTURE.md\`](./ARCHITECTURE.md).`,
   );
   out.push("");
 
@@ -267,13 +298,26 @@ function main() {
   );
   out.push("");
 
-  if (contextCards.length > 0) {
-    out.push("## Tier-1 JIT Context Cards (`docs/context/`)");
+  if (tier1Cards.length > 0) {
+    out.push("## Tier-1 JIT Domain Cards (`docs/context/`)");
     out.push("");
     out.push("| Card | Lines | Title |");
     out.push("| --- | ---: | --- |");
-    for (const card of contextCards) {
+    for (const card of tier1Cards) {
       out.push(`| \`${card.relPath}\` | ${card.lines} | ${card.title} |`);
+    }
+    out.push("");
+  }
+
+  if (tier2Cards.length > 0) {
+    out.push("## Tier-2 JIT Submodule Design Cards (`docs/context/<domain>/`)");
+    out.push("");
+    out.push("| Leaf Card | Parent Card | Lines | Title |");
+    out.push("| --- | --- | ---: | --- |");
+    for (const card of tier2Cards) {
+      out.push(
+        `| \`${card.relPath}\` | \`${card.parentCard || ""}\` | ${card.lines} | ${card.title} |`,
+      );
     }
     out.push("");
   }
@@ -356,7 +400,7 @@ function main() {
 
   fs.writeFileSync(OUTPUT_PATH, out.join("\n"), "utf8");
   console.log(
-    `Generated CODE_INDEX.md (${summaries.length} files, ${handlerRoutes.length} routes, ${contextCards.length} context cards, ${out.length} lines).`,
+    `Generated CODE_INDEX.md (${summaries.length} files, ${handlerRoutes.length} routes, ${tier1Cards.length} Tier-1 cards, ${tier2Cards.length} Tier-2 cards, ${out.length} lines).`,
   );
 }
 

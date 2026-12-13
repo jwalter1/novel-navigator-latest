@@ -291,6 +291,7 @@ export default defineConfig(({mode}) => {
         'use-sync-external-store/shim',
         'use-sync-external-store/shim/with-selector',
         'jszip',
+        'zustand',
       ],
     },
   };

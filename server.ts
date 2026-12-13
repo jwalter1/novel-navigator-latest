@@ -29,6 +29,7 @@ import { registerImageGenerationRoutes } from "./server/imageGenerationRoutes.ts
 import { registerCoverAnimationRoutes } from "./server/coverAnimationRoutes.ts";
 import { registerElevenLabsTtsRoutes } from "./server/elevenLabsTtsRoutes.ts";
 import { registerS3StorageRoutes } from "./server/s3StorageRoutes.ts";
+import { createLocalS3EmulatorMiddleware } from "./server/localS3Emulator.ts";
 import { registerSearchAndCostRoutes } from "./server/searchAndCostRoutes.ts";
 import { registerImportStepRoutes } from "./server/importStepRoutes.ts";
 import { registerImportSearchRoutes } from "./server/importSearchRoutes.ts";
@@ -69,11 +70,11 @@ import {
   type AuthRequest,
 } from "./src/middleware/auth.ts";
 import { getOrCreateUser } from "./src/db/users.ts";
-import {
-  markReimportCompletedInS3,
-  invalidateServerCatalogManifestCache,
-  registerBookImportRoutes,
-} from "./server/bookImportPipeline.ts";
+import { registerBookImportRoutes } from "./server/bookImportPipeline.ts";
+import { invalidateServerCatalogManifestCache } from "./server/importedCatalogManifest.ts";
+import { registerImportErrorQueueRoutes } from "./server/importErrorQueueStore.ts";
+import { registerImportCatalogAndQueueRoutes } from "./server/importQueueRoutes.ts";
+import { markReimportCompletedInS3 } from "./server/reimportAndArchiveStore.ts";
 import type { NovelMetadata } from "./src/types.ts";
 import {
   ensureServerCatalogHydrated,
@@ -1540,258 +1541,14 @@ async function startServer() {
   app.post("/api/tts/elevenlabs", enforceApiQuota("tts", 2));
 
   // Transparent S3 Emulator Middleware when AWS credentials are not fully set up
-  app.use("/api/s3", async (req, res, next) => {
-    const client = getS3Client();
-    if (client && process.env.AWS_S3_BUCKET_NAME) {
-      return next(); // Use real S3
-    }
-
-    const s3LocalDir = path.join(process.cwd(), "s3_local");
-
-    // Helper: walk directory recursively to get files
-    const getLocalFiles = (dir: string, prefix: string): { key: string; url: string; lastModified: string; size: number }[] => {
-      let results: { key: string; url: string; lastModified: string; size: number }[] = [];
-      if (!fs.existsSync(dir)) return results;
-      const walk = (d: string) => {
-        const list = fs.readdirSync(d);
-        list.forEach((file) => {
-          const filePath = path.join(d, file);
-          const stat = fs.statSync(filePath);
-          if (stat.isDirectory()) {
-            walk(filePath);
-          } else {
-            const key = path.relative(s3LocalDir, filePath).replace(/\\/g, "/");
-            if (!prefix || key.startsWith(prefix)) {
-              results.push({
-                key,
-                url: `/api/s3/get?key=${encodeURIComponent(key)}`,
-                lastModified: stat.mtime.toISOString(),
-                size: stat.size,
-              });
-            }
-          }
-        });
-      };
-      walk(dir);
-      return results;
-    };
-
-    const method = req.method;
-    const s3Path = req.path; // e.g. "/get" or "/exists"
-
-    console.log(`[S3 Emulator] ${method} ${s3Path}`, req.query, req.body ? Object.keys(req.body) : null);
-
-    try {
-      if (s3Path === "/exists") {
-        const key = req.query.key as string;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        if (fs.existsSync(localPath)) {
-          return res.json({ exists: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
-        }
-        return res.json({ exists: false });
-      }
-
-      if (s3Path === "/get") {
-        const key = req.query.key as string;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        if (fs.existsSync(localPath)) {
-          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-          return res.sendFile(localPath);
-        }
-        return res.status(404).json({ error: "Object not found" });
-      }
-
-      if (s3Path === "/upload") {
-        const { key, base64Data } = req.body;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        fs.mkdirSync(path.dirname(localPath), { recursive: true });
-        const buffer = Buffer.from(base64Data, "base64");
-        fs.writeFileSync(localPath, buffer);
-        return res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
-      }
-
-      if (s3Path === "/upload-json") {
-        const key = req.query.key as string;
-        if (!key) return res.status(400).json({ error: "Missing key parameter" });
-        const localPath = path.join(s3LocalDir, key);
-        fs.mkdirSync(path.dirname(localPath), { recursive: true });
-        fs.writeFileSync(localPath, JSON.stringify(req.body, null, 2), "utf8");
-        return res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
-      }
-
-      if (s3Path === "/put-object-post" || s3Path === "/upload-json-post") {
-        const { key, data } = req.body;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        fs.mkdirSync(path.dirname(localPath), { recursive: true });
-        const contentStr = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
-        fs.writeFileSync(localPath, contentStr, "utf8");
-        return res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
-      }
-
-      if (s3Path === "/get-object-post") {
-        const { key } = req.body;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        if (fs.existsSync(localPath)) {
-          if (key.endsWith('.json')) res.setHeader('Content-Type', 'application/json');
-          else res.setHeader('Content-Type', 'image/jpeg');
-          return res.sendFile(localPath);
-        }
-        return res.status(404).json({ error: "Object not found" });
-      }
-
-      if (s3Path === "/get-base64") {
-        const key = req.query.key as string;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        if (fs.existsSync(localPath)) {
-          const buffer = fs.readFileSync(localPath);
-          const contentType = key.endsWith('.json') ? 'application/json' : 'image/jpeg';
-          return res.json({
-            base64: buffer.toString('base64'),
-            contentType
-          });
-        }
-        return res.status(404).json({ error: "Object not found" });
-      }
-
-      if (s3Path === "/list") {
-        const prefix = (req.query.prefix as string) || "";
-        const items = getLocalFiles(s3LocalDir, prefix);
-        res.setHeader('Content-Type', 'application/json');
-        return res.json({ success: true, items });
-      }
-
-      if (s3Path === "/delete") {
-        const { key } = req.body;
-        if (!key) return res.status(400).json({ error: "Missing key" });
-        const localPath = path.join(s3LocalDir, key);
-        if (fs.existsSync(localPath)) {
-          fs.unlinkSync(localPath);
-        }
-        return res.json({ success: true, message: `Deleted ${key}` });
-      }
-
-      if (s3Path === "/copy") {
-        const { sourceKey, destinationKey } = req.body;
-        if (!sourceKey || !destinationKey) {
-          return res.status(400).json({ error: "Missing sourceKey or destinationKey" });
-        }
-        const srcPath = path.join(s3LocalDir, sourceKey);
-        const destPath = path.join(s3LocalDir, destinationKey);
-        if (fs.existsSync(srcPath)) {
-          fs.mkdirSync(path.dirname(destPath), { recursive: true });
-          fs.copyFileSync(srcPath, destPath);
-          return res.json({ success: true, message: `Copied ${sourceKey} to ${destinationKey}` });
-        }
-        return res.status(404).json({ error: "Source not found" });
-      }
-
-      if (s3Path === "/clear-novel") {
-        const { novelId } = req.query;
-        if (!novelId) return res.status(400).json({ error: "Missing novelId" });
-        const localPath = path.join(s3LocalDir, "novels", novelId as string);
-        if (fs.existsSync(localPath)) {
-          fs.rmSync(localPath, { recursive: true, force: true });
-        }
-        return res.json({ success: true, message: `Cleared novel ${novelId} locally` });
-      }
-
-      if (s3Path === "/clear-all") {
-        if (fs.existsSync(s3LocalDir)) {
-          fs.rmSync(s3LocalDir, { recursive: true, force: true });
-        }
-        return res.json({ success: true, message: "Cleared all local assets" });
-      }
-
-      if (s3Path === "/reindex") {
-        const { novelId } = req.body;
-        if (!novelId) return res.status(400).json({ error: "Missing novelId" });
-
-        const assignmentsKey = `novels/${novelId}/assignments.json`;
-        const localAssignmentsPath = path.join(s3LocalDir, assignmentsKey);
-        let existingAssignments: any = {};
-        if (fs.existsSync(localAssignmentsPath)) {
-          try {
-            existingAssignments = JSON.parse(fs.readFileSync(localAssignmentsPath, "utf-8"));
-          } catch (e) {}
-        }
-
-        const prefixes = [
-          `novels/${novelId}/sprites/`,
-          `novels/${novelId}/scenes/`,
-          `novels/${novelId}/pages/`,
-          `novels/${novelId}/chapters/`,
-          `novels/${novelId}/backgrounds/`,
-          `novels/${novelId}/manual/`,
-          `novels/${novelId}/fallbacks/`
-        ];
-
-        // List elements matching prefix
-        let allItems: any[] = [];
-        prefixes.forEach((pref) => {
-          allItems = allItems.concat(getLocalFiles(s3LocalDir, pref));
-        });
-
-        const imageExtensions = [".jpg", ".jpeg"];
-        const assignments: any = {
-          ...existingAssignments,
-          sprites: {}, chapters: {}, scenes: {}, pages: {}, backgrounds: {},
-          chapters_abridged: {}, chapters_unabridged: {},
-          scenes_abridged: {}, scenes_unabridged: {},
-          pages_abridged: {}, pages_unabridged: {},
-          updatedAt: new Date().toISOString(), novelId
-        };
-
-        allItems.forEach((item: any) => {
-          const key = item.key;
-          const filename = key.split("/").pop() || "";
-          const lowerKey = key.toLowerCase();
-          const isImage = imageExtensions.some((ext) => filename.toLowerCase().endsWith(ext));
-          if (!isImage || filename.includes("_hist_")) return;
-
-          const normalizedName = filename.replace(/\.(jpg|jpeg)$/i, "");
-          const isUnabridged = lowerKey.includes("/unabridged/");
-          const isAbridged = lowerKey.includes("/abridged/") && !isUnabridged;
-
-          const isChapter = lowerKey.includes("/chapters/") || lowerKey.includes("/chapter/");
-          const isScene = lowerKey.includes("/scenes/") || lowerKey.includes("/scene/");
-          const isPage = lowerKey.includes("/pages/") || lowerKey.includes("/page/");
-
-          if (lowerKey.includes("/sprites/") || lowerKey.includes("/sprite/") || lowerKey.includes("/characters/") || lowerKey.includes("/character/")) {
-            assignments.sprites[normalizedName] = item.url;
-          } else if (isScene) {
-            if (isAbridged) assignments.scenes_abridged[normalizedName] = item.url;
-            else if (isUnabridged) assignments.scenes_unabridged[normalizedName] = item.url;
-            else assignments.scenes[normalizedName] = item.url;
-          } else if (isPage) {
-            if (isAbridged) assignments.pages_abridged[normalizedName] = item.url;
-            else if (isUnabridged) assignments.pages_unabridged[normalizedName] = item.url;
-            else assignments.pages[normalizedName] = item.url;
-          } else if (isChapter) {
-            if (isAbridged) assignments.chapters_abridged[normalizedName] = item.url;
-            else if (isUnabridged) assignments.chapters_unabridged[normalizedName] = item.url;
-            else assignments.chapters[normalizedName] = item.url;
-          } else if (lowerKey.includes("/backgrounds/") || lowerKey.includes("/background/") || lowerKey.includes("/manual/") || lowerKey.includes("/fallbacks/")) {
-            assignments.backgrounds[normalizedName] = item.url;
-          }
-        });
-
-        fs.mkdirSync(path.dirname(localAssignmentsPath), { recursive: true });
-        fs.writeFileSync(localAssignmentsPath, JSON.stringify(assignments, null, 2), "utf-8");
-        return res.json({ success: true });
-      }
-
-      return res.status(404).json({ error: `Fallback S3 path not mapped: ${s3Path}` });
-    } catch (err: any) {
-      console.error(`Local S3 emulation err for ${s3Path}:`, err);
-      return res.status(500).json({ error: "S3 Emulation server error", message: err.message });
-    }
-  });
+  // (mounted strictly after requireAdminMiddleware and guardS3AccessMiddleware)
+  app.use(
+    "/api/s3",
+    createLocalS3EmulatorMiddleware({
+      getS3Client,
+      getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    }),
+  );
 
   // Image generation & admin cover routes (registered after requireAdminMiddleware guards)
   registerImageGenerationRoutes(app, {
@@ -1880,7 +1637,19 @@ async function startServer() {
     staticCatalogDeps,
   });
 
-  // Register dynamic S3 catalog manifest + full in-app book import & reimport harnesses
+  // Register dynamic S3 catalog manifest, import queue, archived books & reimport queue routes
+  registerImportCatalogAndQueueRoutes(app, {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+  });
+
+  // Register write-locked import error queue routes
+  registerImportErrorQueueRoutes(app, {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+  });
+
+  // Register full in-app book import & reimport harnesses
   registerBookImportRoutes(app, {
     getGenAI,
     getS3Client,

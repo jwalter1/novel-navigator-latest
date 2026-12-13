@@ -26,6 +26,9 @@ Covers reader-facing literary intelligence and social sharing features: spoiler-
 5. **Quote Share Cards**:
    - Reader taps Share Quote → client renders/posts quote card to `POST /api/share-quote-card` → shares `/share/quote/:id` URL → crawlers fetch OG HTML + `/share/quote/:id/image.png`, human visitors redirect/open into the app.
 
+### Tier-2 Submodule Design Cards
+- [`docs/context/07-ai-companion-and-sharing/quote-share-card-renderer.md`](./07-ai-companion-and-sharing/quote-share-card-renderer.md) — HTML5 Canvas presets, editorial palettes, restrained `blur(6px)` cover backdrop + gradient scrim, and CORS taint fallback.
+
 ## 4. Pitfalls & Gotchas
 
 - **Cost Attribution Source Tagging**: `POST /api/import-queue/author-works` inspects `body.source` (`"title-page"` vs `"import-queue"`) in `inferContextFromRequest()` (`server/apiCostTracker.ts`)—always pass `source` from callers so cost reports attribute spend accurately.

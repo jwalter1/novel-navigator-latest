@@ -13,6 +13,10 @@ import type { GreatestBooksListDefinition } from "../src/data/greatestBooksLists
 import type { UnimportedBookEntry } from "../src/data/unimportedRelatedCatalog.ts";
 import type { ReimportCandidateSeed } from "../src/data/reimportQueueSeed.ts";
 import { requireAdminMiddleware } from "./authAndQuota.ts";
+import {
+  createKeyedAsyncWriteLock,
+  readS3BodyBuffer,
+} from "./s3JsonStore.ts";
 
 export type CatalogBundleKind = "core" | "themes" | "auxiliary";
 
@@ -80,19 +84,13 @@ const inFlightLoads = new Map<
   CatalogBundleKind,
   Promise<CachedBundleEntry<unknown>>
 >();
-const bundleWriteChains = new Map<CatalogBundleKind, Promise<unknown>>();
+const bundleWriteLock = createKeyedAsyncWriteLock<CatalogBundleKind>();
 
 export function withCatalogBundleWriteLock<T>(
   kind: CatalogBundleKind,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const prev = bundleWriteChains.get(kind) || Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
-  bundleWriteChains.set(
-    kind,
-    next.catch(() => {}),
-  );
-  return next;
+  return bundleWriteLock.withLock(kind, fn);
 }
 
 function computeEtag(gzBuffer: Buffer): string {
@@ -115,13 +113,6 @@ function buildCachedEntry<T>(
   };
 }
 
-async function readStreamToBuffer(body: unknown): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of body as AsyncIterable<Uint8Array | string>) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks);
-}
 
 function isGzipBuffer(buf: Buffer): boolean {
   return buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
@@ -166,7 +157,7 @@ export async function loadCatalogBundleFromS3<K extends CatalogBundleKind>(
       throw new Error(`Empty response body for S3 key ${key}`);
     }
 
-    const rawBuf = await readStreamToBuffer(response.Body);
+    const rawBuf = await readS3BodyBuffer(response.Body);
     const wasGzip = isGzipBuffer(rawBuf);
     const jsonBuf = wasGzip ? zlib.gunzipSync(rawBuf) : rawBuf;
     const parsed = JSON.parse(jsonBuf.toString("utf8")) as CatalogBundleMap[K];

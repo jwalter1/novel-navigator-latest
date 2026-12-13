@@ -22,10 +22,8 @@ import {
   requireAdminSqlAuth,
   type AuthRequest,
 } from "../src/middleware/auth.ts";
-import {
-  getArchivedBookIdsSet,
-  loadImportedCatalogNovelsFromS3,
-} from "./bookImportPipeline.ts";
+import { loadImportedCatalogNovelsFromS3 } from "./importedCatalogManifest.ts";
+import { getArchivedBookIdsSet } from "./reimportAndArchiveStore.ts";
 import { getOrGenerateRelatedBooks } from "./geminiRelatedBooks.ts";
 import {
   ensureServerCatalogHydrated,

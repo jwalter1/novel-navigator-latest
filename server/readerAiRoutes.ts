@@ -20,7 +20,7 @@ import {
   getServerCatalogNovelById,
   type CatalogStoreDeps,
 } from "./catalogStore.ts";
-import { loadImportedCatalogNovelsFromS3 } from "./bookImportPipeline.ts";
+import { loadImportedCatalogNovelsFromS3 } from "./importedCatalogManifest.ts";
 import {
   appendDiscoveredRelatedBooksToCache,
   type RelatedBooksDeps,

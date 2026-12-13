@@ -2,7 +2,7 @@
 
 This repository is configured with **Capacitor 8** (`com.novelnavigator.app`) to build and publish **Novel Navigator** to the **Google Play Store** as a signed Android App Bundle (`.aab`).
 
-## What Is Already Configured in This Branch
+## What Is Already Configured
 
 - **Capacitor 8 Android Project (`android/`)** targeting **Android 16 (`compileSdk 36`, `targetSdk 36`, `minSdk 24`)** — compliant with Google Play's 2026 target API requirements — with:
   - `@capacitor/app`, `@capacitor/browser`, `@capacitor/haptics`, `@capacitor/share`, `@capacitor/splash-screen`, `@capacitor/status-bar`
@@ -18,20 +18,20 @@ This repository is configured with **Capacitor 8** (`com.novelnavigator.app`) to
   - **Auth Modal Ordering**: Presents **Continue with Google** first on Android while retaining **Continue with Apple** for cross-platform iPhone readers and guest reading without forcing sign-in.
 - **Google Play Store Security & Policy Compliance**:
   - **HTTPS-Only Network Security**: `usesCleartextTraffic="false"` and `res/xml/network_security_config.xml` enforce TLS, `allowBackup="false"`, minimal permissions (`INTERNET`, `ACCESS_NETWORK_STATE`), and R8 shrinking/obfuscation (`minifyEnabled true`, `shrinkResources true`) with tailored `proguard-rules.pro`.
-  - **In-App & Web Account Deletion**: Users can permanently delete their account and Firestore data in-app (**Account** avatar or **Settings → Account Settings & Data Deletion**), and `server.ts` now serves hosted **`/privacy`** and **`/account-deletion`** pages required by Google Play Console.
+  - **In-App & Web Account Deletion**: Users can permanently delete their account and cloud reading data in-app (**Account** avatar or **Settings → Account Settings & Data Deletion**), and `server.ts` serves hosted **`/privacy`**, **`/support`** (`#account-deletion`), and **`/data-deletion`** pages required by Google Play Console.
   - **Release Signing Ready**: `android/app/build.gradle` automatically loads upload keystore credentials from `android/keystore.properties` (gitignored; template at `android/keystore.properties.example`) or environment variables (`ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
 
 ---
 
 ## Step-by-Step Release Checklist
 
-### 1. Deploy Backend & Verify Legal URLs (via Google AI Studio)
+### 1. Deploy Backend & Verify Legal URLs
 
-1. Merge this branch into `main` and deploy your backend (`server.ts`) and `firestore.rules` (database `ai-studio-98776b45-8e7d-4ded-9eb6-0501eed89d81`).
+1. Deploy your backend (`server.ts`) and `firestore.rules` (database `ai-studio-98776b45-8e7d-4ded-9eb6-0501eed89d81`).
 2. Confirm these HTTPS endpoints respond properly on your deployed URL:
    - `https://<your-deployed-url>/api/health` → `{"status":"ok",...}`
    - `https://<your-deployed-url>/privacy` → Privacy Policy page (use in Play Console)
-   - `https://<your-deployed-url>/account-deletion` → Account & Data Deletion page (use in Play Console)
+   - `https://<your-deployed-url>/data-deletion` (or `/support#account-deletion`) → Account & Data Deletion page (use in Play Console)
 
 ### 2. Generate Your Android Upload Keystore
 
@@ -128,7 +128,7 @@ Before submitting, install a release or debug build (`npm run android:build:debu
    - **Screenshots**: upload at least 2 phone screenshots (and optional 7"/10" tablet screenshots — `resizeableActivity="true"` supports large screens)
 3. **App Content (Policy Declarations)**:
    - **Privacy Policy URL**: `https://<your-deployed-url>/privacy`
-   - **Account Deletion URL** (under **Data safety**): `https://<your-deployed-url>/account-deletion`
+   - **Account Deletion URL** (under **Data safety**): `https://<your-deployed-url>/data-deletion` (or `https://<your-deployed-url>/support#account-deletion`)
    - **Data Safety**:
      - Does your app collect or share required user data? **Yes** (optional sign-in collects Name, Email address, and User ID for **App functionality** & **Account management**; data is encrypted in transit, users can request deletion, and data is **not** shared with third parties for advertising/tracking).
    - **Ads**: No, app does not contain ads.

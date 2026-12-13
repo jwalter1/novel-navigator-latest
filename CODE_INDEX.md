@@ -2,7 +2,7 @@
 
 ## 1. Abstract
 
-Auto-generated structural inventory of Novel Navigator covering **205 TypeScript/TSX files** (220,138 lines), **204 Express route handlers**, **9 Tier-1 JIT Context Cards**, and line-anchored landmarks for the largest hotspot files. Companion Tier-0 router: [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+Auto-generated structural inventory of Novel Navigator covering **227 TypeScript/TSX files** (225,140 lines), **204 Express route handlers**, **9 Tier-1 Domain Cards**, **13 Tier-2 Submodule Design Cards**, and line-anchored landmarks for the largest hotspot files. Companion Tier-0 router: [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ## 2. Design Patterns, Algorithms & Mechanisms
 
@@ -20,35 +20,53 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 - **Dynamic Route Templates**: Express routes mounted inside loops (such as `/api/catalog/${kind}`) must be expanded in `expandKnownRouteTemplates()` so route integrity tests stay accurate.
 - **Middleware-Only Mounts**: Guard lines like `app.post("/api/save-image", requireAdminMiddleware);` in `server.ts` are filtered out of the handler table to avoid duplicate entries.
 
-## Tier-1 JIT Context Cards (`docs/context/`)
+## Tier-1 JIT Domain Cards (`docs/context/`)
 
 | Card | Lines | Title |
 | --- | ---: | --- |
-| `docs/context/01-catalog-and-discovery.md` | 29 | 01 — Catalog & Discovery |
+| `docs/context/01-catalog-and-discovery.md` | 32 | 01 — Catalog & Discovery |
 | `docs/context/02-unified-and-semantic-search.md` | 33 | 02 — Unified & Semantic Search |
-| `docs/context/03-reader-and-progress-sync.md` | 33 | 03 — Reader & Progress Sync |
+| `docs/context/03-reader-and-progress-sync.md` | 37 | 03 — Reader & Progress Sync |
 | `docs/context/04-audio-and-tts.md` | 39 | 04 — Audio & TTS |
 | `docs/context/05-visual-assets-and-covers.md` | 33 | 05 — Visual Assets & Covers |
-| `docs/context/06-book-import-and-queue.md` | 31 | 06 — Book Import & Queue |
-| `docs/context/07-ai-companion-and-sharing.md` | 35 | 07 — AI Companion, Discovery & Quote Sharing |
-| `docs/context/08-auth-admin-and-costs.md` | 35 | 08 — Auth, Security, Admin & Cost Tracking |
-| `docs/context/09-macro-architecture-horizon.md` | 30 | 09 — Macro Architecture Horizon & Cost-Benefit Register |
+| `docs/context/06-book-import-and-queue.md` | 39 | 06 — Book Import & Queue |
+| `docs/context/07-ai-companion-and-sharing.md` | 38 | 07 — AI Companion, Discovery & Quote Sharing |
+| `docs/context/08-auth-admin-and-costs.md` | 39 | 08 — Auth, Security, Admin & Cost Tracking |
+| `docs/context/09-macro-architecture-horizon.md` | 33 | 09 — Macro Architecture Horizon & Cost-Benefit Register |
+
+## Tier-2 JIT Submodule Design Cards (`docs/context/<domain>/`)
+
+| Leaf Card | Parent Card | Lines | Title |
+| --- | --- | ---: | --- |
+| `docs/context/01-catalog-and-discovery/catalog-state-hook-and-merge.md` | `docs/context/01-catalog-and-discovery.md` | 29 | 01.1 — Catalog State Hook & Pure Merge Helpers |
+| `docs/context/03-reader-and-progress-sync/app-shell-stores-router-and-hosts.md` | `docs/context/03-reader-and-progress-sync.md` | 39 | 03.2 — App Shell Stores, URL Router & Extracted Reader/Modal Hosts |
+| `docs/context/03-reader-and-progress-sync/reader-bottom-controls-and-stage-parity.md` | `docs/context/03-reader-and-progress-sync.md` | 38 | 03.1 — Reader Bottom Controls, Stage Parity & Reader Chrome |
+| `docs/context/06-book-import-and-queue/atomic-publish-stage.md` | `docs/context/06-book-import-and-queue.md` | 29 | 06.6 — Atomic Import Publishing Stage |
+| `docs/context/06-book-import-and-queue/error-queue-and-shared-s3-json-store.md` | `docs/context/06-book-import-and-queue.md` | 32 | 06.5 — Write-Locked Import Error Queue & Shared S3 JSON Store |
+| `docs/context/06-book-import-and-queue/import-harness-and-validation-pipeline.md` | `docs/context/06-book-import-and-queue.md` | 44 | 06.1 — Import Harness, Deterministic Pre-Repair & Validation Pipeline |
+| `docs/context/06-book-import-and-queue/imported-catalog-manifest-and-job-matching.md` | `docs/context/06-book-import-and-queue.md` | 31 | 06.3 — Imported Catalog Manifest & Book Job Matching |
+| `docs/context/06-book-import-and-queue/reimport-archive-and-publish-concurrency.md` | `docs/context/06-book-import-and-queue.md` | 30 | 06.4 — Reimport, Archive & Publish Concurrency |
+| `docs/context/06-book-import-and-queue/source-fetcher-and-chapter-splitter.md` | `docs/context/06-book-import-and-queue.md` | 35 | 06.2 — External Source Fetcher, SSRF Validation & 4-Pass Chapter Splitter |
+| `docs/context/07-ai-companion-and-sharing/quote-share-card-renderer.md` | `docs/context/07-ai-companion-and-sharing.md` | 35 | 07.1 — Quote Share Card Canvas Renderer |
+| `docs/context/08-auth-admin-and-costs/persistence-timers-and-test-isolation.md` | `docs/context/08-auth-admin-and-costs.md` | 30 | 08.1 — Background Persistence Timers & Vitest Test Isolation |
+| `docs/context/08-auth-admin-and-costs/s3-access-guard-and-local-emulator.md` | `docs/context/08-auth-admin-and-costs.md` | 31 | 08.2 — S3 Access Guard & Local Filesystem S3 Emulator |
+| `docs/context/09-macro-architecture-horizon/build-and-test-verification-harness.md` | `docs/context/09-macro-architecture-horizon.md` | 35 | 09.1 — Build, Lint & Offline Test Verification Harness |
 
 ## Largest Files
 
 | File | Lines |
 | --- | ---: |
-| `src/App.tsx` | 15,474 |
-| `server/bookImportPipeline.ts` | 13,634 |
+| `src/App.tsx` | 10,268 |
+| `server/bookImportPipeline.ts` | 9,508 |
 | `src/components/AdminPanel.tsx` | 7,645 |
 | `src/components/NovelLanding.tsx` | 6,902 |
 | `src/components/ImportQueueModal.tsx` | 6,034 |
 | `src/components/LibrarySearchModal.tsx` | 6,022 |
 | `server/headlessImportWorker.ts` | 5,366 |
-| `src/components/StackedReaderView.tsx` | 4,107 |
+| `src/components/StackedReaderView.tsx` | 3,922 |
 | `src/components/BookImporterTab.tsx` | 3,783 |
 | `src/components/ReadingTimeline.tsx` | 3,465 |
-| `server.ts` | 3,314 |
+| `server.ts` | 3,083 |
 | `src/components/BookmarksHighlightsModal.tsx` | 2,937 |
 | `src/components/ReadingHistoryModal.tsx` | 2,690 |
 | `src/components/RelationshipMapModal.tsx` | 2,673 |
@@ -57,28 +75,13 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 ## Major Landmarks in Large Files
 
 ### `src/App.tsx`
-- L10660: Atmospheric Background Cover Blur
-- L10796: Left Column: Book Cover Illustration
-- L10807: Book cover frame
-- L10873: Hover-triggered animated cover layer (mounted lazily on first hover)
-- L10893: Animating cover progress overlay (admin only while generating)
-- L10913: Publication year badge on cover
-- L11353: Reader View Mode Switcher
-- L12238: Main Reader Stage
-- L12348: Immersive Reader Backdrop Spotlight Scrim
-- L12539: Dialogue Box
-- L14320: Quick Jump Modal
-- L14341: Chapter & Scene Treeview Modal
-- L14359: Progress Modal
-- L14422: Bookmarks & Highlights Modal
-- L14465: Aesthetic Quote Image Share Modal
-- L14592: Image Generator Modal
-- L14642: Character Voice Assignment Modal (Reader View)
-- L14684: Voice Settings Modal
-- L14746: Settings Modal
-- L14806: Regenerate Portrait Modal
-- L14821: Portrait History Modal
-- L14858: Navigation Modal
+- L8711: Atmospheric Background Cover Blur
+- L8847: Left Column: Book Cover Illustration
+- L8858: Book cover frame
+- L8924: Hover-triggered animated cover layer (mounted lazily on first hover)
+- L8944: Animating cover progress overlay (admin only while generating)
+- L8964: Publication year badge on cover
+- L9404: Reader View Mode Switcher
 
 ### `src/components/NovelLanding.tsx`
 - L2702: Streamlined Top Header
@@ -107,124 +110,96 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 - L7552: Search ElevenLabs Voice Library Modal
 
 ### `src/components/StackedReaderView.tsx`
-- L2195: Full-Bleed Atmospheric Scene Background with Smooth Crossfade
-- L2258: Top Two-Row Editorial Navigation & Utility Header
-- L2319: Chapter
-- L2355: Scene
-- L2438: Mobile Tap-Away Backdrop for Chapter / Scene / Passage Dropdown
-- L2458: Chapter / Scene / Passage Dropdown Popover
-- L2473: Mobile Header Bar with Prominent Close Button
-- L3118: Optional In-Scene Search & Character Filter Bar
-- L3319: Top Utility Strip & Optional Load Earlier Scene Action
-- L3396: Infinite Scroll Window of Scenes
-- L3441: Scene / Chapter Editorial Header
-- L3500: Stacked Dialogues for this Scene
+- L2186: Full-Bleed Atmospheric Scene Background with Smooth Crossfade
+- L2249: Top Two-Row Editorial Navigation & Utility Header
+- L2310: Chapter
+- L2346: Scene
+- L2429: Mobile Tap-Away Backdrop for Chapter / Scene / Passage Dropdown
+- L2449: Chapter / Scene / Passage Dropdown Popover
+- L2464: Mobile Header Bar with Prominent Close Button
+- L3109: Optional In-Scene Search & Character Filter Bar
+- L3310: Top Utility Strip & Optional Load Earlier Scene Action
+- L3387: Infinite Scroll Window of Scenes
+- L3432: Scene / Chapter Editorial Header
+- L3491: Stacked Dialogues for this Scene
 
 ### `server/bookImportPipeline.ts`
-- L583: SSRF-Hardened External Book Fetcher
-- L779: Text Extraction (Plain Text, HTML, EPUB) & Gutenberg Cleaning
-- L1183: Durable S3 Scratch Space Helpers (import-scratch/<jobId>/*)
-- L2924: Server-Side Cached S3 Catalog Manifest (Instant Landing Load + ETag)
-- L3309: S3-Backed Reimport Queue State & Comprehensive Clean-Out Helper
-- L3962: Gemini Helpers & Chapter Structuring / Repair / Cover Helpers
-- L4834: Resumable Single-Step Executor (Bounded ~5–25s per HTTP request)
-- L6402: Atomic Publish: Promote S3 Scratch -> Production S3 + Voice Registry + LRU + Search
-- L7338: Reusable Internal Pipeline Operations (Shared by HTTP Routes & Headless Worker)
-- L8517: Express Route Registration
-- L9837: Neon-Backed Import Queue REST API (replaces Firestore `importQueue`)
-- L11804: Admin: Headless Server Background Import Worker Endpoints
+- L537: Durable S3 Scratch Space Helpers (import-scratch/<jobId>/*)
+- L2082: Gemini Helpers & Chapter Structuring / Repair / Cover Helpers
+- L2807: Resumable Single-Step Executor (Bounded ~5–25s per HTTP request)
+- L4375: Atomic Publish: Promote S3 Scratch -> Production S3 + Voice Registry + LRU + Search
+- L4398: Reusable Internal Pipeline Operations (Shared by HTTP Routes & Headless Worker)
+- L5577: Express Route Registration
+- L7714: Admin: Headless Server Background Import Worker Endpoints
 
 ## API Route Handlers
 
 | Method | Path | Location |
 | --- | --- | --- |
-| `GET` | `/favicon.ico` | `server.ts:721` |
-| `GET` | `/privacy` | `server.ts:746` |
-| `GET` | `/privacy-policy` | `server.ts:746` |
-| `GET` | `/support` | `server.ts:750` |
-| `GET` | `/help` | `server.ts:750` |
-| `GET` | `/marketing` | `server.ts:754` |
-| `GET` | `/about` | `server.ts:754` |
-| `GET` | `/data/novels/:novelId/:fileName` | `server.ts:775` |
-| `GET` | `/api/novels/:novelId/data-bundle` | `server.ts:899` |
-| `GET` | `/api/novels/:novelId/assets-bundle` | `server.ts:1052` |
-| `GET` | `/api/health` | `server.ts:1466` |
-| `GET` | `/api/quota/status` | `server.ts:1505` |
-| `GET` | `/@vite/client` | `server.ts:2026` |
-| `GET` | `/dev-sw.js` | `server.ts:2095` |
-| `GET` | `*` | `server.ts:3264` |
-| `GET` | `/api/catalog/imported` | `server/bookImportPipeline.ts:9690` |
-| `POST` | `/api/catalog/imported` | `server/bookImportPipeline.ts:9716` |
-| `POST` | `/api/catalog/imported/migrate` | `server/bookImportPipeline.ts:9780` |
-| `GET` | `/api/import-queue` | `server/bookImportPipeline.ts:9961` |
-| `POST` | `/api/import-queue` | `server/bookImportPipeline.ts:9976` |
-| `POST` | `/api/import-queue/batch` | `server/bookImportPipeline.ts:10012` |
-| `PATCH` | `/api/import-queue/:id` | `server/bookImportPipeline.ts:10046` |
-| `DELETE` | `/api/import-queue/:id` | `server/bookImportPipeline.ts:10092` |
-| `POST` | `/api/import-queue/batch-delete` | `server/bookImportPipeline.ts:10126` |
-| `POST` | `/api/import-queue/migrate` | `server/bookImportPipeline.ts:10174` |
-| `GET` | `/api/catalog/bootstrap` | `server/bookImportPipeline.ts:10201` |
-| `GET` | `/api/catalog/archived` | `server/bookImportPipeline.ts:10240` |
-| `POST` | `/api/catalog/archived` | `server/bookImportPipeline.ts:10272` |
-| `DELETE` | `/api/catalog/archived/:novelId` | `server/bookImportPipeline.ts:10303` |
-| `GET` | `/api/import-queue/reimport` | `server/bookImportPipeline.ts:10336` |
-| `POST` | `/api/import-queue/reimport` | `server/bookImportPipeline.ts:10410` |
-| `POST` | `/api/import-queue/reimport/bulk` | `server/bookImportPipeline.ts:10465` |
-| `DELETE` | `/api/import-queue/reimport/:novelId` | `server/bookImportPipeline.ts:10484` |
-| `POST` | `/api/import-queue/reimport/batch-remove` | `server/bookImportPipeline.ts:10516` |
-| `GET` | `/api/import-queue/book-search` | `server/bookImportPipeline.ts:10562` |
-| `GET` | `/api/import/prereqs` | `server/bookImportPipeline.ts:10681` |
-| `GET` | `/api/import/search-sources` | `server/bookImportPipeline.ts:10704` |
-| `POST` | `/api/import/research-adaptation` | `server/bookImportPipeline.ts:10734` |
-| `POST` | `/api/import/analyze` | `server/bookImportPipeline.ts:10786` |
-| `GET` | `/api/import/reimport-snapshot/:novelId` | `server/bookImportPipeline.ts:10811` |
-| `POST` | `/api/import/jobs` | `server/bookImportPipeline.ts:10857` |
-| `POST` | `/api/import/jobs/:jobId/step` | `server/bookImportPipeline.ts:10875` |
-| `POST` | `/api/import/jobs/:jobId/run-background` | `server/bookImportPipeline.ts:10894` |
-| `GET` | `/api/import/jobs` | `server/bookImportPipeline.ts:10922` |
-| `GET` | `/api/import/jobs/:jobId` | `server/bookImportPipeline.ts:11017` |
-| `GET` | `/api/import/jobs/:jobId/status-record` | `server/bookImportPipeline.ts:11111` |
-| `GET` | `/api/import/jobs/:jobId/cover-preview` | `server/bookImportPipeline.ts:11146` |
-| `POST` | `/api/import/jobs/:jobId/regenerate-cover` | `server/bookImportPipeline.ts:11177` |
-| `GET` | `/api/import/jobs/:jobId/sprite-preview/:charId` | `server/bookImportPipeline.ts:11220` |
-| `POST` | `/api/import/jobs/:jobId/regenerate-sprite/:charId` | `server/bookImportPipeline.ts:11262` |
-| `POST` | `/api/import/jobs/:jobId/update-review` | `server/bookImportPipeline.ts:11375` |
-| `POST` | `/api/import/jobs/:jobId/publish` | `server/bookImportPipeline.ts:11520` |
-| `POST` | `/api/import/jobs/:jobId/cancel` | `server/bookImportPipeline.ts:11554` |
-| `DELETE` | `/api/import/jobs/:jobId` | `server/bookImportPipeline.ts:11574` |
-| `DELETE` | `/api/import/books/:novelId` | `server/bookImportPipeline.ts:11609` |
-| `GET` | `/api/import/error-queue` | `server/bookImportPipeline.ts:11643` |
-| `POST` | `/api/import/error-queue/:errorId/status` | `server/bookImportPipeline.ts:11709` |
-| `POST` | `/api/import/error-queue/clear` | `server/bookImportPipeline.ts:11758` |
-| `GET` | `/api/import/headless/status` | `server/bookImportPipeline.ts:11807` |
-| `POST` | `/api/import/headless/start` | `server/bookImportPipeline.ts:11836` |
-| `POST` | `/api/import/headless/pause` | `server/bookImportPipeline.ts:11861` |
-| `POST` | `/api/import/headless/resume` | `server/bookImportPipeline.ts:11878` |
-| `PATCH` | `/api/import/headless/settings` | `server/bookImportPipeline.ts:11900` |
-| `POST` | `/api/import/headless/skip` | `server/bookImportPipeline.ts:11923` |
-| `POST` | `/api/import/headless/retry-failed` | `server/bookImportPipeline.ts:11942` |
-| `POST` | `/api/import/headless/publish-item` | `server/bookImportPipeline.ts:11961` |
-| `POST` | `/api/import/headless/mark-synced` | `server/bookImportPipeline.ts:11983` |
-| `POST` | `/api/import/headless/clear` | `server/bookImportPipeline.ts:12003` |
-| `POST` | `/api/import/headless/prune-imported` | `server/bookImportPipeline.ts:12021` |
-| `GET` | `/api/import/headless/history` | `server/bookImportPipeline.ts:12051` |
-| `POST` | `/api/import/in-process/batch-pause` | `server/bookImportPipeline.ts:12132` |
-| `POST` | `/api/import/in-process/batch-resume` | `server/bookImportPipeline.ts:12160` |
-| `POST` | `/api/import/in-process/batch-move-reimport` | `server/bookImportPipeline.ts:12196` |
-| `POST` | `/api/import/in-process/batch-return-queued` | `server/bookImportPipeline.ts:12286` |
-| `POST` | `/api/import/imported/archive-associated` | `server/bookImportPipeline.ts:12363` |
-| `GET` | `/api/import/overview` | `server/bookImportPipeline.ts:12755` |
-| `POST` | `/api/import/rectify-queue` | `server/bookImportPipeline.ts:13552` |
-| `GET` | `/api/import/rectify-queue/logs` | `server/bookImportPipeline.ts:13570` |
-| `POST` | `/api/import/rectify-queue/rollback` | `server/bookImportPipeline.ts:13613` |
-| `POST` | `/api/admin/catalog/backfill-translators` | `server/catalogMetadataRoutes.ts:227` |
-| `POST` | `/api/admin/catalog/backfill-original-page-length` | `server/catalogMetadataRoutes.ts:351` |
-| `POST` | `/api/admin/reimport-queue/enqueue-short-adaptations` | `server/catalogMetadataRoutes.ts:470` |
-| `POST` | `/api/admin/catalog/backfill-work-ids` | `server/catalogMetadataRoutes.ts:611` |
-| `GET` | `/api/catalog/core` | `server/catalogStore.ts:415` |
-| `GET` | `/api/catalog/themes` | `server/catalogStore.ts:415` |
-| `GET` | `/api/catalog/auxiliary` | `server/catalogStore.ts:415` |
-| `POST` | `/api/admin/catalog/refresh` | `server/catalogStore.ts:430` |
+| `GET` | `/favicon.ico` | `server.ts:722` |
+| `GET` | `/privacy` | `server.ts:747` |
+| `GET` | `/privacy-policy` | `server.ts:747` |
+| `GET` | `/support` | `server.ts:751` |
+| `GET` | `/help` | `server.ts:751` |
+| `GET` | `/marketing` | `server.ts:755` |
+| `GET` | `/about` | `server.ts:755` |
+| `GET` | `/data/novels/:novelId/:fileName` | `server.ts:776` |
+| `GET` | `/api/novels/:novelId/data-bundle` | `server.ts:900` |
+| `GET` | `/api/novels/:novelId/assets-bundle` | `server.ts:1053` |
+| `GET` | `/api/health` | `server.ts:1467` |
+| `GET` | `/api/quota/status` | `server.ts:1506` |
+| `GET` | `/@vite/client` | `server.ts:1795` |
+| `GET` | `/dev-sw.js` | `server.ts:1864` |
+| `GET` | `*` | `server.ts:3033` |
+| `GET` | `/api/import/prereqs` | `server/bookImportPipeline.ts:6752` |
+| `GET` | `/api/import/search-sources` | `server/bookImportPipeline.ts:6775` |
+| `POST` | `/api/import/research-adaptation` | `server/bookImportPipeline.ts:6805` |
+| `POST` | `/api/import/analyze` | `server/bookImportPipeline.ts:6857` |
+| `GET` | `/api/import/reimport-snapshot/:novelId` | `server/bookImportPipeline.ts:6882` |
+| `POST` | `/api/import/jobs` | `server/bookImportPipeline.ts:6928` |
+| `POST` | `/api/import/jobs/:jobId/step` | `server/bookImportPipeline.ts:6946` |
+| `POST` | `/api/import/jobs/:jobId/run-background` | `server/bookImportPipeline.ts:6965` |
+| `GET` | `/api/import/jobs` | `server/bookImportPipeline.ts:6993` |
+| `GET` | `/api/import/jobs/:jobId` | `server/bookImportPipeline.ts:7088` |
+| `GET` | `/api/import/jobs/:jobId/status-record` | `server/bookImportPipeline.ts:7182` |
+| `GET` | `/api/import/jobs/:jobId/cover-preview` | `server/bookImportPipeline.ts:7217` |
+| `POST` | `/api/import/jobs/:jobId/regenerate-cover` | `server/bookImportPipeline.ts:7248` |
+| `GET` | `/api/import/jobs/:jobId/sprite-preview/:charId` | `server/bookImportPipeline.ts:7291` |
+| `POST` | `/api/import/jobs/:jobId/regenerate-sprite/:charId` | `server/bookImportPipeline.ts:7333` |
+| `POST` | `/api/import/jobs/:jobId/update-review` | `server/bookImportPipeline.ts:7446` |
+| `POST` | `/api/import/jobs/:jobId/publish` | `server/bookImportPipeline.ts:7591` |
+| `POST` | `/api/import/jobs/:jobId/cancel` | `server/bookImportPipeline.ts:7625` |
+| `DELETE` | `/api/import/jobs/:jobId` | `server/bookImportPipeline.ts:7645` |
+| `DELETE` | `/api/import/books/:novelId` | `server/bookImportPipeline.ts:7680` |
+| `GET` | `/api/import/headless/status` | `server/bookImportPipeline.ts:7717` |
+| `POST` | `/api/import/headless/start` | `server/bookImportPipeline.ts:7746` |
+| `POST` | `/api/import/headless/pause` | `server/bookImportPipeline.ts:7771` |
+| `POST` | `/api/import/headless/resume` | `server/bookImportPipeline.ts:7788` |
+| `PATCH` | `/api/import/headless/settings` | `server/bookImportPipeline.ts:7810` |
+| `POST` | `/api/import/headless/skip` | `server/bookImportPipeline.ts:7833` |
+| `POST` | `/api/import/headless/retry-failed` | `server/bookImportPipeline.ts:7852` |
+| `POST` | `/api/import/headless/publish-item` | `server/bookImportPipeline.ts:7871` |
+| `POST` | `/api/import/headless/mark-synced` | `server/bookImportPipeline.ts:7893` |
+| `POST` | `/api/import/headless/clear` | `server/bookImportPipeline.ts:7913` |
+| `POST` | `/api/import/headless/prune-imported` | `server/bookImportPipeline.ts:7931` |
+| `GET` | `/api/import/headless/history` | `server/bookImportPipeline.ts:7961` |
+| `POST` | `/api/import/in-process/batch-pause` | `server/bookImportPipeline.ts:8042` |
+| `POST` | `/api/import/in-process/batch-resume` | `server/bookImportPipeline.ts:8070` |
+| `POST` | `/api/import/in-process/batch-move-reimport` | `server/bookImportPipeline.ts:8106` |
+| `POST` | `/api/import/in-process/batch-return-queued` | `server/bookImportPipeline.ts:8196` |
+| `POST` | `/api/import/imported/archive-associated` | `server/bookImportPipeline.ts:8273` |
+| `GET` | `/api/import/overview` | `server/bookImportPipeline.ts:8629` |
+| `POST` | `/api/import/rectify-queue` | `server/bookImportPipeline.ts:9426` |
+| `GET` | `/api/import/rectify-queue/logs` | `server/bookImportPipeline.ts:9444` |
+| `POST` | `/api/import/rectify-queue/rollback` | `server/bookImportPipeline.ts:9487` |
+| `POST` | `/api/admin/catalog/backfill-translators` | `server/catalogMetadataRoutes.ts:229` |
+| `POST` | `/api/admin/catalog/backfill-original-page-length` | `server/catalogMetadataRoutes.ts:353` |
+| `POST` | `/api/admin/reimport-queue/enqueue-short-adaptations` | `server/catalogMetadataRoutes.ts:472` |
+| `POST` | `/api/admin/catalog/backfill-work-ids` | `server/catalogMetadataRoutes.ts:613` |
+| `GET` | `/api/catalog/core` | `server/catalogStore.ts:406` |
+| `GET` | `/api/catalog/themes` | `server/catalogStore.ts:406` |
+| `GET` | `/api/catalog/auxiliary` | `server/catalogStore.ts:406` |
+| `POST` | `/api/admin/catalog/refresh` | `server/catalogStore.ts:421` |
 | `GET` | `/api/cover-video/:novelId` | `server/coverAnimationRoutes.ts:193` |
 | `POST` | `/api/animate-cover` | `server/coverAnimationRoutes.ts:239` |
 | `POST` | `/api/tts/elevenlabs` | `server/elevenLabsTtsRoutes.ts:174` |
@@ -248,6 +223,29 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `POST` | `/api/generate-image` | `server/imageGenerationRoutes.ts:67` |
 | `POST` | `/api/admin/update-novel-cover` | `server/imageGenerationRoutes.ts:135` |
 | `POST` | `/api/admin/generate-novel-cover` | `server/imageGenerationRoutes.ts:179` |
+| `GET` | `/api/import/error-queue` | `server/importErrorQueueStore.ts:334` |
+| `POST` | `/api/import/error-queue/:errorId/status` | `server/importErrorQueueStore.ts:398` |
+| `POST` | `/api/import/error-queue/clear` | `server/importErrorQueueStore.ts:436` |
+| `GET` | `/api/catalog/imported` | `server/importQueueRoutes.ts:201` |
+| `POST` | `/api/catalog/imported` | `server/importQueueRoutes.ts:227` |
+| `POST` | `/api/catalog/imported/migrate` | `server/importQueueRoutes.ts:291` |
+| `GET` | `/api/import-queue` | `server/importQueueRoutes.ts:351` |
+| `POST` | `/api/import-queue` | `server/importQueueRoutes.ts:366` |
+| `POST` | `/api/import-queue/batch` | `server/importQueueRoutes.ts:402` |
+| `PATCH` | `/api/import-queue/:id` | `server/importQueueRoutes.ts:436` |
+| `DELETE` | `/api/import-queue/:id` | `server/importQueueRoutes.ts:482` |
+| `POST` | `/api/import-queue/batch-delete` | `server/importQueueRoutes.ts:516` |
+| `POST` | `/api/import-queue/migrate` | `server/importQueueRoutes.ts:564` |
+| `GET` | `/api/catalog/bootstrap` | `server/importQueueRoutes.ts:591` |
+| `GET` | `/api/catalog/archived` | `server/importQueueRoutes.ts:630` |
+| `POST` | `/api/catalog/archived` | `server/importQueueRoutes.ts:662` |
+| `DELETE` | `/api/catalog/archived/:novelId` | `server/importQueueRoutes.ts:683` |
+| `GET` | `/api/import-queue/reimport` | `server/importQueueRoutes.ts:708` |
+| `POST` | `/api/import-queue/reimport` | `server/importQueueRoutes.ts:782` |
+| `POST` | `/api/import-queue/reimport/bulk` | `server/importQueueRoutes.ts:804` |
+| `DELETE` | `/api/import-queue/reimport/:novelId` | `server/importQueueRoutes.ts:823` |
+| `POST` | `/api/import-queue/reimport/batch-remove` | `server/importQueueRoutes.ts:844` |
+| `GET` | `/api/import-queue/book-search` | `server/importQueueRoutes.ts:872` |
 | `GET` | `/api/import/search` | `server/importSearchRoutes.ts:313` |
 | `GET` | `/api/import/fetch` | `server/importStepRoutes.ts:24` |
 | `POST` | `/api/import/metadata` | `server/importStepRoutes.ts:41` |
@@ -286,16 +284,16 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `POST` | `/api/s3/copy` | `server/s3StorageRoutes.ts:813` |
 | `POST` | `/api/s3/clear-novel` | `server/s3StorageRoutes.ts:849` |
 | `POST` | `/api/s3/clear-all` | `server/s3StorageRoutes.ts:918` |
-| `POST` | `/api/library-search/warm` | `server/searchAndCostRoutes.ts:103` |
-| `GET` | `/api/library-search` | `server/searchAndCostRoutes.ts:118` |
-| `GET` | `/api/related-novels/:novelId` | `server/searchAndCostRoutes.ts:322` |
-| `POST` | `/api/related-novels/:novelId/regenerate` | `server/searchAndCostRoutes.ts:350` |
-| `GET` | `/api/admin/search-index/status` | `server/searchAndCostRoutes.ts:379` |
-| `POST` | `/api/admin/search-index/embed` | `server/searchAndCostRoutes.ts:402` |
-| `POST` | `/api/admin/search-index/reindex` | `server/searchAndCostRoutes.ts:464` |
-| `GET` | `/api/admin/cost-dashboard/summary` | `server/searchAndCostRoutes.ts:510` |
-| `GET` | `/api/admin/cost-dashboard/export.csv` | `server/searchAndCostRoutes.ts:524` |
-| `POST` | `/api/admin/cost-dashboard/clear` | `server/searchAndCostRoutes.ts:541` |
+| `POST` | `/api/library-search/warm` | `server/searchAndCostRoutes.ts:101` |
+| `GET` | `/api/library-search` | `server/searchAndCostRoutes.ts:116` |
+| `GET` | `/api/related-novels/:novelId` | `server/searchAndCostRoutes.ts:320` |
+| `POST` | `/api/related-novels/:novelId/regenerate` | `server/searchAndCostRoutes.ts:348` |
+| `GET` | `/api/admin/search-index/status` | `server/searchAndCostRoutes.ts:377` |
+| `POST` | `/api/admin/search-index/embed` | `server/searchAndCostRoutes.ts:400` |
+| `POST` | `/api/admin/search-index/reindex` | `server/searchAndCostRoutes.ts:462` |
+| `GET` | `/api/admin/cost-dashboard/summary` | `server/searchAndCostRoutes.ts:508` |
+| `GET` | `/api/admin/cost-dashboard/export.csv` | `server/searchAndCostRoutes.ts:522` |
+| `POST` | `/api/admin/cost-dashboard/clear` | `server/searchAndCostRoutes.ts:539` |
 | `GET` | `/api/books/:novelId/prompt-config` | `server/userAndBookDataRoutes.ts:564` |
 | `PUT` | `/api/books/:novelId/prompt-config` | `server/userAndBookDataRoutes.ts:589` |
 | `POST` | `/api/books/:novelId/import-json` | `server/userAndBookDataRoutes.ts:648` |
@@ -352,6 +350,7 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `src/components/AnchoredDropdownPortal.tsx` | 268 | `AnchoredDropdownAlign`:6, `AnchoredDropdownPortalProps`:8, `AnchoredDropdownPortal`:92 |
 | `src/components/AnnotationDialog.tsx` | 421 | `AnnotationDialog`:37 |
 | `src/components/ApiCostDashboard.tsx` | 2098 | `ApiCostDashboard`:340 |
+| `src/components/AppModalsHost.tsx` | 2414 | `InlineModalKey`:190, `AppModalsHostProps`:200, `AppModalsHost`:474 |
 | `src/components/AuthModal.tsx` | 825 | `AuthModal`:88 |
 | `src/components/AuthorBibliographySection.tsx` | 1213 | `AuthorBibliographySection`:90 |
 | `src/components/AuthorFilterDropdown.tsx` | 371 | `AuthorFilterDropdown`:26 |
@@ -390,6 +389,7 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `src/components/PWAInstallButton.tsx` | 297 | `PWAInstallButton`:13 |
 | `src/components/QuickJumpModal.tsx` | 1701 | `QuickJumpModal`:83 |
 | `src/components/QuoteShareModal.tsx` | 1072 | `QuoteShareModal`:51 |
+| `src/components/ReaderBottomControls.tsx` | 298 | `ReaderBottomControlsProps`:17, `ReaderBottomControls`:47 |
 | `src/components/ReaderChatModal.tsx` | 1024 | `ReadingChatContext`:34, `ReaderChatModal`:64 |
 | `src/components/ReaderNovelTimer.tsx` | 152 | `formatNovelTimerClock`:19, `ReaderNovelTimer`:34 |
 | `src/components/ReaderSideNotesPanel.tsx` | 653 | `PendingCompanionQuery`:29, `ReaderSideNotesPanel`:60 |
@@ -413,12 +413,14 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `src/components/SocialShareIcons.tsx` | 79 | `XBrandIcon`:7, `ThreadsBrandIcon`:13, `BlueskyBrandIcon`:30, `WhatsAppBrandIcon`:36, `RedditBrandIcon`:52, _+1 more_ |
 | `src/components/SourceFilterDropdown.tsx` | 456 | `SourceFacetCounts`:12, `SourceFilterDropdown`:41 |
 | `src/components/StackedDialogueRow.tsx` | 1304 | `StackedFontSizePreset`:45, `StackedRowHandlers`:54, `StackedDialogueRowProps`:327, `StackedDialogueRow`:368 |
-| `src/components/StackedReaderView.tsx` | 4107 | `StackedReaderViewProps`:108, `StackedReaderView`:268 |
+| `src/components/StackedReaderHost.tsx` | 791 | `StackedReaderHostProps`:37, `StackedReaderHost`:167 |
+| `src/components/StackedReaderView.tsx` | 3922 | `StackedReaderViewProps`:103, `StackedReaderView`:263 |
 | `src/components/StageTextureOverlay.tsx` | 190 | `StageTextureType`:7, `StageTextureOption`:9, `STAGE_TEXTURE_STORAGE_KEY`:16, `STAGE_TEXTURE_INTENSITY_STORAGE_KEY`:17, `DEFAULT_STAGE_TEXTURE`:18, _+12 more_ |
 | `src/components/SupportPage.tsx` | 268 | `SupportPage`:25 |
 | `src/components/ThematicGalleryTab.tsx` | 633 | `ThematicBackgroundEntry`:26, `ThematicGalleryTab`:169 |
 | `src/components/VisualImmersiveLeaf.tsx` | 209 | `VisualImmersiveProgressBarProps`:18, `VisualImmersiveProgressBar`:28, `VisualImmersiveDialogueTextProps`:55, `VisualImmersiveDialogueText`:80 |
 | `src/components/VisualStageHeader.tsx` | 1067 | `VisualStageNavMenu`:37, `VisualStageHeaderProps`:39, `VisualStageHeader`:92 |
+| `src/components/VisualStageReaderHost.tsx` | 1789 | `VisualStageReaderHostProps`:59, `VisualStageReaderHost`:158 |
 | `src/components/VocabHoverCard.tsx` | 719 | `VocabHoverWindowState`:17, `VocabHoverCard`:118 |
 | `src/components/VocabularyBuilderModal.tsx` | 2636 | `VocabularyBuilderModal`:130 |
 | `src/components/VocabWordTooltip.tsx` | 183 | `VocabWordTooltip`:13 |
@@ -428,12 +430,12 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 
 | File | Lines | Key Exports |
 | --- | ---: | --- |
-| `server.ts` | 3314 | `ErrorOverlay`:2031, `createHotContext`:2036, `injectQuery`:2050, `updateStyle`:2064, `removeStyle`:2084 |
+| `server.ts` | 3083 | `ErrorOverlay`:1800, `createHotContext`:1805, `injectQuery`:1819, `updateStyle`:1833, `removeStyle`:1853 |
 | `server/apiCostTracker.ts` | 2493 | `ApiCostProvider`:22, `ApiCostCallType`:24, `ApiCostCallContext`:34, `ModelPricingEntry`:45, `ApiCostEvent`:58, `CostBreakdownRow`:91, _+21 more_ |
-| `server/authAndQuota.ts` | 679 | `ADMIN_EMAIL`:7, `VerifiedAuthUser`:9, `QuotaCategory`:16, `QuotaBucketState`:18, `verifyFirebaseIdToken`:142, `attachAuthUserMiddleware`:240, _+6 more_ |
-| `server/bookImportPipeline.ts` | 13634 | `BookImportPipelineDeps`:268, `ImportJobStatus`:311, `ImportReviewCharacterSummary`:319, `ImportReviewDraft`:330, `ImportJobSnapshot`:362, `invalidateServerCatalogManifestCache`:578, _+15 more_ |
-| `server/catalogMetadataRoutes.ts` | 638 | `CatalogMetadataRoutesDeps`:30, `ShortAdaptationMatch`:37, `ShortAdaptationExcluded`:47, `classifyShortAdaptations`:59, `registerCatalogMetadataRoutes`:127 |
-| `server/catalogStore.ts` | 459 | `CatalogBundleKind`:17, `CoreCatalogBundlePayload`:19, `ThematicCatalogBundlePayload`:29, `AuxiliaryCatalogBundlePayload`:34, `CatalogBundleMap`:47, `CatalogStoreDeps`:53, _+11 more_ |
+| `server/authAndQuota.ts` | 695 | `ADMIN_EMAIL`:7, `VerifiedAuthUser`:9, `QuotaCategory`:16, `QuotaBucketState`:18, `verifyFirebaseIdToken`:142, `attachAuthUserMiddleware`:240, _+6 more_ |
+| `server/bookImportPipeline.ts` | 9508 | `BookImportPipelineDeps`:267, `ImportJobStatus`:302, `ImportReviewCharacterSummary`:310, `ImportReviewDraft`:321, `ImportJobSnapshot`:353, `ScratchPlanState`:399, _+2 more_ |
+| `server/catalogMetadataRoutes.ts` | 640 | `CatalogMetadataRoutesDeps`:32, `ShortAdaptationMatch`:39, `ShortAdaptationExcluded`:49, `classifyShortAdaptations`:61, `registerCatalogMetadataRoutes`:129 |
+| `server/catalogStore.ts` | 450 | `CatalogBundleKind`:21, `CoreCatalogBundlePayload`:23, `ThematicCatalogBundlePayload`:33, `AuxiliaryCatalogBundlePayload`:38, `CatalogBundleMap`:51, `CatalogStoreDeps`:57, _+11 more_ |
 | `server/coverAnimationRoutes.ts` | 397 | `VALID_COVER_NOVEL_ID_RE`:12, `detectImageMimeFromBuffer`:14, `CoverAnimationRoutesDeps`:42, `registerCoverAnimationRoutes`:60 |
 | `server/elevenLabsTtsRoutes.ts` | 1048 | `ElevenLabsTtsRoutesDeps`:16, `isElevenLabsConcurrencyError`:26, `buildVoiceDesignDescription`:37, `extractElevenLabsErrorMessage`:88, `registerElevenLabsTtsRoutes`:113 |
 | `server/epubParser.ts` | 928 | `ParsedEpubMetadata`:3, `ParsedEpubChapter`:14, `ParsedEpubBook`:25, `ParseEpubOptions`:43, `decodeEpubHtmlEntities`:171, `epubHtmlToPlainText`:203, _+1 more_ |
@@ -444,20 +446,29 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `server/geminiRouteUtils.ts` | 168 | `ParsedGeminiError`:6, `FormattedGeminiRouteError`:12, `parseGeminiUpstreamError`:18, `formatGeminiRouteError`:49, `isNonRetryableGeminiError`:125, `withGeminiRetry`:145 |
 | `server/headlessImportWorker.ts` | 5366 | `HEADLESS_WORKER_STATE_S3_KEY`:66, `HEADLESS_WORKER_CONTROL_S3_KEY`:67, `HEADLESS_WORKER_BATCH_HISTORY_S3_KEY`:68, `HEADLESS_WORKER_PRUNE_LOGS_PREFIX`:70, `HeadlessWorkerStatus`:91, `HeadlessBatchItemStatus`:99, _+17 more_ |
 | `server/imageGenerationRoutes.ts` | 382 | `ImageGenerationRoutesDeps`:26, `registerImageGenerationRoutes`:50 |
+| `server/importedCatalogManifest.ts` | 430 | `CATALOG_MANIFEST_S3_KEY`:24, `CATALOG_MANIFEST_TTL_MS`:25, `ImportedCatalogManifestNeonStore`:27, `ImportedCatalogManifestDeps`:49, `CatalogManifestPayload`:55, `CatalogManifestCache`:61, _+12 more_ |
+| `server/importErrorQueueStore.ts` | 474 | `IMPORT_ERROR_QUEUE_S3_KEY`:21, `IMPORT_ERROR_QUEUE_TTL_MS`:22, `IMPORT_ERROR_QUEUE_MAX_ENTRIES`:23, `SAFE_ERROR_ID_RE`:25, `ImportErrorQueueNeonStore`:29, `ImportErrorQueueDeps`:57, _+9 more_ |
 | `server/importHarness.ts` | 2626 | `VOICE_REGISTRY_S3_KEY`:56, `SPRITE_BATCH_SIZE`:57, `VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE`:58, `VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE`:59, `VALIDATOR_MAX_DIALOGS_PER_SCENE`:60, `HarnessPipelineStage`:73, _+44 more_ |
+| `server/importJobMatchingAndChunking.ts` | 443 | `LIVE_SCRATCH_ACTIVITY_TTL_MS`:15, `MAX_CHAPTER_CHUNK_CHARS`:16, `RecoverableScratchMatchCriteria`:18, `BookJobIdentity`:25, `RecoverableScratchPlanLike`:32, `ScratchPipelineStage`:45, _+16 more_ |
+| `server/importPublishing.ts` | 1267 | `collectThemeBackgroundKeys`:82, `buildPublishedNovelMetadata`:95, `buildPublishedCatalogRecord`:182, `buildMergedSpriteAssignments`:242, `ImportPublishingContext`:277, `publishScratchJobAtomically`:332 |
+| `server/importQueueRoutes.ts` | 990 | `ImportQueueRoutesDeps`:54, `registerImportCatalogAndQueueRoutes`:190 |
 | `server/importQuotaGuard.ts` | 325 | `ImportQuotaContext`:3, `ImportQuotaHaltEvent`:10, `ImportQuotaHaltError`:31, `isImportQuotaHaltError`:46, `isCreditOrQuotaError`:124, `summarizeCreditOrQuotaError`:132, _+12 more_ |
 | `server/importSearchRoutes.ts` | 557 | `ImportSearchRoutesDeps`:4, `BookSearchResult`:8, `CLASSIC_BOOK_TITLES`:16, `decodeXmlEntities`:124, `cleanDisplayTitle`:134, `cleanDisplayAuthor`:142, _+8 more_ |
+| `server/importSourceFetcher.ts` | 762 | `MAX_SOURCE_BYTES`:5, `RawSplitChapter`:7, `SafePublicFetchOptions`:15, `isPrivateOrBlockedIp`:115, `assertSafePublicUrl`:187, `resolveGutenbergMirrorFallbackUrl`:246, _+14 more_ |
 | `server/importStepRoutes.ts` | 285 | `ImportStepRoutesDeps`:5, `registerImportStepRoutes`:17 |
+| `server/localS3Emulator.ts` | 359 | `LocalS3EmulatorDeps`:6, `isValidEmulatorNovelId`:14, `resolveSafeLocalS3Path`:26, `createLocalS3EmulatorMiddleware`:87 |
 | `server/marketingPageHtml.ts` | 792 | `renderMarketingPageHtml`:12 |
 | `server/originalPageLengthLookup.ts` | 1133 | `MIN_ORIGINAL_PAGE_LENGTH`:7, `MAX_ORIGINAL_PAGE_LENGTH`:8, `DEFAULT_GEMINI_BATCH_SIZE`:9, `MAX_GEMINI_BATCH_SIZE`:10, `OriginalPageLengthSource`:15, `normalizeOriginalPageLength`:24, _+8 more_ |
 | `server/popularHighlights.ts` | 1027 | `PopularHighlightsRouteDeps`:16, `DiscoveredPopularQuote`:29, `GroundingSourceItem`:41, `registerPopularHighlightsRoutes`:408 |
 | `server/privacyPolicyHtml.ts` | 375 | `renderPrivacyPolicyHtml`:18 |
 | `server/quoteShareCardStore.ts` | 584 | `StoredQuoteShareMetadata`:11, `registerQuoteShareRoutes`:444 |
 | `server/readerAiRoutes.ts` | 1490 | `ReaderAiRoutesDeps`:40, `ALLOWED_IMPORT_QUEUE_GENRES`:71, `normalizeAuthorCacheKey`:100, `registerReaderAiRoutes`:122 |
+| `server/reimportAndArchiveStore.ts` | 837 | `REIMPORT_QUEUE_S3_KEY`:29, `REIMPORT_QUEUE_TTL_MS`:30, `ARCHIVED_BOOKS_S3_KEY`:31, `ARCHIVED_BOOKS_TTL_MS`:32, `SAFE_NOVEL_ID_RE`:33, `ReimportAndArchiveNeonStore`:35, _+20 more_ |
 | `server/reimportHarness.ts` | 1198 | `MAX_SOURCE_PARSE_ROUNDS`:140, `ReimportPreservationOptions`:142, `DEFAULT_REIMPORT_PRESERVATION_OPTIONS`:153, `normalizeReimportPreservationOptions`:164, `ReimportSnapshot`:182, `AdaptiveSplitChapter`:234, _+8 more_ |
 | `server/s3AssetCache.ts` | 719 | `ServerVocabAiCacheEntry`:17, `ServerVocabAiCacheFile`:30, `hashAudioText`:42, `buildValidatedTtsS3Key`:56, `writeTtsAudioToS3Cache`:104, `buildValidatedVocabAiCacheKey`:167, _+7 more_ |
+| `server/s3JsonStore.ts` | 114 | `AsyncWriteLock`:7, `KeyedAsyncWriteLock`:12, `createAsyncWriteLock`:17, `createKeyedAsyncWriteLock`:31, `isS3NotFoundError`:49, `readS3BodyBuffer`:60, _+3 more_ |
 | `server/s3StorageRoutes.ts` | 985 | `S3CoverCacheEntry`:25, `S3StorageRoutesDeps`:32, `registerS3StorageRoutes`:96 |
-| `server/searchAndCostRoutes.ts` | 555 | `parseCostFiltersFromQuery`:43, `SearchAndCostRoutesDeps`:77, `registerSearchAndCostRoutes`:96 |
+| `server/searchAndCostRoutes.ts` | 553 | `parseCostFiltersFromQuery`:41, `SearchAndCostRoutesDeps`:75, `registerSearchAndCostRoutes`:94 |
 | `server/sourceDiscoveryAndCleaning.ts` | 1128 | `DiscoverySourceArchive`:25, `DiscoveredBookSource`:27, `SourceCleaningOptions`:40, `SourceCleaningReport`:47, `AdaptationResearchResult`:61, `searchMultiArchiveSources`:451, _+3 more_ |
 | `server/supportPageHtml.ts` | 603 | `renderSupportPageHtml`:18 |
 | `server/translatorDetector.ts` | 726 | `formatCatalogPersonName`:70, `extractTranslatorFromStandardEbooksUrl`:94, `extractGutenbergIdFromUrl`:111, `extractTranslatorFromSourceText`:132, `extractTranslatorFromImportSource`:168, `detectTranslatorForImportBook`:185, _+3 more_ |
@@ -512,6 +523,7 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | File | Lines | Key Exports |
 | --- | ---: | --- |
 | `src/lib/apiAuthFetch.ts` | 555 | `ApiQuotaHeaderSnapshot`:11, `getCachedAuthTokenSync`:65, `apiKeepalivePost`:86, `getLastApiQuotaSnapshots`:119, `subscribeToApiQuotaUpdates`:125, _+2 more_ |
+| `src/lib/appRouter.ts` | 171 | `AppRouteView`:3, `ReaderModeParam`:4, `AppRouteState`:6, `isStandaloneUtilityPath`:38, `parseAppRoute`:52, _+2 more_ |
 | `src/lib/audioProgressStore.ts` | 100 | `audioPlaybackProgressStore`:38, `silentPlaybackProgressStore`:39, `useLiveReadProgress`:50, `useActiveImmersiveWordIndex`:72 |
 | `src/lib/backgroundPromptUtils.ts` | 282 | `ScenePromptParams`:4, `extractSceneNarrativeText`:38, `buildTextGroundedImagePrompt`:121, `distillVisualPromptWithAI`:169, `resolveAssetContextFromKey`:235 |
 | `src/lib/batchImportUtils.ts` | 365 | `BatchImportMode`:23, `BatchQueueItem`:25, `isStandardEbooksUrl`:91, `isDirectPublicDomainBookUrl`:106, `parseNumericYear`:131, _+5 more_ |
@@ -519,7 +531,7 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `src/lib/bookSearchDedupe.ts` | 299 | `DedupeableBookCandidate`:1, `isLatinText`:28, `extractAuthorSurname`:32, `CanonicalBookTitleInfo`:65, `canonicalizeBookTitle`:71, _+1 more_ |
 | `src/lib/catalogDataLoader.ts` | 273 | `ensureCoreCatalogLoaded`:249, `ensureThematicBackgroundsLoaded`:255, `ensureAuxiliaryCatalogLoaded`:261 |
 | `src/lib/catalogHydration.ts` | 152 | `CoreCatalogPayload`:16, `ThematicCatalogPayload`:26, `AuxiliaryCatalogPayload`:31, `registerCorePostHydrateHook`:63, `subscribeCatalogHydration`:67, _+7 more_ |
-| `src/lib/catalogMergeHelpers.ts` | 81 | `ImportedCatalogItemLike`:3, `mergeCatalogMetadata`:13, `applyCoverUpdateToMetadataList`:55, `applyCoverUpdateToNovel`:69 |
+| `src/lib/catalogMergeHelpers.ts` | 139 | `ImportedCatalogItemLike`:3, `mergeCatalogMetadata`:13, `applyCoverUpdateToMetadataList`:55, `applyCoverUpdateToNovel`:69, `mergeHydratedBaseMetadata`:82, _+3 more_ |
 | `src/lib/characterEnrichment.ts` | 231 | `enrichNovelCharacters`:134 |
 | `src/lib/characterNameMatcher.ts` | 395 | `CharacterWordMatchResult`:4, `extractSingleCharacterWordToken`:144, `findCharactersBySelectedWord`:256 |
 | `src/lib/currentlyReadingPreloader.ts` | 784 | `CachedNovelAssetMetadata`:27, `getCachedNovelAssetMetadata`:68, `invalidateNovelAssetMetadata`:80, `fetchNovelAssetMetadata`:93, `getWarmCloudProgressEntry`:276, _+7 more_ |
@@ -542,6 +554,7 @@ Auto-generated structural inventory of Novel Navigator covering **205 TypeScript
 | `src/lib/progressChecksums.ts` | 113 | `injectChapterIntros`:17, `prepareRuntimeChapters`:48, `fnv1a64Hex`:56, `computeProgressCoreHash`:69, `computeNovelStructureHash`:91 |
 | `src/lib/quickJumpSearch.ts` | 626 | `QuickJumpResult`:3, `QuickJumpTextResult`:16, `QuickJumpAnyResult`:34, `HighlightSegment`:36, `FullTextSearchResponse`:41, _+4 more_ |
 | `src/lib/quoteImageGenerator.ts` | 1062 | `QuoteSharePayload`:1, `QuotePlatformId`:10, `QuotePlatformPreset`:17, `QUOTE_PLATFORMS`:29, `QuoteThemeId`:87, _+25 more_ |
+| `src/lib/readerJumpResolver.ts` | 299 | `JumpCoordinateTarget`:7, `ResolvedJumpCoordinates`:16, `resolveJumpCoordinates`:27 |
 | `src/lib/readingAccumulation.ts` | 259 | `ReadingAccumulationMetric`:19, `ReadingAccumulationRange`:20, `AccumulationDayPoint`:22, `ReadingAccumulationSeries`:38, `computeReadingAccumulationSeries`:61, _+1 more_ |
 | `src/lib/recentSearchItems.ts` | 134 | `RecentSearchItemKind`:3, `RecentSearchJumpPayload`:13, `RecentSearchSelection`:24, `RECENT_SEARCH_UPDATED_EVENT`:44, `loadRecentSearchItems`:72, _+3 more_ |
 | `src/lib/relationshipGraph.ts` | 1916 | `CharacterNode`:4, `ConnectionType`:14, `RelationshipLink`:16, `TYPE_CONFIG`:28, `CanonicalRelationshipEntry`:39, _+5 more_ |

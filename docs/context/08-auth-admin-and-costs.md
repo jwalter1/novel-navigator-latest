@@ -14,7 +14,7 @@ Documents Novel Navigator's zero-IAM Firebase RS256 authentication, admin RBAC, 
   1. `attachAuthUserMiddleware` attaches `req.authUser` (`null` for guests).
   2. `apiCostContextMiddleware` initializes `AsyncLocalStorage` context (`module`, `purpose`, `callType`, `novelId`, `route`, `userEmail`).
   3. Route-level guards mount `requireAdminMiddleware`, `guardS3AccessMiddleware`, and `enforceApiQuota("ai" | "tts")` strictly BEFORE any domain `register*Routes(...)`.
-- **S3 Namespace & Path Traversal Containment (`guardS3AccessMiddleware`)**: Blocks `..` and null bytes on all S3 keys/prefixes; restricts non-admin `/api/s3/put-object-post`, `/api/s3/delete`, and `users/...` reads strictly to `users/<req.authUser.uid>/`; blocks non-admin root/user listings on `/api/s3/list`.
+- **S3 Namespace & Path Traversal Containment (`guardS3AccessMiddleware`, `server/localS3Emulator.ts`)**: Blocks `..` and null bytes across `key`, `prefix`, `sourceKey`, `destinationKey`, and `novelId`; restricts non-admin `/api/s3/put-object-post` (and emulator `/upload-json-post` alias), `/api/s3/delete`, and `users/...` reads strictly to `users/<req.authUser.uid>/`; blocks non-admin root/user listings on `/api/s3/list`; local S3 fallback routes all disk access through `resolveSafeLocalS3Path()`.
 - **Daily Quota Buckets (`enforceApiQuota`)**: Tracks UTC-day usage per `uid:<uid>` (default 300 AI / 600 TTS) or `ip:<ip>` (default 50 AI / 150 TTS) in memory + atomic `.tmp` rename to `.runtime-data/api-usage-quota.json`. Admin is exempt (`X-API-Quota-Limit: unlimited`).
 - **4-Layer Durable Cost Ledger (`server/apiCostTracker.ts`)**: `instrumentGenAI` Proxy + manual `recordApiCostEvent` write to RAM ring (50k cap) → local JSONL (`.runtime-data/api-cost-ledger.jsonl`) → Neon PostgreSQL (`api_cost_events`, parameterized SQL) → fallback S3 snapshot (`_system/api-cost-ledger.json`), redacting any API key patterns from error messages.
 
@@ -25,6 +25,10 @@ Documents Novel Navigator's zero-IAM Firebase RS256 authentication, admin RBAC, 
 3. **Instrumented AI/TTS Call**: Route invokes `instrumentGenAI(ai)` or `recordApiCostEvent()` → computes exact token + thinking + cached + media + grounding USD cost via `MODEL_PRICING_CATALOG` → persists to RAM, JSONL, and PostgreSQL.
 4. **Admin Cost & User Management**: Admin panel queries `GET /api/admin/cost-dashboard/summary`, exports `GET /api/admin/cost-dashboard/export.csv`, clears via `POST /api/admin/cost-dashboard/clear`, inspects users via `GET /api/admin/users`, and monitors compliance via `GET /api/admin/facebook-data-deletions`.
 5. **Account & Facebook Deletion**: Users delete their own account via `DELETE /api/user/account`; Meta webhook hits `POST /api/facebook/data-deletion` and returns a signed confirmation status URL (`/data-deletion/facebook/:code`, `/api/facebook/data-deletion/status/:code`).
+
+### Tier-2 Submodule Design Cards
+- [`docs/context/08-auth-admin-and-costs/persistence-timers-and-test-isolation.md`](./08-auth-admin-and-costs/persistence-timers-and-test-isolation.md) — `.unref?.()` debounced quota/S3 timers and `VITEST === "true"` isolation guards in `authAndQuota.ts` & `apiCostTracker.ts`.
+- [`docs/context/08-auth-admin-and-costs/s3-access-guard-and-local-emulator.md`](./08-auth-admin-and-costs/s3-access-guard-and-local-emulator.md) — Multi-param `guardS3AccessMiddleware` enforcement and path-confined `server/localS3Emulator.ts`.
 
 ## 4. Pitfalls & Gotchas
 

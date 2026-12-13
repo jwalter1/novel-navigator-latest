@@ -3,14 +3,16 @@ import type { S3Client } from "@aws-sdk/client-s3";
 import type { GoogleGenAI } from "@google/genai";
 import { requireAdminMiddleware } from "./authAndQuota.ts";
 import {
-  bulkUpsertReimportQueueInS3,
-  getArchivedBookIdsSet,
   loadImportedCatalogNovelsFromS3,
   loadImportedCatalogRecordsFromS3,
   patchImportedCatalogManifestOriginalPageLengths,
   patchImportedCatalogManifestTranslators,
   patchImportedCatalogManifestWorkAuthorityIds,
-} from "./bookImportPipeline.ts";
+} from "./importedCatalogManifest.ts";
+import {
+  bulkUpsertReimportQueueInS3,
+  getArchivedBookIdsSet,
+} from "./reimportAndArchiveStore.ts";
 import { detectTranslatorsForCatalog } from "./translatorDetector.ts";
 import { backfillOriginalPageLengthsForCatalog } from "./originalPageLengthLookup.ts";
 import { resolveWorkAuthorityIdsForCatalog } from "./workAuthorityResolver.ts";

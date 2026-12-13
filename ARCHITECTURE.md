@@ -2,18 +2,18 @@
 
 ## 1. Abstract
 
-Novel Navigator is a full-stack interactive literary reader and visual-novel adaptation library powered by a **React + Vite + Tailwind** frontend (`src/`) and an **Express + TypeScript** backend (`server.ts`, `server/`). Persistence uses a hybrid architecture: **AWS S3** (or local S3 emulator) stores gzipped catalog bundles, novel JSONs, popular highlights, covers, animated cover MP4s, user settings/prompt configs, and audio; **Neon PostgreSQL (Drizzle + pgvector)** powers full-text/semantic search, user reading state/annotations, and API cost analytics; **Firebase Auth** provides RS256 JWT identity. This document is the compact **Tier-0 Router**—read only this file first, then load strictly the 1–2 **Tier-1 JIT Context Cards** (`docs/context/*.md`) relevant to your task.
+Novel Navigator is a full-stack interactive literary reader and visual-novel adaptation library powered by a **React + Vite + Tailwind** frontend (`src/`) and an **Express + TypeScript** backend (`server.ts`, `server/`). Persistence uses a hybrid architecture: **AWS S3** (or local S3 emulator) stores gzipped catalog bundles, novel JSONs, popular highlights, covers, animated cover MP4s, user settings/prompt configs, and audio; **Neon PostgreSQL (Drizzle + pgvector)** powers full-text/semantic search, user reading state/annotations, and API cost analytics; **Firebase Auth** provides RS256 JWT identity. This document is the compact **Tier-0 Router**—read ONLY this file plus the 1–2 **Tier-1 Domain Cards** (`docs/context/*.md`) matching your task, drill into **Tier-2 Submodule Design Cards** (`docs/context/<domain>/*.md`) only when modifying those subsystems, and always `grep` `CODE_INDEX.md` or large source files (`src/App.tsx`, `server/bookImportPipeline.ts`) for targeted line ranges instead of loading whole files into context.
 
 ## 2. Design Patterns, Algorithms & Mechanisms
 
-- **Two-Tier Just-In-Time (JIT) Context Offloading**: Keeps `ARCHITECTURE.md` and every `docs/context/*.md` card ≤ 180 lines (enforced by Vitest) so engineering sessions load ~120–260 lines of targeted context instead of scanning 90k+ lines of code.
+- **Three-Tier Just-In-Time (JIT) Context Tree**: Keeps `ARCHITECTURE.md` (Tier-0), every Tier-1 domain card (`docs/context/*.md`), and every Tier-2 submodule design card (`docs/context/<domain>/*.md`) ≤ 180 lines (enforced by Vitest) so engineering sessions traverse only the exact branch they need instead of scanning 90k+ lines of code.
 - **Middleware-First Security Chain**: `server.ts` mounts `attachAuthUserMiddleware` → `apiCostContextMiddleware` → route-level `requireAdminMiddleware` / `guardS3AccessMiddleware` / `enforceApiQuota` BEFORE mounting any `register*Routes(...)` domain module.
 - **Rule of Two → Deterministic Automation**: Repeated manual checks and multi-step procedures are codified into `npm run check` (`tsc --noEmit && vitest run && npm run index:code`), Vitest contract/invariant tests (`tests/architectureInvariants.test.ts`, `tests/routeContracts.test.ts`), and shared pure helpers (`src/lib/`, `server/geminiImageHelper.ts`, `server/geminiRouteUtils.ts`).
 - **Local-First Durability & Multi-Tier Caching**: Client state uses IndexedDB/localStorage + debounced keepalive sync outbox (`src/services/syncOutboxService.ts`); media uses RAM LRU → IndexedDB → Service Worker → S3/CDN (`src/components/CachedAsset.tsx`); catalog bundles use ETag + gzip + single-flight write locks (`server/catalogStore.ts`).
 
 ## 3. JIT Context Routing Table & Recursive Protocol
 
-Load ONLY the card(s) matching your task (detailed file & route inventory: [`CODE_INDEX.md`](./CODE_INDEX.md)):
+Load ONLY the 1–2 card(s) matching your task (`grep` [`CODE_INDEX.md`](./CODE_INDEX.md) for routes/files instead of reading the whole ~58 KB index, and read only targeted line windows on large files):
 
 | Task / Feature Area | Tier-1 JIT Context Card |
 | --- | --- |
@@ -33,11 +33,12 @@ Load ONLY the card(s) matching your task (detailed file & route inventory: [`COD
 - **Mobile Landing Header**: Keep the History button omitted on mobile landing; keep iPhone/mobile search modals trivially dismissible via tap-outside or explicit close button.
 - **Queue Completion Refresh**: Completed items in `ImportQueueModal` must trigger `handleRefreshLibrary` via `mergeCatalogMetadata` so newly published books appear immediately.
 
-### Recursive Self-Improvement Loop (Run on Every Major Pass)
-1. **Bottom-Up Hotspot Spot-Checks**: Read actual low-level hotspot files before trusting docs; fix any drift in `docs/context/*.md` immediately.
+### Recursive Self-Improvement Loop (Run Only on Major / Structural Passes)
+Skip doc updates on small localized bug fixes, copy edits, or single-file tweaks; run this loop only when making structural changes or fixing recurring defects:
+1. **Bottom-Up Hotspot Spot-Checks (Triggered by Serial Bug Fixes)**: Whenever a specific module experiences serial bug fixes (recurring or consecutive defects in the same file/subsystem), trigger a bottom-up spot-check on that module—read its relevant implementation slice before trusting docs, trace structural root causes, and fix any drift in its Tier-1 (`docs/context/*.md`) and Tier-2 (`docs/context/<domain>/*.md`) cards.
 2. **Rule of Two → Deterministic Automation**: When a manual check or coding pattern repeats twice, solidify it into a pure helper, CLI check, or Vitest invariant (`tests/architectureInvariants.test.ts`).
-3. **Progressive JIT Context Offloading**: Keep this router and every Tier-1 card ≤ 180 lines; split any growing domain into a focused card rather than bloating Tier-0.
-4. **Macro Architecture Cost-Benefit Check**: Re-evaluate `docs/context/09-macro-architecture-horizon.md` triggers whenever a hotspot grows or slows down feature work.
+3. **Progressive JIT Context Tree Offloading**: Keep Tier-0, every Tier-1 card, and every Tier-2 leaf ≤ 180 lines; on **major or structural changes** (new modules, extracted stages/hooks, or changed data paths—not small fixes), record or update the focused Tier-2 design leaf under `docs/context/<parent-domain>/` and link it from its parent Tier-1 card.
+4. **Macro Architecture Cost-Benefit Check**: Re-evaluate `docs/context/09-macro-architecture-horizon.md` triggers only when a spotted hotspot continues accumulating serial defects or slows down feature work (do not proactively load Card 09 on routine feature/bug tasks).
 
 ## 4. Pitfalls & Gotchas
 

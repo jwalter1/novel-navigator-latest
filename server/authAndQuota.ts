@@ -338,11 +338,13 @@ function hasUnsafePathSegments(key: string): boolean {
 
 /**
  * Protects S3 routes so:
- * - Path traversal segments (`..`) are always blocked.
- * - Writes/deletes via `/api/s3/put-object-post` and `/api/s3/delete` are allowed for
- *   admin (`jwalter1@gmail.com`) on any key, or for signed-in users ONLY within
- *   their own `users/<uid>/` namespace.
- * - Reads/listings targeting `users/...` require either admin or the matching `uid`.
+ * - Path traversal segments (`..`) and null bytes are always blocked across
+ *   `key`, `prefix`, `sourceKey`, `destinationKey`, and `novelId`.
+ * - Writes/deletes via `/api/s3/put-object-post`, `/api/s3/upload-json-post`,
+ *   and `/api/s3/delete` are allowed for admin (`jwalter1@gmail.com`) on any
+ *   key, or for signed-in users ONLY within their own `users/<uid>/` namespace.
+ * - Reads/listings/copies targeting `users/...` require either admin or the
+ *   matching `uid`.
  */
 export async function guardS3AccessMiddleware(
   req: Request,
@@ -356,16 +358,27 @@ export async function guardS3AccessMiddleware(
 
   const fullPath = `${req.baseUrl || ""}${req.path}`.replace(/\/+$/, "");
   const method = req.method.toUpperCase();
-  const key = normalizeS3ObjectKey(
-    (req.body && typeof req.body === "object" ? req.body.key : undefined) ??
-      req.query.key,
+  const bodyObj = req.body && typeof req.body === "object" ? req.body : undefined;
+  const key = normalizeS3ObjectKey(bodyObj?.key ?? req.query.key);
+  const prefix = normalizeS3ObjectKey(bodyObj?.prefix ?? req.query.prefix);
+  const sourceKey = normalizeS3ObjectKey(bodyObj?.sourceKey ?? req.query.sourceKey);
+  const destinationKey = normalizeS3ObjectKey(
+    bodyObj?.destinationKey ?? req.query.destinationKey,
   );
-  const prefix = normalizeS3ObjectKey(
-    (req.body && typeof req.body === "object" ? req.body.prefix : undefined) ??
-      req.query.prefix,
-  );
+  const rawNovelId = bodyObj?.novelId ?? req.query.novelId;
+  const novelId = typeof rawNovelId === "string" ? rawNovelId.trim() : "";
 
-  if (hasUnsafePathSegments(key) || hasUnsafePathSegments(prefix)) {
+  const hasInvalidNovelId =
+    Boolean(novelId) &&
+    (hasUnsafePathSegments(novelId) || novelId.includes("/") || novelId.includes("\\"));
+
+  if (
+    hasUnsafePathSegments(key) ||
+    hasUnsafePathSegments(prefix) ||
+    hasUnsafePathSegments(sourceKey) ||
+    hasUnsafePathSegments(destinationKey) ||
+    hasInvalidNovelId
+  ) {
     res.status(400).json({
       error: "INVALID_KEY",
       message: "Invalid storage key path.",
@@ -374,7 +387,8 @@ export async function guardS3AccessMiddleware(
   }
 
   const isUserScopedMutation =
-    (method === "POST" && fullPath === "/api/s3/put-object-post") ||
+    (method === "POST" &&
+      (fullPath === "/api/s3/put-object-post" || fullPath === "/api/s3/upload-json-post")) ||
     (method === "DELETE" && fullPath === "/api/s3/delete");
 
   if (isUserScopedMutation) {
@@ -412,23 +426,25 @@ export async function guardS3AccessMiddleware(
     }
   }
 
-  const target = key || prefix;
-  if (target.toLowerCase().startsWith("users/")) {
-    if (!req.authUser) {
-      res.status(401).json({
-        error: "AUTHENTICATION_REQUIRED",
-        message: "Sign in to access user storage records.",
-      });
-      return;
-    }
-    if (!req.authUser.isAdmin) {
-      const ownPrefix = `users/${req.authUser.uid}/`;
-      if (!target.startsWith(ownPrefix)) {
-        res.status(403).json({
-          error: "FORBIDDEN_STORAGE_KEY",
-          message: "You may only access your own user storage records.",
+  const targets = [key, prefix, sourceKey, destinationKey].filter(Boolean);
+  for (const target of targets) {
+    if (target.toLowerCase().startsWith("users/")) {
+      if (!req.authUser) {
+        res.status(401).json({
+          error: "AUTHENTICATION_REQUIRED",
+          message: "Sign in to access user storage records.",
         });
         return;
+      }
+      if (!req.authUser.isAdmin) {
+        const ownPrefix = `users/${req.authUser.uid}/`;
+        if (!target.startsWith(ownPrefix)) {
+          res.status(403).json({
+            error: "FORBIDDEN_STORAGE_KEY",
+            message: "You may only access your own user storage records.",
+          });
+          return;
+        }
       }
     }
   }

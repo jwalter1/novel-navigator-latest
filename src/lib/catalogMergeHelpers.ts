@@ -78,3 +78,61 @@ export function applyCoverUpdateToNovel(
     metadata: { ...novel.metadata, coverImage: versionedCoverUrl },
   };
 }
+
+export function mergeHydratedBaseMetadata(
+  prev: readonly NovelMetadata[],
+  base: readonly NovelMetadata[],
+): NovelMetadata[] {
+  if (prev.length === 0) return [...base];
+  const baseIds = new Set(base.map((m) => m.id));
+  const extras = prev.filter((m) => !baseIds.has(m.id));
+  return extras.length > 0 ? [...base, ...extras] : [...base];
+}
+
+export function filterVisibleLibraryMetadata(
+  allMetadata: NovelMetadata[],
+  archivedNovelIdSet: ReadonlySet<string>,
+): NovelMetadata[] {
+  return archivedNovelIdSet.size === 0
+    ? allMetadata
+    : allMetadata.filter((m) => !archivedNovelIdSet.has(m.id));
+}
+
+export function resolveActiveTitleMetadata(
+  selectedNovelId: string | null,
+  novel: Novel | null,
+  allMetadata: readonly NovelMetadata[],
+  staticMetadata: readonly NovelMetadata[] = [],
+): NovelMetadata | null {
+  if (!selectedNovelId) return novel?.metadata ?? null;
+  const catalogMeta =
+    allMetadata.find((m) => m.id === selectedNovelId) ||
+    staticMetadata.find((m) => m.id === selectedNovelId) ||
+    null;
+  if (novel?.metadata?.id === selectedNovelId) {
+    return catalogMeta ? { ...novel.metadata, ...catalogMeta } : novel.metadata;
+  }
+  return catalogMeta;
+}
+
+export function extractUniqueGenresFromMetadata(
+  raw: string | string[] | undefined,
+): string[] {
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : [raw];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    for (const part of item.split(/\s*[,;·•|/]\s*/)) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(cleaned);
+    }
+  }
+  return result;
+}
+
