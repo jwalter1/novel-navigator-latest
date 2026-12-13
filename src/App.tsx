@@ -148,6 +148,7 @@ import {
   CachedAsset,
   preloadCachedAsset,
   getCachedAssetObjectUrl,
+  invalidateCachedImageUrl,
 } from "./components/CachedAsset";
 import type { AdminTab } from "./components/AdminPanel";
 import type { ReadingChatContext } from "./components/ReaderChatModal";
@@ -167,6 +168,11 @@ import {
   type VisualStageNavMenu,
 } from "./components/VisualStageHeader";
 import { MenuQuickJumpBar } from "./components/MenuQuickJumpBar";
+import {
+  RegeneratePortraitModal,
+  PortraitHistoryModal,
+  CharacterLoreModal,
+} from "./components/CharacterPortraitModals";
 import type { ReadingSessionSummaryData } from "./components/ReadingSessionSummaryModal";
 import { VocabHoverCard, VocabHoverWindowState } from "./components/VocabHoverCard";
 import { VocabWordTooltip } from "./components/VocabWordTooltip";
@@ -371,6 +377,7 @@ import {
   syncAllProgressFromCloud,
   subscribeToProgress,
   getBookCompletion,
+  isValidProgressSummary,
 } from "./services/progressService";
 import {
   countWords,
@@ -479,9 +486,15 @@ import {
   getAssignmentsKey,
   resolveCoverImage,
   resolveCoverThumbnail,
+  applyCoverCacheVersion,
   mergeAssignmentsForFilter,
 } from "./lib/resolutionUtils";
 import { generateImage } from "./services/imageService";
+import {
+  mergeCatalogMetadata,
+  applyCoverUpdateToMetadataList,
+  applyCoverUpdateToNovel,
+} from "./lib/catalogMergeHelpers";
 
 const EMPTY_ARRAY: any[] = [];
 const EMPTY_OBJECT: any = {};
@@ -971,6 +984,9 @@ export default function App() {
     };
   }, []);
 
+  const [allMetadata, setAllMetadata] = useState(() => [...NOVELS_METADATA]);
+  const [coverRefreshVersion, setCoverRefreshVersion] = useState(0);
+
   const { readPages, totalPages: novelTotalPages, completionPercent } = useMemo(() => {
     if (!selectedNovelId || !isMenuOpen) {
       return { readPages: 0, totalPages: 0, completionPercent: 0 };
@@ -980,6 +996,7 @@ export default function App() {
     );
     const metaForVersion =
       (isCurrentNovelLoaded ? novel?.metadata : undefined) ||
+      allMetadata.find((m) => m.id === selectedNovelId) ||
       NOVELS_METADATA.find((m) => m.id === selectedNovelId);
     const rawVersion: BookVersion =
       bookVersions[selectedNovelId] ||
@@ -996,8 +1013,14 @@ export default function App() {
     const progress = getProgress(selectedNovelId, version);
 
     if (!isCurrentNovelLoaded || !novel) {
+      const hasValidSummary = isValidProgressSummary(
+        progress.summary,
+        progress,
+        selectedNovelId,
+        version,
+      );
       if (
-        progress.summary &&
+        hasValidSummary &&
         typeof progress.summary.totalBookPages === "number" &&
         progress.summary.totalBookPages > 0
       ) {
@@ -1016,7 +1039,7 @@ export default function App() {
       const clampedSegmentRead =
         defaultSegmentTotal > 0 ? Math.min(defaultSegmentTotal, localRead) : localRead;
       const pct =
-        typeof progress.summary?.percent === "number"
+        hasValidSummary && typeof progress.summary.percent === "number"
           ? progress.summary.percent
           : defaultSegmentTotal > 0
             ? Math.min(100, Math.round((clampedSegmentRead / defaultSegmentTotal) * 100))
@@ -1090,7 +1113,7 @@ export default function App() {
       totalPages: resolvedTotalBookPages,
       completionPercent: pct,
     };
-  }, [selectedNovelId, novel, bookVersions, isMenuOpen, progressRefreshKey]);
+  }, [selectedNovelId, novel, allMetadata, bookVersions, isMenuOpen, progressRefreshKey]);
 
   const [pinnedNovelIds, setPinnedNovelIds] = useState<string[]>(() => {
     try {
@@ -1155,7 +1178,6 @@ export default function App() {
     [user?.uid],
   );
 
-  const [allMetadata, setAllMetadata] = useState(() => [...NOVELS_METADATA]);
   const [isCatalogLoading, setIsCatalogLoading] = useState(
     () => !isCoreCatalogHydrated() && NOVELS_METADATA.length === 0,
   );
@@ -1414,13 +1436,14 @@ export default function App() {
     [],
   );
 
-  const handleRefreshLibrary = useCallback(async () => {
+  const handleRefreshLibrary = useCallback(async (options?: { forceRefresh?: boolean }) => {
+    const forceRefresh = Boolean(options?.forceRefresh);
     try {
       const [, bootstrap, globalSettings] = await Promise.all([
-        ensureCoreCatalogLoaded().catch((e) => {
+        ensureCoreCatalogLoaded({ forceRefresh }).catch((e) => {
           console.error("Failed to load core catalog during refresh:", e);
         }),
-        fetchCatalogBootstrap(),
+        fetchCatalogBootstrap({ forceRefresh }),
         user
           ? loadGlobalSettingsFromCloud(user.uid).catch((e) => {
               console.error("Failed to load global settings during refresh:", e);
@@ -1430,42 +1453,32 @@ export default function App() {
       ]);
       const importedList = await listImportedNovels({
         preloadedManifestRecords: bootstrap.records,
+        forceRefresh,
       });
       setArchivedNovelIds(bootstrap.archivedIds);
 
       // Merge with NOVELS_METADATA: reimported records override static metadata by ID, new books append
-      const combined = [...NOVELS_METADATA];
-      importedList.forEach((item) => {
-        const id = item?.metadata?.id || "";
-        const title = item?.metadata?.title || "";
-        if (!id) return;
-
-        const existingByIdIdx = combined.findIndex((c) => c.id === id);
-        if (existingByIdIdx !== -1) {
-          const prev = combined[existingByIdIdx];
-          combined[existingByIdIdx] = {
-            ...prev,
-            ...item.metadata,
-            coverImage: item.metadata.coverImage || prev.coverImage,
-            translatedBy: item.metadata.translatedBy || prev.translatedBy,
-            originalPageLength: item.metadata.originalPageLength ?? prev.originalPageLength,
-            wikidataId: item.metadata.wikidataId || prev.wikidataId,
-            openLibraryWorkId: item.metadata.openLibraryWorkId || prev.openLibraryWorkId,
-            wikipediaUrl: item.metadata.wikipediaUrl || prev.wikipediaUrl,
-            goodreadsRating: item.metadata.goodreadsRating ?? prev.goodreadsRating,
-            goodreadsUrl: item.metadata.goodreadsUrl || prev.goodreadsUrl,
-          };
-          return;
-        }
-
-        const isDuplicateTitle = combined.some(
-          (c) => c.title.toLowerCase() === title.toLowerCase(),
-        );
-        if (!isDuplicateTitle) {
-          combined.push(item.metadata);
-        }
-      });
+      const combined = mergeCatalogMetadata(NOVELS_METADATA, importedList);
       setAllMetadata(combined);
+      setProgressRefreshKey((prev) => prev + 1);
+      if (forceRefresh) {
+        const refreshStamp = Date.now();
+        setAssetVersion(refreshStamp);
+        setCoverRefreshVersion(refreshStamp);
+        setNovel((prev) => {
+          if (!prev) return prev;
+          if (!getCachedNovelData(prev.metadata.id, prev.version)) {
+            return null;
+          }
+          const refreshedMeta = combined.find((m) => m.id === prev.metadata.id);
+          if (refreshedMeta && refreshedMeta.coverImage !== prev.metadata.coverImage) {
+            void invalidateCachedImageUrl(refreshedMeta.coverImage);
+            void invalidateCachedImageUrl(resolveCoverThumbnail(refreshedMeta.coverImage));
+            return { ...prev, metadata: { ...prev.metadata, ...refreshedMeta } };
+          }
+          return prev;
+        });
+      }
 
       if (user) {
         try {
@@ -1549,6 +1562,28 @@ export default function App() {
   useEffect(() => {
     handleRefreshLibrary();
   }, [handleRefreshLibrary]);
+
+  const handleCoverUpdated = useCallback((targetNovelId: string, rawCoverUrl: string) => {
+    if (!targetNovelId || !rawCoverUrl) return;
+    const versionStamp = Date.now();
+    const versionedCoverUrl = applyCoverCacheVersion(rawCoverUrl, versionStamp);
+    void invalidateCachedImageUrl(versionedCoverUrl);
+    void invalidateCachedImageUrl(resolveCoverThumbnail(versionedCoverUrl));
+
+    const staticEntry = NOVELS_METADATA.find((m) => m.id === targetNovelId);
+    if (staticEntry) {
+      staticEntry.coverImage = versionedCoverUrl;
+    }
+
+    setAllMetadata((prev) =>
+      applyCoverUpdateToMetadataList(prev, targetNovelId, versionedCoverUrl),
+    );
+    setNovel((prev) =>
+      applyCoverUpdateToNovel(prev, targetNovelId, versionedCoverUrl),
+    );
+    setAssetVersion(versionStamp);
+    setCoverRefreshVersion(versionStamp);
+  }, []);
 
   const handleRefreshProgress = useCallback(async () => {
     if (!user) return;
@@ -3774,6 +3809,7 @@ Keep the response concise and formatted with markdown.`;
     return saved !== null ? saved === "true" : true;
   });
   const [isAudioLoading, setIsAudioLoading] = useState(false);
+  const [isAudioStarting, setIsAudioStarting] = useState(false);
   const [isElevenLabsActive, setIsElevenLabsActive] = useState(false);
   const [isCacheActive, setIsCacheActive] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
@@ -4153,8 +4189,9 @@ Keep the response concise and formatted with markdown.`;
     const meta =
       catalogMeta || (novel?.metadata?.id === id ? novel.metadata : undefined);
     const resolved = meta ? resolveCoverImage(meta, id) : "";
-    return resolved || `/images/covers/${id}.jpg`;
-  }, [novel, selectedNovelId, allMetadata, globalChapterImageOverrides]);
+    const baseUrl = resolved || `/images/covers/${id}.jpg`;
+    return applyCoverCacheVersion(baseUrl, coverRefreshVersion);
+  }, [novel, selectedNovelId, allMetadata, globalChapterImageOverrides, coverRefreshVersion]);
 
   const titleCoverThumbUrl = useMemo(
     () => (titleCoverUrl ? resolveCoverThumbnail(titleCoverUrl) : ""),
@@ -6093,6 +6130,7 @@ Keep the response concise and formatted with markdown.`;
     }
     stopAudio();
     setIsAudioLoading(false);
+    setIsAudioStarting(false);
     setIsAudioPlaying(false);
     setIsAudioPaused(false);
     audioPlaybackProgressStore.reset();
@@ -6107,6 +6145,7 @@ Keep the response concise and formatted with markdown.`;
     unlockAudio();
     soundscapeEngine.resume();
     setIsScenePaused(false);
+    isManualPausedRef.current = false;
     setIsManualPaused(false);
     setCurrentChapterIndex(cIdx);
     setCurrentSceneIndex(sIdx);
@@ -6128,6 +6167,7 @@ Keep the response concise and formatted with markdown.`;
     unlockAudio();
     soundscapeEngine.resume();
     setIsScenePaused(false);
+    isManualPausedRef.current = false;
     setIsManualPaused(false);
     setCurrentChapterIndex(cIdx);
     setCurrentSceneIndex(sIdx);
@@ -8574,6 +8614,7 @@ Keep the response concise and formatted with markdown.`;
 
     setIsElevenLabsActive(false);
     setIsCacheActive(false);
+    setIsAudioStarting(true);
     setIsAudioPlaying(false);
     setIsAudioPaused(false);
     setErrorMessage(null);
@@ -8635,11 +8676,13 @@ Keep the response concise and formatted with markdown.`;
         currentDialogueRef.current.dialogue !== startIndices.dialogue
       ) {
         setIsAudioLoading(false);
+        setIsAudioStarting(false);
         return;
       }
 
       if (speechResult.audio) {
         setIsAudioLoading(false);
+        setIsAudioStarting(false);
         setIsAudioPlaying(true);
         setIsAutoAdvancePending(false);
         audioPlaybackProgressStore.reset();
@@ -8753,6 +8796,7 @@ Keep the response concise and formatted with markdown.`;
           pendingAutoplayRetryRef.current = true;
         }
       } else if (speechResult.skippedSilent) {
+        setIsAudioStarting(false);
         setIsAudioPlaying(false);
         setIsAudioPaused(false);
         audioPlaybackProgressStore.reset();
@@ -8794,10 +8838,12 @@ Keep the response concise and formatted with markdown.`;
           setIsAutoAdvancePending(false);
         }
       } else {
+        setIsAudioStarting(false);
         setIsAutoAdvancePending(false);
       }
     } catch (error: any) {
       clearLoadingTimer();
+      setIsAudioStarting(false);
       setIsAutoAdvancePending(false);
       if (
         error?.status === 429 ||
@@ -8841,6 +8887,7 @@ Keep the response concise and formatted with markdown.`;
       clearLoadingTimer();
       if (audioRequestIdRef.current === requestId) {
         setIsAudioLoading(false);
+        setIsAudioStarting(false);
         setIsElevenLabsActive(false);
         setIsCacheActive(false);
       }
@@ -8852,10 +8899,29 @@ Keep the response concise and formatted with markdown.`;
   handlePlayAudioRef.current = handlePlayAudio;
 
   useEffect(() => {
-    const retryIfBlocked = () => {
+    const retryIfBlocked = (event: Event) => {
       if (!pendingAutoplayRetryRef.current) return;
       pendingAutoplayRetryRef.current = false;
       void unlockAudio();
+
+      // Never auto-start in capture phase when the user is tapping a play/pause
+      // control, interactive button, active dialogue row, or pressing Space —
+      // otherwise pointerdown starts audio and the following click immediately pauses it.
+      if (
+        event instanceof KeyboardEvent &&
+        (event.key === " " || event.code === "Space")
+      ) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest(
+          '[data-play-pause-control="true"], button, [role="button"], a, input, select, textarea, [data-active-dialogue-row="true"]',
+        )
+      ) {
+        return;
+      }
+
       if (
         isAudioEnabled &&
         isReaderViewReadyRef.current &&
@@ -8874,11 +8940,22 @@ Keep the response concise and formatted with markdown.`;
     };
   }, [isAudioEnabled, isScenePaused]);
 
+  const handleSetAutoAdvance = useCallback((val: boolean) => {
+    isAutoAdvanceRef.current = val;
+    setIsAutoAdvance(val);
+  }, []);
+
+  const handleSetManualPaused = useCallback((val: boolean) => {
+    isManualPausedRef.current = val;
+    setIsManualPaused(val);
+  }, []);
+
   const toggleAudioPlayback = useCallback(() => {
     if (!isAudioEnabled) {
       if (readerViewMode === "visual" && currentDialogue) {
         setIsVisualSilentPlaying((prev) => {
           const next = !prev;
+          isManualPausedRef.current = !next;
           setIsManualPaused(!next);
           return next;
         });
@@ -8889,36 +8966,51 @@ Keep the response concise and formatted with markdown.`;
       unlockAudio();
       const resumed = resumeAudio();
       setIsAudioPaused(false);
+      isManualPausedRef.current = false;
       setIsManualPaused(false);
       if (!resumed) {
         // Paused during an inter-dialogue beat after the previous track finished:
         // seamlessly continue to the next passage (or replay if not auto-advancing).
         if (isAutoAdvanceRef.current) {
           nextDialogueRef.current({ fromAutoAdvance: true });
-        } else if (currentDialogue && !isAudioLoading) {
+        } else if (currentDialogue && !isAudioLoading && !isAudioStarting) {
           void handlePlayAudioRef.current();
         }
       }
-    } else if (isAudioPlaying || isAutoAdvancePending || isAudioLoading) {
+    } else if (
+      isAudioPlaying ||
+      isAutoAdvancePending ||
+      isAudioLoading ||
+      isAudioStarting
+    ) {
       clearPendingAutoAdvance();
-      if (isAudioLoading && !isAudioPlaying && !isAutoAdvancePending) {
+      if (
+        (isAudioLoading || isAudioStarting) &&
+        !isAudioPlaying &&
+        !isAutoAdvancePending
+      ) {
         audioRequestIdRef.current += 1;
         setIsAudioLoading(false);
+        setIsAudioStarting(false);
         setIsAudioPaused(false);
+        isManualPausedRef.current = true;
         setIsManualPaused(true);
       } else {
-        if (isAudioLoading) {
+        if (isAudioLoading || isAudioStarting) {
           audioRequestIdRef.current += 1;
           setIsAudioLoading(false);
+          setIsAudioStarting(false);
         }
         if (isAudioPlaying) {
           pauseAudio();
         }
         setIsAudioPaused(true);
+        isManualPausedRef.current = true;
         setIsManualPaused(true);
       }
-    } else if (currentDialogue && !isAudioLoading) {
+    } else if (currentDialogue && !isAudioLoading && !isAudioStarting) {
       unlockAudio();
+      isManualPausedRef.current = false;
       setIsManualPaused(false);
       void handlePlayAudioRef.current();
     }
@@ -8930,6 +9022,7 @@ Keep the response concise and formatted with markdown.`;
     isAudioEnabled,
     currentDialogue,
     isAudioLoading,
+    isAudioStarting,
     clearPendingAutoAdvance,
   ]);
 
@@ -11735,16 +11828,19 @@ Keep the response concise and formatted with markdown.`;
           isAudioPlaying={isAudioPlaying}
           isAudioPaused={isAudioPaused}
           isAudioLoading={isAudioLoading}
+          isAudioStarting={isAudioStarting}
           isAutoAdvancePending={isAutoAdvancePending}
           isAutoAdvance={isAutoAdvance}
-          onSetAutoAdvance={setIsAutoAdvance}
+          onSetAutoAdvance={handleSetAutoAdvance}
           isManualPaused={isManualPaused}
-          onSetManualPaused={setIsManualPaused}
+          onSetManualPaused={handleSetManualPaused}
           onTogglePlayPause={toggleAudioPlayback}
           onStartOneByOneFromCurrent={() => {
             unlockAudio();
             markReaderViewReady();
+            isAutoAdvanceRef.current = true;
             setIsAutoAdvance(true);
+            isManualPausedRef.current = false;
             setIsManualPaused(false);
             if (isAudioPaused) {
               const resumed = resumeAudio();
@@ -11755,6 +11851,7 @@ Keep the response concise and formatted with markdown.`;
             } else if (
               !isAudioPlaying &&
               !isAudioLoading &&
+              !isAudioStarting &&
               !isAutoAdvancePending
             ) {
               void handlePlayAudio();
@@ -12896,13 +12993,18 @@ Keep the response concise and formatted with markdown.`;
                         <Button
                           variant="ghost"
                           size="icon"
-                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                          data-play-pause-control="true"
+                          className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none touch-manipulation"
                           onPointerDown={(e) => e.stopPropagation()}
                           onPointerUp={(e) => e.stopPropagation()}
                           onClick={togglePauseAudio}
                           title={
                             isAudioEnabled
-                              ? isAudioPaused
+                              ? isAudioPaused ||
+                                (!isAudioPlaying &&
+                                  !isAutoAdvancePending &&
+                                  !isAudioLoading &&
+                                  !isAudioStarting)
                                 ? "Resume Audio (Space)"
                                 : "Pause Audio (Space)"
                               : isVisualSilentPlaying
@@ -12913,7 +13015,10 @@ Keep the response concise and formatted with markdown.`;
                           {(
                             isAudioEnabled
                               ? isAudioPaused ||
-                                (!isAudioPlaying && !isAutoAdvancePending)
+                                (!isAudioPlaying &&
+                                  !isAutoAdvancePending &&
+                                  !isAudioLoading &&
+                                  !isAudioStarting)
                               : !isVisualSilentPlaying
                           ) ? (
                             <Play className="w-4 h-4" />
@@ -13015,17 +13120,26 @@ Keep the response concise and formatted with markdown.`;
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                            data-play-pause-control="true"
+                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none touch-manipulation"
                             onPointerDown={(e) => e.stopPropagation()}
                             onPointerUp={(e) => e.stopPropagation()}
                             onClick={togglePauseAudio}
                             title={
-                              isAudioPaused
+                              isAudioPaused ||
+                              (!isAudioPlaying &&
+                                !isAutoAdvancePending &&
+                                !isAudioLoading &&
+                                !isAudioStarting)
                                 ? "Resume Audio (Space)"
                                 : "Pause Audio (Space)"
                             }
                           >
-                            {isAudioPaused ? (
+                            {isAudioPaused ||
+                            (!isAudioPlaying &&
+                              !isAutoAdvancePending &&
+                              !isAudioLoading &&
+                              !isAudioStarting) ? (
                               <Play className="w-4 h-4" />
                             ) : (
                               <Pause className="w-4 h-4" />
@@ -13035,7 +13149,8 @@ Keep the response concise and formatted with markdown.`;
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                            data-play-pause-control="true"
+                            className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none touch-manipulation"
                             onPointerDown={(e) => e.stopPropagation()}
                             onPointerUp={(e) => e.stopPropagation()}
                             onClick={togglePauseAudio}
@@ -13615,14 +13730,18 @@ Keep the response concise and formatted with markdown.`;
               setIsAdminOpen(true);
             }}
             onBookImported={async () => {
-              await handleRefreshLibrary();
+              await handleRefreshLibrary({ forceRefresh: true });
             }}
+            onRefreshLibrary={async () => {
+              await handleRefreshLibrary({ forceRefresh: true });
+            }}
+            coverRefreshVersion={coverRefreshVersion}
             onBookDeleted={async (deletedId) => {
               if (selectedNovelId === deletedId) {
                 setSelectedNovelId(null);
                 setNovel(null);
               }
-              await handleRefreshLibrary();
+              await handleRefreshLibrary({ forceRefresh: true });
             }}
             onBeginReading={(id, version, viewMode) => {
               landingScrollYRef.current = window.scrollY;
@@ -16313,587 +16432,56 @@ Keep the response concise and formatted with markdown.`;
         </AnimatePresence>
 
         {/* Regenerate Portrait Modal */}
-        <AnimatePresence>
-          {isRegenerateModalOpen && currentCharacter && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className={cn(
-                "fixed inset-0 z-[110] flex items-center justify-center modal-safe-backdrop bg-black/60 backdrop-blur-md",
-                maximizedInlineModals.regeneratePortrait && "modal-maximized-backdrop",
-              )}
-              onPointerDown={(e) => e.stopPropagation()}
-              onPointerUp={(e) => e.stopPropagation()}
-            >
-              <Card
-                className={cn(
-                  "max-w-md w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-8 rounded-none shadow-2xl border flex flex-col",
-                  isDarkMode
-                    ? "bg-[#191613] border-[#3d342b] text-[#ece6dd]"
-                    : "bg-[#dcc7a5] border-[#96784e] text-[#21150c]",
-                  maximizedInlineModals.regeneratePortrait && "modal-maximized-panel",
-                )}
-              >
-                <div className="flex items-start justify-between gap-3 mb-6 shrink-0">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={cn(
-                        "-ml-2 mt-0.5 h-9 w-9 rounded-none shrink-0 transition-colors",
-                        isDarkMode
-                          ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd] dark:hover:bg-[#26201b] dark:hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
-                      )}
-                      onClick={() => setIsRegenerateModalOpen(false)}
-                      aria-label="Back"
-                    >
-                      <ChevronLeft className="w-5 h-5" />
-                    </Button>
-                    <div>
-                      <h2 className="text-2xl font-serif font-bold">
-                        Regenerate Portrait
-                      </h2>
-                      <p className="text-xs font-sans text-[#8b7355] uppercase tracking-widest mt-0.5">
-                        {currentCharacter.name}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <ModalMaximizeButton
-                      isMaximized={Boolean(maximizedInlineModals.regeneratePortrait)}
-                      onToggle={() => toggleInlineModalMaximize("regeneratePortrait")}
-                      className={cn(
-                        "h-9 w-9 rounded-none",
-                        isDarkMode
-                          ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
-                      )}
-                    />
-                    <ModalCloseButton
-                      onClick={() => setIsRegenerateModalOpen(false)}
-                      isDarkMode={isDarkMode}
-                      shape="square"
-                      ariaLabel="Close Regenerate Portrait"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-6">
-                  <div className="space-y-2">
-                    <label className="text-xs font-sans font-semibold uppercase tracking-widest text-[#8b7355]">
-                      Additional Instructions
-                    </label>
-                    <textarea
-                      className={cn(
-                        "w-full h-32 p-4 border rounded-none focus:outline-none transition-colors resize-none font-sans text-sm",
-                        isDarkMode
-                          ? "bg-[#120f0d] border-[#332a22] text-[#ece6dd] placeholder:text-[#786b59] focus:border-[#8b7355]"
-                          : "bg-[#decaa9] border-[#9b7d53] text-[#21150c] placeholder:text-[#8c7d6b] focus:border-[#8b7355]",
-                      )}
-                      placeholder="e.g. 'Wearing a hat', 'Looking angry', 'In the rain'..."
-                      value={spritePromptAddition}
-                      onChange={(e) => setSpritePromptAddition(e.target.value)}
-                    />
-                    <p
-                      className={cn(
-                        "text-[11px] font-serif italic",
-                        isDarkMode ? "text-[#9e8f7c]" : "text-[#6e5f4d]",
-                      )}
-                    >
-                      These instructions will be appended to the base artistic
-                      prompt.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-8 flex gap-4">
-                  <Button
-                    variant="outline"
-                    className={cn(
-                      "flex-1 rounded-none",
-                      isDarkMode
-                        ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#26201b] hover:text-white"
-                        : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-black",
-                    )}
-                    onClick={() => {
-                      setIsRegenerateModalOpen(false);
-                      setSpritePromptAddition("");
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                  <Button
-                    className={cn(
-                      "flex-1 rounded-none flex items-center justify-center gap-2",
-                      isDarkMode
-                        ? "bg-[#d4c5b0] text-[#141210] hover:bg-[#e5d8c5]"
-                        : "bg-[#1a140f] text-[#f5efe6] hover:bg-[#2a2119]",
-                    )}
-                    onClick={() => {
-                      generateSprite(
-                        currentCharacter.id,
-                        true,
-                        spritePromptAddition,
-                      );
-                      setIsRegenerateModalOpen(false);
-                      setSpritePromptAddition("");
-                    }}
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    Regenerate
-                  </Button>
-                </div>
-              </Card>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <RegeneratePortraitModal
+          isOpen={isRegenerateModalOpen}
+          character={currentCharacter}
+          isDarkMode={isDarkMode}
+          isMaximized={Boolean(maximizedInlineModals.regeneratePortrait)}
+          onToggleMaximize={() => toggleInlineModalMaximize("regeneratePortrait")}
+          onClose={() => setIsRegenerateModalOpen(false)}
+          promptAddition={spritePromptAddition}
+          onPromptAdditionChange={setSpritePromptAddition}
+          onRegenerate={(characterId, promptAddition) => {
+            generateSprite(characterId, true, promptAddition);
+          }}
+        />
 
         {/* Portrait History Modal */}
-        <AnimatePresence>
-          {isSpriteHistoryOpen && currentCharacter && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className={cn(
-                "fixed inset-0 z-[100] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm",
-                maximizedInlineModals.spriteHistory && "modal-maximized-backdrop",
-              )}
-              onPointerDown={(e) => e.stopPropagation()}
-              onPointerUp={(e) => e.stopPropagation()}
-            >
-              <Card
-                className={cn(
-                  "max-w-4xl w-full max-h-[var(--modal-safe-max-h)] overflow-y-auto p-8 rounded-none shadow-2xl border flex flex-col",
-                  isDarkMode
-                    ? "bg-[#191613] border-[#3d342b] text-[#ece6dd]"
-                    : "bg-[#dcc7a5] border-[#96784e] text-[#21150c]",
-                  maximizedInlineModals.spriteHistory && "modal-maximized-panel",
-                )}
-              >
-                <div className="flex justify-between items-center mb-6 gap-3 shrink-0">
-                  <div className="flex items-start gap-3">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={cn(
-                        "-ml-2 mt-0.5 h-9 w-9 rounded-none shrink-0 transition-colors",
-                        isDarkMode
-                          ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd] dark:hover:bg-[#26201b] dark:hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910] dark:hover:bg-[#d6c2a2] dark:hover:text-[#241910]",
-                      )}
-                      onClick={() => setIsSpriteHistoryOpen(false)}
-                      aria-label="Back"
-                    >
-                      <ChevronLeft className="w-5 h-5" />
-                    </Button>
-                    <div>
-                      <h2 className="text-2xl font-serif font-bold">
-                        Portrait History
-                      </h2>
-                      <p className="text-xs font-sans text-[#8b7355] uppercase tracking-widest mt-0.5">
-                        {currentCharacter.name}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className={cn(
-                        "text-[10px] font-sans font-semibold uppercase tracking-widest rounded-none h-8 whitespace-nowrap shrink-0",
-                        isDarkMode
-                          ? "border-[#3d342b] bg-transparent text-[#d4c5b0] hover:bg-[#26201b] hover:text-white dark:bg-transparent dark:hover:bg-[#26201b] dark:hover:text-white"
-                          : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-[#1a140f] dark:bg-[#decaa9] dark:hover:bg-[#dac7a8] dark:hover:text-[#1a140f]",
-                      )}
-                      onClick={() => loadS3Sprites()}
-                    >
-                      <RefreshCw className="w-3 h-3 mr-1" />
-                      Sync Cloud
-                    </Button>
-                    <ModalMaximizeButton
-                      isMaximized={Boolean(maximizedInlineModals.spriteHistory)}
-                      onToggle={() => toggleInlineModalMaximize("spriteHistory")}
-                      className={cn(
-                        "h-8 w-8 rounded-none",
-                        isDarkMode
-                          ? "text-[#c9beae] hover:bg-[#26201b] hover:text-[#ece6dd]"
-                          : "text-[#4a3f35] hover:bg-[#b4976c] hover:text-[#241910]",
-                      )}
-                    />
-                    <ModalCloseButton
-                      onClick={() => setIsSpriteHistoryOpen(false)}
-                      isDarkMode={isDarkMode}
-                      shape="square"
-                      ariaLabel="Close Portrait History"
-                    />
-                  </div>
-                </div>
-
-                <div
-                  className={cn(
-                    "overflow-y-auto custom-scrollbar pr-4",
-                    maximizedInlineModals.spriteHistory
-                      ? "flex-1 min-h-0"
-                      : "max-h-[70vh]",
-                  )}
-                >
-                  {(() => {
-                    const currentHistory =
-                      spriteHistory[currentCharacter.id] || [];
-                    const activeSprite = generatedSprites[currentCharacter.id];
-                    const defaultSprite = currentCharacter.image;
-
-                    // Combine them ensuring uniqueness, putting current active at the start
-                    let displayList = [];
-                    if (activeSprite) displayList.push(activeSprite);
-                    displayList.push(...currentHistory);
-                    if (defaultSprite) displayList.push(defaultSprite);
-
-                    // Remove duplicates
-                    displayList = Array.from(new Set(displayList));
-
-                    if (displayList.length === 0) {
-                      return (
-                        <div className="flex flex-col items-center justify-center h-full text-[#8b7355]/70 space-y-4 py-20">
-                          <History className="w-12 h-12 opacity-30" />
-                          <p className="font-serif">
-                            No previous portraits found.
-                          </p>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                        {displayList.map((img, idx) => {
-                          const isActive =
-                            activeSprite === img ||
-                            (!activeSprite && currentCharacter.image === img);
-                          return (
-                            <div
-                              key={idx}
-                              className={cn(
-                                "relative aspect-[3/4] cursor-pointer group border-2 transition-colors duration-200 overflow-hidden",
-                                isActive
-                                  ? "border-[#c4a77d]"
-                                  : isDarkMode
-                                    ? "border-[#2e2822] hover:border-[#8b7355]"
-                                    : "border-[#e2dacb] hover:border-[#8b7355]",
-                              )}
-                              onClick={async () => {
-                                // Fast update
-                                await persistSpriteAssignment(
-                                  currentCharacter.id,
-                                  img,
-                                );
-
-                                // Process upload if it's base64, then update with real URL
-                                let finalUrl = img;
-                                try {
-                                  if (img.startsWith("data:")) {
-                                    const base64Data = img.split(",")[1];
-                                    const s3Res = await fetch(
-                                      "/api/s3/upload",
-                                      {
-                                        method: "POST",
-                                        headers: {
-                                          "Content-Type": "application/json",
-                                        },
-                                        body: JSON.stringify({
-                                          key: `novels/${selectedNovelId}/sprites/${currentCharacter.id}.jpg`,
-                                          base64Data,
-                                          contentType: "image/jpeg",
-                                        }),
-                                      },
-                                    );
-                                    if (s3Res.ok) {
-                                      const s3Data = await s3Res.json();
-                                      finalUrl = s3Data.url;
-                                      // Sync to assignments.json now that we have a real URL
-                                      await persistSpriteAssignment(
-                                        currentCharacter.id,
-                                        finalUrl,
-                                      );
-                                    }
-                                  }
-                                } catch (e) {
-                                  console.error(
-                                    "Failed to update active sprite in S3:",
-                                    e,
-                                  );
-                                }
-
-                                await saveToCache(
-                                  "sprites",
-                                  currentCharacter.id,
-                                  finalUrl,
-                                );
-
-                                setIsSpriteHistoryOpen(false);
-                              }}
-                            >
-                              <CachedAsset
-                                src={img || ""}
-                                alt={`${currentCharacter.name} portrait ${idx + 1}`}
-                                className="w-full h-full object-cover grayscale-[0.05] sepia-[0.05]"
-                                refreshKey={assetVersion}
-                                store="sprites"
-                              />
-                              {img === currentCharacter.image && (
-                                <div className="absolute top-2 left-2 px-2 py-0.5 bg-[#16120e]/85 backdrop-blur-md text-[9px] font-sans font-semibold uppercase tracking-widest text-[#e6dfd3] border border-[#96784e]/40 z-20">
-                                  Default
-                                </div>
-                              )}
-                              {isActive && (
-                                <div className="absolute top-2 right-2 bg-[#16120e]/90 backdrop-blur-md text-amber-200 p-1 border border-amber-400/50 shadow-md z-20">
-                                  <Check className="w-3 h-3" />
-                                </div>
-                              )}
-                              <div className="absolute inset-0 bg-[#16120e]/55 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center z-10">
-                                <span className="text-[#f5efe6] text-[10px] font-sans font-semibold uppercase tracking-widest">
-                                  Select Portrait
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                <div className="mt-8 flex gap-4">
-                  <Button
-                    variant="outline"
-                    className={cn(
-                      "flex-1 rounded-none",
-                      isDarkMode
-                        ? "border-[#3d342b] bg-transparent text-[#ece6dd] hover:bg-[#26201b] hover:text-white"
-                        : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-black",
-                    )}
-                    onClick={() => setIsSpriteHistoryOpen(false)}
-                  >
-                    Close
-                  </Button>
-                  <Button
-                    className={cn(
-                      "flex-1 rounded-none",
-                      isDarkMode
-                        ? "bg-[#d4c5b0] text-[#141210] hover:bg-[#e5d8c5]"
-                        : "bg-[#1a140f] text-[#f5efe6] hover:bg-[#2a2119]",
-                    )}
-                    onClick={() => {
-                      setIsSpriteHistoryOpen(false);
-                      setIsRegenerateModalOpen(true);
-                    }}
-                  >
-                    Generate New
-                  </Button>
-                </div>
-              </Card>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <PortraitHistoryModal
+          isOpen={isSpriteHistoryOpen}
+          character={currentCharacter}
+          selectedNovelId={selectedNovelId}
+          isDarkMode={isDarkMode}
+          isMaximized={Boolean(maximizedInlineModals.spriteHistory)}
+          onToggleMaximize={() => toggleInlineModalMaximize("spriteHistory")}
+          onClose={() => setIsSpriteHistoryOpen(false)}
+          onOpenRegenerate={() => {
+            setIsSpriteHistoryOpen(false);
+            setIsRegenerateModalOpen(true);
+          }}
+          onSyncCloud={() => loadS3Sprites()}
+          spriteHistory={spriteHistory}
+          generatedSprites={generatedSprites}
+          assetVersion={assetVersion}
+          persistSpriteAssignment={persistSpriteAssignment}
+        />
 
         {/* Character Lore Overlay (Mobile & No-Portrait Desktop) */}
-        <AnimatePresence>
-          {isCharLoreOpen &&
-            currentCharacter &&
-            currentCharacter.id !== "narrator" && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className={cn(
-                  "fixed inset-0 z-[150] flex items-center justify-center modal-safe-backdrop bg-black/55 backdrop-blur-sm pointer-events-auto",
-                  shouldShowSprite && "lg:hidden",
-                  maximizedInlineModals.charLore && "modal-maximized-backdrop",
-                )}
-                onClick={() => setIsCharLoreOpen(false)}
-              >
-                <motion.div
-                  initial={{ scale: 0.96, opacity: 0, y: 12 }}
-                  animate={{ scale: 1, opacity: 1, y: 0 }}
-                  exit={{ scale: 0.96, opacity: 0, y: 12 }}
-                  transition={{ duration: 0.18 }}
-                  className={cn(
-                    "max-w-lg w-full max-h-[var(--modal-safe-max-h)] flex flex-col pointer-events-auto",
-                    maximizedInlineModals.charLore && "modal-maximized-panel",
-                  )}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <Card
-                    className={cn(
-                      "p-6 max-h-[var(--modal-safe-max-h)] overflow-y-auto shadow-2xl relative border rounded-none flex flex-col",
-                      isDarkMode
-                        ? "bg-[#181512] border-[#332a22] text-[#ece6dd]"
-                        : "bg-[#dcc7a5] border-[#96784e] text-[#21150c]",
-                      maximizedInlineModals.charLore && "modal-maximized-panel",
-                    )}
-                  >
-                    <div
-                      className={cn(
-                        "space-y-5",
-                        maximizedInlineModals.charLore && "flex-1 flex flex-col min-h-0",
-                      )}
-                    >
-                      <div className="flex justify-between items-start gap-3 pb-3 border-b border-[#96784e]/30 shrink-0">
-                        <div className="min-w-0">
-                          <h3 className="text-2xl font-serif font-bold leading-tight">
-                            {currentCharacter.name}
-                          </h3>
-                          <p className="text-[11px] uppercase tracking-widest font-sans text-[#8b7355] mt-1">
-                            {currentCharacter.gender === "female"
-                              ? "Dramatis Personae · Female"
-                              : "Dramatis Personae · Male"}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <ModalMaximizeButton
-                            isMaximized={Boolean(maximizedInlineModals.charLore)}
-                            onToggle={() => toggleInlineModalMaximize("charLore")}
-                            className={cn(
-                              "h-9 w-9 rounded-none",
-                              isDarkMode
-                                ? "text-[#c9beae] hover:bg-white/10 hover:text-white"
-                                : "text-[#8b7355] hover:bg-[#d4c5b0]/20 hover:text-[#2d1f13]",
-                            )}
-                          />
-                          <ModalCloseButton
-                            onClick={() => setIsCharLoreOpen(false)}
-                            isDarkMode={isDarkMode}
-                            shape="square"
-                            ariaLabel="Close character dossier"
-                          />
-                        </div>
-                      </div>
-
-                      <div
-                        className={cn(
-                          "space-y-5 overflow-y-auto pr-2 custom-scrollbar",
-                          maximizedInlineModals.charLore
-                            ? "flex-1 min-h-0"
-                            : "max-h-[60vh]",
-                        )}
-                      >
-                        {currentCharacter.description && (
-                          <div>
-                            <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
-                              01. Introduction
-                            </h4>
-                            <p
-                              className={cn(
-                                "text-sm leading-relaxed italic font-serif",
-                                isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]",
-                              )}
-                            >
-                              “{currentCharacter.description}”
-                            </p>
-                          </div>
-                        )}
-
-                        {currentCharacter.personality && (
-                          <div className="pt-4 border-t border-[#96784e]/20">
-                            <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
-                              02. Personality & Temperament
-                            </h4>
-                            <p
-                              className={cn(
-                                "text-sm leading-relaxed font-serif",
-                                isDarkMode
-                                  ? "text-[#dfd7ca]"
-                                  : "text-[#21150c]/90",
-                              )}
-                            >
-                              {currentCharacter.personality}
-                            </p>
-                          </div>
-                        )}
-
-                        {currentCharacter.relationships && (
-                          <div className="pt-4 border-t border-[#96784e]/20">
-                            <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
-                              03. Social Context
-                            </h4>
-                            <p
-                              className={cn(
-                                "text-sm leading-relaxed font-serif",
-                                isDarkMode
-                                  ? "text-[#dfd7ca]"
-                                  : "text-[#21150c]/90",
-                              )}
-                            >
-                              {currentCharacter.relationships}
-                            </p>
-                          </div>
-                        )}
-
-                        {currentCharacter.significance && (
-                          <div className="pt-4 border-t border-[#96784e]/20">
-                            <h4 className="text-[11px] uppercase tracking-widest font-sans font-semibold text-[#8b7355] mb-1.5">
-                              04. Literary Significance
-                            </h4>
-                            <p
-                              className={cn(
-                                "text-sm leading-relaxed font-serif",
-                                isDarkMode
-                                  ? "text-[#dfd7ca]"
-                                  : "text-[#21150c]/90",
-                              )}
-                            >
-                              {currentCharacter.significance}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mt-6 pt-4 border-t border-[#96784e]/30 flex justify-between items-center gap-3">
-                      <div className="text-[10px] uppercase tracking-widest font-sans text-[#8b7355] truncate">
-                        <span>
-                          {novel?.metadata.author
-                            ? `${novel.metadata.author} Archives`
-                            : "Literary Archives"}
-                        </span>
-                        {novel?.metadata.translatedBy && (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>Translated by {novel.metadata.translatedBy}</span>
-                          </>
-                        )}
-                        {novel?.metadata.year && (
-                          <>
-                            <span aria-hidden="true"> · </span>
-                            <span>{novel.metadata.year} Edition</span>
-                          </>
-                        )}
-                      </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => {
-                          setIsCharLoreOpen(false);
-                          setDramatisPersonaeInitialCharId(currentCharacter.id);
-                          setIsDramatisPersonaeOpen(true);
-                        }}
-                        className={cn(
-                          "h-8 px-3 text-xs rounded-none whitespace-nowrap shrink-0",
-                          isDarkMode
-                            ? "border-[#4a3f35] bg-transparent text-[#ece6dd] hover:bg-white/10 hover:text-white"
-                            : "border-[#c9beae] bg-[#decaa9] text-[#21150c] hover:bg-[#b99d73] hover:text-black",
-                        )}
-                      >
-                        Browse Full Cast
-                      </Button>
-                    </div>
-                  </Card>
-                </motion.div>
-              </motion.div>
-            )}
-        </AnimatePresence>
+        <CharacterLoreModal
+          isOpen={isCharLoreOpen}
+          character={currentCharacter}
+          novelMetadata={novel?.metadata}
+          shouldShowSprite={shouldShowSprite}
+          isDarkMode={isDarkMode}
+          isMaximized={Boolean(maximizedInlineModals.charLore)}
+          onToggleMaximize={() => toggleInlineModalMaximize("charLore")}
+          onClose={() => setIsCharLoreOpen(false)}
+          onBrowseFullCast={(characterId) => {
+            setIsCharLoreOpen(false);
+            setDramatisPersonaeInitialCharId(characterId);
+            setIsDramatisPersonaeOpen(true);
+          }}
+        />
 
         {/* Navigation Modal */}
         <AnimatePresence>
@@ -17052,6 +16640,7 @@ Keep the response concise and formatted with markdown.`;
                         user={user}
                         assetVersion={assetVersion}
                         onUpdateAssetVersion={setAssetVersion}
+                        onCoverUpdated={handleCoverUpdated}
                         activeTab={adminActiveTab}
                         onActiveTabChange={setAdminActiveTab}
                         globalPageImageOverrides={
@@ -17493,14 +17082,17 @@ Keep the response concise and formatted with markdown.`;
                 setIsMenuOpen(true);
               }}
               onBookImported={async () => {
-                await handleRefreshLibrary();
+                await handleRefreshLibrary({ forceRefresh: true });
+              }}
+              onRefreshLibrary={async () => {
+                await handleRefreshLibrary({ forceRefresh: true });
               }}
               onBookDeleted={async (deletedId) => {
                 if (selectedNovelId === deletedId) {
                   setSelectedNovelId(null);
                   setNovel(null);
                 }
-                await handleRefreshLibrary();
+                await handleRefreshLibrary({ forceRefresh: true });
               }}
             />
           </Suspense>

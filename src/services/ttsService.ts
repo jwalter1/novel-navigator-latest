@@ -812,8 +812,11 @@ export function pauseAudio() {
 export function resumeAudio(): boolean {
   if (
     sharedAudioElement &&
+    !sharedAudioElement.error &&
     sharedAudioElement.src &&
     sharedAudioElement.src !== window.location.href &&
+    sharedAudioElement.src !== SILENT_AUDIO_OR_WAV &&
+    !sharedAudioElement.src.startsWith('data:') &&
     !sharedAudioElement.ended
   ) {
     sharedAudioElement.play().catch(err => {
@@ -1022,6 +1025,7 @@ export async function playAudio(
   const canHotSwapStandby = Boolean(
     standbyAudioElement &&
       !standbyAudioElement.error &&
+      (isStandbyAudioUnlocked || !isSharedAudioUnlocked) &&
       primedStandbyUrl === url &&
       standbyAudioElement.src === url,
   );
@@ -1030,6 +1034,9 @@ export async function playAudio(
     const oldActive = sharedAudioElement;
     sharedAudioElement = standbyAudioElement;
     standbyAudioElement = oldActive;
+    const wasSharedUnlocked = isSharedAudioUnlocked;
+    isSharedAudioUnlocked = isStandbyAudioUnlocked;
+    isStandbyAudioUnlocked = wasSharedUnlocked;
     primedStandbyUrl = null;
     if (sharedAudioElement.currentTime > 0) {
       try {

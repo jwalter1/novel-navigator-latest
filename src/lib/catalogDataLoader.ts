@@ -146,7 +146,10 @@ async function writeBrowserCacheJson(url: string, data: unknown): Promise<void> 
   }
 }
 
-async function fetchBundleWithRetry(url: string): Promise<unknown> {
+async function fetchBundleWithRetry(
+  url: string,
+  forceRefresh = false,
+): Promise<unknown> {
   const retryDelays = [300, 900, 2000];
   let lastError: unknown = null;
 
@@ -154,6 +157,7 @@ async function fetchBundleWithRetry(url: string): Promise<unknown> {
     try {
       const response = await fetch(url, {
         headers: { Accept: "application/json" },
+        ...(forceRefresh ? { cache: "no-store" as RequestCache } : {}),
       });
       if (!response.ok) {
         if (response.status >= 500 || response.status === 429 || response.status === 408) {
@@ -197,7 +201,7 @@ async function loadCatalogBundle(
   }
 
   const endpoint = resolveBackendUrl(`/api/catalog/${kind}`);
-  const fetchUrl = forceRefresh ? `${endpoint}?refresh=1` : endpoint;
+  const fetchUrl = forceRefresh ? `${endpoint}?refresh=1&_t=${Date.now()}` : endpoint;
 
   const task = (async () => {
     let hydratedFromCache = false;
@@ -210,7 +214,7 @@ async function loadCatalogBundle(
     }
 
     const revalidateFromNetwork = async () => {
-      const fresh = await fetchBundleWithRetry(fetchUrl);
+      const fresh = await fetchBundleWithRetry(fetchUrl, forceRefresh);
       await applyBundlePayload(kind, fresh);
       networkRevalidated.add(kind);
       void writeBrowserCacheJson(endpoint, fresh);

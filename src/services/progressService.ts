@@ -241,7 +241,7 @@ function computeProgressSummary(progress: ProgressData, chapters: any[]): Progre
   };
 }
 
-function isValidProgressSummary(
+export function isValidProgressSummary(
   summary: unknown,
   progress: ProgressData,
   novelId: string,

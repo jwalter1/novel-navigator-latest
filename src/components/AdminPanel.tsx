@@ -73,6 +73,8 @@ import {
 import {
   resolveSceneBackground,
   resolveCoverImage,
+  resolveCoverThumbnail,
+  applyCoverCacheVersion,
   getDeterministicSceneKey,
   getDeterministicPageKey,
   getAssignmentsKey,
@@ -115,7 +117,7 @@ import {
   resolveAssetContextFromKey,
 } from "../lib/backgroundPromptUtils";
 import { sanitizeVisualPrompt } from "../lib/visualPromptSanitizer";
-import { CachedAsset } from "./CachedAsset";
+import { CachedAsset, invalidateCachedImageUrl } from "./CachedAsset";
 import { NOVEL_THEMES } from "../data/thematicBackgrounds";
 import { loadNovelThemes } from "../lib/thematicBackgroundsLoader";
 import { subscribeCatalogHydration } from "../lib/catalogDataLoader";
@@ -149,6 +151,7 @@ interface AdminPanelProps {
   user: User | null;
   assetVersion: number;
   onUpdateAssetVersion: (v: number) => void;
+  onCoverUpdated?: (novelId: string, coverUrl: string) => void;
   activeTab?: AdminTab;
   onActiveTabChange?: (tab: AdminTab) => void;
   // Synced states
@@ -467,6 +470,7 @@ export function AdminPanel({
   user,
   assetVersion,
   onUpdateAssetVersion,
+  onCoverUpdated,
   activeTab: controlledActiveTab,
   onActiveTabChange,
   globalPageImageOverrides = {},
@@ -2200,10 +2204,17 @@ export function AdminPanel({
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success && data.coverUrl) {
-        onUpdateAssetVersion(Date.now());
+        const versionStamp = Date.now();
+        const versionedCoverUrl = applyCoverCacheVersion(data.coverUrl, versionStamp);
+        void invalidateCachedImageUrl(versionedCoverUrl);
+        void invalidateCachedImageUrl(resolveCoverThumbnail(versionedCoverUrl));
         const meta = novels.find((n) => n.id === id);
-        const sep = data.coverUrl.includes("?") ? "&" : "?";
-        if (meta) meta.coverImage = `${data.coverUrl}${sep}v=${Date.now()}`;
+        if (onCoverUpdated) {
+          onCoverUpdated(id, versionedCoverUrl);
+        } else {
+          if (meta) meta.coverImage = versionedCoverUrl;
+          onUpdateAssetVersion(versionStamp);
+        }
         alert(`Successfully generated book cover for ${meta?.title || id}!`);
       } else {
         alert("Failed to generate cover: " + (data.message || data.error || `HTTP ${res.status}`));
@@ -2238,8 +2249,14 @@ export function AdminPanel({
           const d = await res.json().catch(() => ({}));
           if (res.ok && d.success && d.coverUrl) {
             successCount++;
-            const sep = d.coverUrl.includes("?") ? "&" : "?";
-            n.coverImage = `${d.coverUrl}${sep}v=${Date.now()}`;
+            const versionedCoverUrl = applyCoverCacheVersion(d.coverUrl, Date.now());
+            void invalidateCachedImageUrl(versionedCoverUrl);
+            void invalidateCachedImageUrl(resolveCoverThumbnail(versionedCoverUrl));
+            if (onCoverUpdated) {
+              onCoverUpdated(n.id, versionedCoverUrl);
+            } else {
+              n.coverImage = versionedCoverUrl;
+            }
           } else if (res.status === 402 || res.status === 403 || res.status === 429) {
             stoppedReason = d.message || d.error || `HTTP ${res.status}`;
             break;
@@ -4325,6 +4342,7 @@ export function AdminPanel({
                       <CachedAsset
                         src={resolveCoverImage(currentNovel, novelId)}
                         alt={currentNovel.title}
+                        refreshKey={assetVersion}
                         className="w-full h-full object-cover"
                         onError={(e) => {
                           (e.target as HTMLImageElement).src = `https://picsum.photos/seed/${novelId}/400/600?sepia`;

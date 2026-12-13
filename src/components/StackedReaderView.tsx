@@ -145,6 +145,7 @@ export interface StackedReaderViewProps {
   isAudioPlaying: boolean;
   isAudioPaused: boolean;
   isAudioLoading: boolean;
+  isAudioStarting?: boolean;
   isAutoAdvancePending?: boolean;
   isAutoAdvance: boolean;
   onSetAutoAdvance: (val: boolean) => void;
@@ -296,6 +297,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   isAudioPlaying,
   isAudioPaused,
   isAudioLoading,
+  isAudioStarting = false,
   isAutoAdvancePending = false,
   isAutoAdvance,
   onSetAutoAdvance,
@@ -1852,7 +1854,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
 
   // Unified One-by-One Play / Pause trigger
   const isActivelyReadingOneByOne = isAudioEnabled
-    ? (isAudioPlaying || isAudioLoading || isAutoAdvancePending) &&
+    ? (isAudioPlaying || isAudioLoading || isAudioStarting || isAutoAdvancePending) &&
       !isAudioPaused &&
       !isManualPaused
     : isSilentPacedPlaying;
@@ -1866,7 +1868,10 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
 
   const handlePrimaryPlayPause = useCallback(() => {
     if (isAudioEnabled) {
-      if ((isAudioPlaying || isAudioLoading || isAutoAdvancePending) && !isAudioPaused) {
+      if (
+        (isAudioPlaying || isAudioLoading || isAudioStarting || isAutoAdvancePending) &&
+        !isAudioPaused
+      ) {
         onTogglePlayPause();
       } else if (isAudioPaused) {
         onSetAutoAdvance(true);
@@ -1886,6 +1891,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     isAudioEnabled,
     isAudioPlaying,
     isAudioLoading,
+    isAudioStarting,
     isAutoAdvancePending,
     isAudioPaused,
     onTogglePlayPause,
@@ -3124,42 +3130,59 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               )}
             >
               <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-                <div
-                  className={cn(
-                    "relative flex items-center flex-1 border px-2.5 h-8",
-                    isDarkMode
-                      ? "bg-[#1c1814] border-[#332b23]"
-                      : "bg-[#decaa9] border-[#9b7d53]",
-                  )}
-                >
-                  <Search className="w-3.5 h-3.5 opacity-55 mr-2 shrink-0" />
-                  <input
-                    type="text"
-                    value={sceneTextFilter}
-                    onChange={(e) => setSceneTextFilter(e.target.value)}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        if (sceneTextFilter) {
-                          setSceneTextFilter("");
-                        } else {
-                          setIsFilterBarOpen(false);
+                <div className="flex items-center gap-2 flex-1 min-w-0">
+                  <div
+                    className={cn(
+                      "relative flex items-center flex-1 min-w-0 border px-2.5 h-9 sm:h-8",
+                      isDarkMode
+                        ? "bg-[#1c1814] border-[#332b23]"
+                        : "bg-[#decaa9] border-[#9b7d53]",
+                    )}
+                  >
+                    <Search className="w-3.5 h-3.5 opacity-55 mr-2 shrink-0" />
+                    <input
+                      type="text"
+                      value={sceneTextFilter}
+                      onChange={(e) => setSceneTextFilter(e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          if (sceneTextFilter) {
+                            setSceneTextFilter("");
+                          } else {
+                            setIsFilterBarOpen(false);
+                          }
                         }
-                      }
-                    }}
-                    placeholder="Filter dialogues in this scene..."
-                    className="flex-1 bg-transparent text-xs outline-none"
-                  />
-                  {sceneTextFilter && (
-                    <button
-                      type="button"
-                      onClick={() => setSceneTextFilter("")}
-                      className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                      }}
+                      placeholder="Filter dialogues in this scene..."
+                      className="flex-1 bg-transparent text-xs outline-none min-w-0"
+                    />
+                    {sceneTextFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setSceneTextFilter("")}
+                        aria-label="Clear scene search"
+                        className="h-7 w-7 inline-flex items-center justify-center opacity-70 hover:opacity-100 cursor-pointer touch-manipulation"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsFilterBarOpen(false)}
+                    aria-label="Close scene search"
+                    className={cn(
+                      "h-9 sm:h-8 px-2.5 border text-xs font-medium inline-flex items-center justify-center gap-1 shrink-0 transition-colors cursor-pointer touch-manipulation",
+                      isDarkMode
+                        ? "border-[#332b23] bg-[#1e1a15] text-[#ece6dd] active:bg-[#2a231c]"
+                        : "border-[#9b7d53] bg-[#e5d3b5] text-[#21150c] active:bg-[#d8c19c]",
+                    )}
+                  >
+                    <X className="w-3.5 h-3.5 shrink-0" />
+                    <span>Close</span>
+                  </button>
                 </div>
 
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -3892,7 +3915,9 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
 
             <Button
               type="button"
+              variant="ghost"
               size="sm"
+              data-play-pause-control="true"
               aria-pressed={isActivelyReadingOneByOne}
               onClick={handlePrimaryPlayPause}
               title={
@@ -3903,31 +3928,31 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     : "Read Passages One-by-One (Space)"
               }
               className={cn(
-                "h-8 sm:h-9 w-full sm:w-auto px-3 sm:px-5 rounded-none text-[11px] sm:text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer border transition-all",
+                "h-8 sm:h-9 w-full sm:w-auto px-3 sm:px-5 rounded-none text-[11px] sm:text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer border touch-manipulation select-none active:translate-y-0 transition-colors",
                 isActivelyReadingOneByOne
                   ? isDarkMode
-                    ? "bg-amber-500 border-transparent text-[#141210] hover:bg-amber-400 shadow-sm"
+                    ? "bg-amber-500 border-transparent text-[#141210] hover:bg-amber-400 hover:text-[#141210] shadow-sm"
                     : "light-bronze-btn"
                   : isDarkMode
-                    ? "bg-[#d4c5b0] border-transparent text-[#141210] hover:bg-[#e5d8c6] shadow-sm"
+                    ? "bg-[#d4c5b0] border-transparent text-[#141210] hover:bg-[#e5d8c6] hover:text-[#141210] shadow-sm"
                     : "light-walnut-btn",
               )}
             >
               {isAudioLoading ? (
                 <>
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin shrink-0" />
                   <span className="sm:hidden">Loading</span>
                   <span className="hidden sm:inline">Loading...</span>
                 </>
               ) : isActivelyReadingOneByOne ? (
                 <>
-                  <Pause className="w-3.5 h-3.5 mr-1.5" />
+                  <Pause className="w-3.5 h-3.5 mr-1.5 shrink-0" />
                   <span className="sm:hidden">Pause</span>
                   <span className="hidden sm:inline">Pause Reading</span>
                 </>
               ) : (
                 <>
-                  <Play className="w-3.5 h-3.5 mr-1.5" />
+                  <Play className="w-3.5 h-3.5 mr-1.5 shrink-0" />
                   <span className="sm:hidden">
                     {isAudioPaused ? "Resume" : "Read"}
                   </span>

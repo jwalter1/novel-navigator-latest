@@ -25,10 +25,24 @@ const resolvedNovelCache: Record<string, Novel> = {};
 const resolvedNovelVersionCache: Record<string, ResolvedNovelVersionInfo> = {};
 
 subscribeDynamicCatalog(() => {
+  const invalidatedIds = new Set<string>();
   for (const [cacheKey, cachedNovel] of Object.entries(resolvedNovelCache)) {
     const id = cachedNovel?.metadata?.id;
-    if (!id) continue;
-    const latestMeta = getDynamicNovelMetadata(id);
+    if (!id || invalidatedIds.has(id)) continue;
+    const dynamicRecord = getDynamicCatalogRecord(id);
+    const latestMeta =
+      dynamicRecord?.metadata || getDynamicNovelMetadata(id) || cachedNovel.metadata;
+    const nextVersionInfo = resolveNovelVersionInfo(
+      id,
+      cachedNovel.version,
+      dynamicRecord,
+      latestMeta,
+    );
+    if (hasNovelVersionChanged(resolvedNovelVersionCache[cacheKey], nextVersionInfo)) {
+      invalidatedIds.add(id);
+      invalidateClientNovelCache(id);
+      continue;
+    }
     if (latestMeta && cachedNovel.metadata !== latestMeta) {
       resolvedNovelCache[cacheKey] = {
         ...cachedNovel,
@@ -297,7 +311,16 @@ export function getCachedNovelData(
   const cacheKey = `${id}:${version}`;
   const cached = resolvedNovelCache[cacheKey];
   if (!cached) return null;
-  const latestMeta = getDynamicNovelMetadata(id) || BASE_METADATA.find((n) => n.id === id);
+  const dynamicRecord = getDynamicCatalogRecord(id);
+  const latestMeta =
+    dynamicRecord?.metadata ||
+    getDynamicNovelMetadata(id) ||
+    BASE_METADATA.find((n) => n.id === id);
+  const nextVersionInfo = resolveNovelVersionInfo(id, version, dynamicRecord, latestMeta);
+  if (hasNovelVersionChanged(resolvedNovelVersionCache[cacheKey], nextVersionInfo)) {
+    invalidateClientNovelCache(id);
+    return null;
+  }
   if (latestMeta && cached.metadata !== latestMeta) {
     const refreshed: Novel = { ...cached, metadata: latestMeta };
     resolvedNovelCache[cacheKey] = refreshed;

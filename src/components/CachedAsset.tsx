@@ -300,6 +300,31 @@ export function evictAssetFromMemoryCache(
   }
 }
 
+/**
+ * Evicts an asset URL from in-memory blob cache, IndexedDB, and Service Worker caches
+ * so regenerated or refreshed covers never render a stale cached image.
+ */
+export async function invalidateCachedImageUrl(
+  rawSrc?: string,
+  store: AssetStoreType = 'backgrounds',
+): Promise<void> {
+  if (typeof rawSrc !== 'string' || !rawSrc || rawSrc.startsWith('blob:') || rawSrc.startsWith('data:')) {
+    return;
+  }
+  const src = resolveBackendUrl(rawSrc);
+  const directSrc = resolveDirectMediaUrl(rawSrc);
+  const cacheKey = normalizeAssetCacheKey(src);
+  evictAssetFromMemoryCache(store, src);
+  if (directSrc && directSrc !== src) {
+    evictAssetFromMemoryCache(store, directSrc);
+  }
+  await Promise.all([
+    deleteFromCache(store, cacheKey).catch(() => {}),
+    purgeFromServiceWorkerCaches(src),
+    directSrc && directSrc !== src ? purgeFromServiceWorkerCaches(directSrc) : Promise.resolve(),
+  ]);
+}
+
 function appendCacheBuster(src: string): string {
   try {
     const url = new URL(src, window.location.origin);

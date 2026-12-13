@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Search,
@@ -987,6 +988,12 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const hasMoreScenesRef = useRef(false);
   const warmedRef = useRef(false);
   const backdropPointerDownRef = useRef(false);
+
+  const handleClose = useCallback(() => {
+    inputRef.current?.blur();
+    externalInputRef?.current?.blur();
+    onClose();
+  }, [externalInputRef, onClose]);
 
   const trimmedQuery = query.trim();
   const exactOverride = skipAutoCorrectForQuery === trimmedQuery && trimmedQuery.length >= 2;
@@ -3262,10 +3269,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       className={cn(
         'flex flex-col w-full overflow-hidden shadow-2xl border',
         isInline
-          ? 'max-h-[calc(100vh-5.25rem)] rounded-xl'
+          ? 'max-h-[calc(100dvh-5.25rem)] rounded-xl'
           : isMaximized
-            ? 'h-full max-w-none rounded-none sm:rounded-xl'
-            : 'max-w-3xl max-h-[90vh] rounded-xl',
+            ? 'modal-maximized-panel sm:rounded-xl'
+            : 'max-w-3xl max-h-[min(90dvh,var(--modal-safe-max-h))] rounded-xl',
         isDarkMode
           ? 'bg-[#15120f] border-[#2e2822] text-[#ece6dd]'
           : 'bg-[#dcc7a5] border-[#ad9168] text-[#1c1814]',
@@ -3327,7 +3334,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   )}
                 />
                 <ModalCloseButton
-                  onClick={onClose}
+                  onClick={handleClose}
                   isDarkMode={isDarkMode}
                   ariaLabel="Close library search"
                 />
@@ -3335,92 +3342,106 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
             </div>
 
             {/* Search Bar */}
-            <div
-              className={cn(
-                'flex items-center gap-2 h-10 px-3 rounded-lg border transition-colors',
-                isDarkMode
-                  ? 'bg-[#120f0c] border-[#332c25] focus-within:border-amber-500/60'
-                  : 'bg-[#dcc7a5] border-[#dcd3c6] focus-within:border-amber-700/60',
-              )}
-            >
-              <Search
+            <div className="flex items-center gap-2">
+              <div
                 className={cn(
-                  'w-4 h-4 shrink-0 pointer-events-none',
-                  isDarkMode ? 'text-[#8c8275]' : 'text-[#84796c]',
-                )}
-              />
-              {activeTab !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleSwitchTab('all');
-                    activeInputRef.current?.focus();
-                  }}
-                  title={`Searching ${SEARCH_TAB_LABELS[activeTab]} only — click to search all`}
-                  aria-label={`Remove ${SEARCH_TAB_LABELS[activeTab]} search scope`}
-                  className={cn(
-                    'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-sans font-medium shrink-0 transition-colors cursor-pointer border',
-                    isDarkMode
-                      ? 'bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25'
-                      : 'bg-[#d5bb90] border-amber-300/80 text-amber-900 hover:bg-amber-100/80',
-                  )}
-                >
-                  <span>{SEARCH_TAB_LABELS[activeTab]}</span>
-                  <X className="w-2.5 h-2.5 opacity-75" />
-                </button>
-              )}
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setSkipAutoCorrectForQuery(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Backspace' && !query && activeTab !== 'all') {
-                    e.preventDefault();
-                    handleSwitchTab('all');
-                  }
-                }}
-                placeholder={SEARCH_TAB_PLACEHOLDERS[activeTab]}
-                aria-label={SEARCH_TAB_PLACEHOLDERS[activeTab]}
-                className={cn(
-                  'w-full bg-transparent text-sm font-sans outline-none min-w-0',
+                  'flex-1 min-w-0 flex items-center gap-2 h-10 px-3 rounded-lg border transition-colors',
                   isDarkMode
-                    ? 'text-[#f3eee7] placeholder:text-[#786e63]'
-                    : 'text-[#1c1814] placeholder:text-[#8d8275]',
+                    ? 'bg-[#120f0c] border-[#332c25] focus-within:border-amber-500/60'
+                    : 'bg-[#efe5d4] border-[#b49870] focus-within:border-amber-700/70',
                 )}
-              />
-              <div className="flex items-center gap-1.5 shrink-0">
-                {isLoading && (
-                  <Loader2
-                    className={cn(
-                      'w-4 h-4 animate-spin',
-                      isDarkMode ? 'text-amber-400/80' : 'text-amber-700',
-                    )}
-                  />
-                )}
-                {query && (
+              >
+                <Search
+                  className={cn(
+                    'w-4 h-4 shrink-0 pointer-events-none',
+                    isDarkMode ? 'text-[#8c8275]' : 'text-[#6e5538]',
+                  )}
+                />
+                {activeTab !== 'all' && (
                   <button
                     type="button"
                     onClick={() => {
-                      setQuery('');
-                      setSkipAutoCorrectForQuery(null);
+                      handleSwitchTab('all');
                       activeInputRef.current?.focus();
                     }}
-                    aria-label="Clear search query"
+                    title={`Searching ${SEARCH_TAB_LABELS[activeTab]} only — click to search all`}
+                    aria-label={`Remove ${SEARCH_TAB_LABELS[activeTab]} search scope`}
                     className={cn(
-                      'p-1 rounded transition-colors cursor-pointer',
+                      'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-sans font-medium shrink-0 transition-colors cursor-pointer border',
                       isDarkMode
-                        ? 'text-[#8c8275] hover:text-[#ece6dd]'
-                        : 'text-[#7d7266] hover:text-[#1c1814]',
+                        ? 'bg-amber-500/15 border-amber-500/35 text-amber-200 hover:bg-amber-500/25'
+                        : 'bg-[#d5bb90] border-amber-300/80 text-amber-900 hover:bg-amber-100/80',
                     )}
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <span>{SEARCH_TAB_LABELS[activeTab]}</span>
+                    <X className="w-2.5 h-2.5 opacity-75" />
                   </button>
                 )}
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSkipAutoCorrectForQuery(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Backspace' && !query && activeTab !== 'all') {
+                      e.preventDefault();
+                      handleSwitchTab('all');
+                    }
+                  }}
+                  placeholder={SEARCH_TAB_PLACEHOLDERS[activeTab]}
+                  aria-label={SEARCH_TAB_PLACEHOLDERS[activeTab]}
+                  className={cn(
+                    'w-full bg-transparent text-sm font-sans outline-none min-w-0',
+                    isDarkMode
+                      ? 'text-[#f3eee7] placeholder:text-[#786e63]'
+                      : 'text-[#1c1814] placeholder:text-[#7a6449]',
+                  )}
+                />
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isLoading && (
+                    <Loader2
+                      className={cn(
+                        'w-4 h-4 animate-spin',
+                        isDarkMode ? 'text-amber-400/80' : 'text-amber-700',
+                      )}
+                    />
+                  )}
+                  {query && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('');
+                        setSkipAutoCorrectForQuery(null);
+                        activeInputRef.current?.focus();
+                      }}
+                      aria-label="Clear search query"
+                      className={cn(
+                        'h-7 w-7 inline-flex items-center justify-center rounded transition-colors cursor-pointer touch-manipulation',
+                        isDarkMode
+                          ? 'text-[#8c8275] hover:text-[#ece6dd]'
+                          : 'text-[#5c4429] hover:text-[#1c1814]',
+                      )}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={handleClose}
+                className={cn(
+                  'sm:hidden h-10 px-3 rounded-lg text-sm font-sans font-medium shrink-0 border transition-colors cursor-pointer touch-manipulation',
+                  isDarkMode
+                    ? 'border-[#332c25] bg-[#211c17] text-amber-300 active:bg-[#2d261f]'
+                    : 'border-[#9b7d53] bg-[#d4bc95] text-[#2b1a0c] active:bg-[#c7ac82]',
+                )}
+              >
+                Cancel
+              </button>
             </div>
           </>
         )}
@@ -3511,16 +3532,17 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleClose}
                 aria-label="Close library search"
                 className={cn(
-                  'p-1.5 rounded-md transition-colors cursor-pointer',
+                  'h-9 px-2.5 md:h-7 md:w-7 md:px-0 inline-flex items-center justify-center gap-1 rounded-md border md:border-transparent text-xs font-sans font-medium transition-colors cursor-pointer touch-manipulation shrink-0',
                   isDarkMode
-                    ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-[#241f1a]'
-                    : 'text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
+                    ? 'border-[#332c25] bg-[#211c17] md:bg-transparent text-[#ece6dd] md:text-[#9c9284] hover:text-[#ece6dd] hover:bg-[#241f1a]'
+                    : 'border-[#9b7d53] bg-[#d4bc95] md:bg-transparent text-[#21150c] md:text-[#4e3621] hover:text-[#1c1814] hover:bg-[#efeae2]',
                 )}
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
+                <span className="md:hidden">Close</span>
               </button>
             </div>
           </div>
@@ -5899,13 +5921,13 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
               })()}
             </div>
 
-            {/* Footer keyboard hint bar */}
+            {/* Footer keyboard hint bar (desktop) */}
             <div
               className={cn(
-                'px-4 py-2 border-t text-[11px] font-sans flex items-center justify-between shrink-0',
+                'hidden sm:flex px-4 py-2 border-t text-[11px] font-sans items-center justify-between shrink-0',
                 isDarkMode
                   ? 'border-[#26201a] bg-[#13100d] text-[#83796c]'
-                  : 'border-[#eae3d9] bg-[#f5f1ea] text-[#786e62]',
+                  : 'border-[#c8b08a] bg-[#d4be98] text-[#4a3520]',
               )}
             >
               <div className="flex items-center gap-3">
@@ -5929,6 +5951,32 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 close
               </span>
             </div>
+
+            {/* Thumb-friendly Close footer bar (mobile) */}
+            {!isInline && (
+              <div
+                className={cn(
+                  'sm:hidden px-3 py-2 border-t shrink-0',
+                  isDarkMode
+                    ? 'border-[#26201a] bg-[#13100d]'
+                    : 'border-[#b99d73] bg-[#d4be98]',
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className={cn(
+                    'w-full h-10 rounded-lg border text-sm font-sans font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation',
+                    isDarkMode
+                      ? 'border-[#332c25] bg-[#1e1a15] text-[#ece6dd] active:bg-[#2a231c]'
+                      : 'border-[#9b7d53] bg-[#e5d3b5] text-[#21150c] active:bg-[#d8c19c]',
+                  )}
+                >
+                  <X className="w-4 h-4 shrink-0" />
+                  <span>Close Search</span>
+                </button>
+              </div>
+            )}
     </motion.div>
   );
 
@@ -5936,7 +5984,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return <AnimatePresence>{isOpen && panelContent}</AnimatePresence>;
   }
 
-  return (
+  const modalOverlay = (
     <AnimatePresence>
       {isOpen && (
         <motion.div
@@ -5951,12 +5999,12 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
             const startedOnBackdrop = backdropPointerDownRef.current;
             backdropPointerDownRef.current = false;
             if (startedOnBackdrop && e.target === e.currentTarget) {
-              onClose();
+              handleClose();
             }
           }}
           className={cn(
-            'fixed inset-0 z-[120] flex items-start justify-center bg-black/65 backdrop-blur-sm',
-            isMaximized ? 'p-0 sm:p-2' : 'p-2 sm:p-6 md:pt-10',
+            'fixed inset-0 z-[240] flex items-start justify-center bg-black/65 backdrop-blur-sm modal-safe-backdrop',
+            isMaximized ? 'modal-maximized-backdrop' : 'md:pt-10',
           )}
         >
           {panelContent}
@@ -5964,4 +6012,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalOverlay, document.body);
+  }
+
+  return modalOverlay;
 };

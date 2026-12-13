@@ -383,7 +383,10 @@ function sendCachedBundleResponse<K extends CatalogBundleKind>(
   res.removeHeader("Expires");
   res.removeHeader("Surrogate-Control");
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=300, stale-while-revalidate=86400");
+  res.setHeader(
+    "Cache-Control",
+    force ? "no-store" : "public, max-age=300, stale-while-revalidate=86400",
+  );
   res.setHeader("Vary", "Accept-Encoding");
   res.setHeader("ETag", entry.etag);
 
@@ -411,10 +414,9 @@ export function registerStaticCatalogRoutes(
   for (const kind of kinds) {
     app.get(`/api/catalog/${kind}`, async (req: Request, res: Response) => {
       try {
-        // Public GET route always uses the in-memory server cache (5m TTL) to prevent S3 read amplification.
-        // Admins can force immediate cache invalidation via POST /api/admin/catalog/refresh.
-        const entry = await loadCatalogBundleFromS3(kind, deps, false);
-        return sendCachedBundleResponse(req, res, entry, false);
+        const force = req.query.refresh === "1";
+        const entry = await loadCatalogBundleFromS3(kind, deps, force);
+        return sendCachedBundleResponse(req, res, entry, force);
       } catch (err: any) {
         console.error(`[CatalogStore] Failed to serve /api/catalog/${kind}:`, err);
         return res.status(500).json({

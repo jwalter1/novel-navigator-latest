@@ -118,8 +118,10 @@ import {
 } from '../lib/bookSearchDedupe';
 import {
   ensureAuxiliaryCatalogLoaded,
+  ensureCoreCatalogLoaded,
   subscribeCatalogHydration,
 } from '../lib/catalogDataLoader';
+import { listImportedNovels } from '../services/novelService';
 
 import {
   buildBatchQueueItemFromImportQueue,
@@ -151,6 +153,7 @@ interface ImportQueueModalProps {
   archivedNovelIds?: string[];
   onSelectNovel: (novelId: string) => void;
   onBookImported?: (record: ImportedCatalogRecord) => Promise<void> | void;
+  onRefreshLibrary?: () => Promise<void> | void;
   onBookDeleted?: (novelId: string) => Promise<void> | void;
   onBookArchiveChanged?: (novelId: string, archived: boolean) => Promise<void> | void;
   anchorEl?: HTMLElement | null;
@@ -245,6 +248,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   archivedNovelIds,
   onSelectNovel,
   onBookImported,
+  onRefreshLibrary,
   onBookDeleted,
   onBookArchiveChanged,
   anchorEl = null,
@@ -318,6 +322,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [busyArchiveAssociatedId, setBusyArchiveAssociatedId] = useState<string | null>(null);
   const [isArchivingAllAssociatedRecords, setIsArchivingAllAssociatedRecords] = useState(false);
+  const [isRefreshingImported, setIsRefreshingImported] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [isBatchDeletingQueued, setIsBatchDeletingQueued] = useState(false);
   const [confirmBatchDeleteQueued, setConfirmBatchDeleteQueued] = useState(false);
@@ -405,6 +410,44 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       setHeadlessBatchHistory(historyRes);
     }
     return { statusRes, jobsRes, historyRes };
+  };
+
+  const handleRefreshImportedQueue = async () => {
+    if (isRefreshingImported) return;
+    setIsRefreshingImported(true);
+    setFeedbackError(null);
+    try {
+      const refreshCatalogTask = onRefreshLibrary
+        ? Promise.resolve(onRefreshLibrary())
+        : Promise.all([
+            ensureCoreCatalogLoaded({ forceRefresh: true }).catch(() => {}),
+            listImportedNovels({ forceRefresh: true }).catch(() => {}),
+          ]);
+      const tasks: Promise<unknown>[] = [
+        refreshCatalogTask,
+        syncImportQueueFromCloud({ force: true }),
+        fetchReimportQueueState(true)
+          .then(({ items: list, completedIds }) => {
+            setReimportItems(list);
+            setCompletedReimportIds(completedIds);
+          })
+          .catch(() => {}),
+        fetchArchivedBookIds(true)
+          .then((ids) => {
+            setLocalArchivedIds(ids);
+          })
+          .catch(() => {}),
+      ];
+      if (isAdmin) {
+        tasks.push(refreshLiveWorkerData(true));
+      }
+      await Promise.all(tasks);
+      showTransientNotice('Refreshed imported books, metadata, and page counts.', 4000);
+    } catch (err: any) {
+      setFeedbackError(err?.message || 'Failed to refresh imported queue.');
+    } finally {
+      setIsRefreshingImported(false);
+    }
   };
 
   // Poll server headless worker, batch history & active scratch jobs while Import Queue is open for admins,
@@ -3093,6 +3136,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               void syncImportQueueFromCloud({ force: true });
               refreshReimportQueue(true);
             }}
+            onRefreshLibrary={onRefreshLibrary}
             onHeadlessStatusSync={(res) => {
               setHeadlessServerBatch(res.state);
               setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
@@ -4523,7 +4567,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               </div>
             ) : (
             <div className="flex-1 flex flex-col min-h-0">
-              {activeTab === 'imported' && isAdmin && counts.imported > 0 && (() => {
+              {activeTab === 'imported' && (() => {
                 const allVisibleImportedSelected =
                   selectableImportedEntries.length > 0 &&
                   selectedImportedEntries.length === selectableImportedEntries.length;
@@ -4541,97 +4585,134 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     )}
                   >
                     <div className="flex items-center flex-wrap gap-1.5">
-                      <span className={cn('text-[11px] font-medium tabular-nums mr-1', mutedText)}>
-                        {selectedImportedEntries.length > 0
-                          ? `${selectedImportedEntries.length} selected`
-                          : 'Batch select:'}
-                      </span>
-                      <button
+                      {isAdmin && counts.imported > 0 ? (
+                        <>
+                          <span className={cn('text-[11px] font-medium tabular-nums mr-1', mutedText)}>
+                            {selectedImportedEntries.length > 0
+                              ? `${selectedImportedEntries.length} selected`
+                              : 'Batch select:'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={selectableImportedEntries.length === 0}
+                            onClick={() => {
+                              if (allVisibleImportedSelected) {
+                                setSelectedImportedIds(new Set());
+                              } else {
+                                setSelectedImportedIds(
+                                  new Set(selectableImportedEntries.map((e) => e.item.id)),
+                                );
+                              }
+                            }}
+                            className={cn(
+                              'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-40',
+                              allVisibleImportedSelected
+                                ? isDarkMode
+                                  ? 'bg-amber-950/45 border border-amber-700/60 text-amber-200 hover:bg-amber-950/70'
+                                  : 'bg-[#e6d5b8] border border-[#c4a77d] text-[#2b1a0c] hover:bg-[#dec7a1]'
+                                : isDarkMode
+                                  ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
+                                  : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
+                            )}
+                          >
+                            {allVisibleImportedSelected
+                              ? `All Selected (${selectableImportedEntries.length})`
+                              : `Select All (${selectableImportedEntries.length})`}
+                          </button>
+                          {selectedImportedEntries.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedImportedIds(new Set())}
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
+                                mutedText,
+                                isDarkMode ? 'hover:bg-white/5' : 'hover:bg-black/5',
+                              )}
+                            >
+                              Clear
+                            </button>
+                          )}
+                          <span className={cn('hidden md:inline-flex items-center gap-1 text-[11px] ml-1', mutedText)}>
+                            <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-500" />
+                            <span>Keeps active books in library &amp; Imported</span>
+                          </span>
+                        </>
+                      ) : (
+                        <span className={cn('inline-flex items-center gap-1.5 text-[11px]', mutedText)}>
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                          <span>Completed imports ({counts.imported})</span>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 ml-auto">
+                      <Button
                         type="button"
-                        disabled={selectableImportedEntries.length === 0}
-                        onClick={() => {
-                          if (allVisibleImportedSelected) {
-                            setSelectedImportedIds(new Set());
-                          } else {
-                            setSelectedImportedIds(
-                              new Set(selectableImportedEntries.map((e) => e.item.id)),
-                            );
-                          }
-                        }}
+                        size="sm"
+                        variant="outline"
+                        disabled={isRefreshingImported}
+                        onClick={() => void handleRefreshImportedQueue()}
+                        title="Refresh imported queue, library metadata, and page counts from server"
+                        aria-label="Refresh imported queue and page counts"
                         className={cn(
-                          'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-40',
-                          allVisibleImportedSelected
-                            ? isDarkMode
-                              ? 'bg-amber-950/45 border border-amber-700/60 text-amber-200 hover:bg-amber-950/70'
-                              : 'bg-[#e6d5b8] border border-[#c4a77d] text-[#2b1a0c] hover:bg-[#dec7a1]'
-                            : isDarkMode
-                              ? 'bg-[#26201a] text-[#d5ccc0] hover:bg-[#312921]'
-                              : 'bg-[#decaa9] border border-[#dfd8cb] text-[#3a332b] hover:bg-[#bca076]',
+                          'h-7 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
+                          isDarkMode
+                            ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                            : 'bg-[#decaa9] border-[#c4a77d] text-[#26211b] hover:bg-[#d5bd95]',
                         )}
                       >
-                        {allVisibleImportedSelected
-                          ? `All Selected (${selectableImportedEntries.length})`
-                          : `Select All (${selectableImportedEntries.length})`}
-                      </button>
-                      {selectedImportedEntries.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedImportedIds(new Set())}
+                        <RefreshCw
                           className={cn(
-                            'px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition-colors',
-                            mutedText,
-                            isDarkMode ? 'hover:bg-white/5' : 'hover:bg-black/5',
+                            'w-3 h-3',
+                            isDarkMode ? 'text-amber-400' : 'text-[#7c4d12]',
+                            isRefreshingImported && 'animate-spin',
+                          )}
+                        />
+                        <span>{isRefreshingImported ? 'Refreshing…' : 'Refresh'}</span>
+                      </Button>
+                      {isAdmin && counts.imported > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            bulkArchiveTargets.length === 0 ||
+                            isArchivingAllAssociatedRecords ||
+                            Boolean(busyArchiveAssociatedId)
+                          }
+                          onClick={() => {
+                            void handleArchiveAssociatedRecords(bulkArchiveTargets).then(() => {
+                              setSelectedImportedIds(new Set());
+                            });
+                          }}
+                          title="Archive any associated records in Queue, In Process, Reimport, or paused/failed/stopped jobs without archiving active books from the library or Imported list"
+                          className={cn(
+                            'h-7 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
+                            selectedImportedEntries.length > 0 || importedAssociatedCounts.total > 0
+                              ? isDarkMode
+                                ? 'bg-amber-950/35 border-amber-700/50 text-amber-200 hover:bg-amber-950/55'
+                                : 'bg-[#e6d5b8] border-[#c4a77d] text-[#2b1a0c] hover:bg-[#dec7a1]'
+                              : isDarkMode
+                                ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
+                                : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
                           )}
                         >
-                          Clear
-                        </button>
+                          {isArchivingAllAssociatedRecords ? (
+                            <Loader2 className="w-3 h-3 animate-spin text-amber-500" />
+                          ) : (
+                            <Layers className="w-3 h-3 text-amber-500" />
+                          )}
+                          <span>
+                            {isArchivingAllAssociatedRecords
+                              ? 'Archiving Records…'
+                              : selectedImportedEntries.length > 0
+                                ? `Archive Associated Records (${selectedImportedEntries.length} ${selectedImportedEntries.length === 1 ? 'book' : 'books'})`
+                                : importedAssociatedCounts.total > 0
+                                  ? `Archive Associated Records (${importedAssociatedCounts.total})`
+                                  : 'Archive Associated Records'}
+                          </span>
+                        </Button>
                       )}
-                      <span className={cn('hidden md:inline-flex items-center gap-1 text-[11px] ml-1', mutedText)}>
-                        <CheckCircle2 className="w-3 h-3 shrink-0 text-emerald-500" />
-                        <span>Keeps active books in library &amp; Imported</span>
-                      </span>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        bulkArchiveTargets.length === 0 ||
-                        isArchivingAllAssociatedRecords ||
-                        Boolean(busyArchiveAssociatedId)
-                      }
-                      onClick={() => {
-                        void handleArchiveAssociatedRecords(bulkArchiveTargets).then(() => {
-                          setSelectedImportedIds(new Set());
-                        });
-                      }}
-                      title="Archive any associated records in Queue, In Process, Reimport, or paused/failed/stopped jobs without archiving active books from the library or Imported list"
-                      className={cn(
-                        'h-7 px-2.5 text-[11px] font-medium rounded-lg gap-1.5 whitespace-nowrap cursor-pointer',
-                        selectedImportedEntries.length > 0 || importedAssociatedCounts.total > 0
-                          ? isDarkMode
-                            ? 'bg-amber-950/35 border-amber-700/50 text-amber-200 hover:bg-amber-950/55'
-                            : 'bg-[#e6d5b8] border-[#c4a77d] text-[#2b1a0c] hover:bg-[#dec7a1]'
-                          : isDarkMode
-                            ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
-                            : 'bg-[#decaa9] border-[#d9d2c5] text-[#26211b] hover:bg-[#e6d7be]',
-                      )}
-                    >
-                      {isArchivingAllAssociatedRecords ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-amber-500" />
-                      ) : (
-                        <Layers className="w-3 h-3 text-amber-500" />
-                      )}
-                      <span>
-                        {isArchivingAllAssociatedRecords
-                          ? 'Archiving Records…'
-                          : selectedImportedEntries.length > 0
-                            ? `Archive Associated Records (${selectedImportedEntries.length} ${selectedImportedEntries.length === 1 ? 'book' : 'books'})`
-                            : importedAssociatedCounts.total > 0
-                              ? `Archive Associated Records (${importedAssociatedCounts.total})`
-                              : 'Archive Associated Records'}
-                      </span>
-                    </Button>
                   </div>
                 );
               })()}

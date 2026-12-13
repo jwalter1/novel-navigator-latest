@@ -868,11 +868,14 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                       type="button"
                       variant="ghost"
                       size="icon"
-                      onClick={onClose}
+                      onClick={() => {
+                        inputRef.current?.blur();
+                        onClose();
+                      }}
                       title="Close Quick Jump (Esc)"
                       aria-label="Back"
                       className={cn(
-                        "h-8 w-8 -ml-1 rounded-none shrink-0 cursor-pointer",
+                        "h-10 w-10 sm:h-8 sm:w-8 -ml-1 rounded-none shrink-0 cursor-pointer touch-manipulation",
                         isDarkMode
                           ? "text-[#ece6dd] hover:bg-[#2a231c] hover:text-white dark:hover:bg-[#2a231c] dark:hover:text-white"
                           : "text-[#21150c] hover:bg-[#eae0d0] hover:text-[#14110e] dark:hover:bg-[#eae0d0] dark:hover:text-[#14110e]",
@@ -954,49 +957,66 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                 </div>
 
                 {/* Search Input */}
-                <div className="relative flex items-center">
-                  <Search
-                    className={cn(
-                      "w-4 h-4 absolute left-3.5 pointer-events-none",
-                      isDarkMode ? "text-[#9c8e7e]" : "text-[#7a6b58]",
-                    )}
-                  />
-                  <input
-                    ref={inputRef}
-                    type="text"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder={
-                      filter === "text"
-                        ? 'Search book text (e.g. a word, character, or "exact phrase")...'
-                        : 'Search chapters, scenes, or book text ("exact phrase")...'
-                    }
-                    aria-label="Search chapters, scenes, and book text"
-                    className={cn(
-                      "w-full h-11 pl-10 pr-9 text-sm font-sans border outline-none transition-colors",
-                      isDarkMode
-                        ? "bg-[#1f1b17] border-[#3d342b] text-[#f5efe6] placeholder:text-[#887b6c] focus:border-amber-400/70"
-                        : "bg-[#decaa9] border-[#96784e] text-[#1a140f] placeholder:text-[#8c7d6b] focus:border-[#2c241a]",
-                    )}
-                  />
-                  {query && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setQuery("");
-                        inputRef.current?.focus();
-                      }}
-                      aria-label="Clear search"
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0 flex items-center">
+                    <Search
                       className={cn(
-                        "absolute right-2.5 p-1 cursor-pointer transition-colors",
-                        isDarkMode
-                          ? "text-[#a99b89] hover:text-white"
-                          : "text-[#6e604f] hover:text-[#14110e]",
+                        "w-4 h-4 absolute left-3.5 pointer-events-none",
+                        isDarkMode ? "text-[#9c8e7e]" : "text-[#7a6b58]",
                       )}
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
+                    />
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      placeholder={
+                        filter === "text"
+                          ? 'Search book text (e.g. a word, character, or "exact phrase")...'
+                          : 'Search chapters, scenes, or book text ("exact phrase")...'
+                      }
+                      aria-label="Search chapters, scenes, and book text"
+                      className={cn(
+                        "w-full h-11 pl-10 pr-9 text-sm font-sans border outline-none transition-colors",
+                        isDarkMode
+                          ? "bg-[#1f1b17] border-[#3d342b] text-[#f5efe6] placeholder:text-[#887b6c] focus:border-amber-400/70"
+                          : "bg-[#decaa9] border-[#96784e] text-[#1a140f] placeholder:text-[#6f573a] focus:border-[#2c241a]",
+                      )}
+                    />
+                    {query && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery("");
+                          inputRef.current?.focus();
+                        }}
+                        aria-label="Clear search"
+                        className={cn(
+                          "absolute right-1.5 h-8 w-8 inline-flex items-center justify-center cursor-pointer transition-colors touch-manipulation",
+                          isDarkMode
+                            ? "text-[#a99b89] hover:text-white"
+                            : "text-[#5c4429] hover:text-[#14110e]",
+                        )}
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      inputRef.current?.blur();
+                      onClose();
+                    }}
+                    className={cn(
+                      "sm:hidden h-11 px-3 border text-sm font-sans font-medium shrink-0 transition-colors cursor-pointer touch-manipulation",
+                      isDarkMode
+                        ? "border-[#3d342b] bg-[#211c17] text-amber-300 active:bg-[#2d261f]"
+                        : "border-[#96784e] bg-[#d4bc95] text-[#21150c] active:bg-[#c7ac82]",
+                    )}
+                  >
+                    Cancel
+                  </button>
                 </div>
 
                 {/* Filter Controls, Book Totals & Tree Expand/Collapse */}
@@ -1644,6 +1664,32 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                 {onToggleBookmark && (
                   <span>Click bookmark icon to save a chapter or scene</span>
                 )}
+              </div>
+              {/* Thumb-friendly Close Footer (Mobile) */}
+              <div
+                className={cn(
+                  "sm:hidden px-3 py-2 border-t shrink-0",
+                  isDarkMode
+                    ? "border-[#2f2821] bg-[#141210]"
+                    : "border-[#b99d73] bg-[#d4be98]",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    inputRef.current?.blur();
+                    onClose();
+                  }}
+                  className={cn(
+                    "w-full h-10 border text-sm font-sans font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer touch-manipulation",
+                    isDarkMode
+                      ? "border-[#3d342b] bg-[#1e1a15] text-[#ece6dd] active:bg-[#2a231c]"
+                      : "border-[#96784e] bg-[#e5d3b5] text-[#21150c] active:bg-[#d8c19c]",
+                  )}
+                >
+                  <X className="w-4 h-4 shrink-0" />
+                  <span>Close</span>
+                </button>
               </div>
             </Card>
           </motion.div>

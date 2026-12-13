@@ -49,7 +49,11 @@ import {
   type UnifiedImportJobStatus,
   type UnifiedImportOverviewResponseDto,
 } from "../services/importService";
-import { saveImportedCatalogRecord } from "../services/novelService";
+import {
+  listImportedNovels,
+  saveImportedCatalogRecord,
+} from "../services/novelService";
+import { ensureCoreCatalogLoaded } from "../lib/catalogDataLoader";
 import { invalidateClientNovelCache } from "../data/bookData";
 import {
   syncImportQueueFromCloud,
@@ -66,6 +70,7 @@ interface ImportJobsOverviewProps {
   onOpenInSingleImporter?: (draft: BookImportDraft) => void;
   onOpenBatchControls?: (mode: BatchImportMode) => void;
   onBookImported?: (record: ImportedCatalogRecord) => Promise<void> | void;
+  onRefreshLibrary?: () => Promise<void> | void;
   onHeadlessStatusSync?: (status: HeadlessWorkerStatusResponseDto) => void;
 }
 
@@ -245,6 +250,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   onOpenInSingleImporter,
   onOpenBatchControls,
   onBookImported,
+  onRefreshLibrary,
   onHeadlessStatusSync,
 }) => {
   const [overview, setOverview] = useState<UnifiedImportOverviewResponseDto | null>(null);
@@ -1313,8 +1319,18 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
             size="sm"
             variant="outline"
             disabled={isRefreshing}
-            onClick={() => void loadOverview(true, true)}
-            title="Force refresh all batch runs, checkpoints, and history from S3"
+            onClick={() => {
+              void Promise.all([
+                loadOverview(true, true),
+                onRefreshLibrary
+                  ? Promise.resolve(onRefreshLibrary())
+                  : Promise.all([
+                      ensureCoreCatalogLoaded({ forceRefresh: true }).catch(() => {}),
+                      listImportedNovels({ forceRefresh: true }).catch(() => {}),
+                    ]),
+              ]);
+            }}
+            title="Force refresh all batch runs, checkpoints, history, and library page counts from server"
             className={cn(
               "h-8 px-2.5 text-xs rounded-lg gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
               isDarkMode

@@ -321,11 +321,15 @@ export async function fetchCatalogBootstrap(options?: {
   }
 
   const runFetch = async (): Promise<CatalogBootstrapBundle> => {
+    const cacheBust = options?.forceRefresh ? `?_t=${Date.now()}&refresh=1` : '';
+    const fetchInit: RequestInit | undefined = options?.forceRefresh
+      ? { cache: 'no-store' }
+      : undefined;
     const url = options?.forceRefresh
-      ? '/api/catalog/bootstrap?refresh=1'
+      ? `/api/catalog/bootstrap?refresh=1&_t=${Date.now()}`
       : '/api/catalog/bootstrap';
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, fetchInit);
       if (res.ok) {
         const data = await res.json().catch(() => null);
         if (data && data.success) {
@@ -345,10 +349,9 @@ export async function fetchCatalogBootstrap(options?: {
       console.warn('[NovelService] /api/catalog/bootstrap failed, falling back:', err);
     }
 
-    const suffix = options?.forceRefresh ? '?refresh=1' : '';
     const [importedRes, archivedRes] = await Promise.all([
-      fetch(`/api/catalog/imported${suffix}`).catch(() => null),
-      fetch(`/api/catalog/archived${suffix}`).catch(() => null),
+      fetch(`/api/catalog/imported${cacheBust}`, fetchInit).catch(() => null),
+      fetch(`/api/catalog/archived${cacheBust}`, fetchInit).catch(() => null),
     ]);
     const importedJson = importedRes?.ok ? await importedRes.json().catch(() => null) : null;
     const archivedJson = archivedRes?.ok ? await archivedRes.json().catch(() => null) : null;
@@ -408,7 +411,10 @@ export async function listImportedNovels(options?: {
   const manifestRecords: any[] = Array.isArray(options?.preloadedManifestRecords)
     ? options.preloadedManifestRecords
     : await fetch(
-        options?.forceRefresh ? '/api/catalog/imported?refresh=1' : '/api/catalog/imported',
+        options?.forceRefresh
+          ? `/api/catalog/imported?refresh=1&_t=${Date.now()}`
+          : '/api/catalog/imported',
+        options?.forceRefresh ? { cache: 'no-store' } : undefined,
       )
         .then(async (res) => {
           if (!res.ok) return [];

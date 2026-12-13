@@ -894,6 +894,26 @@ export async function listImportedNovelsFromNeon(): Promise<ImportedCatalogRecor
   return res.rows.map(mapRowToImportedCatalogRecord);
 }
 
+export async function getImportedNovelFromNeon(
+  novelId: string,
+): Promise<ImportedCatalogRecord | null> {
+  if (!(await ensureImportNeonSchema())) return null;
+  const id = String(novelId || '').trim();
+  if (!id) return null;
+  const res = await queryWithRetry(
+    `SELECT id, title, author, storage_mode, data_version, greatest_books_score,
+            greatest_author_score, character_count, chapter_count, abridged_chapter_count,
+            word_count, short_overview, page_counts, metadata, imported_by_uid,
+            created_at, updated_at
+     FROM imported_novels
+     WHERE id = $1
+     LIMIT 1`,
+    [id],
+  );
+  if (!res.rows[0]) return null;
+  return mapRowToImportedCatalogRecord(res.rows[0]);
+}
+
 export async function countImportedNovelsInNeon(): Promise<number> {
   if (!(await ensureImportNeonSchema())) return 0;
   const res = await queryWithRetry<{ cnt: number }>(
@@ -965,6 +985,26 @@ export async function upsertImportedNovelInNeon(
     ],
   );
   return mapRowToImportedCatalogRecord(res.rows[0]);
+}
+
+export async function updateImportedNovelCoverInNeon(
+  novelId: string,
+  coverUrl: string,
+): Promise<boolean> {
+  if (!(await ensureImportNeonSchema())) return false;
+  const id = String(novelId || '').trim();
+  const url = String(coverUrl || '').trim();
+  if (!id || !url) return false;
+  const nowIso = new Date().toISOString();
+  const res = await queryWithRetry(
+    `UPDATE imported_novels
+     SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{coverImage}', to_jsonb($2::text), true),
+         updated_at = $3
+     WHERE id = $1
+     RETURNING id`,
+    [id, url, nowIso],
+  );
+  return (res.rowCount ?? res.rows.length) > 0;
 }
 
 export async function bulkUpsertImportedNovelsInNeon(

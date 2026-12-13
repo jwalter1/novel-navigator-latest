@@ -46,6 +46,11 @@ import {
   type ApiCostCallContext,
 } from "./apiCostTracker.ts";
 import {
+  DEFAULT_GEMINI_IMAGE_MODEL,
+  generateGeminiImageSingleAttempt,
+  generateGeminiImageWithFallback,
+} from "./geminiImageHelper.ts";
+import {
   ImportQuotaHaltError,
   assertImportQuotaNotHalted,
   clearImportQuotaHalt,
@@ -568,6 +573,10 @@ let catalogManifestCache: CatalogManifestCache | null = null;
 let reimportQueueCache: { state: ReimportQueueState; expiresAt: number } | null = null;
 let archivedBooksCache: { state: ArchivedBooksState; expiresAt: number } | null = null;
 let importErrorQueueCache: { state: ImportErrorQueueState; expiresAt: number } | null = null;
+
+export function invalidateServerCatalogManifestCache(): void {
+  catalogManifestCache = null;
+}
 
 // ============================================================================
 // SSRF-Hardened External Book Fetcher
@@ -4621,39 +4630,64 @@ async function generateAndCritiqueDraftCover(params: {
     );
   };
 
+  const onCoverImageSuccess = () => {
+    plan.actualUsage.imageCount += 1;
+    plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+  };
+
   const invokeCoverModel = async (prompt: string): Promise<{ buffer: Buffer; mimeType: string } | null> => {
-    const imgResp = await callGeminiWithRetry(
-      () =>
-        gAI.models.generateContent({
-          model: "gemini-3.1-flash-lite-image",
-          contents: prompt,
-          config: {
-            imageConfig: { aspectRatio: "3:4" },
-          },
+    const extracted = await generateGeminiImageSingleAttempt({
+      gAI,
+      prompt,
+      aspectRatio: "3:4",
+      model: DEFAULT_GEMINI_IMAGE_MODEL,
+      runImageCall: (fn) =>
+        callGeminiWithRetry(fn, 3, {
+          module: "Book Import Pipeline",
+          purpose: "Generate Import Book Cover Art",
+          callType: "image",
+          novelId: plan.novelId,
         }),
-      3,
-      {
+      onImageSuccess: onCoverImageSuccess,
+    });
+    if (!extracted.base64) return null;
+    return {
+      buffer: Buffer.from(extracted.base64, "base64"),
+      mimeType: extracted.mimeType || "image/jpeg",
+    };
+  };
+
+  const generatedResult = await generateGeminiImageWithFallback({
+    gAI,
+    prompt: buildCoverPrompt(false),
+    aspectRatio: "3:4",
+    model: DEFAULT_GEMINI_IMAGE_MODEL,
+    logPrefix: `[Import Cover:${plan.novelId}]`,
+    runImageCall: (fn) =>
+      callGeminiWithRetry(fn, 3, {
         module: "Book Import Pipeline",
         purpose: "Generate Import Book Cover Art",
         callType: "image",
         novelId: plan.novelId,
-      },
-    );
-    const parts = imgResp.candidates?.[0]?.content?.parts || [];
-    const inlineImage = parts.find((p: any) => p?.inlineData?.data)?.inlineData;
-    if (!inlineImage?.data) return null;
-    plan.actualUsage.imageCount += 1;
-    plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
-    return {
-      buffer: Buffer.from(inlineImage.data, "base64"),
-      mimeType: inlineImage.mimeType || "image/jpeg",
-    };
-  };
+      }),
+    runRewriteCall: (fn) =>
+      callGeminiWithRetry(fn, 2, {
+        module: "Book Import Pipeline",
+        purpose: "Rewrite Cover Prompt Fallback",
+        callType: "text",
+        novelId: plan.novelId,
+      }),
+    onImageSuccess: onCoverImageSuccess,
+    buildRewritePrompt: () =>
+      `Write ONE concise (45-70 word) fine-art book cover illustration prompt inspired by the setting, period, and themes of "${plan.title}" by ${plan.author}. Do NOT include the book title, author name, or any character/trademark/studio names. Focus on original painterly landscape, nature, symbolic objects, and lighting in style: ${plan.stylePrompt || "Atmospheric painterly period literary artwork"}. Full-bleed 3:4 portrait, zero text, zero borders, zero watermarks. Output ONLY the prompt.`,
+    buildFinalFallbackPrompt: () =>
+      `Museum-quality classic literary fine-art illustration in ${plan.stylePrompt || "warm atmospheric oil painting style"}, evoking timeless sunlit countryside, ancient trees, and gentle atmospheric lighting, full-bleed 3:4 portrait, zero text, zero borders, zero watermarks.`,
+  });
 
-  let generated = await invokeCoverModel(buildCoverPrompt(false));
-  if (!generated) {
-    throw new Error("Cover image model returned no image data.");
-  }
+  let generated: { buffer: Buffer; mimeType: string } = {
+    buffer: Buffer.from(generatedResult.base64, "base64"),
+    mimeType: generatedResult.mimeType,
+  };
 
   let criticResult: CoverCriticResult = {
     passed: true,
@@ -6410,7 +6444,7 @@ async function publishScratchJobAtomically(
       s3Keys.push(fullKey, thumbKey);
       plan.actualUsage.s3PutCount += 2;
       plan.actualUsage.s3BytesUploaded += fullCover.length + thumbBuf.length;
-      coverImage = `/images/covers/${plan.novelId}.jpg`;
+      coverImage = `/images/covers/${plan.novelId}.jpg?v=${Date.now()}`;
       coverGenerated = true;
       appendPlanLog(plan, `Promoted optimized cover & thumbnail to S3 and pre-warmed Cover LRU.`);
     }
@@ -6711,42 +6745,59 @@ async function publishScratchJobAtomically(
     `Published version "${dataVersion}" to S3 production & refreshed dynamic catalog manifest.`,
   );
 
-  // 4b. Dedicated Reimport Harness Finalization: update S3 core & themes catalog bundles
+  // 4b. Keep S3 core catalog page counts & metadata fresh whenever reimporting OR overwriting
+  // an existing book already present in core-catalog.json.gz.
+  const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
+    getS3Client: deps.getS3Client,
+    getS3Bucket: deps.getS3Bucket,
+  };
+  try {
+    await withCatalogBundleWriteLock("core", async () => {
+      const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
+      const existingIdx = coreEntry.payload.novelsMetadata.findIndex(
+        (item) => item.id === plan.novelId,
+      );
+      const existsInCoreCatalog =
+        existingIdx >= 0 || Boolean(coreEntry.payload.novelPageCounts[plan.novelId]);
+      if (!plan.isReimport && !existsInCoreCatalog) {
+        return;
+      }
+      const nextNovels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
+      if (existingIdx >= 0) {
+        nextNovels[existingIdx] = {
+          ...nextNovels[existingIdx],
+          ...metadata,
+          id: plan.novelId,
+        };
+      } else {
+        nextNovels.push(metadata);
+      }
+      const nextCore: CoreCatalogBundlePayload = {
+        ...coreEntry.payload,
+        version: nowIso,
+        novelsMetadata: nextNovels,
+        novelPageCounts: {
+          ...coreEntry.payload.novelPageCounts,
+          [plan.novelId]: pageCounts,
+        },
+        novelShortOverviews: {
+          ...coreEntry.payload.novelShortOverviews,
+          ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
+        },
+      };
+      await writeCatalogBundleToS3("core", nextCore, effectiveCatalogDeps);
+    });
+  } catch (coreCatalogErr: any) {
+    appendPlanLog(
+      plan,
+      `Core catalog page-count update warning (non-fatal): ${coreCatalogErr?.message || coreCatalogErr}`,
+    );
+  }
+
+  // 4c. Dedicated Reimport Harness Finalization: update S3 themes catalog bundle
   // (preserving bespoke S3 thematic plates & curated scores) and selectively clean ONLY stale assets.
   if (plan.isReimport) {
-    const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
-      getS3Client: deps.getS3Client,
-      getS3Bucket: deps.getS3Bucket,
-    };
     try {
-      await withCatalogBundleWriteLock("core", async () => {
-        const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
-        const nextNovels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
-        const existingIdx = nextNovels.findIndex((item) => item.id === plan.novelId);
-        if (existingIdx >= 0) {
-          nextNovels[existingIdx] = {
-            ...nextNovels[existingIdx],
-            ...metadata,
-            id: plan.novelId,
-          };
-        } else {
-          nextNovels.push(metadata);
-        }
-        const nextCore: CoreCatalogBundlePayload = {
-          ...coreEntry.payload,
-          version: nowIso,
-          novelsMetadata: nextNovels,
-          novelPageCounts: {
-            ...coreEntry.payload.novelPageCounts,
-            [plan.novelId]: pageCounts,
-          },
-          novelShortOverviews: {
-            ...coreEntry.payload.novelShortOverviews,
-            ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
-          },
-        };
-        await writeCatalogBundleToS3("core", nextCore, effectiveCatalogDeps);
-      });
 
       // Preserve every existing bespoke S3 thematic plate; map only brand-new scene keys to coverImage
       const themesEntry = await loadCatalogBundleFromS3("themes", effectiveCatalogDeps, true);
@@ -9570,7 +9621,10 @@ export function registerBookImportRoutes(
       res.removeHeader("Expires");
       res.removeHeader("Surrogate-Control");
       res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.setHeader(
+        "Cache-Control",
+        force ? "no-store" : "public, max-age=60, stale-while-revalidate=300",
+      );
       res.setHeader("ETag", manifest.etag);
       if (!force && req.headers["if-none-match"] === manifest.etag) {
         return res.status(304).end();
@@ -10083,7 +10137,10 @@ export function registerBookImportRoutes(
       res.removeHeader("Expires");
       res.removeHeader("Surrogate-Control");
       res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+      res.setHeader(
+        "Cache-Control",
+        force ? "no-store" : "public, max-age=30, stale-while-revalidate=120",
+      );
       res.setHeader("ETag", etag);
       if (!force && req.headers["if-none-match"] === etag) {
         return res.status(304).end();

@@ -956,6 +956,22 @@ export function isAppleDevice(): boolean {
   return false;
 }
 
+export function isIPhoneDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPod/i.test(ua)) return true;
+  const platform = navigator.platform || "";
+  if (
+    (/Macintosh/i.test(ua) || platform === "MacIntel") &&
+    (navigator.maxTouchPoints ?? 0) > 1 &&
+    typeof window !== "undefined" &&
+    Math.min(window.screen.width, window.screen.height) < 600
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function buildIMessageShareUrl(body: string): string {
   const trimmed =
     body.length > 1800 ? `${body.slice(0, 1799).trimEnd()}…` : body;

@@ -63,6 +63,29 @@ export function resolveCoverThumbnail(coverUrl?: string): string {
   return `${match[1]}/thumbs/${match[2]}.jpg${search}`;
 }
 
+/**
+ * Applies a cache-busting `?v=<version>` query parameter to managed cover URLs
+ * whenever `version` is newer than any existing `v=` param on the URL.
+ */
+export function applyCoverCacheVersion(url?: string, version?: number): string {
+  if (!url || typeof url !== 'string' || !version || version <= 0) return url || '';
+  if (url.startsWith('data:') || url.startsWith('blob:')) return url;
+  const isManagedCoverUrl =
+    url.startsWith('/images/covers/') ||
+    url.startsWith('/api/s3/get') ||
+    url.includes('/images/covers/');
+  if (!isManagedCoverUrl) return url;
+  const existingMatch = url.match(/[?&]v=(\d+)/);
+  if (existingMatch && Number(existingMatch[1]) >= version) {
+    return url;
+  }
+  const cleaned = url
+    .replace(/([?&])v=\d+(&?)/g, (_, p1, p2) => (p1 === '?' && p2 ? '?' : p2 ? p1 : ''))
+    .replace(/[?&]$/, '');
+  const sep = cleaned.includes('?') ? '&' : '?';
+  return `${cleaned}${sep}v=${version}`;
+}
+
 let metadataByIdCache: Map<string, NovelMetadata> | null = null;
 
 function getMetadataByIdMap(): Map<string, NovelMetadata> {

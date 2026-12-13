@@ -31,6 +31,7 @@ import {
   exportQuoteCardPngBlob,
   getQuotePlatform,
   isAppleDevice,
+  isIPhoneDevice,
   nativeShareQuoteImage,
   openExternalUrlInNewTab,
   openSmsShareUrl,
@@ -56,7 +57,8 @@ export function QuoteShareModal({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const platformId: QuotePlatformId = "facebook";
-  const showIMessageOption = useMemo(() => isAppleDevice(), []);
+  const isIPhone = useMemo(() => isIPhoneDevice(), []);
+  const showIMessageOption = useMemo(() => isIPhone || isAppleDevice(), [isIPhone]);
   const [themeId, setThemeId] = useState<QuoteThemeId>(
     isDarkMode ? "obsidian-ink" : "archival-paper",
   );
@@ -724,43 +726,51 @@ export function QuoteShareModal({
               <div
                 className={cn(
                   "grid gap-2",
-                  showIMessageOption ? "grid-cols-2" : "grid-cols-1",
+                  !isIPhone && showIMessageOption ? "grid-cols-2" : "grid-cols-1",
                 )}
               >
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleSystemShare()}
-                  className={cn(
-                    "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
-                    isDarkMode
-                      ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#c9a46b] hover:text-white"
-                      : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1e1a16]",
-                  )}
-                  title="Share quote card via your device’s native share sheet"
-                >
-                  {isSystemSharing ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : (
-                    <Share className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>{isSystemSharing ? "Opening…" : "System Share"}</span>
-                </button>
+                {!isIPhone && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleSystemShare()}
+                    className={cn(
+                      "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
+                      isDarkMode
+                        ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#c9a46b] hover:text-white"
+                        : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1e1a16]",
+                    )}
+                    title="Share quote card via your device’s native share sheet"
+                  >
+                    {isSystemSharing ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Share className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{isSystemSharing ? "Opening…" : "System Share"}</span>
+                  </button>
+                )}
 
                 {showIMessageOption && (
                   <button
                     type="button"
                     disabled={isBusy}
-                    onClick={() => void handleShareToIMessage()}
+                    onClick={() =>
+                      void (isIPhone ? handleSystemShare() : handleShareToIMessage())
+                    }
                     className={cn(
                       "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
                       isDarkMode
                         ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#34C759] hover:text-white"
                         : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1f9d42]",
                     )}
-                    title="Publish quote card preview link and open iMessage"
+                    title={
+                      isIPhone
+                        ? "Share quote card via iPhone share sheet"
+                        : "Publish quote card preview link and open iMessage"
+                    }
                   >
-                    {isPublishingIMessage ? (
+                    {(isIPhone ? isSystemSharing : isPublishingIMessage) ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
                       <MessageCircle
@@ -770,7 +780,15 @@ export function QuoteShareModal({
                         )}
                       />
                     )}
-                    <span>{isPublishingIMessage ? "Preparing…" : "iMessage"}</span>
+                    <span>
+                      {isIPhone
+                        ? isSystemSharing
+                          ? "Opening…"
+                          : "iMessage"
+                        : isPublishingIMessage
+                          ? "Preparing…"
+                          : "iMessage"}
+                    </span>
                   </button>
                 )}
               </div>
