@@ -1,5 +1,9 @@
 import fs from "fs";
 import path from "path";
+import {
+  extractExpressRoutesFromSource,
+  type ScannedExpressRoute,
+} from "./routeScanner.ts";
 
 const ROOT = process.cwd();
 const OUTPUT_PATH = path.join(ROOT, "CODE_INDEX.md");
@@ -15,13 +19,7 @@ const IGNORED_DIRS = new Set([
   "data",
 ]);
 
-interface RouteEntry {
-  method: string;
-  routePath: string;
-  file: string;
-  line: number;
-  isMiddlewareOnly: boolean;
-}
+type RouteEntry = ScannedExpressRoute;
 
 interface ExportEntry {
   name: string;
@@ -79,72 +77,7 @@ function extractExports(content: string): ExportEntry[] {
   return found;
 }
 
-function expandKnownRouteTemplates(routePath: string): string[] {
-  if (routePath === "/api/catalog/${kind}") {
-    return ["/api/catalog/core", "/api/catalog/themes", "/api/catalog/auxiliary"];
-  }
-  return [routePath];
-}
 
-function extractRoutes(relPath: string, content: string): RouteEntry[] {
-  const lines = content.split("\n");
-  const routes: RouteEntry[] = [];
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const startMatch = line.match(/\b(?:app|router)\.(get|post|put|patch|delete)\(\s*(.*)$/);
-    if (!startMatch) continue;
-
-    const method = startMatch[1].toUpperCase();
-    // Look ahead up to 5 lines so multi-line route declarations are captured accurately
-    const windowText = lines.slice(i, Math.min(lines.length, i + 6)).join("\n");
-    const afterParen = windowText.slice(windowText.indexOf("(") + 1).trim();
-
-    let paths: string[] = [];
-    let restAfterPath = "";
-
-    if (afterParen.startsWith("[")) {
-      const closeBracket = afterParen.indexOf("]");
-      if (closeBracket !== -1) {
-        const arrayBody = afterParen.slice(1, closeBracket);
-        const strRe = /["'`]([^"'`]+)["'`]/g;
-        let sm: RegExpExecArray | null;
-        while ((sm = strRe.exec(arrayBody)) !== null) {
-          paths.push(...expandKnownRouteTemplates(sm[1]));
-        }
-        restAfterPath = afterParen.slice(closeBracket + 1);
-      }
-    } else {
-      const singlePathMatch = afterParen.match(/^["'`]([^"'`]+)["'`]\s*,([\s\S]*)/);
-      if (singlePathMatch) {
-        paths = expandKnownRouteTemplates(singlePathMatch[1]);
-        restAfterPath = singlePathMatch[2] || "";
-      }
-    }
-
-    if (paths.length === 0) continue;
-
-    // Middleware-only mounts look like: app.post("/api/foo", requireAdminMiddleware);
-    const firstStmt = restAfterPath.split(";")[0] || "";
-    const isMiddlewareOnly =
-      /^\s*(requireAdminMiddleware|enforceApiQuota)\b/.test(firstStmt) &&
-      !firstStmt.includes("=>") &&
-      !firstStmt.includes("function") &&
-      !firstStmt.includes("async") &&
-      !/,\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\)/.test(firstStmt);
-
-    for (const routePath of paths) {
-      routes.push({
-        method,
-        routePath,
-        file: relPath,
-        line: i + 1,
-        isMiddlewareOnly,
-      });
-    }
-  }
-  return routes;
-}
 
 function extractLandmarks(content: string): { label: string; line: number }[] {
   const lines = content.split("\n");
@@ -250,7 +183,7 @@ function main() {
     });
 
     if (relPath === "server.ts" || relPath.startsWith("server/")) {
-      allRoutes.push(...extractRoutes(relPath, content));
+      allRoutes.push(...extractExpressRoutesFromSource(relPath, content));
     }
 
     if (lineCount >= 2500) {

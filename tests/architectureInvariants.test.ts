@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
+import { collectAllServerExpressRoutes } from "../scripts/routeScanner.ts";
 
 const ROOT = process.cwd();
 const JIT_MAX_LINES = 180;
@@ -11,53 +12,16 @@ function readWorkspaceFile(relPath: string): string {
 
 function collectDeclaredExpressRoutes(): Set<string> {
   const routes = new Set<string>();
-  const serverDir = path.join(ROOT, "server");
-  const files = [
-    path.join(ROOT, "server.ts"),
-    ...fs
-      .readdirSync(serverDir)
-      .filter((f) => f.endsWith(".ts"))
-      .map((f) => path.join(serverDir, f)),
-  ];
-
-  const expand = (p: string): string[] => {
-    if (p === "/api/catalog/${kind}") {
-      return ["/api/catalog/core", "/api/catalog/themes", "/api/catalog/auxiliary"];
-    }
-    return [p];
-  };
-
-  for (const abs of files) {
-    const lines = fs.readFileSync(abs, "utf8").split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      if (!/\b(?:app|router)\.(get|post|put|patch|delete)\(/.test(lines[i])) continue;
-      const windowText = lines.slice(i, Math.min(lines.length, i + 6)).join("\n");
-      const afterParen = windowText.slice(windowText.indexOf("(") + 1).trim();
-
-      if (afterParen.startsWith("[")) {
-        const closeIdx = afterParen.indexOf("]");
-        if (closeIdx !== -1) {
-          const arrayBody = afterParen.slice(1, closeIdx);
-          const re = /["'`]([^"'`]+)["'`]/g;
-          let m: RegExpExecArray | null;
-          while ((m = re.exec(arrayBody)) !== null) {
-            for (const expanded of expand(m[1])) routes.add(expanded);
-          }
-        }
-      } else {
-        const m = afterParen.match(/^["'`]([^"'`]+)["'`]/);
-        if (m) {
-          for (const expanded of expand(m[1])) routes.add(expanded);
-        }
-      }
+  for (const entry of collectAllServerExpressRoutes(ROOT)) {
+    if (!entry.isMiddlewareOnly) {
+      routes.add(entry.routePath);
     }
   }
-
   return routes;
 }
 
-describe("Server security middleware ordering invariant", () => {
-  it("mounts auth, cost context, admin, S3 guard, and quota middleware strictly BEFORE all domain route registrars", () => {
+describe("Server security middleware ordering & route uniqueness invariants", () => {
+  it("mounts auth, cost context, admin, S3 guard, and quota middleware strictly BEFORE all post-guard domain route registrars", () => {
     const serverSrc = readWorkspaceFile("server.ts");
 
     const requiredGuards = [
@@ -73,10 +37,14 @@ describe("Server security middleware ordering invariant", () => {
       "registerImageGenerationRoutes(",
       "registerS3StorageRoutes(",
       "registerCoverAnimationRoutes(",
-      "registerElevenLabsTtsRoutes(",
+      "registerImportSearchRoutes(",
+      "registerStaticCatalogRoutes(",
       "registerSearchAndCostRoutes(",
+      "registerCatalogMetadataRoutes(",
+      "registerBookImportRoutes(",
       "registerImportStepRoutes(",
       "registerReaderAiRoutes(",
+      "registerElevenLabsTtsRoutes(",
     ];
 
     const guardIndices = requiredGuards.map((needle) => {
@@ -97,6 +65,52 @@ describe("Server security middleware ordering invariant", () => {
         `Route registrar ${registrar} must appear strictly AFTER all security/quota middleware in server.ts`,
       ).toBeGreaterThan(maxGuardIdx);
     }
+  });
+
+  it("ensures every /api/admin/* route registered before the global /api/admin guard mounts requireAdminMiddleware inline", () => {
+    const preGuardModules = new Set([
+      "server/userAndBookDataRoutes.ts",
+      "server/facebookDataDeletion.ts",
+      "server/quoteShareCardStore.ts",
+    ]);
+
+    const unprotectedAdminRoutes = collectAllServerExpressRoutes(ROOT).filter(
+      (r) =>
+        !r.isMiddlewareOnly &&
+        preGuardModules.has(r.file) &&
+        r.routePath.startsWith("/api/admin/") &&
+        !r.hasInlineAdminGuard,
+    );
+
+    expect(
+      unprotectedAdminRoutes,
+      `Pre-guard /api/admin/* routes missing inline requireAdminMiddleware: ${JSON.stringify(unprotectedAdminRoutes, null, 2)}`,
+    ).toEqual([]);
+  });
+
+  it("prevents duplicate Express route handlers for the same METHOD + path across server.ts and server/*.ts", () => {
+    const handlers = collectAllServerExpressRoutes(ROOT).filter((r) => !r.isMiddlewareOnly);
+    const seen = new Map<string, { file: string; line: number }>();
+    const duplicates: Array<{ key: string; first: string; second: string }> = [];
+
+    for (const h of handlers) {
+      const key = `${h.method} ${h.routePath}`;
+      const existing = seen.get(key);
+      if (existing) {
+        duplicates.push({
+          key,
+          first: `${existing.file}:${existing.line}`,
+          second: `${h.file}:${h.line}`,
+        });
+      } else {
+        seen.set(key, { file: h.file, line: h.line });
+      }
+    }
+
+    expect(
+      duplicates,
+      `Duplicate Express route handlers found: ${JSON.stringify(duplicates, null, 2)}`,
+    ).toEqual([]);
   });
 });
 

@@ -2,7 +2,7 @@
 
 ## 1. Abstract
 
-Auto-generated structural inventory of Novel Navigator covering **201 TypeScript/TSX files** (219,285 lines), **205 Express route handlers**, **9 Tier-1 JIT Context Cards**, and line-anchored landmarks for the largest hotspot files. Companion Tier-0 router: [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+Auto-generated structural inventory of Novel Navigator covering **205 TypeScript/TSX files** (219,679 lines), **204 Express route handlers**, **9 Tier-1 JIT Context Cards**, and line-anchored landmarks for the largest hotspot files. Companion Tier-0 router: [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ## 2. Design Patterns, Algorithms & Mechanisms
 
@@ -38,17 +38,17 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 
 | File | Lines |
 | --- | ---: |
-| `src/App.tsx` | 17,190 |
+| `src/App.tsx` | 15,474 |
 | `server/bookImportPipeline.ts` | 13,560 |
 | `src/components/AdminPanel.tsx` | 7,645 |
 | `src/components/NovelLanding.tsx` | 6,902 |
 | `src/components/ImportQueueModal.tsx` | 6,034 |
 | `src/components/LibrarySearchModal.tsx` | 6,022 |
 | `server/headlessImportWorker.ts` | 5,366 |
-| `server.ts` | 4,400 |
 | `src/components/StackedReaderView.tsx` | 4,109 |
 | `src/components/BookImporterTab.tsx` | 3,783 |
 | `src/components/ReadingTimeline.tsx` | 3,465 |
+| `server.ts` | 3,314 |
 | `src/components/BookmarksHighlightsModal.tsx` | 2,967 |
 | `src/components/ReadingHistoryModal.tsx` | 2,690 |
 | `src/components/RelationshipMapModal.tsx` | 2,673 |
@@ -57,30 +57,28 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 ## Major Landmarks in Large Files
 
 ### `src/App.tsx`
-- L10655: Atmospheric Background Cover Blur
-- L10791: Left Column: Book Cover Illustration
-- L10802: Book cover frame
-- L10868: Hover-triggered animated cover layer (mounted lazily on first hover)
-- L10888: Animating cover progress overlay (admin only while generating)
-- L10908: Publication year badge on cover
-- L11348: Reader View Mode Switcher
-- L12233: Main Reader Stage
-- L12343: Immersive Reader Backdrop Spotlight Scrim
-- L12534: Dialogue Box
-- L14315: Quick Jump Modal
-- L14336: Chapter & Scene Treeview Modal
-- L14354: Progress Modal
-- L14417: Bookmarks & Highlights Modal
-- L14460: Aesthetic Quote Image Share Modal
-- L14587: Image Generator Modal
-- L14637: Character Voice Assignment Modal (Reader View)
-- L14679: Voice Settings Modal
-- L15116: Header
-- L15224: Reader View Mode
-- L16387: Footer
-- L16434: Regenerate Portrait Modal
-- L16449: Portrait History Modal
-- L16486: Navigation Modal
+- L10660: Atmospheric Background Cover Blur
+- L10796: Left Column: Book Cover Illustration
+- L10807: Book cover frame
+- L10873: Hover-triggered animated cover layer (mounted lazily on first hover)
+- L10893: Animating cover progress overlay (admin only while generating)
+- L10913: Publication year badge on cover
+- L11353: Reader View Mode Switcher
+- L12238: Main Reader Stage
+- L12348: Immersive Reader Backdrop Spotlight Scrim
+- L12539: Dialogue Box
+- L14320: Quick Jump Modal
+- L14341: Chapter & Scene Treeview Modal
+- L14359: Progress Modal
+- L14422: Bookmarks & Highlights Modal
+- L14465: Aesthetic Quote Image Share Modal
+- L14592: Image Generator Modal
+- L14642: Character Voice Assignment Modal (Reader View)
+- L14684: Voice Settings Modal
+- L14746: Settings Modal
+- L14806: Regenerate Portrait Modal
+- L14821: Portrait History Modal
+- L14858: Navigation Modal
 
 ### `src/components/NovelLanding.tsx`
 - L2702: Streamlined Top Header
@@ -140,27 +138,21 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 
 | Method | Path | Location |
 | --- | --- | --- |
-| `GET` | `/favicon.ico` | `server.ts:734` |
-| `GET` | `/privacy` | `server.ts:759` |
-| `GET` | `/privacy-policy` | `server.ts:759` |
-| `GET` | `/support` | `server.ts:763` |
-| `GET` | `/help` | `server.ts:763` |
-| `GET` | `/marketing` | `server.ts:767` |
-| `GET` | `/about` | `server.ts:767` |
-| `GET` | `/data/novels/:novelId/:fileName` | `server.ts:788` |
-| `GET` | `/api/novels/:novelId/data-bundle` | `server.ts:912` |
-| `GET` | `/api/novels/:novelId/assets-bundle` | `server.ts:1065` |
-| `GET` | `/api/health` | `server.ts:1479` |
-| `GET` | `/api/quota/status` | `server.ts:1518` |
-| `POST` | `/api/vocabulary/curate` | `server.ts:1545` |
-| `GET` | `/api/import/search` | `server.ts:1851` |
-| `POST` | `/api/admin/catalog/backfill-translators` | `server.ts:2508` |
-| `POST` | `/api/admin/catalog/backfill-original-page-length` | `server.ts:2635` |
-| `POST` | `/api/admin/reimport-queue/enqueue-short-adaptations` | `server.ts:2805` |
-| `POST` | `/api/admin/catalog/backfill-work-ids` | `server.ts:2949` |
-| `GET` | `/@vite/client` | `server.ts:3112` |
-| `GET` | `/dev-sw.js` | `server.ts:3181` |
-| `GET` | `*` | `server.ts:4350` |
+| `GET` | `/favicon.ico` | `server.ts:721` |
+| `GET` | `/privacy` | `server.ts:746` |
+| `GET` | `/privacy-policy` | `server.ts:746` |
+| `GET` | `/support` | `server.ts:750` |
+| `GET` | `/help` | `server.ts:750` |
+| `GET` | `/marketing` | `server.ts:754` |
+| `GET` | `/about` | `server.ts:754` |
+| `GET` | `/data/novels/:novelId/:fileName` | `server.ts:775` |
+| `GET` | `/api/novels/:novelId/data-bundle` | `server.ts:899` |
+| `GET` | `/api/novels/:novelId/assets-bundle` | `server.ts:1052` |
+| `GET` | `/api/health` | `server.ts:1466` |
+| `GET` | `/api/quota/status` | `server.ts:1505` |
+| `GET` | `/@vite/client` | `server.ts:2026` |
+| `GET` | `/dev-sw.js` | `server.ts:2095` |
+| `GET` | `*` | `server.ts:3264` |
 | `GET` | `/api/catalog/imported` | `server/bookImportPipeline.ts:9616` |
 | `POST` | `/api/catalog/imported` | `server/bookImportPipeline.ts:9642` |
 | `POST` | `/api/catalog/imported/migrate` | `server/bookImportPipeline.ts:9706` |
@@ -225,6 +217,10 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 | `POST` | `/api/import/rectify-queue` | `server/bookImportPipeline.ts:13478` |
 | `GET` | `/api/import/rectify-queue/logs` | `server/bookImportPipeline.ts:13496` |
 | `POST` | `/api/import/rectify-queue/rollback` | `server/bookImportPipeline.ts:13539` |
+| `POST` | `/api/admin/catalog/backfill-translators` | `server/catalogMetadataRoutes.ts:227` |
+| `POST` | `/api/admin/catalog/backfill-original-page-length` | `server/catalogMetadataRoutes.ts:351` |
+| `POST` | `/api/admin/reimport-queue/enqueue-short-adaptations` | `server/catalogMetadataRoutes.ts:470` |
+| `POST` | `/api/admin/catalog/backfill-work-ids` | `server/catalogMetadataRoutes.ts:611` |
 | `GET` | `/api/catalog/core` | `server/catalogStore.ts:415` |
 | `GET` | `/api/catalog/themes` | `server/catalogStore.ts:415` |
 | `GET` | `/api/catalog/auxiliary` | `server/catalogStore.ts:415` |
@@ -252,6 +248,7 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 | `POST` | `/api/generate-image` | `server/imageGenerationRoutes.ts:67` |
 | `POST` | `/api/admin/update-novel-cover` | `server/imageGenerationRoutes.ts:135` |
 | `POST` | `/api/admin/generate-novel-cover` | `server/imageGenerationRoutes.ts:179` |
+| `GET` | `/api/import/search` | `server/importSearchRoutes.ts:313` |
 | `GET` | `/api/import/fetch` | `server/importStepRoutes.ts:24` |
 | `POST` | `/api/import/metadata` | `server/importStepRoutes.ts:41` |
 | `POST` | `/api/import/characters` | `server/importStepRoutes.ts:85` |
@@ -397,6 +394,7 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 | `src/components/ReaderNovelTimer.tsx` | 152 | `formatNovelTimerClock`:19, `ReaderNovelTimer`:34 |
 | `src/components/ReaderSideNotesPanel.tsx` | 653 | `PendingCompanionQuery`:29, `ReaderSideNotesPanel`:60 |
 | `src/components/ReaderTopDropdowns.tsx` | 993 | `ReaderTopDropdowns`:147 |
+| `src/components/ReaderUtilityModals.tsx` | 538 | `VoiceSettingsModalProps`:13, `VoiceSettingsModal`:30, `NavigationModalProps`:408, `NavigationModal`:421 |
 | `src/components/ReadingAccumulationChart.tsx` | 546 | `ReadingAccumulationChartProps`:163, `ReadingAccumulationChart`:176 |
 | `src/components/ReadingCalendarHeatmap.tsx` | 1585 | `CalendarDisplayMetric`:33, `ReadingCalendarHeatmap`:218 |
 | `src/components/ReadingHistoryModal.tsx` | 2690 | `ReadingHistoryJumpTarget`:41, `ReadingHistoryModal`:335 |
@@ -410,6 +408,7 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 | `src/components/SearchableBookDropdown.tsx` | 567 | `SearchableBookOption`:7, `SearchableBookDropdownProps`:15, `SearchableBookDropdown`:56 |
 | `src/components/SearchVoiceLibraryPanel.tsx` | 936 | `SharedLibraryVoice`:23, `SearchVoiceCharacterInfo`:40, `SearchVoiceLibraryPanel`:137 |
 | `src/components/SessionGoalTimer.tsx` | 951 | `useSessionGoalTimer`:41, `SessionGoalTimerButtonProps`:49, `SessionGoalTimerButton`:56, `SessionGoalCompletionBannerProps`:842, `SessionGoalCompletionBanner`:846 |
+| `src/components/SettingsModal.tsx` | 1463 | `SettingsModalProps`:49, `SettingsModal`:89 |
 | `src/components/ShakespeareModernPanel.tsx` | 637 | `ShakespeareModernPanel`:115 |
 | `src/components/SocialShareIcons.tsx` | 79 | `XBrandIcon`:7, `ThreadsBrandIcon`:13, `BlueskyBrandIcon`:30, `WhatsAppBrandIcon`:36, `RedditBrandIcon`:52, _+1 more_ |
 | `src/components/SourceFilterDropdown.tsx` | 456 | `SourceFacetCounts`:12, `SourceFilterDropdown`:41 |
@@ -429,10 +428,11 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 
 | File | Lines | Key Exports |
 | --- | ---: | --- |
-| `server.ts` | 4400 | `ErrorOverlay`:3117, `createHotContext`:3122, `injectQuery`:3136, `updateStyle`:3150, `removeStyle`:3170 |
+| `server.ts` | 3314 | `ErrorOverlay`:2031, `createHotContext`:2036, `injectQuery`:2050, `updateStyle`:2064, `removeStyle`:2084 |
 | `server/apiCostTracker.ts` | 2490 | `ApiCostProvider`:22, `ApiCostCallType`:24, `ApiCostCallContext`:34, `ModelPricingEntry`:45, `ApiCostEvent`:58, `CostBreakdownRow`:91, _+21 more_ |
 | `server/authAndQuota.ts` | 677 | `ADMIN_EMAIL`:7, `VerifiedAuthUser`:9, `QuotaCategory`:16, `QuotaBucketState`:18, `verifyFirebaseIdToken`:142, `attachAuthUserMiddleware`:240, _+6 more_ |
 | `server/bookImportPipeline.ts` | 13560 | `BookImportPipelineDeps`:267, `ImportJobStatus`:310, `ImportReviewCharacterSummary`:318, `ImportReviewDraft`:329, `ImportJobSnapshot`:361, `invalidateServerCatalogManifestCache`:577, _+15 more_ |
+| `server/catalogMetadataRoutes.ts` | 638 | `CatalogMetadataRoutesDeps`:30, `ShortAdaptationMatch`:37, `ShortAdaptationExcluded`:47, `classifyShortAdaptations`:59, `registerCatalogMetadataRoutes`:127 |
 | `server/catalogStore.ts` | 459 | `CatalogBundleKind`:17, `CoreCatalogBundlePayload`:19, `ThematicCatalogBundlePayload`:29, `AuxiliaryCatalogBundlePayload`:34, `CatalogBundleMap`:47, `CatalogStoreDeps`:53, _+11 more_ |
 | `server/coverAnimationRoutes.ts` | 397 | `VALID_COVER_NOVEL_ID_RE`:12, `detectImageMimeFromBuffer`:14, `CoverAnimationRoutesDeps`:42, `registerCoverAnimationRoutes`:60 |
 | `server/elevenLabsTtsRoutes.ts` | 1048 | `ElevenLabsTtsRoutesDeps`:16, `isElevenLabsConcurrencyError`:26, `buildVoiceDesignDescription`:37, `extractElevenLabsErrorMessage`:88, `registerElevenLabsTtsRoutes`:113 |
@@ -446,6 +446,7 @@ Auto-generated structural inventory of Novel Navigator covering **201 TypeScript
 | `server/imageGenerationRoutes.ts` | 382 | `ImageGenerationRoutesDeps`:26, `registerImageGenerationRoutes`:50 |
 | `server/importHarness.ts` | 2384 | `VOICE_REGISTRY_S3_KEY`:56, `SPRITE_BATCH_SIZE`:57, `VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE`:58, `VALIDATOR_MAX_DIALOGS_PER_ABRIDGED_SCENE`:59, `VALIDATOR_MAX_DIALOGS_PER_SCENE`:60, `HarnessPipelineStage`:73, _+41 more_ |
 | `server/importQuotaGuard.ts` | 325 | `ImportQuotaContext`:3, `ImportQuotaHaltEvent`:10, `ImportQuotaHaltError`:31, `isImportQuotaHaltError`:46, `isCreditOrQuotaError`:124, `summarizeCreditOrQuotaError`:132, _+12 more_ |
+| `server/importSearchRoutes.ts` | 557 | `ImportSearchRoutesDeps`:4, `BookSearchResult`:8, `CLASSIC_BOOK_TITLES`:16, `decodeXmlEntities`:124, `cleanDisplayTitle`:134, `cleanDisplayAuthor`:142, _+8 more_ |
 | `server/importStepRoutes.ts` | 285 | `ImportStepRoutesDeps`:5, `registerImportStepRoutes`:17 |
 | `server/marketingPageHtml.ts` | 792 | `renderMarketingPageHtml`:12 |
 | `server/originalPageLengthLookup.ts` | 1133 | `MIN_ORIGINAL_PAGE_LENGTH`:7, `MAX_ORIGINAL_PAGE_LENGTH`:8, `DEFAULT_GEMINI_BATCH_SIZE`:9, `MAX_GEMINI_BATCH_SIZE`:10, `OriginalPageLengthSource`:15, `normalizeOriginalPageLength`:24, _+8 more_ |

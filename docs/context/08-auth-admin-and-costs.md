@@ -28,7 +28,7 @@ Documents Novel Navigator's zero-IAM Firebase RS256 authentication, admin RBAC, 
 
 ## 4. Pitfalls & Gotchas
 
-- **NEVER Reorder Middleware Above Route Registration**: Mounting any route handler before `requireAdminMiddleware`, `guardS3AccessMiddleware`, or `enforceApiQuota` in `server.ts` creates an immediate auth/quota bypass (automatically caught by `tests/architectureInvariants.test.ts`).
+- **NEVER Reorder Middleware Above Route Registration**: Mounting any post-guard route registrar before `requireAdminMiddleware`, `guardS3AccessMiddleware`, or `enforceApiQuota` in `server.ts` creates an immediate auth/quota bypass. Any `/api/admin/*` route inside pre-global-guard modules (`server/userAndBookDataRoutes.ts`, `server/facebookDataDeletion.ts`) MUST mount `requireAdminMiddleware` inline—both rules and Express route uniqueness are enforced automatically by `tests/architectureInvariants.test.ts` via `scripts/routeScanner.ts`.
 - **Never Expose Secrets to Client**: `GEMINI_API_KEY`, `ELEVENLABS_API_KEY`, `DATABASE_URL`, and AWS credentials stay strictly server-side; `sanitizeErrorMessage()` redacts `AIza...` and `sk_...` from logged error strings.
 - **Quota Store Persistence in Serverless/Ephemeral FS**: `.runtime-data/api-usage-quota.json` falls back to `os.tmpdir()` if workspace isn't writable—remember quotas reset on cold container recycle unless moved to PostgreSQL/Redis (see Card 09).
 - **Email Verification Required for Admin**: `isAdmin` is `false` unless `email_verified === true` on the Firebase JWT; never relax this check.
