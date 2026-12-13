@@ -150,6 +150,7 @@ import {
   optimizeCoverWithImageMagick,
   resolveNextHarnessStage,
   resolvePreservedBookPremise,
+  sanitizeStagedChapterDeterministic,
   screenBookContentSafety,
   selectSpriteTargetCharacterIds,
   SPRITE_BATCH_SIZE,
@@ -3975,18 +3976,37 @@ function recordGeminiUsageOnPlan(plan: ScratchPlanState, usageMetadata: any): vo
   plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
 }
 
+const DEFAULT_IMPORT_GEMINI_TIMEOUT_MS = 120_000;
+
 async function callGeminiWithRetry<T>(
   operation: () => Promise<T>,
   maxAttempts = 3,
   costContext?: ApiCostCallContext,
+  timeoutMs = DEFAULT_IMPORT_GEMINI_TIMEOUT_MS,
 ): Promise<T> {
   const invoke = () =>
     costContext ? withApiCostContext(costContext, operation) : operation();
   let lastErr: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     assertImportQuotaNotHalted();
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      return await invoke();
+      const callPromise = invoke();
+      if (timeoutMs > 0) {
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              Object.assign(
+                new Error(`Gemini request timed out after ${Math.round(timeoutMs / 1000)}s`),
+                { status: 504 },
+              ),
+            );
+          }, timeoutMs);
+          timer.unref?.();
+        });
+        return await raceWithImportAbort(Promise.race([callPromise, timeoutPromise]));
+      }
+      return await raceWithImportAbort(callPromise);
     } catch (err: any) {
       lastErr = err;
       if (isImportQuotaHaltError(err)) {
@@ -4004,6 +4024,8 @@ async function callGeminiWithRetry<T>(
         throw err;
       }
       await raceWithImportAbort(new Promise((r) => setTimeout(r, attempt * 1500)));
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   throw lastErr;
@@ -5632,20 +5654,63 @@ ${summaryInput}`,
 
       const chapters: Chapter[] = [];
       const abridgedChapters: Chapter[] = [];
-      for (let i = 1; i <= plan.totalChapters; i++) {
-        const ch = await s3ReadJson<Chapter>(
-          s3Client,
-          bucket,
-          scratchKey(jobId, `chapters/${chapterFileName(i)}`),
+      const S3_CHAPTER_READ_BATCH = 10;
+      for (let start = 1; start <= plan.totalChapters; start += S3_CHAPTER_READ_BATCH) {
+        const end = Math.min(plan.totalChapters, start + S3_CHAPTER_READ_BATCH - 1);
+        const indices = Array.from({ length: end - start + 1 }, (_, offset) => start + offset);
+        const batchResults = await Promise.all(
+          indices.map(async (i) => {
+            const [ch, abCh] = await Promise.all([
+              s3ReadJson<Chapter>(s3Client, bucket, scratchKey(jobId, `chapters/${chapterFileName(i)}`)),
+              plan.options.includeAbridged
+                ? s3ReadJson<Chapter>(s3Client, bucket, scratchKey(jobId, `abridged/${chapterFileName(i)}`))
+                : Promise.resolve(null),
+            ]);
+            return { ch, abCh };
+          }),
         );
-        if (ch) chapters.push(ch);
-        if (plan.options.includeAbridged) {
-          const abCh = await s3ReadJson<Chapter>(
-            s3Client,
-            bucket,
-            scratchKey(jobId, `abridged/${chapterFileName(i)}`),
-          );
+        for (const { ch, abCh } of batchResults) {
+          if (ch) chapters.push(ch);
           if (abCh) abridgedChapters.push(abCh);
+        }
+      }
+
+      // Deterministically pre-sanitize mechanical chapter issues (numeral/generic titles,
+      // sequential chapter/scene IDs, unknown character IDs, empty dialogue lines, and
+      // oversized scenes) at $0 before deciding whether any chapter needs LLM regeneration.
+      if (chapters.length > 0) {
+        const validCharIds = new Set(Object.keys(characters));
+        const sanitizedWrites: Array<{ idx: number; chapter: Chapter; fixes: string[] }> = [];
+        for (let idx = 0; idx < chapters.length; idx++) {
+          const result = sanitizeStagedChapterDeterministic({
+            chapter: chapters[idx],
+            expectedChapterId: idx + 1,
+            validCharacterIds: validCharIds,
+            maxDialogsPerScene: VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+          });
+          if (result.changed) {
+            const paginated = paginateChapters([result.chapter])[0];
+            chapters[idx] = paginated;
+            plan.chapterTitles[paginated.id] = paginated.title;
+            sanitizedWrites.push({ idx, chapter: paginated, fixes: result.fixesApplied });
+          }
+        }
+        if (sanitizedWrites.length > 0) {
+          await Promise.all(
+            sanitizedWrites.map(({ chapter }) =>
+              s3WriteJson(
+                s3Client,
+                bucket,
+                scratchKey(jobId, `chapters/${chapterFileName(chapter.id)}`),
+                chapter,
+                plan,
+              ),
+            ),
+          );
+          appendPlanLog(
+            plan,
+            `Deterministically auto-sanitized ${sanitizedWrites.length} chapter(s) at $0 before LLM repair (ch ${sanitizedWrites.map((w) => w.chapter.id).slice(0, 12).join(", ")}).`,
+          );
         }
       }
 
@@ -5957,13 +6022,22 @@ ${summaryInput}`,
 
       if (!Array.isArray(plan.spriteTargetIds)) {
         const stagedChapters: Chapter[] = [];
-        for (const chIdx of plan.completedChapterIndices || []) {
-          const ch = await s3ReadJson<Chapter>(
-            s3Client,
-            bucket,
-            scratchKey(jobId, `chapters/${chapterFileName(chIdx)}`),
-          ).catch(() => null);
-          if (ch) stagedChapters.push(ch);
+        const completedIndices = plan.completedChapterIndices || [];
+        const SPRITE_READ_BATCH = 10;
+        for (let start = 0; start < completedIndices.length; start += SPRITE_READ_BATCH) {
+          const slice = completedIndices.slice(start, start + SPRITE_READ_BATCH);
+          const loaded = await Promise.all(
+            slice.map((chIdx) =>
+              s3ReadJson<Chapter>(
+                s3Client,
+                bucket,
+                scratchKey(jobId, `chapters/${chapterFileName(chIdx)}`),
+              ).catch(() => null),
+            ),
+          );
+          for (const ch of loaded) {
+            if (ch) stagedChapters.push(ch);
+          }
         }
         const speakingCounts = computeCharacterSpeakingCounts(stagedChapters);
         const preserveExistingSprites = Boolean(

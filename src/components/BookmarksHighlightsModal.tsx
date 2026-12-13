@@ -8,7 +8,6 @@ import {
   Trash2,
   ChevronRight,
   Sparkles,
-  Copy,
   Check,
   Search,
   Tag,
@@ -113,9 +112,7 @@ export function BookmarksHighlightsModal({
   onUpdateHighlight,
   onImportHighlights,
   onResolveHighlightLocations,
-  onCopyHighlight,
   onAddHighlightToVocab,
-  copiedHighlightId,
   onSyncCloud,
   canSyncCloud = false,
   onShareQuoteImage,
@@ -2411,7 +2408,7 @@ export function BookmarksHighlightsModal({
                         !isEditing && 'hover:border-[#cbb89b] dark:hover:border-[#4a3e34] hover:shadow',
                       )}
                     >
-                      <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-1">
+                      <div className="flex items-start sm:items-center justify-between gap-2 mb-1.5 sm:mb-1">
                         <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
                           {showNovelLabel && (
                             <button
@@ -2452,11 +2449,11 @@ export function BookmarksHighlightsModal({
                             )}
                           </p>
                         </div>
-                        <div className="hidden sm:flex items-center gap-0.5 shrink-0">
+                        <div className="flex items-center gap-0.5 shrink-0">
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="h-6 px-1.5 text-[11px] text-[#6d5943] dark:text-stone-400 hover:text-[#24190e] dark:hover:text-white cursor-pointer whitespace-nowrap"
+                            className="hidden sm:inline-flex h-6 px-1.5 text-[11px] text-[#6d5943] dark:text-stone-400 hover:text-[#24190e] dark:hover:text-white cursor-pointer whitespace-nowrap"
                             onClick={() =>
                               isEditing ? cancelEditing() : startEditing('highlight', highlight)
                             }
@@ -2465,23 +2462,30 @@ export function BookmarksHighlightsModal({
                             <Pencil className="w-3 h-3 mr-1" />
                             <span>{highlight.note || highlight.tags?.length ? 'Edit' : 'Note'}</span>
                           </Button>
+                          {onShareQuoteImage && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className={cn(
+                                'h-7 w-7 sm:h-6 sm:w-6 cursor-pointer rounded-md border transition-colors',
+                                isDarkMode
+                                  ? 'bg-[#2a2219] border-[#4b3c2c] text-amber-300 hover:bg-[#382d21] hover:border-amber-400/70 hover:text-amber-200'
+                                  : 'bg-[#f3e7d3] border-[#d2bc98] text-[#8b5412] hover:bg-[#ead8ba] hover:border-[#b5823b] hover:text-[#5c3608]',
+                              )}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onShareQuoteImage(highlightQuoteCardPayload);
+                              }}
+                              title="Share quote card"
+                              aria-label="Share quote card"
+                            >
+                              <Share2 className="w-3.5 h-3.5" />
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="text-[#8a755f] hover:text-[#24190e] dark:text-gray-400 dark:hover:text-white h-6 w-6 cursor-pointer"
-                            onClick={() => onCopyHighlight(highlight)}
-                            title="Copy passage"
-                          >
-                            {copiedHighlightId === highlight.id ? (
-                              <Check className="w-3 h-3 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="text-[#8a755f] hover:text-[#9b352c] dark:text-gray-400 dark:hover:text-red-400 h-6 w-6 cursor-pointer"
+                            className="hidden sm:inline-flex text-[#8a755f] hover:text-[#9b352c] dark:text-gray-400 dark:hover:text-red-400 h-6 w-6 cursor-pointer"
                             onClick={() => onDeleteHighlight(highlight)}
                             title="Delete highlight"
                           >
@@ -2622,7 +2626,7 @@ export function BookmarksHighlightsModal({
 
                       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-[#7d6852] dark:text-gray-500 mt-2 sm:mt-1.5 pt-2 sm:pt-1.5 border-t border-[#ece2d2] dark:border-[#2a231d]">
                         <div className="flex items-center flex-wrap gap-1 font-sans">
-                          {/* Mobile quick edit/copy/delete buttons */}
+                          {/* Mobile quick edit/delete buttons */}
                           <Button
                             variant="ghost"
                             size="sm"
@@ -2635,40 +2639,6 @@ export function BookmarksHighlightsModal({
                             <Pencil className="w-3.5 h-3.5 mr-1" />
                             <span>{highlight.note || highlight.tags?.length ? 'Edit' : 'Note'}</span>
                           </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="sm:hidden text-[#5c4936] dark:text-stone-300 h-8 w-8 cursor-pointer"
-                            onClick={() => onCopyHighlight(highlight)}
-                            title="Copy passage"
-                            aria-label="Copy passage"
-                          >
-                            {copiedHighlightId === highlight.id ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                          </Button>
-                          {onShareQuoteImage && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onShareQuoteImage(highlightQuoteCardPayload);
-                              }}
-                              title="Share quote card"
-                              aria-label="Share quote card"
-                              className={cn(
-                                'inline-flex items-center gap-1 h-8 sm:h-6 px-2.5 sm:px-2 rounded-md border text-xs sm:text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap',
-                                isDarkMode
-                                  ? 'bg-[#26201a] border-[#3d342b] text-amber-200 hover:bg-[#312921] hover:border-amber-500/50'
-                                  : 'bg-[#f3ece0] border-[#d6c6ad] text-[#2a1f14] hover:bg-[#e8dcc8]',
-                              )}
-                            >
-                              <Share2 className="w-3.5 h-3.5 sm:w-3 sm:h-3 text-[#9a631f] dark:text-amber-400 shrink-0" />
-                              <span>Share</span>
-                            </button>
-                          )}
                           <Button
                             variant="ghost"
                             size="icon"

@@ -1,4 +1,3 @@
-import http from 'http';
 import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import { registerImageGenerationRoutes } from '../server/imageGenerationRoutes.ts';
@@ -8,21 +7,7 @@ import { registerS3StorageRoutes } from '../server/s3StorageRoutes.ts';
 import { registerImportStepRoutes } from '../server/importStepRoutes.ts';
 import { registerReaderAiRoutes } from '../server/readerAiRoutes.ts';
 import { guardS3AccessMiddleware } from '../server/authAndQuota.ts';
-
-async function withServer<T>(
-  app: express.Express,
-  fn: (baseUrl: string) => Promise<T>,
-): Promise<T> {
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  const port = typeof address === 'object' && address ? address.port : 0;
-  try {
-    return await fn(`http://127.0.0.1:${port}`);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}
+import { withTestServer as withServer } from './helpers/httpTestServer.ts';
 
 describe('Express route contract tests (in-memory, zero external APIs)', () => {
   it('validates /api/generate-image input and executes Gemini fallback cleanly', async () => {

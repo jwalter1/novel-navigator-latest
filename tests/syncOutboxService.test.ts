@@ -196,9 +196,10 @@ describe("syncOutboxService local-first durability & keepalive invariants", () =
 
   it("enforces the 52 KB keepalive cap and deduplicates back-to-back unload flushes", () => {
     const uid = nextUid();
+    let resolveKeepalive!: (value: unknown) => void;
     mockApiKeepalivePost.mockReturnValue(
-      new Promise(() => {
-        // Keep pending to simulate unload before response
+      new Promise((resolve) => {
+        resolveKeepalive = resolve;
       }),
     );
 
@@ -228,6 +229,8 @@ describe("syncOutboxService local-first durability & keepalive invariants", () =
     expect(parsed.sessions).toHaveLength(1);
     expect(parsed.historyEntries.length).toBeGreaterThan(0);
     expect(parsed.historyEntries.length).toBeLessThan(40);
+
+    resolveKeepalive({ ok: false, json: async () => null });
   });
 
   it("supports targeted outbox removals across progress, sessions, and history", () => {

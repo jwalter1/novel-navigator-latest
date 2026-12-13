@@ -10,7 +10,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import type { Chapter, Character } from "../src/types.ts";
+import type { Chapter, Character, Scene } from "../src/types.ts";
 import {
   ADAPTATION_BOUNDS,
   MAX_SPRITES_PER_BOOK,
@@ -808,6 +808,248 @@ function countWordsSimple(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
   return trimmed.split(/\s+/).length;
+}
+
+const DETERMINISTIC_CHAPTER_FALLBACK_TITLES = [
+  "Opening Threshold",
+  "Gathering Currents",
+  "Unspoken Reckoning",
+  "Changing Winds",
+  "Crossroads of Fate",
+  "Shadows Lengthen",
+  "Hidden Counsel",
+  "Turning Point",
+  "Deepening Storm",
+  "Distant Horizon",
+  "Quiet Resolve",
+  "Final Reckoning",
+];
+
+const DETERMINISTIC_SCENE_CONTINUATION_SUFFIXES = [
+  "Deepening",
+  "Reckoning",
+  "Aftermath",
+  "Turning",
+  "Unfolding",
+  "Resolution",
+];
+
+export function sanitizeChapterTitleDeterministic(
+  rawTitle: string,
+  fallbackIndex: number,
+): string {
+  const cleaned = String(rawTitle || "")
+    .replace(
+      /^(?:chapter|book|part|act|canto|section|letter|stave)\s+(?:[ivxlcdm]+|\d+|[a-z-]+)\s*[:.\-—–]?\s*/i,
+      "",
+    )
+    .replace(
+      /\b(?:Chapter\s+(?:One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|Eleven|Twelve)|I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX)\b/g,
+      "",
+    )
+    .replace(/\d+/g, "")
+    .replace(/^[:.\-—–\s]+|[:.\-—–\s]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (
+    cleaned.length >= 3 &&
+    !NUMERAL_PATTERN.test(cleaned) &&
+    !/^[ivxlcdm.\s-]+$/i.test(cleaned)
+  ) {
+    return cleaned.slice(0, 120);
+  }
+  const safeIdx = Math.max(0, Math.floor(fallbackIndex));
+  return DETERMINISTIC_CHAPTER_FALLBACK_TITLES[
+    safeIdx % DETERMINISTIC_CHAPTER_FALLBACK_TITLES.length
+  ];
+}
+
+export function sanitizeSceneTitleDeterministic(
+  rawTitle: string,
+  chapterTitle: string,
+  sceneIndex: number,
+): string {
+  const trimmed = String(rawTitle || "").trim();
+  const safeChapter = sanitizeChapterTitleDeterministic(chapterTitle, sceneIndex);
+  const needsFallback =
+    !trimmed ||
+    FORBIDDEN_GENERIC_SCENE_TITLES.has(trimmed) ||
+    GENERIC_SCENE_PREFIX_RE.test(trimmed);
+
+  if (!needsFallback && !NUMERAL_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (!needsFallback) {
+    const cleaned = sanitizeChapterTitleDeterministic(trimmed, sceneIndex);
+    if (
+      cleaned.length >= 3 &&
+      !FORBIDDEN_GENERIC_SCENE_TITLES.has(cleaned) &&
+      !GENERIC_SCENE_PREFIX_RE.test(cleaned) &&
+      !NUMERAL_PATTERN.test(cleaned)
+    ) {
+      return cleaned;
+    }
+  }
+
+  const suffix =
+    DETERMINISTIC_SCENE_CONTINUATION_SUFFIXES[
+      Math.max(0, sceneIndex) % DETERMINISTIC_SCENE_CONTINUATION_SUFFIXES.length
+    ];
+  return `${safeChapter} — ${suffix}`.slice(0, 120);
+}
+
+/**
+ * Deterministically repairs mechanical chapter validation defects (numeral or generic
+ * titles, sequential chapter/scene IDs, empty dialogue lines, unknown character IDs,
+ * and oversized scenes exceeding `maxDialogsPerScene`) in <1ms at $0 before deciding
+ * whether any chapter still requires an expensive LLM regeneration pass.
+ */
+export function sanitizeStagedChapterDeterministic(input: {
+  chapter: Chapter;
+  expectedChapterId: number;
+  validCharacterIds: Set<string>;
+  maxDialogsPerScene?: number;
+}): { chapter: Chapter; changed: boolean; fixesApplied: string[] } {
+  const {
+    chapter,
+    expectedChapterId,
+    validCharacterIds,
+    maxDialogsPerScene = VALIDATOR_MAX_DIALOGS_PER_UNABRIDGED_SCENE,
+  } = input;
+
+  let changed = false;
+  const fixesApplied: string[] = [];
+
+  let nextId = chapter.id;
+  if (nextId !== expectedChapterId) {
+    nextId = expectedChapterId;
+    changed = true;
+    fixesApplied.push("NON_SEQUENTIAL_CHAPTER_ID");
+  }
+
+  let nextTitle = String(chapter.title || "").trim();
+  if (nextTitle.length < 2 || NUMERAL_PATTERN.test(nextTitle)) {
+    nextTitle = sanitizeChapterTitleDeterministic(nextTitle, expectedChapterId - 1);
+    changed = true;
+    fixesApplied.push("CHAPTER_TITLE");
+  }
+
+  const rawScenes = Array.isArray(chapter.scenes) ? chapter.scenes : [];
+  const seenIds = new Set<string>();
+  const nextScenes: Scene[] = [];
+
+  for (let sIdx = 0; sIdx < rawScenes.length; sIdx++) {
+    const scene = rawScenes[sIdx];
+    const rawDialogue = Array.isArray(scene.dialogue) ? scene.dialogue : [];
+    const cleanedDialogue = [];
+    let droppedEmpty = false;
+    let remappedChar = false;
+
+    for (const line of rawDialogue) {
+      const text = String(line?.text || "").trim();
+      if (!text) {
+        droppedEmpty = true;
+        continue;
+      }
+      const rawCid = line.characterId || "narrator";
+      const safeCid = validCharacterIds.has(rawCid) ? rawCid : "narrator";
+      if (safeCid !== rawCid) {
+        remappedChar = true;
+      }
+      cleanedDialogue.push(
+        safeCid !== line.characterId ? { ...line, characterId: safeCid } : line,
+      );
+    }
+
+    if (droppedEmpty) {
+      changed = true;
+      fixesApplied.push("EMPTY_DIALOGUE_TEXT");
+    }
+    if (remappedChar) {
+      changed = true;
+      fixesApplied.push("UNKNOWN_CHARACTER_ID");
+    }
+
+    if (cleanedDialogue.length === 0) {
+      changed = true;
+      fixesApplied.push("EMPTY_SCENE_DIALOGUE");
+      continue;
+    }
+
+    const rawSceneTitle = String(scene.title || "").trim();
+    const safeSceneTitle = sanitizeSceneTitleDeterministic(
+      rawSceneTitle,
+      nextTitle,
+      nextScenes.length,
+    );
+    if (safeSceneTitle !== rawSceneTitle) {
+      changed = true;
+      fixesApplied.push("SCENE_TITLE");
+    }
+
+    if (cleanedDialogue.length <= maxDialogsPerScene) {
+      let sceneId = String(scene.id || "").trim();
+      if (!sceneId || seenIds.has(sceneId)) {
+        sceneId = `ch${expectedChapterId}-s${nextScenes.length}`;
+        while (seenIds.has(sceneId)) {
+          sceneId = `${sceneId}-x`;
+        }
+        changed = true;
+        fixesApplied.push("DUPLICATE_SCENE_ID");
+      }
+      seenIds.add(sceneId);
+      nextScenes.push({
+        ...scene,
+        id: sceneId,
+        title: safeSceneTitle,
+        background: scene.background || "default",
+        dialogue: cleanedDialogue,
+      });
+    } else {
+      changed = true;
+      fixesApplied.push("SCENE_EXCEEDS_MAX_DIALOGS");
+      const numParts = Math.ceil(cleanedDialogue.length / maxDialogsPerScene);
+      const chunkSize = Math.ceil(cleanedDialogue.length / numParts);
+      let partIndex = 0;
+      for (let i = 0; i < cleanedDialogue.length; i += chunkSize) {
+        const slice = cleanedDialogue.slice(i, i + chunkSize);
+        let sceneId = `ch${expectedChapterId}-s${nextScenes.length}`;
+        while (seenIds.has(sceneId)) {
+          sceneId = `${sceneId}-x`;
+        }
+        seenIds.add(sceneId);
+        const suffix =
+          DETERMINISTIC_SCENE_CONTINUATION_SUFFIXES[
+            partIndex % DETERMINISTIC_SCENE_CONTINUATION_SUFFIXES.length
+          ];
+        const splitTitle =
+          partIndex === 0 ? safeSceneTitle : `${safeSceneTitle} — ${suffix}`.slice(0, 120);
+        nextScenes.push({
+          ...scene,
+          id: sceneId,
+          title: splitTitle,
+          background: scene.background || "default",
+          dialogue: slice,
+        });
+        partIndex += 1;
+      }
+    }
+  }
+
+  return {
+    chapter: changed
+      ? {
+          ...chapter,
+          id: nextId,
+          title: nextTitle,
+          scenes: nextScenes,
+        }
+      : chapter,
+    changed,
+    fixesApplied: Array.from(new Set(fixesApplied)),
+  };
 }
 
 export function validateBookDraft(input: {

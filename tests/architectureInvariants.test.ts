@@ -237,3 +237,42 @@ describe("Two-Tier JIT documentation invariants", () => {
     ).toEqual([]);
   });
 });
+
+describe("Build & test suite anti-hang invariants", () => {
+  it("keeps incremental TypeScript caching enabled in tsconfig.json for fast repeat lint checks", () => {
+    const tsconfigRaw = readWorkspaceFile("tsconfig.json");
+    const parsed = JSON.parse(tsconfigRaw) as {
+      compilerOptions?: { incremental?: boolean; tsBuildInfoFile?: string };
+    };
+    expect(parsed.compilerOptions?.incremental).toBe(true);
+    expect(parsed.compilerOptions?.tsBuildInfoFile).toMatch(/node_modules\/\.cache\//);
+  });
+
+  it("keeps bounded hookTimeout and teardownTimeout in vitest.config.ts", () => {
+    const vitestConfig = readWorkspaceFile("vitest.config.ts");
+    expect(vitestConfig).toMatch(/hookTimeout:\s*\d+/);
+    expect(vitestConfig).toMatch(/teardownTimeout:\s*\d+/);
+  });
+
+  it("enforces reuse of tests/helpers/httpTestServer.ts instead of raw http.createServer in test files", () => {
+    const testsDir = path.join(ROOT, "tests");
+    const testFiles = fs
+      .readdirSync(testsDir)
+      .filter((f) => f.endsWith(".test.ts"))
+      .sort();
+
+    const offenders: string[] = [];
+    for (const file of testFiles) {
+      const content = readWorkspaceFile(`tests/${file}`);
+      if (/\bhttp\.createServer\s*\(/.test(content)) {
+        offenders.push(`tests/${file}`);
+      }
+    }
+
+    expect(
+      offenders,
+      `Use withTestServer from tests/helpers/httpTestServer.ts to prevent keep-alive teardown hangs: ${offenders.join(", ")}`,
+    ).toEqual([]);
+  });
+});
+

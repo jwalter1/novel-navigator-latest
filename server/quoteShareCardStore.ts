@@ -30,7 +30,7 @@ const PNG_MAGIC_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0
 const MAX_PNG_BYTES = 4 * 1024 * 1024; // 4 MB cap
 const MAX_MEMORY_ENTRIES = 64;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
-const RATE_LIMIT_MAX_UPLOADS = 30;
+const RATE_LIMIT_MAX_UPLOADS = 60;
 
 const memoryCardCache = new Map<
   string,

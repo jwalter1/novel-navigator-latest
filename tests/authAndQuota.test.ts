@@ -1,4 +1,3 @@
-import http from "http";
 import express from "express";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,21 +10,7 @@ import {
   requireVerifiedAuthMiddleware,
   type VerifiedAuthUser,
 } from "../server/authAndQuota.ts";
-
-async function withServer<T>(
-  app: express.Express,
-  fn: (baseUrl: string) => Promise<T>,
-): Promise<T> {
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  try {
-    return await fn(`http://127.0.0.1:${port}`);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}
+import { withTestServer as withServer } from "./helpers/httpTestServer.ts";
 
 function attachTestUser(user: VerifiedAuthUser | null) {
   return (req: express.Request, _res: express.Response, next: express.NextFunction) => {

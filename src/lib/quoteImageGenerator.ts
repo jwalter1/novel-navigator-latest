@@ -432,20 +432,20 @@ export async function renderQuoteCardToCanvas(
   if (coverImg) {
     try {
       ctx.save();
-      const scale = Math.max(width / coverImg.naturalWidth, height / coverImg.naturalHeight) * 1.12;
+      const scale = Math.max(width / coverImg.naturalWidth, height / coverImg.naturalHeight) * 1.04;
       const drawW = coverImg.naturalWidth * scale;
       const drawH = coverImg.naturalHeight * scale;
       const dx = (width - drawW) / 2;
       const dy = (height - drawH) / 2;
-      ctx.filter = "blur(26px) saturate(0.85)";
+      ctx.filter = "blur(6px) saturate(0.95)";
       ctx.drawImage(coverImg, dx, dy, drawW, drawH);
       ctx.restore();
 
-      // Rich museum scrim for AAA text contrast
+      // Rich museum scrim for AAA text contrast while keeping cover artwork recognizable
       const scrim = ctx.createLinearGradient(0, 0, 0, height);
-      scrim.addColorStop(0, "rgba(14, 12, 10, 0.72)");
-      scrim.addColorStop(0.5, "rgba(14, 12, 10, 0.64)");
-      scrim.addColorStop(1, "rgba(12, 10, 8, 0.82)");
+      scrim.addColorStop(0, "rgba(14, 12, 10, 0.68)");
+      scrim.addColorStop(0.5, "rgba(14, 12, 10, 0.58)");
+      scrim.addColorStop(1, "rgba(12, 10, 8, 0.78)");
       ctx.fillStyle = scrim;
       ctx.fillRect(0, 0, width, height);
 
@@ -730,14 +730,9 @@ export async function renderQuoteCardToCanvas(
   return { usedCoverBackdrop };
 }
 
-export async function exportQuoteCardPngBlob(
-  payload: QuoteSharePayload,
-  options: QuoteCardRenderOptions,
-): Promise<Blob> {
-  const offscreen = document.createElement("canvas");
-  await renderQuoteCardToCanvas(offscreen, payload, options);
+export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise<Blob>((resolve, reject) => {
-    offscreen.toBlob(
+    canvas.toBlob(
       (blob) => {
         if (blob) {
           resolve(blob);
@@ -749,6 +744,15 @@ export async function exportQuoteCardPngBlob(
       1,
     );
   });
+}
+
+export async function exportQuoteCardPngBlob(
+  payload: QuoteSharePayload,
+  options: QuoteCardRenderOptions,
+): Promise<Blob> {
+  const offscreen = document.createElement("canvas");
+  await renderQuoteCardToCanvas(offscreen, payload, options);
+  return canvasToPngBlob(offscreen);
 }
 
 export function buildQuoteFilename(
@@ -1047,7 +1051,7 @@ export async function shareHighlightCardToFacebook(
         payload.characterName?.trim() &&
           payload.characterName.trim().toLowerCase() !== "narrator",
       ),
-    useCoverBackdrop: options?.useCoverBackdrop ?? false,
+    useCoverBackdrop: options?.useCoverBackdrop ?? Boolean(payload.coverImage),
   };
 
   const published = await publishQuoteCardShareLink(payload, renderOpts);

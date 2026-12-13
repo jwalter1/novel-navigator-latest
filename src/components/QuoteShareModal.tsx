@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
 import {
   QUOTE_THEMES,
+  PublishedQuoteCardLink,
   QuoteCardRenderOptions,
   QuotePlatformId,
   QuoteSharePayload,
@@ -26,6 +27,7 @@ import {
   buildIMessageShareUrl,
   buildShareCaption,
   canNativeShareImageFiles,
+  canvasToPngBlob,
   copyQuoteCardImageToClipboard,
   downloadQuoteCardPng,
   exportQuoteCardPngBlob,
@@ -33,7 +35,6 @@ import {
   isAppleDevice,
   isIPhoneDevice,
   nativeShareQuoteImage,
-  openExternalUrlInNewTab,
   openSmsShareUrl,
   publishQuoteCardShareLink,
   renderQuoteCardToCanvas,
@@ -66,8 +67,12 @@ export function QuoteShareModal({
   const [align, setAlign] = useState<"center" | "left">("center");
   const [showChapter, setShowChapter] = useState<boolean>(false);
   const [showCharacter, setShowCharacter] = useState<boolean>(true);
-  const [useCoverBackdrop, setUseCoverBackdrop] = useState<boolean>(false);
-  const [coverAvailable, setCoverAvailable] = useState<boolean>(true);
+  const [useCoverBackdrop, setUseCoverBackdrop] = useState<boolean>(
+    Boolean(payload?.coverImage),
+  );
+  const [coverAvailable, setCoverAvailable] = useState<boolean>(
+    Boolean(payload?.coverImage),
+  );
 
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [publishedShareAction, setPublishedShareAction] = useState<{
@@ -75,6 +80,10 @@ export function QuoteShareModal({
     href: string;
     shareUrl: string;
   } | null>(null);
+  const [readyPublished, setReadyPublished] =
+    useState<PublishedQuoteCardLink | null>(null);
+  const [needsFacebookContinue, setNeedsFacebookContinue] =
+    useState<boolean>(false);
   const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const [copiedImage, setCopiedImage] = useState<boolean>(false);
   const [downloadedPng, setDownloadedPng] = useState<boolean>(false);
@@ -85,16 +94,28 @@ export function QuoteShareModal({
     useState<boolean>(false);
   const [isSystemSharing, setIsSystemSharing] = useState<boolean>(false);
 
+  const publishedCacheRef = useRef<Map<string, PublishedQuoteCardLink>>(
+    new Map(),
+  );
+  const inFlightPublishRef = useRef<
+    Map<string, Promise<PublishedQuoteCardLink>>
+  >(new Map());
+  const latestSignatureRef = useRef<string>("");
+  const renderedSignatureRef = useRef<string>("");
+
   // Sync sensible defaults whenever a new quote payload opens
   useEffect(() => {
     if (!isOpen || !payload) return;
+    const hasCover = Boolean(payload.coverImage);
     setStatusMessage(null);
     setPublishedShareAction(null);
+    setReadyPublished(null);
+    setNeedsFacebookContinue(false);
     setCopiedShareLink(false);
     setCopiedImage(false);
     setDownloadedPng(false);
-    setUseCoverBackdrop(false);
-    setCoverAvailable(Boolean(payload.coverImage));
+    setUseCoverBackdrop(hasCover);
+    setCoverAvailable(hasCover);
     setShowCharacter(
       Boolean(
         payload.characterName?.trim() &&
@@ -145,10 +166,80 @@ export function QuoteShareModal({
     ],
   );
 
-  // Re-render live canvas preview whenever payload or styling changes
+  const cardSignature = useMemo(() => {
+    if (!activePayload) return "";
+    return JSON.stringify([
+      activePayload.text,
+      activePayload.bookTitle,
+      activePayload.author,
+      activePayload.chapterTitle || "",
+      activePayload.characterName || "",
+      activePayload.coverImage || "",
+      renderOptions.platformId,
+      renderOptions.themeId,
+      renderOptions.italicQuote,
+      renderOptions.align,
+      renderOptions.showChapter,
+      renderOptions.showCharacter,
+      renderOptions.useCoverBackdrop,
+    ]);
+  }, [activePayload, renderOptions]);
+
+  latestSignatureRef.current = cardSignature;
+
+  const ensurePublishedForCurrentCard = (
+    payloadToPublish: QuoteSharePayload,
+    optsToPublish: QuoteCardRenderOptions,
+    sig: string,
+  ): Promise<PublishedQuoteCardLink> => {
+    const cached = publishedCacheRef.current.get(sig);
+    if (cached) {
+      if (latestSignatureRef.current === sig) {
+        setReadyPublished(cached);
+      }
+      return Promise.resolve(cached);
+    }
+
+    const existing = inFlightPublishRef.current.get(sig);
+    if (existing) return existing;
+
+    const blobPromise =
+      canvasRef.current && renderedSignatureRef.current === sig
+        ? canvasToPngBlob(canvasRef.current).catch(() =>
+            exportQuoteCardPngBlob(payloadToPublish, optsToPublish),
+          )
+        : exportQuoteCardPngBlob(payloadToPublish, optsToPublish);
+
+    const request = publishQuoteCardShareLink(
+      payloadToPublish,
+      optsToPublish,
+      blobPromise,
+    )
+      .then((published) => {
+        publishedCacheRef.current.set(sig, published);
+        if (latestSignatureRef.current === sig) {
+          setReadyPublished(published);
+        }
+        return published;
+      })
+      .finally(() => {
+        inFlightPublishRef.current.delete(sig);
+      });
+
+    inFlightPublishRef.current.set(sig, request);
+    return request;
+  };
+
+  // Re-render live canvas preview and warm the Facebook share link so clicking uses a native <a> tag (never popup-blocked)
   useEffect(() => {
     if (!isOpen || !activePayload || !canvasRef.current) return;
     let cancelled = false;
+    let prewarmTimer: number | null = null;
+
+    const cached = publishedCacheRef.current.get(cardSignature) || null;
+    setReadyPublished(cached);
+    setNeedsFacebookContinue(false);
+
     void renderQuoteCardToCanvas(
       canvasRef.current,
       activePayload,
@@ -158,12 +249,29 @@ export function QuoteShareModal({
       if (useCoverBackdrop && !res.usedCoverBackdrop) {
         setCoverAvailable(false);
         setUseCoverBackdrop(false);
+        return;
+      }
+      renderedSignatureRef.current = cardSignature;
+      if (!cached) {
+        prewarmTimer = window.setTimeout(() => {
+          if (cancelled || latestSignatureRef.current !== cardSignature) return;
+          void ensurePublishedForCurrentCard(
+            activePayload,
+            renderOptions,
+            cardSignature,
+          ).catch(() => {
+            // Silent background failure; manual click will retry with visible error
+          });
+        }, 350);
       }
     });
     return () => {
       cancelled = true;
+      if (prewarmTimer !== null) {
+        window.clearTimeout(prewarmTimer);
+      }
     };
-  }, [isOpen, activePayload, renderOptions, useCoverBackdrop]);
+  }, [isOpen, activePayload, renderOptions, useCoverBackdrop, cardSignature]);
 
   if (!isOpen || !activePayload) return null;
 
@@ -224,25 +332,36 @@ export function QuoteShareModal({
     isPublishingIMessage ||
     isSystemSharing;
 
-  const handleShareToFacebook = async () => {
+  const handlePrewarmFacebookLink = () => {
+    if (readyPublished || !activePayload || !cardSignature) return;
+    void ensurePublishedForCurrentCard(
+      activePayload,
+      renderOptions,
+      cardSignature,
+    ).catch(() => {
+      // Ignore hover prewarm failures; click handler reports errors
+    });
+  };
+
+  const handleShareToFacebookFallback = async () => {
     if (isBusy) return;
     setIsPublishingFacebook(true);
     setCopiedShareLink(false);
-    const exportOpts: QuoteCardRenderOptions = {
-      ...renderOptions,
-      platformId: "facebook",
-    };
     showTransientStatus("Publishing highlight card link for Facebook preview…");
     try {
-      const published = await publishQuoteCardShareLink(activePayload, exportOpts);
+      const published = await ensurePublishedForCurrentCard(
+        activePayload,
+        renderOptions,
+        cardSignature,
+      );
       setPublishedShareAction({
         kind: "facebook",
         href: published.facebookShareUrl,
         shareUrl: published.shareUrl,
       });
-      openExternalUrlInNewTab(published.facebookShareUrl);
+      setNeedsFacebookContinue(true);
       showTransientStatus(
-        "Highlight card published — opened Facebook post composer with card preview.",
+        "Card ready — click Continue to Facebook to open the post composer.",
       );
     } catch (err) {
       showTransientStatus(
@@ -407,21 +526,21 @@ export function QuoteShareModal({
           surfaceClass,
           isMaximized
             ? "modal-maximized-panel w-full h-full max-w-none max-h-none rounded-none"
-            : "w-full max-w-5xl max-h-[92vh] rounded-md",
+            : "w-full max-w-[900px] max-h-[90vh] rounded-md",
         )}
       >
         {/* Header */}
         <div
           className={cn(
-            "flex items-center justify-between gap-3 sm:gap-4 px-3.5 sm:px-5 py-3 sm:py-3.5 border-b shrink-0",
+            "flex items-center justify-between gap-3 px-3.5 sm:px-4 py-2.5 border-b shrink-0",
             hairlineBorder,
           )}
         >
           <div className="min-w-0">
-            <h2 className="font-serif text-lg sm:text-2xl font-medium tracking-tight leading-none truncate">
+            <h2 className="font-serif text-base sm:text-xl font-medium tracking-tight leading-tight truncate">
               Share Quote Card
             </h2>
-            <p className={cn("text-xs mt-1 truncate", subtleText)}>
+            <p className={cn("text-[11px] mt-0.5 truncate", subtleText)}>
               {activePayload.bookTitle}
               {activePayload.author ? ` · ${activePayload.author}` : ""}
             </p>
@@ -450,21 +569,31 @@ export function QuoteShareModal({
           {/* Left: Gallery Preview Stage */}
           <div
             className={cn(
-              "lg:flex-1 flex flex-col items-center justify-center px-5 py-6 sm:px-8 sm:py-8 lg:min-h-0 relative",
+              "lg:flex-1 flex flex-col items-center justify-center p-3.5 sm:p-5 lg:min-h-0 relative",
               isDarkMode ? "bg-[#0e0c0a]" : "bg-[#efeae0]",
             )}
           >
-            <div className="w-full flex-1 min-h-[260px] max-h-[46vh] lg:max-h-full flex items-center justify-center">
+            <div
+              className={cn(
+                "w-full flex items-center justify-center",
+                isMaximized && "flex-1 min-h-0",
+              )}
+            >
               <canvas
                 ref={canvasRef}
                 aria-label={`Preview of ${activePreset.label} quote image`}
-                className="max-w-full max-h-[42vh] lg:max-h-[calc(92vh-160px)] w-auto h-auto object-contain shadow-[0_18px_48px_rgba(0,0,0,0.28)]"
+                className={cn(
+                  "max-w-full w-auto h-auto object-contain shadow-[0_14px_38px_rgba(0,0,0,0.28)]",
+                  isMaximized
+                    ? "max-h-[calc(100vh-140px)]"
+                    : "max-h-[38vh] lg:max-h-[calc(90vh-140px)]",
+                )}
               />
             </div>
 
             <div
               className={cn(
-                "mt-4 flex items-center gap-2 text-[11px] tracking-[0.14em] uppercase tabular-nums shrink-0",
+                "mt-2.5 flex items-center gap-2 text-[10.5px] tracking-[0.14em] uppercase tabular-nums shrink-0",
                 subtleText,
               )}
             >
@@ -481,17 +610,17 @@ export function QuoteShareModal({
           {/* Right: Controls & Share Actions */}
           <div
             className={cn(
-              "w-full lg:w-[370px] xl:w-[392px] shrink-0 border-t lg:border-t-0 lg:border-l flex flex-col lg:overflow-y-auto",
+              "w-full lg:w-[320px] xl:w-[336px] shrink-0 border-t lg:border-t-0 lg:border-l flex flex-col lg:overflow-y-auto",
               hairlineBorder,
             )}
           >
-            <div className="p-5 space-y-5 flex-1">
+            <div className={cn("p-3.5 sm:p-4 space-y-3.5", isMaximized && "flex-1")}>
               {/* 1. Paper & Palette */}
               <div>
-                <div className="flex items-center justify-between mb-2.5">
+                <div className="flex items-center justify-between mb-2">
                   <span
                     className={cn(
-                      "text-[11px] font-medium uppercase tracking-[0.16em]",
+                      "text-[10.5px] font-medium uppercase tracking-[0.16em]",
                       labelText,
                     )}
                   >
@@ -504,46 +633,14 @@ export function QuoteShareModal({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  {QUOTE_THEMES.map((theme) => {
-                    const selected = !useCoverBackdrop && themeId === theme.id;
-                    return (
-                      <button
-                        key={theme.id}
-                        type="button"
-                        onClick={() => {
-                          setUseCoverBackdrop(false);
-                          setThemeId(theme.id);
-                        }}
-                        title={theme.label}
-                        aria-label={theme.label}
-                        className={cn(
-                          "relative h-8 w-8 rounded-full border transition-transform cursor-pointer flex items-center justify-center",
-                          selected
-                            ? isDarkMode
-                              ? "ring-2 ring-[#c9a46b] ring-offset-2 ring-offset-[#15120f] border-transparent scale-105"
-                              : "ring-2 ring-[#1e1a16] ring-offset-2 ring-offset-[#fbf9f5] border-transparent scale-105"
-                            : isDarkMode
-                              ? "border-white/20 hover:scale-105"
-                              : "border-black/15 hover:scale-105",
-                        )}
-                        style={{ backgroundColor: theme.swatchBg }}
-                      >
-                        <span
-                          className="w-2.5 h-2.5 rounded-full"
-                          style={{ backgroundColor: theme.swatchAccent }}
-                        />
-                      </button>
-                    );
-                  })}
-
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {activePayload.coverImage && coverAvailable && (
                     <button
                       type="button"
                       onClick={() => setUseCoverBackdrop((prev) => !prev)}
                       title="Use book cover backdrop"
                       className={cn(
-                        "h-8 px-2.5 text-[11px] font-medium border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
+                        "h-7 px-2.5 text-[11px] font-medium border inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap",
                         useCoverBackdrop
                           ? isDarkMode
                             ? "border-[#c9a46b] bg-[#231d16] text-[#f7f1e7]"
@@ -557,14 +654,46 @@ export function QuoteShareModal({
                       <span>Book Cover</span>
                     </button>
                   )}
+
+                  {QUOTE_THEMES.map((theme) => {
+                    const selected = !useCoverBackdrop && themeId === theme.id;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => {
+                          setUseCoverBackdrop(false);
+                          setThemeId(theme.id);
+                        }}
+                        title={theme.label}
+                        aria-label={theme.label}
+                        className={cn(
+                          "relative h-7 w-7 rounded-full border transition-transform cursor-pointer flex items-center justify-center",
+                          selected
+                            ? isDarkMode
+                              ? "ring-2 ring-[#c9a46b] ring-offset-2 ring-offset-[#15120f] border-transparent scale-105"
+                              : "ring-2 ring-[#1e1a16] ring-offset-2 ring-offset-[#fbf9f5] border-transparent scale-105"
+                            : isDarkMode
+                              ? "border-white/20 hover:scale-105"
+                              : "border-black/15 hover:scale-105",
+                        )}
+                        style={{ backgroundColor: theme.swatchBg }}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: theme.swatchAccent }}
+                        />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
-              {/* 3. Typography & Details */}
-              <div className={cn("pt-4 border-t space-y-3", hairlineBorder)}>
+              {/* 2. Typography & Details */}
+              <div className={cn("pt-3 border-t space-y-2.5", hairlineBorder)}>
                 <span
                   className={cn(
-                    "block text-[11px] font-medium uppercase tracking-[0.16em]",
+                    "block text-[10.5px] font-medium uppercase tracking-[0.16em]",
                     labelText,
                   )}
                 >
@@ -662,9 +791,9 @@ export function QuoteShareModal({
                 </div>
 
                 {(hasNamedCharacter || hasChapter) && (
-                  <div className="flex items-center gap-4 pt-0.5 flex-wrap">
+                  <div className="flex items-center gap-4 flex-wrap">
                     {hasNamedCharacter && (
-                      <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                      <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={showCharacter}
@@ -675,7 +804,7 @@ export function QuoteShareModal({
                       </label>
                     )}
                     {hasChapter && (
-                      <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                      <label className="inline-flex items-center gap-1.5 text-xs cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={showChapter}
@@ -693,34 +822,71 @@ export function QuoteShareModal({
             {/* Footer: Share Actions + Download / Copy */}
             <div
               className={cn(
-                "p-5 border-t space-y-2.5 shrink-0",
+                "p-3.5 sm:p-4 border-t space-y-2 shrink-0",
                 hairlineBorder,
                 isDarkMode ? "bg-[#120f0c]" : "bg-[#cbb38e]",
               )}
             >
-              {/* Primary Facebook Share Action */}
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => void handleShareToFacebook()}
-                className={cn(
-                  "w-full h-10 px-4 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
-                  "bg-[#1877F2] text-white hover:bg-[#1465d0]",
-                )}
-                title="Publish 1200×630 quote card and open Facebook post composer"
-              >
-                {isPublishingFacebook ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                ) : (
+              {/* Primary Facebook Share Action: direct native <a> when pre-published so browsers/iframes never block it as a popup */}
+              {readyPublished && !isBusy ? (
+                <a
+                  href={readyPublished.facebookShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => {
+                    setCopiedShareLink(false);
+                    setNeedsFacebookContinue(false);
+                    setPublishedShareAction({
+                      kind: "facebook",
+                      href: readyPublished.facebookShareUrl,
+                      shareUrl: readyPublished.shareUrl,
+                    });
+                    showTransientStatus(
+                      "Opened Facebook post composer with card preview.",
+                    );
+                  }}
+                  className={cn(
+                    "w-full h-9 px-4 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap",
+                    "bg-[#1877F2] text-white hover:bg-[#1465d0]",
+                  )}
+                  title="Open Facebook post composer with your 1200×630 quote card"
+                >
                   <FacebookBrandIcon className="w-4 h-4 text-white shrink-0" />
-                )}
-                <span>
-                  {isPublishingFacebook ? "Preparing Facebook Post…" : "Share to Facebook"}
-                </span>
-                {!isPublishingFacebook && (
+                  <span>
+                    {needsFacebookContinue
+                      ? "Continue to Facebook"
+                      : "Share to Facebook"}
+                  </span>
                   <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
-                )}
-              </button>
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onPointerEnter={handlePrewarmFacebookLink}
+                  onFocus={handlePrewarmFacebookLink}
+                  onClick={() => void handleShareToFacebookFallback()}
+                  className={cn(
+                    "w-full h-9 px-4 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
+                    "bg-[#1877F2] text-white hover:bg-[#1465d0]",
+                  )}
+                  title="Publish 1200×630 quote card and open Facebook post composer"
+                >
+                  {isPublishingFacebook ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <FacebookBrandIcon className="w-4 h-4 text-white shrink-0" />
+                  )}
+                  <span>
+                    {isPublishingFacebook
+                      ? "Preparing Facebook Post…"
+                      : "Share to Facebook"}
+                  </span>
+                  {!isPublishingFacebook && (
+                    <ExternalLink className="w-3 h-3 opacity-80 shrink-0" />
+                  )}
+                </button>
+              )}
 
               {/* System Share & (Apple-only) iMessage */}
               <div
@@ -735,7 +901,7 @@ export function QuoteShareModal({
                     disabled={isBusy}
                     onClick={() => void handleSystemShare()}
                     className={cn(
-                      "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
+                      "h-8 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
                       isDarkMode
                         ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#c9a46b] hover:text-white"
                         : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1e1a16]",
@@ -759,7 +925,7 @@ export function QuoteShareModal({
                       void (isIPhone ? handleSystemShare() : handleShareToIMessage())
                     }
                     className={cn(
-                      "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
+                      "h-8 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
                       isDarkMode
                         ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#34C759] hover:text-white"
                         : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1f9d42]",
@@ -800,7 +966,7 @@ export function QuoteShareModal({
                   onClick={() => void handleDownloadPng()}
                   disabled={isBusy}
                   className={cn(
-                    "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
+                    "h-8 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
                     isDarkMode
                       ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#62523f] hover:text-white"
                       : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1e1a16]",
@@ -821,7 +987,7 @@ export function QuoteShareModal({
                   onClick={() => void handleCopyImage()}
                   disabled={isBusy}
                   className={cn(
-                    "h-9 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
+                    "h-8 px-3 text-xs font-medium border inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60",
                     isDarkMode
                       ? "border-[#382f25] bg-[#1a1612] text-[#ece3d5] hover:border-[#62523f] hover:text-white"
                       : "border-[#9b7d53] bg-[#decaa9] text-[#2b241d] hover:border-[#1e1a16]",

@@ -3913,10 +3913,8 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
               <span className="hidden sm:inline">Prev</span>
             </Button>
 
-            <Button
+            <button
               type="button"
-              variant="ghost"
-              size="sm"
               data-play-pause-control="true"
               aria-pressed={isActivelyReadingOneByOne}
               onClick={handlePrimaryPlayPause}
@@ -3928,13 +3926,13 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                     : "Read Passages One-by-One (Space)"
               }
               className={cn(
-                "h-8 sm:h-9 w-full sm:w-auto px-3 sm:px-5 rounded-none text-[11px] sm:text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer border touch-manipulation select-none active:translate-y-0 transition-colors",
+                "inline-flex items-center justify-center gap-1 h-8 sm:h-9 w-full sm:w-auto px-3 sm:px-5 rounded-none text-[11px] sm:text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50 touch-manipulation select-none transition-colors",
                 isActivelyReadingOneByOne
                   ? isDarkMode
-                    ? "bg-amber-500 border-transparent text-[#141210] hover:bg-amber-400 hover:text-[#141210] shadow-sm"
+                    ? "bg-amber-500 border-transparent text-[#141210] hover:bg-amber-500/90 hover:text-[#141210] shadow-sm"
                     : "light-bronze-btn"
                   : isDarkMode
-                    ? "bg-[#d4c5b0] border-transparent text-[#141210] hover:bg-[#e5d8c6] hover:text-[#141210] shadow-sm"
+                    ? "bg-[#d4c5b0] border-transparent text-[#141210] hover:bg-[#ddd0be] hover:text-[#141210] shadow-sm"
                     : "light-walnut-btn",
               )}
             >
@@ -3961,7 +3959,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
                   </span>
                 </>
               )}
-            </Button>
+            </button>
 
             <Button
               type="button"

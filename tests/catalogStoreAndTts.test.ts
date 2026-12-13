@@ -1,4 +1,3 @@
-import http from "http";
 import zlib from "zlib";
 import express from "express";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,21 +17,7 @@ import {
   extractElevenLabsErrorMessage,
   isElevenLabsConcurrencyError,
 } from "../server/elevenLabsTtsRoutes.ts";
-
-async function withServer<T>(
-  app: express.Express,
-  fn: (baseUrl: string) => Promise<T>,
-): Promise<T> {
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  try {
-    return await fn(`http://127.0.0.1:${port}`);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}
+import { withTestServer as withServer } from "./helpers/httpTestServer.ts";
 
 function makeCoreBundle(coverImage = "/covers/hamlet.jpg"): CoreCatalogBundlePayload {
   return {

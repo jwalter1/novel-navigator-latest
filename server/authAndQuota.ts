@@ -517,6 +517,7 @@ function loadQuotaStore(): QuotaStoreFile {
 }
 
 function scheduleQuotaPersist(): void {
+  if (process.env.VITEST === "true") return;
   if (persistTimer) return;
   persistTimer = setTimeout(() => {
     persistTimer = null;
@@ -531,6 +532,7 @@ function scheduleQuotaPersist(): void {
       console.warn("[Quota] Could not persist quota file:", err);
     }
   }, 500);
+  persistTimer.unref?.();
 }
 
 function getNormalizedClientIp(req: Request): string {

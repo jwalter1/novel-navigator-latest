@@ -863,6 +863,7 @@ async function ensureSqlCostTable(): Promise<boolean> {
 }
 
 async function persistEventToSql(event: ApiCostEvent): Promise<void> {
+  if (process.env.VITEST === "true") return;
   if (!isSqlConfigured()) return;
   try {
     const ready = await ensureSqlCostTable();
@@ -1050,6 +1051,7 @@ async function hydrateFromS3Once(): Promise<void> {
 }
 
 function scheduleS3Backup(): void {
+  if (process.env.VITEST === "true") return;
   if (isSqlConfigured() || !s3Config) return;
   const client = s3Config.getS3Client();
   const bucket = s3Config.getS3Bucket();
@@ -1078,6 +1080,7 @@ function scheduleS3Backup(): void {
       console.warn("[ApiCostTracker] S3 snapshot sync failed:", (err as Error)?.message || err);
     }
   }, 15_000);
+  s3BackupTimer.unref?.();
 }
 
 export async function ensureApiCostLedgerHydrated(): Promise<void> {
