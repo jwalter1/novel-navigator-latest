@@ -27,6 +27,7 @@ import { resolveBackendUrl } from '../lib/platform';
 import { resolveCoverThumbnail } from '../lib/resolutionUtils';
 import { getNovelData } from '../data/bookData';
 import { NOVELS_METADATA } from '../data/novels/metadata';
+import { getDynamicCatalogRecord } from '../lib/dynamicCatalog';
 import { Chapter, NovelMetadata } from '../types';
 import { SearchableBookDropdown } from './SearchableBookDropdown';
 import {
@@ -730,8 +731,20 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
   );
 
   const allSessions = useMemo(
-    () => getReadingSessions(uid),
-    [uid, versionTick],
+    () =>
+      getReadingSessions(uid).map((s) => {
+        const meta =
+          novelMetaById.get(s.novelId) ||
+          getDynamicCatalogRecord(s.novelId)?.metadata;
+        if (!meta) return s;
+        const nextTitle = meta.title || s.novelTitle;
+        const nextAuthor = meta.author || s.novelAuthor;
+        if (nextTitle === s.novelTitle && nextAuthor === s.novelAuthor) {
+          return s;
+        }
+        return { ...s, novelTitle: nextTitle, novelAuthor: nextAuthor };
+      }),
+    [uid, versionTick, novelMetaById],
   );
 
   // Lazily load chapter lists for any (novelId, version) present in sessions so tooltips show live chapter progress
@@ -2774,8 +2787,20 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
   );
 
   const allSessions = useMemo(
-    () => getReadingSessions(uid),
-    [uid, versionTick],
+    () =>
+      getReadingSessions(uid).map((s) => {
+        const meta =
+          novelMetaById.get(s.novelId) ||
+          getDynamicCatalogRecord(s.novelId)?.metadata;
+        if (!meta) return s;
+        const nextTitle = meta.title || s.novelTitle;
+        const nextAuthor = meta.author || s.novelAuthor;
+        if (nextTitle === s.novelTitle && nextAuthor === s.novelAuthor) {
+          return s;
+        }
+        return { ...s, novelTitle: nextTitle, novelAuthor: nextAuthor };
+      }),
+    [uid, versionTick, novelMetaById],
   );
 
   const todaySessions = useMemo(() => {

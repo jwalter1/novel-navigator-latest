@@ -1490,6 +1490,7 @@ export function GoalStreakModal({
                 <ReadingSessionLogView
                   uid={user?.uid}
                   isDarkMode={isDarkMode}
+                  novels={novels}
                   compact
                   onSelectNovel={
                     onSelectNovel

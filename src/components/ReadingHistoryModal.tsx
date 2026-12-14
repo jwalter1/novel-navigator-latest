@@ -19,6 +19,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { BookVersion, NovelMetadata } from '../types';
+import { NOVELS_METADATA } from '../data/novels/metadata';
+import { getDynamicCatalogRecord } from '../lib/dynamicCatalog';
 import {
   clearAllReadingHistory,
   clearReadingHistoryDay,
@@ -389,7 +391,33 @@ export const ReadingHistoryModal: React.FC<ReadingHistoryModalProps> = ({
   const isViewingOtherUser = Boolean(
     isAdmin && selectedUserUid && selectedUserUid !== uid,
   );
-  const entries = isViewingOtherUser ? otherUserEntries : ownEntries;
+  const rawEntries = isViewingOtherUser ? otherUserEntries : ownEntries;
+  const novelMetaById = useMemo(() => {
+    const map = new Map<string, NovelMetadata>();
+    for (const meta of NOVELS_METADATA) {
+      if (meta.id) map.set(meta.id, meta);
+    }
+    for (const meta of novels) {
+      if (meta.id) map.set(meta.id, meta);
+    }
+    return map;
+  }, [novels]);
+  const entries = useMemo(
+    () =>
+      rawEntries.map((entry) => {
+        const meta =
+          novelMetaById.get(entry.novelId) ||
+          getDynamicCatalogRecord(entry.novelId)?.metadata;
+        if (!meta) return entry;
+        const nextTitle = meta.title || entry.novelTitle;
+        const nextAuthor = meta.author || entry.novelAuthor;
+        if (nextTitle === entry.novelTitle && nextAuthor === entry.novelAuthor) {
+          return entry;
+        }
+        return { ...entry, novelTitle: nextTitle, novelAuthor: nextAuthor };
+      }),
+    [rawEntries, novelMetaById],
+  );
 
   const otherRegisteredUsers = useMemo(
     () => registeredUsers.filter((u) => u.uid !== uid),

@@ -31,11 +31,13 @@ import {
   clearHeadlessImportBatch,
   DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
   fetchHeadlessImportStatus,
+  formatShortInstanceId,
   getBookImportJob,
   type HeadlessBatchItemStateDto,
   type HeadlessBatchItemStatus,
   type HeadlessBatchSettingsDto,
   type HeadlessWorkerStateDto,
+  type HeadlessWorkerStatusResponseDto,
   markHeadlessItemFirestoreSynced,
   pauseHeadlessImportBatch,
   pruneHeadlessAlreadyImported,
@@ -47,6 +49,10 @@ import {
   startHeadlessImportBatch,
   updateHeadlessImportSettings,
 } from "../services/importService";
+import {
+  WorkerInstanceBreakdownStrip,
+  WorkerInstanceUtilizationBadge,
+} from "./WorkerInstanceUtilizationBadge";
 import { saveImportedCatalogRecord } from "../services/novelService";
 import {
   syncImportQueueFromCloud,
@@ -130,6 +136,8 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
   }));
 
   const [serverState, setServerState] = useState<HeadlessWorkerStateDto | null>(null);
+  const [workerStatus, setWorkerStatus] = useState<HeadlessWorkerStatusResponseDto | null>(null);
+  const [showInstanceBreakdown, setShowInstanceBreakdown] = useState(false);
   const [activeLoopRunning, setActiveLoopRunning] = useState(false);
   const [isAttachedToServer, setIsAttachedToServer] = useState(attachToServerBatch);
   const [isLoadingStatus, setIsLoadingStatus] = useState(true);
@@ -198,9 +206,10 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
   );
 
   const applyServerResponse = useCallback(
-    (res: { state: HeadlessWorkerStateDto; activeLoopRunning: boolean }, forceAttach = false) => {
+    (res: HeadlessWorkerStatusResponseDto, forceAttach = false) => {
       if (!mountedRef.current) return;
       setServerState(res.state);
+      setWorkerStatus(res);
       setActiveLoopRunning(res.activeLoopRunning);
       if (forceAttach) {
         setIsAttachedToServer(true);
@@ -266,6 +275,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
         .then((res) => {
           if (!mountedRef.current) return;
           setServerState(res.state);
+          setWorkerStatus(res);
           setActiveLoopRunning(res.activeLoopRunning);
           void reconcileCompletedServerItems(res.state.items);
         })
@@ -484,6 +494,7 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
     try {
       const res = await clearHeadlessImportBatch();
       setServerState(res.state);
+      setWorkerStatus(res);
       setActiveLoopRunning(res.activeLoopRunning);
       setIsAttachedToServer(attachToServerBatch);
       onBatchCleared?.();
@@ -707,6 +718,12 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                       : "Server Background Worker"}
                 </span>
               </span>
+              <WorkerInstanceUtilizationBadge
+                status={workerStatus}
+                isDarkMode={isDarkMode}
+                expanded={showInstanceBreakdown}
+                onToggleExpand={() => setShowInstanceBreakdown((v) => !v)}
+              />
               <span className={cn("text-xs tabular-nums", mutedText)}>
                 · {stats.completed} published
                 {stats.review > 0 ? ` · ${stats.review} awaiting review` : ""}
@@ -930,6 +947,10 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
             )}
           </div>
         </div>
+
+        {showInstanceBreakdown && (
+          <WorkerInstanceBreakdownStrip status={workerStatus} isDarkMode={isDarkMode} />
+        )}
 
         {/* Always-Visible Straight-Through vs Manual Review Mode Switcher */}
         <div
@@ -1598,6 +1619,21 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                           <span className="font-mono text-[11px]">{item.novelId}</span>
                         </>
                       )}
+                      {entry.ownerInstanceId &&
+                        (entry.status === "running" || entry.status === "resolving") && (
+                          <>
+                            {" · "}
+                            <span
+                              title={`Running on instance ${entry.ownerInstanceId}`}
+                              className={cn(
+                                "font-mono text-[11px]",
+                                isDarkMode ? "text-emerald-300/90" : "text-emerald-700",
+                              )}
+                            >
+                              {formatShortInstanceId(entry.ownerInstanceId)}
+                            </span>
+                          </>
+                        )}
                       {entry.resolvedSourceLabel ? (
                         <>
                           {" · "}

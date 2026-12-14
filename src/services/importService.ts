@@ -1377,6 +1377,7 @@ export interface HeadlessBatchItemStateDto {
   publishedCatalogRecord?: ImportedCatalogRecord;
   firestoreSynced?: boolean;
   hasScratchCheckpoint?: boolean;
+  ownerInstanceId?: string | null;
   logs: string[];
   updatedAt: number;
 }
@@ -1449,24 +1450,102 @@ export interface HeadlessWorkerStatusResponseDto {
   instanceId?: string;
   liveWorkers?: DistributedWorkerInstanceDto[];
   liveWorkerCount?: number;
+  activeWorkerCount?: number;
+}
+
+export interface WorkerInstanceUtilizationSummary {
+  totalInstances: number;
+  activeInstances: number;
+  idleInstances: number;
+  totalActiveSlots: number;
+  totalCapacitySlots: number;
+  distributedMode: boolean;
+  servingInstanceId: string | null;
+  workers: DistributedWorkerInstanceDto[];
+}
+
+export function formatShortInstanceId(instanceId?: string | null): string {
+  const raw = String(instanceId || "").trim();
+  if (!raw) return "instance";
+  if (raw.length <= 14) return raw;
+  const parts = raw.split(/[-_]+/).filter(Boolean);
+  if (parts.length >= 2) {
+    const tail = parts[parts.length - 1];
+    if (tail.length >= 4 && tail.length <= 10) {
+      return `…${tail}`;
+    }
+  }
+  return `…${raw.slice(-8)}`;
+}
+
+export function summarizeWorkerInstanceUtilization(
+  status?: HeadlessWorkerStatusResponseDto | null,
+): WorkerInstanceUtilizationSummary {
+  const rawWorkers = Array.isArray(status?.liveWorkers) ? status!.liveWorkers : [];
+  const workers = [...rawWorkers].sort(
+    (a, b) =>
+      b.activeSlots - a.activeSlots ||
+      b.lastHeartbeatAt - a.lastHeartbeatAt ||
+      a.instanceId.localeCompare(b.instanceId),
+  );
+  const totalInstances =
+    typeof status?.liveWorkerCount === "number" && Number.isFinite(status.liveWorkerCount)
+      ? Math.max(status.liveWorkerCount, workers.length)
+      : workers.length > 0
+        ? workers.length
+        : status?.instanceId
+          ? 1
+          : 0;
+  const computedActive = workers.filter(
+    (w) => (w.activeSlots || 0) > 0 || w.status === "busy",
+  ).length;
+  const activeInstances =
+    typeof status?.activeWorkerCount === "number" && Number.isFinite(status.activeWorkerCount)
+      ? Math.max(0, Math.min(totalInstances || status.activeWorkerCount, status.activeWorkerCount))
+      : computedActive;
+  const totalActiveSlots = workers.reduce((sum, w) => sum + Math.max(0, w.activeSlots || 0), 0);
+  const totalCapacitySlots = workers.reduce((sum, w) => sum + Math.max(1, w.maxSlots || 1), 0);
+
+  return {
+    totalInstances,
+    activeInstances,
+    idleInstances: Math.max(0, totalInstances - activeInstances),
+    totalActiveSlots,
+    totalCapacitySlots,
+    distributedMode: Boolean(status?.distributedMode),
+    servingInstanceId: status?.instanceId || null,
+    workers,
+  };
 }
 
 function parseHeadlessStatusResponse(data: any): HeadlessWorkerStatusResponseDto {
+  const liveWorkers = Array.isArray(data.liveWorkers)
+    ? (data.liveWorkers as DistributedWorkerInstanceDto[])
+    : undefined;
   return {
     state: data.state as HeadlessWorkerStateDto,
     activeLoopRunning: Boolean(data.activeLoopRunning),
     activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
     ...(typeof data.distributedMode === "boolean" ? { distributedMode: data.distributedMode } : {}),
     ...(typeof data.instanceId === "string" ? { instanceId: data.instanceId } : {}),
-    ...(Array.isArray(data.liveWorkers)
+    ...(liveWorkers
       ? {
-          liveWorkers: data.liveWorkers as DistributedWorkerInstanceDto[],
+          liveWorkers,
           liveWorkerCount:
-            typeof data.liveWorkerCount === "number"
-              ? data.liveWorkerCount
-              : data.liveWorkers.length,
+            typeof data.liveWorkerCount === "number" ? data.liveWorkerCount : liveWorkers.length,
         }
-      : {}),
+      : typeof data.liveWorkerCount === "number"
+        ? { liveWorkerCount: data.liveWorkerCount }
+        : {}),
+    ...(typeof data.activeWorkerCount === "number"
+      ? { activeWorkerCount: data.activeWorkerCount }
+      : liveWorkers
+        ? {
+            activeWorkerCount: liveWorkers.filter(
+              (w) => (w.activeSlots || 0) > 0 || w.status === "busy",
+            ).length,
+          }
+        : {}),
   };
 }
 
@@ -1714,11 +1793,7 @@ export async function clearHeadlessImportBatch(): Promise<HeadlessWorkerStatusRe
   if (!res.ok || !data?.success || !data.state) {
     throw new Error(data?.error || "Failed to clear headless batch");
   }
-  return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
-  };
+  return parseHeadlessStatusResponse(data);
 }
 
 export interface PruneHeadlessAlreadyImportedResponseDto
@@ -1747,9 +1822,7 @@ export async function pruneHeadlessAlreadyImported(): Promise<PruneHeadlessAlrea
     throw new Error(data?.error || "Failed to remove already-imported books from active batch");
   }
   return {
-    state: data.state as HeadlessWorkerStateDto,
-    activeLoopRunning: Boolean(data.activeLoopRunning),
-    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+    ...parseHeadlessStatusResponse(data),
     removedCount: typeof data.removedCount === "number" ? data.removedCount : 0,
     remainingCount: typeof data.remainingCount === "number" ? data.remainingCount : 0,
     modeChangedToImport: Boolean(data.modeChangedToImport),

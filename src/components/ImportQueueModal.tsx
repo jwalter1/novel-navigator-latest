@@ -87,10 +87,15 @@ import {
   type HeadlessBatchItemStateDto,
   type HeadlessErrorCategory,
   type HeadlessWorkerStateDto,
+  type HeadlessWorkerStatusResponseDto,
   type InProcessTargetDto,
   type QueueBookLookupResult,
   type ReimportQueueEntryDto,
 } from '../services/importService';
+import {
+  WorkerInstanceBreakdownStrip,
+  WorkerInstanceUtilizationBadge,
+} from './WorkerInstanceUtilizationBadge';
 import {
   ModalCloseButton,
   ModalMaximizeButton,
@@ -215,6 +220,9 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
   const [headlessServerBatch, setHeadlessServerBatch] = useState<HeadlessWorkerStateDto | null>(
     null,
   );
+  const [headlessWorkerStatus, setHeadlessWorkerStatus] =
+    useState<HeadlessWorkerStatusResponseDto | null>(null);
+  const [showInstanceBreakdown, setShowInstanceBreakdown] = useState(false);
   const [headlessBatchHistory, setHeadlessBatchHistory] = useState<HeadlessBatchHistoryEntryDto[]>(
     [],
   );
@@ -338,6 +346,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     ]);
     if (statusRes) {
       setHeadlessServerBatch(statusRes.state);
+      setHeadlessWorkerStatus(statusRes);
       setHeadlessActiveSingleJobIds(statusRes.activeSingleJobIds || []);
     }
     if (Array.isArray(jobsRes)) {
@@ -401,6 +410,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
         if (!active) return;
         if (statusRes) {
           setHeadlessServerBatch(statusRes.state);
+          setHeadlessWorkerStatus(statusRes);
           setHeadlessActiveSingleJobIds(statusRes.activeSingleJobIds || []);
         }
         const nonCompletedJobs = Array.isArray(jobsRes)
@@ -3053,6 +3063,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
             onRefreshLibrary={onRefreshLibrary}
             onHeadlessStatusSync={(res) => {
               setHeadlessServerBatch(res.state);
+              setHeadlessWorkerStatus(res);
               setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
             }}
           />
@@ -3094,7 +3105,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               refreshReimportQueue(true);
               if (isAdmin) {
                 void fetchHeadlessImportStatus()
-                  .then((res) => setHeadlessServerBatch(res.state))
+                  .then((res) => {
+                    setHeadlessServerBatch(res.state);
+                    setHeadlessWorkerStatus(res);
+                    setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
+                  })
                   .catch(() => {});
               }
             }}
@@ -3330,7 +3345,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
               {/* Top Row: Title + Window Controls pinned at top-right */}
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <ListPlus className="w-4.5 h-4.5 text-amber-500 shrink-0" />
                     <h2
                       id="import-queue-title"
@@ -3338,6 +3353,14 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                     >
                       Import Queue
                     </h2>
+                    {isAdmin && (
+                      <WorkerInstanceUtilizationBadge
+                        status={headlessWorkerStatus}
+                        isDarkMode={isDarkMode}
+                        expanded={showInstanceBreakdown}
+                        onToggleExpand={() => setShowInstanceBreakdown((v) => !v)}
+                      />
+                    )}
                   </div>
                   <p className={cn('text-xs mt-1 sm:mt-1.5 tabular-nums truncate', mutedText)}>
                     {counts.queued} queued
@@ -3367,6 +3390,13 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                   />
                 </div>
               </div>
+
+              {isAdmin && showInstanceBreakdown && (
+                <WorkerInstanceBreakdownStrip
+                  status={headlessWorkerStatus}
+                  isDarkMode={isDarkMode}
+                />
+              )}
 
               {/* Action Strip: Single-line swipeable rail on mobile, tidy wrap on larger screens */}
               <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5 sm:pb-0">

@@ -1,4 +1,4 @@
-import React, { Suspense } from "react";
+import React, { Suspense, useRef } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
   Loader2,
@@ -752,6 +752,7 @@ export function AppModalsHost({
     handleViewNewUserHistory,
   } = useAppDomain();
 
+  const adminBackdropPointerDownRef = useRef(false);
   const modalNovel = landingModalNovel || novel;
   const modalNovelId =
     landingModalNovel?.metadata?.id || selectedNovelId || null;
@@ -1802,7 +1803,15 @@ export function AppModalsHost({
               "fixed inset-0 z-[200] overflow-y-auto bg-black/80 backdrop-blur-sm modal-safe-backdrop",
               maximizedInlineModals.admin && "modal-maximized-backdrop",
             )}
-            onClick={() => setIsAdminOpen(false)}
+            onPointerDown={(e) => {
+              adminBackdropPointerDownRef.current = e.target === e.currentTarget;
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && adminBackdropPointerDownRef.current) {
+                setIsAdminOpen(false);
+              }
+              adminBackdropPointerDownRef.current = false;
+            }}
           >
             <div
               className={cn(

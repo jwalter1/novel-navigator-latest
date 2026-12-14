@@ -3496,7 +3496,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 <TodayReadingTimeline
                   uid={user?.uid}
                   isDarkMode={isDarkMode}
-                  novels={novels}
+                  novels={allCatalogNovels || novels}
                   variant="strip"
                   onSelectNovel={onSelect}
                   onSelectSession={onSelectSession}

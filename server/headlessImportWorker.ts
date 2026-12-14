@@ -258,6 +258,7 @@ export interface HeadlessWorkerStatusResponse {
   instanceId?: string;
   liveWorkers?: DistributedWorkerInstanceInfo[];
   liveWorkerCount?: number;
+  activeWorkerCount?: number;
 }
 
 export interface HeadlessAnalyzeBookResult {
@@ -2032,9 +2033,105 @@ export class HeadlessImportWorker {
     }
   }
 
+  private reconcileTerminalBatchState(
+    state: HeadlessWorkerState,
+    options?: { allowRunning?: boolean },
+  ): boolean {
+    if (!state.batchId || !Array.isArray(state.items) || state.items.length === 0) {
+      return false;
+    }
+    const isReconcilableStatus =
+      state.status === "paused" ||
+      state.status === "pausing" ||
+      (Boolean(options?.allowRunning) && state.status === "running");
+    if (!isReconcilableStatus) {
+      return false;
+    }
+    const hasUnfinished = state.items.some(
+      (e) =>
+        e.status === "pending" ||
+        e.status === "paused" ||
+        e.status === "running" ||
+        e.status === "resolving",
+    );
+    if (hasUnfinished) {
+      return false;
+    }
+    const completed = state.items.filter((e) => e.status === "completed").length;
+    const review = state.items.filter((e) => e.status === "awaiting_review").length;
+    const failed = state.items.filter((e) => e.status === "failed").length;
+    const now = Date.now();
+    state.status = failed > 0 && completed === 0 && review === 0 ? "failed" : "completed";
+    state.finishedAt = state.finishedAt || state.updatedAt || now;
+    state.updatedAt = now;
+    state.ownerInstanceId = null;
+    state.ownerHeartbeatAt = null;
+    state.activeItemIds = [];
+    state.activeItemId = null;
+    state.skipRequestedItemIds = [];
+    state.notice = `Batch finished: ${completed} published${
+      review > 0 ? `, ${review} awaiting review` : ""
+    }${failed > 0 ? `, ${failed} failed` : ""}.`;
+    return true;
+  }
+
+  private reconcileTerminalBatchHistoryEntry(batch: HeadlessBatchHistoryEntry): boolean {
+    if (!batch || !Array.isArray(batch.items) || batch.items.length === 0) {
+      return false;
+    }
+    if (batch.status !== "paused" && batch.status !== "pausing") {
+      return false;
+    }
+    const unfinishedCount = batch.items.filter(
+      (i) =>
+        i.status === "pending" ||
+        i.status === "paused" ||
+        i.status === "running" ||
+        i.status === "resolving",
+    ).length;
+    if (unfinishedCount > 0) {
+      return false;
+    }
+    const completedCount = batch.items.filter((i) => i.status === "completed").length;
+    const awaitingReviewCount = batch.items.filter((i) => i.status === "awaiting_review").length;
+    const failedCount = batch.items.filter((i) => i.status === "failed").length;
+    const skippedCount = batch.items.filter((i) => i.status === "skipped").length;
+    const now = Date.now();
+    batch.completedCount = completedCount;
+    batch.awaitingReviewCount = awaitingReviewCount;
+    batch.failedCount = failedCount;
+    batch.skippedCount = skippedCount;
+    batch.pausedOrPendingCount = 0;
+    batch.status =
+      failedCount > 0 && completedCount === 0 && awaitingReviewCount === 0 ? "failed" : "completed";
+    batch.finishedAt = batch.finishedAt || batch.updatedAt || now;
+    batch.updatedAt = now;
+    batch.notice = `Batch finished: ${completedCount} published${
+      awaitingReviewCount > 0 ? `, ${awaitingReviewCount} awaiting review` : ""
+    }${failedCount > 0 ? `, ${failedCount} failed` : ""}.`;
+    return true;
+  }
+
   public async getBatchHistory(forceRefresh = false): Promise<HeadlessBatchHistoryEntry[]> {
     await this.ensureStateLoaded(forceRefresh);
+    if (
+      !this.activeLoopPromise &&
+      !this.isRemotelyActive() &&
+      this.reconcileTerminalBatchState(this.state)
+    ) {
+      await this.persistState({ batchLevelWrite: true }).catch(() => {});
+      await this.upsertBatchHistory(this.state).catch(() => {});
+    }
     const archived = await this.readBatchHistoryFromS3(forceRefresh);
+    let healedHistory = false;
+    for (const batch of archived) {
+      if (this.reconcileTerminalBatchHistoryEntry(batch)) {
+        healedHistory = true;
+      }
+    }
+    if (healedHistory) {
+      await this.writeBatchHistoryList(archived).catch(() => {});
+    }
     const current = this.buildBatchHistoryEntry(this.state);
     if (!current) return archived;
     const merged = [current, ...archived.filter((b) => b.batchId !== current.batchId)];
@@ -2105,18 +2202,137 @@ export class HeadlessImportWorker {
       (effectiveState.status === "running" || effectiveState.status === "pausing") &&
       effectiveState.items.some((e) => e.status === "running" || e.status === "resolving");
 
+    // Auto-heal any batch stuck in paused/pausing (or idle running) when every item is already terminal,
+    // or a batch stuck in pausing/paused with a stale "Pause requested" notice when no books are active.
+    let healedActiveState = false;
+    if (
+      !this.activeLoopPromise &&
+      !hasDistributedActiveItems &&
+      this.reconcileTerminalBatchState(effectiveState, {
+        allowRunning: !this.isRemotelyActive(),
+      })
+    ) {
+      this.pauseRequested = false;
+      healedActiveState = true;
+    } else if (
+      !this.activeLoopPromise &&
+      !hasDistributedActiveItems &&
+      effectiveState.batchId &&
+      effectiveState.items.length > 0 &&
+      (effectiveState.status === "paused" ||
+        (effectiveState.status === "pausing" && !this.isRemotelyActive())) &&
+      !effectiveState.items.some((e) => e.status === "running" || e.status === "resolving") &&
+      (effectiveState.status === "pausing" ||
+        Boolean(effectiveState.notice && effectiveState.notice.startsWith("Pause requested")))
+    ) {
+      const completed = effectiveState.items.filter((e) => e.status === "completed").length;
+      const remaining = effectiveState.items.filter(
+        (e) => e.status === "pending" || e.status === "paused",
+      ).length;
+      effectiveState.status = "paused";
+      effectiveState.ownerInstanceId = null;
+      effectiveState.ownerHeartbeatAt = null;
+      effectiveState.activeItemIds = [];
+      effectiveState.activeItemId = null;
+      effectiveState.skipRequestedItemIds = [];
+      effectiveState.notice = `Paused — ${completed} published, ${remaining} remaining.`;
+      effectiveState.updatedAt = Date.now();
+      this.pauseRequested = false;
+      healedActiveState = true;
+    }
+
+    if (healedActiveState) {
+      this.state = {
+        ...effectiveState,
+        items: effectiveState.items.map((e) => ({ ...e })),
+      };
+      await this.persistState({ batchLevelWrite: true }).catch(() => {});
+      void this.upsertBatchHistory(this.state);
+    }
+
+    const now = Date.now();
+    const effectiveMaxSlots = clampBatchConcurrency(effectiveState.settings.concurrency, 1);
+    const localActiveSlots = this.localOwnedItemIds.size + this.singleJobLoops.size;
+    const workerMap = new Map<string, DistributedWorkerInstanceInfo>();
+    for (const w of liveWorkers || []) {
+      if (!w?.instanceId) continue;
+      workerMap.set(w.instanceId, { ...w });
+    }
+
+    // Always include this serving instance with real-time in-memory slot counts (zero heartbeat lag).
+    const existingSelf = workerMap.get(this.workerInstanceId);
+    workerMap.set(this.workerInstanceId, {
+      instanceId: this.workerInstanceId,
+      hostname: existingSelf?.hostname || getWorkerHostname(),
+      activeSlots: localActiveSlots,
+      maxSlots: effectiveMaxSlots,
+      activeBatchId:
+        this.activeLoopPromise && effectiveState.batchId
+          ? effectiveState.batchId
+          : existingSelf?.activeBatchId ?? null,
+      status: localActiveSlots > 0 ? "busy" : "ready",
+      startedAt: existingSelf?.startedAt || this.workerStartedAt,
+      lastHeartbeatAt: Math.max(now, existingSelf?.lastHeartbeatAt || 0),
+    });
+
+    // Cross-reference running/resolving batch items' ownerInstanceId so an instance actively
+    // processing a book is reflected immediately even between periodic heartbeats.
+    const ownedRunningByInstance = new Map<string, number>();
+    for (const entry of effectiveState.items || []) {
+      if (
+        !entry.supersededByBatchId &&
+        (entry.status === "running" || entry.status === "resolving") &&
+        entry.ownerInstanceId
+      ) {
+        ownedRunningByInstance.set(
+          entry.ownerInstanceId,
+          (ownedRunningByInstance.get(entry.ownerInstanceId) || 0) + 1,
+        );
+      }
+    }
+    for (const [ownerId, ownedCount] of ownedRunningByInstance.entries()) {
+      const existing = workerMap.get(ownerId);
+      if (existing) {
+        const mergedSlots = Math.max(existing.activeSlots, ownedCount);
+        workerMap.set(ownerId, {
+          ...existing,
+          activeSlots: mergedSlots,
+          status: mergedSlots > 0 ? "busy" : existing.status,
+          activeBatchId: existing.activeBatchId || effectiveState.batchId,
+        });
+      } else {
+        workerMap.set(ownerId, {
+          instanceId: ownerId,
+          hostname: "",
+          activeSlots: ownedCount,
+          maxSlots: effectiveMaxSlots,
+          activeBatchId: effectiveState.batchId,
+          status: "busy",
+          startedAt: now,
+          lastHeartbeatAt: now,
+        });
+      }
+    }
+
+    const enrichedWorkers = Array.from(workerMap.values()).sort(
+      (a, b) =>
+        b.activeSlots - a.activeSlots ||
+        b.lastHeartbeatAt - a.lastHeartbeatAt ||
+        a.instanceId.localeCompare(b.instanceId),
+    );
+    const activeWorkerCount = enrichedWorkers.filter(
+      (w) => w.activeSlots > 0 || w.status === "busy",
+    ).length;
+
     return {
       state: effectiveState,
       activeLoopRunning: this.isRemotelyActive() || hasDistributedActiveItems,
       activeSingleJobIds: Array.from(this.singleJobLoops.keys()),
       distributedMode,
       instanceId: this.workerInstanceId,
-      ...(liveWorkers
-        ? {
-            liveWorkers,
-            liveWorkerCount: liveWorkers.length,
-          }
-        : {}),
+      liveWorkers: enrichedWorkers,
+      liveWorkerCount: enrichedWorkers.length,
+      activeWorkerCount,
     };
   }
 
@@ -2565,6 +2781,11 @@ export class HeadlessImportWorker {
           "Queue reconstructed bottom-up from S3 scratch — stale active jobs reset cleanly with checkpoints preserved.";
         stateChanged = true;
       } else if (
+        this.state.status === "paused" &&
+        this.reconcileTerminalBatchState(this.state)
+      ) {
+        stateChanged = true;
+      } else if (
         reconstructedBatchItems > 0 &&
         (this.state.status === "completed" || this.state.status === "idle" || this.state.status === "failed")
       ) {
@@ -2580,7 +2801,7 @@ export class HeadlessImportWorker {
       await this.persistState();
     }
 
-    // Also deduplicate items inside historical batch-history records
+    // Also deduplicate items and reconcile terminal paused batches inside historical batch-history records
     let dedupedHistoryItems = 0;
     let historyChanged = false;
     const s3 = this.deps.getS3Client();
@@ -2590,26 +2811,30 @@ export class HeadlessImportWorker {
         ? (JSON.parse(JSON.stringify(preBatchHistoryRaw)) as HeadlessBatchHistoryEntry[])
         : await this.readBatchHistoryFromS3();
       for (const batch of history) {
-        if (!Array.isArray(batch.items) || batch.items.length <= 1) continue;
-        const seenKeys = new Set<string>();
-        const cleaned = [];
-        for (const it of batch.items) {
-          const keys = buildBookLockKeys({
-            novelId: it.publishedNovelId || it.novelId,
-            title: it.title,
-            author: it.author,
-            jobId: it.jobId,
-          });
-          if (keys.some((k) => seenKeys.has(k))) {
-            dedupedHistoryItems += 1;
-            historyChanged = true;
-            continue;
+        if (Array.isArray(batch.items) && batch.items.length > 1) {
+          const seenKeys = new Set<string>();
+          const cleaned = [];
+          for (const it of batch.items) {
+            const keys = buildBookLockKeys({
+              novelId: it.publishedNovelId || it.novelId,
+              title: it.title,
+              author: it.author,
+              jobId: it.jobId,
+            });
+            if (keys.some((k) => seenKeys.has(k))) {
+              dedupedHistoryItems += 1;
+              historyChanged = true;
+              continue;
+            }
+            for (const k of keys) seenKeys.add(k);
+            cleaned.push(it);
           }
-          for (const k of keys) seenKeys.add(k);
-          cleaned.push(it);
+          batch.items = cleaned;
+          batch.totalItems = cleaned.length;
         }
-        batch.items = cleaned;
-        batch.totalItems = cleaned.length;
+        if (this.reconcileTerminalBatchHistoryEntry(batch)) {
+          historyChanged = true;
+        }
       }
       if (historyChanged) {
         await this.writeBatchHistoryList(history).catch(() => {});
@@ -3158,12 +3383,12 @@ export class HeadlessImportWorker {
         this.state.status === "pausing" ||
         stuckRunningEntries.length > 0
       ) {
-        this.state.status = "paused";
         this.state.ownerInstanceId = null;
         this.state.ownerHeartbeatAt = null;
         this.setActiveItemIds([]);
         this.setSkipRequestedItemIds([]);
         this.state.notice = "Batch paused (S3 checkpoints preserved).";
+        this.finalizeBatchStatus();
         await this.persistState({ batchLevelWrite: true });
         void this.upsertBatchHistory(this.state);
       }
@@ -3206,6 +3431,12 @@ export class HeadlessImportWorker {
         !e.supersededByBatchId && (e.status === "pending" || e.status === "paused"),
     );
     if (!hasRunnable) {
+      if (this.reconcileTerminalBatchState(this.state, { allowRunning: !this.activeLoopPromise && !this.isRemotelyActive() })) {
+        this.pauseRequested = false;
+        await this.persistState({ batchLevelWrite: true });
+        void this.upsertBatchHistory(this.state);
+        return this.getStatus();
+      }
       const err: any = new Error("No pending or paused books remain to resume in this batch.");
       err.status = 400;
       throw err;
@@ -3300,6 +3531,7 @@ export class HeadlessImportWorker {
           })
           .catch(() => {});
       }
+      this.reconcileTerminalBatchState(this.state);
       await this.persistState({ batchLevelWrite: true });
       void this.upsertBatchHistory(this.state);
     }
@@ -3718,7 +3950,8 @@ export class HeadlessImportWorker {
         currentStateChanged = true;
       }
       if (currentStateChanged) {
-        await this.persistState();
+        this.reconcileTerminalBatchState(this.state);
+        await this.persistState({ batchLevelWrite: true });
         await this.upsertBatchHistory(this.state);
       }
     }
@@ -3778,6 +4011,7 @@ export class HeadlessImportWorker {
             i.status === "running" ||
             i.status === "resolving",
         ).length;
+        this.reconcileTerminalBatchHistoryEntry(histBatch);
         historyChanged = true;
       }
     }
@@ -4271,22 +4505,24 @@ export class HeadlessImportWorker {
 
   private finalizeBatchStatus(): void {
     const items = this.state.items;
-    const anyPendingOrPaused = items.some(
-      (e) => e.status === "pending" || e.status === "paused",
-    );
+    const unfinishedCount = items.filter(
+      (e) =>
+        e.status === "pending" ||
+        e.status === "paused" ||
+        e.status === "running" ||
+        e.status === "resolving",
+    ).length;
     const anyFailed = items.some((e) => e.status === "failed");
     const completed = items.filter((e) => e.status === "completed").length;
     const review = items.filter((e) => e.status === "awaiting_review").length;
     const failed = items.filter((e) => e.status === "failed").length;
 
-    if (this.pauseRequested || anyPendingOrPaused) {
+    if (unfinishedCount > 0) {
       this.state.status = "paused";
       if (this.quotaAutoPauseNotice) {
         this.state.notice = this.quotaAutoPauseNotice;
-      } else if (!this.state.notice) {
-        this.state.notice = `Paused — ${completed} published, ${
-          items.filter((e) => e.status === "pending" || e.status === "paused").length
-        } remaining.`;
+      } else if (!this.state.notice || this.state.notice.startsWith("Pause requested")) {
+        this.state.notice = `Paused — ${completed} published, ${unfinishedCount} remaining.`;
       }
       void this.upsertBatchHistory(this.state);
       return;

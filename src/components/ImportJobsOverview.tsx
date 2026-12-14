@@ -63,6 +63,10 @@ import { formatUsd } from "../lib/importCostEstimator";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
 import type { BookImportDraft } from "./BookImporterTab";
 import type { BatchImportMode } from "../lib/batchImportUtils";
+import {
+  WorkerInstanceBreakdownStrip,
+  WorkerInstanceUtilizationBadge,
+} from "./WorkerInstanceUtilizationBadge";
 
 interface ImportJobsOverviewProps {
   isDarkMode?: boolean;
@@ -272,6 +276,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   const [isRollingBackRectify, setIsRollingBackRectify] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
   const [isBatchNoticeExpanded, setIsBatchNoticeExpanded] = useState(false);
+  const [showInstanceBreakdown, setShowInstanceBreakdown] = useState(false);
 
   const mountedRef = useRef(true);
   const syncedJobIdsRef = useRef<Set<string>>(new Set());
@@ -891,6 +896,12 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                 <span className={cn("font-mono text-[11px]", mutedText)}>
                   {currentBatch.batchId}
                 </span>
+                <WorkerInstanceUtilizationBadge
+                  status={overview?.headlessBatch}
+                  isDarkMode={isDarkMode}
+                  expanded={showInstanceBreakdown}
+                  onToggleExpand={() => setShowInstanceBreakdown((v) => !v)}
+                />
               </div>
             </div>
 
@@ -1097,6 +1108,13 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
           </div>
           </div>
 
+          {showInstanceBreakdown && (
+            <WorkerInstanceBreakdownStrip
+              status={overview?.headlessBatch}
+              isDarkMode={isDarkMode}
+            />
+          )}
+
           {currentBatch.notice && (() => {
             const noticeText = String(currentBatch.notice).trim();
             if (!noticeText) return null;
@@ -1151,6 +1169,43 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
           })()}
         </div>
       )}
+
+      {!hasCurrentBatch &&
+        overview?.headlessBatch &&
+        ((overview.headlessBatch.liveWorkerCount || 0) > 0 ||
+          (overview.headlessBatch.liveWorkers?.length || 0) > 0) && (
+          <div
+            className={cn(
+              "rounded-xl border px-4 py-2.5 flex flex-col gap-2",
+              borderTone,
+              surfaceBg,
+            )}
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap text-xs">
+              <div className="flex items-center gap-2 flex-wrap">
+                <Server className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="font-semibold">Server Import Workers</span>
+                <WorkerInstanceUtilizationBadge
+                  status={overview.headlessBatch}
+                  isDarkMode={isDarkMode}
+                  expanded={showInstanceBreakdown}
+                  onToggleExpand={() => setShowInstanceBreakdown((v) => !v)}
+                />
+              </div>
+              <span className={cn("text-[11px]", mutedText)}>
+                {overview.headlessBatch.distributedMode
+                  ? "Distributed multi-instance worker pool"
+                  : "Single server worker instance"}
+              </span>
+            </div>
+            {showInstanceBreakdown && (
+              <WorkerInstanceBreakdownStrip
+                status={overview.headlessBatch}
+                isDarkMode={isDarkMode}
+              />
+            )}
+          </div>
+        )}
 
       {/* Feedback Notices */}
       {errorBanner && (

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildValidationErrorQueueEntries,
+  generateCharacterSpriteWithGemini,
   resolveNextHarnessStage,
   sanitizeChapterTitleDeterministic,
   sanitizeSceneTitleDeterministic,
@@ -180,5 +181,68 @@ describe("importHarness stage progression & deterministic pre-repair", () => {
     });
     expect(queueEntries.length).toBeGreaterThanOrEqual(3);
     expect(queueEntries.every((e) => e.jobId === "job-1" && e.kind === "validation")).toBe(true);
+  });
+
+  it("rewrites trademarked character sprite prompts and retries when Gemini returns no image bytes", async () => {
+    const rewrittenPrompt =
+      "1980s East Asian ink-wash portrait of a serene antique stitched honey-colored stuffed woodland bear with gentle eyes against a warm misty parchment backdrop, head-and-shoulders 3:4 portrait, no text.";
+    const fakeImageBytes = Buffer.from("fake-sprite-jpeg-bytes");
+    const generateContent = vi
+      .fn()
+      // 1st call: primary image generation blocked / returns no image bytes
+      .mockResolvedValueOnce({
+        candidates: [{ finishReason: "IMAGE_OTHER", content: { parts: [] } }],
+      })
+      // 2nd call: gemini-4-hydrogen rewrites prompt stripping proper nouns/trademarks
+      .mockResolvedValueOnce({
+        text: rewrittenPrompt,
+      })
+      // 3rd call: rewritten image generation succeeds
+      .mockResolvedValueOnce({
+        candidates: [
+          {
+            finishReason: "STOP",
+            content: {
+              parts: [
+                {
+                  inlineData: {
+                    data: fakeImageBytes.toString("base64"),
+                    mimeType: "image/jpeg",
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+    const mockGAI = { models: { generateContent } } as unknown as Parameters<
+      typeof generateCharacterSpriteWithGemini
+    >[0]["gAI"];
+
+    const result = await generateCharacterSpriteWithGemini({
+      gAI: mockGAI,
+      title: "The Tao of Pooh",
+      novelId: "the-tao-of-pooh",
+      stylePrompt:
+        "1980s editorial illustration blending traditional East Asian ink-wash minimalism with warm storybook charm.",
+      character: {
+        id: "winnie_the_pooh",
+        name: "Winnie-the-Pooh",
+        gender: "male",
+        description: "A gentle, unhurried bear who embodies effortless harmony.",
+      } as Character,
+    });
+
+    expect(generateContent).toHaveBeenCalledTimes(3);
+    // Rewrite call asks to strip trademarked names & proper nouns
+    expect(String(generateContent.mock.calls[1][0].contents)).toContain("Remove ALL proper nouns");
+    // Retry image call uses the rewritten safe prompt
+    expect(generateContent.mock.calls[2][0].contents).toEqual({
+      parts: [{ text: rewrittenPrompt }],
+    });
+    expect(result.prompt).toBe(rewrittenPrompt);
+    expect(result.buffer.length).toBeGreaterThan(0);
+    expect(result.contentType).toMatch(/^image\//);
   });
 });

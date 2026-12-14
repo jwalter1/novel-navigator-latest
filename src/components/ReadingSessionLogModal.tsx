@@ -29,6 +29,8 @@ import {
 } from '../services/readingStatsService';
 import { formatSessionDuration } from './ReadingSessionSummaryModal';
 import { ReadingTimeline } from './ReadingTimeline';
+import { NOVELS_METADATA } from '../data/novels/metadata';
+import { getDynamicCatalogRecord } from '../lib/dynamicCatalog';
 import { NovelMetadata } from '../types';
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
 import { SearchableBookDropdown } from './SearchableBookDropdown';
@@ -36,6 +38,7 @@ import { SearchableBookDropdown } from './SearchableBookDropdown';
 interface ReadingSessionLogViewProps {
   uid?: string | null;
   isDarkMode?: boolean;
+  novels?: NovelMetadata[];
   activeNovelId?: string | null;
   activeNovelTitle?: string;
   onSelectNovel?: (novelId: string) => void;
@@ -102,6 +105,7 @@ interface PendingBatchDelete {
 export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
   uid,
   isDarkMode = true,
+  novels,
   activeNovelId = null,
   activeNovelTitle,
   onSelectNovel,
@@ -147,9 +151,34 @@ export const ReadingSessionLogView: React.FC<ReadingSessionLogViewProps> = ({
     setVisibleLimit(SESSION_PAGE_SIZE);
   }, [scopeFilter, selectedBookFilter, searchQuery, uid]);
 
+  const novelMetaById = useMemo(() => {
+    const map = new Map<string, NovelMetadata>();
+    for (const meta of NOVELS_METADATA) {
+      if (meta.id) map.set(meta.id, meta);
+    }
+    if (novels) {
+      for (const meta of novels) {
+        if (meta.id) map.set(meta.id, meta);
+      }
+    }
+    return map;
+  }, [novels]);
+
   const allSessions = useMemo(
-    () => getReadingSessions(uid),
-    [uid, versionTick],
+    () =>
+      getReadingSessions(uid).map((s) => {
+        const meta =
+          novelMetaById.get(s.novelId) ||
+          getDynamicCatalogRecord(s.novelId)?.metadata;
+        if (!meta) return s;
+        const nextTitle = meta.title || s.novelTitle;
+        const nextAuthor = meta.author || s.novelAuthor;
+        if (nextTitle === s.novelTitle && nextAuthor === s.novelAuthor) {
+          return s;
+        }
+        return { ...s, novelTitle: nextTitle, novelAuthor: nextAuthor };
+      }),
+    [uid, versionTick, novelMetaById],
   );
 
   // Prune stale selections and close batch bar when all sessions are gone
@@ -1504,6 +1533,7 @@ export const ReadingSessionLogModal: React.FC<ReadingSessionLogModalProps> = ({
                 <ReadingSessionLogView
                   uid={uid}
                   isDarkMode={isDarkMode}
+                  novels={novels}
                   activeNovelId={activeNovelId}
                   activeNovelTitle={activeNovelTitle}
                   initialScope={initialScope}

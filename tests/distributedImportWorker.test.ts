@@ -790,4 +790,237 @@ describe("Distributed Multi-Container Import Worker & Neon Schema", () => {
       /app\.post\(\s*["']\/api\/import\/headless\/warmup["']\s*,\s*requireAdminMiddleware\s*,/,
     );
   });
+
+  it("auto-finalizes a batch stuck in paused status when all distributed items have completed", async () => {
+    const store = createInMemoryDistributedStore();
+    const now = Date.now();
+    const batchId = "batch_mxllh6eq_c1dd9f";
+
+    await store.adapter.writeBatchState({
+      version: 1,
+      batchId,
+      status: "paused",
+      mode: "import",
+      startedAt: now - 60_000,
+      updatedAt: now - 10_000,
+      finishedAt: null,
+      ownerInstanceId: null,
+      ownerHeartbeatAt: null,
+      activeItemId: null,
+      activeItemIds: [],
+      skipRequestedItemIds: [],
+      settings: {
+        autoPublish: true,
+        concurrency: 2,
+        bookMode: "auto",
+      },
+      notice:
+        "Pause requested — stopping active books cleanly at their next checkpoint (S3 checkpoints preserved)…",
+      items: [
+        {
+          item: { id: "it-1", mode: "import", title: "Book One", author: "Author A" },
+          status: "completed",
+          statusMessage: "Published",
+          progressPercent: 100,
+          publishedNovelId: "book-one",
+          updatedAt: now - 20_000,
+        },
+        {
+          item: { id: "it-2", mode: "import", title: "Book Two", author: "Author B" },
+          status: "paused",
+          statusMessage: "Paused",
+          progressPercent: 60,
+          updatedAt: now - 30_000,
+        },
+      ],
+    });
+
+    // Authoritative distributed item rows show both books completed
+    await store.adapter.upsertHeadlessBatchItems({
+      batchId,
+      items: [
+        {
+          itemId: "it-1",
+          position: 0,
+          status: "completed",
+          bookLockKeys: ["novel:book-one"],
+          entry: {
+            item: { id: "it-1", mode: "import", title: "Book One", author: "Author A" },
+            status: "completed",
+            statusMessage: "Published",
+            progressPercent: 100,
+            publishedNovelId: "book-one",
+            updatedAt: now - 20_000,
+          },
+        },
+        {
+          itemId: "it-2",
+          position: 1,
+          status: "completed",
+          bookLockKeys: ["novel:book-two"],
+          entry: {
+            item: { id: "it-2", mode: "import", title: "Book Two", author: "Author B" },
+            status: "completed",
+            statusMessage: "Published",
+            progressPercent: 100,
+            publishedNovelId: "book-two",
+            updatedAt: now - 5_000,
+          },
+        },
+      ],
+      onlyWhenUnleased: false,
+    });
+
+    const worker = new HeadlessImportWorker(
+      createMockWorkerDeps({
+        workerInstanceId: "container-healer",
+        distributedStore: store.adapter,
+        processedLog: [],
+        jobs: new Map(),
+      }),
+    );
+
+    try {
+      const status = await worker.getStatus();
+      expect(status.state.batchId).toBe(batchId);
+      expect(status.state.status).toBe("completed");
+      expect(status.state.finishedAt).toBeTruthy();
+      expect(status.state.notice).toContain("Batch finished: 2 published");
+
+      // Verify persisted cluster batch state was also updated to completed
+      const persisted = await store.adapter.readBatchState<any>();
+      expect(persisted.status).toBe("completed");
+
+      const history = await worker.getBatchHistory(true);
+      expect(history[0]?.batchId).toBe(batchId);
+      expect(history[0]?.status).toBe("completed");
+      expect(history[0]?.pausedOrPendingCount).toBe(0);
+    } finally {
+      await worker.stopBackgroundTimers();
+    }
+  });
+
+  it("reports live and actively utilized worker instance counts across heartbeats and running items", async () => {
+    const store = createInMemoryDistributedStore();
+    const now = Date.now();
+    const batchId = "batch_utilization_test";
+
+    await store.adapter.upsertWorkerInstanceHeartbeat({
+      instanceId: "container-busy-peer",
+      hostname: "host-peer-1",
+      activeSlots: 2,
+      maxSlots: 3,
+      activeBatchId: batchId,
+      status: "busy",
+      startedAt: now - 60_000,
+      lastHeartbeatAt: now,
+    });
+    await store.adapter.upsertWorkerInstanceHeartbeat({
+      instanceId: "container-idle-peer",
+      hostname: "host-peer-2",
+      activeSlots: 0,
+      maxSlots: 3,
+      activeBatchId: null,
+      status: "ready",
+      startedAt: now - 60_000,
+      lastHeartbeatAt: now,
+    });
+
+    await store.adapter.writeBatchState({
+      version: 1,
+      batchId,
+      status: "running",
+      mode: "import",
+      startedAt: now - 30_000,
+      updatedAt: now - 1_000,
+      finishedAt: null,
+      ownerInstanceId: "container-busy-peer",
+      ownerHeartbeatAt: now,
+      activeItemId: "it-1",
+      activeItemIds: ["it-1", "it-2"],
+      skipRequestedItemIds: [],
+      settings: { autoPublish: true, concurrency: 3 },
+      notice: null,
+      items: [
+        {
+          item: { id: "it-1", mode: "import", title: "Novel A", author: "Author A" },
+          status: "running",
+          statusMessage: "Importing",
+          progressPercent: 40,
+          ownerInstanceId: "container-busy-peer",
+          updatedAt: now,
+        },
+        {
+          item: { id: "it-2", mode: "import", title: "Novel B", author: "Author B" },
+          status: "running",
+          statusMessage: "Importing",
+          progressPercent: 15,
+          ownerInstanceId: "container-unregistered-owner",
+          updatedAt: now,
+        },
+      ],
+    });
+    await store.adapter.upsertHeadlessBatchItems({
+      batchId,
+      items: [
+        {
+          itemId: "it-1",
+          position: 0,
+          status: "running",
+          ownerInstanceId: "container-busy-peer",
+          leaseExpiresAt: now + 60_000,
+          bookLockKeys: ["novel:novel-a"],
+          entry: {
+            item: { id: "it-1", mode: "import", title: "Novel A", author: "Author A" },
+            status: "running",
+            statusMessage: "Importing",
+            progressPercent: 40,
+            ownerInstanceId: "container-busy-peer",
+            updatedAt: now,
+          },
+        },
+        {
+          itemId: "it-2",
+          position: 1,
+          status: "running",
+          ownerInstanceId: "container-unregistered-owner",
+          leaseExpiresAt: now + 60_000,
+          bookLockKeys: ["novel:novel-b"],
+          entry: {
+            item: { id: "it-2", mode: "import", title: "Novel B", author: "Author B" },
+            status: "running",
+            statusMessage: "Importing",
+            progressPercent: 15,
+            ownerInstanceId: "container-unregistered-owner",
+            updatedAt: now,
+          },
+        },
+      ],
+      onlyWhenUnleased: false,
+    });
+
+    const servingWorker = new HeadlessImportWorker(
+      createMockWorkerDeps({
+        workerInstanceId: "container-serving-self",
+        distributedStore: store.adapter,
+        processedLog: [],
+        jobs: new Map(),
+      }),
+    );
+
+    try {
+      const status = await servingWorker.getStatus();
+      // 4 total: busy-peer, unregistered-owner (synthesized from running item), idle-peer, serving-self
+      expect(status.liveWorkerCount).toBe(4);
+      expect(status.activeWorkerCount).toBe(2);
+      expect(status.liveWorkers?.map((w) => w.instanceId).slice(0, 2)).toEqual([
+        "container-busy-peer",
+        "container-unregistered-owner",
+      ]);
+      expect(status.liveWorkers?.[0]?.activeSlots).toBe(2);
+      expect(status.liveWorkers?.[1]?.activeSlots).toBe(1);
+    } finally {
+      await servingWorker.stopBackgroundTimers();
+    }
+  });
 });

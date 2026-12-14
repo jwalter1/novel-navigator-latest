@@ -35,6 +35,10 @@ import { sanitizeVisualPrompt } from "../src/lib/visualPromptSanitizer.ts";
 import { DEFAULT_NARRATOR_VOICE } from "../src/data/voiceAssignments.ts";
 import { withApiCostContext } from "./apiCostTracker.ts";
 import {
+  DEFAULT_GEMINI_IMAGE_MODEL,
+  generateGeminiImageWithFallback,
+} from "./geminiImageHelper.ts";
+import {
   ImportQuotaHaltError,
   assertImportQuotaNotHalted,
   combineWithImportAbortSignal,
@@ -1428,52 +1432,62 @@ export async function generateCharacterSpriteWithGemini(params: {
     params.stylePrompt,
     params.customPromptNote,
   );
+  const cleanStyle = (
+    params.stylePrompt ||
+    "Classic literary book illustration style, rich painterly detail, atmospheric lighting."
+  ).trim();
+  const genderHint = params.character.gender ? ` (${params.character.gender})` : "";
+  const extraDirection = params.customPromptNote?.trim()
+    ? ` Art direction: ${params.customPromptNote.trim()}.`
+    : "";
 
-  const response: any = await withApiCostContext(
-    {
-      module: "Import Harness",
-      purpose: "Generate Character Sprite",
-      callType: "image",
-      novelId: params.novelId,
-    },
-    () =>
-      params.gAI.models.generateContent({
-        model: "gemini-3.1-flash-lite-image",
-        contents: { parts: [{ text: prompt }] },
-        config: {
-          responseModalities: ["IMAGE"],
-          imageConfig: { aspectRatio: "3:4" },
-        } as any,
-      }),
-  );
+  const generated = await generateGeminiImageWithFallback({
+    gAI: params.gAI,
+    prompt,
+    aspectRatio: "3:4",
+    model: DEFAULT_GEMINI_IMAGE_MODEL,
+    logPrefix: `[Import Sprite:${params.novelId || "unknown"}:${params.character.id}]`,
+    runImageCall: (fn) =>
+      withApiCostContext(
+        {
+          module: "Import Harness",
+          purpose: "Generate Character Sprite",
+          callType: "image",
+          novelId: params.novelId,
+        },
+        fn,
+      ),
+    runRewriteCall: (fn) =>
+      withApiCostContext(
+        {
+          module: "Import Harness",
+          purpose: "Rewrite Character Sprite Prompt Fallback",
+          callType: "text",
+          novelId: params.novelId,
+        },
+        fn,
+      ),
+    buildRewritePrompt: (sanitizedPrompt) =>
+      [
+        "Rewrite the following character portrait prompt into ONE concise (45-75 word) completely original fine-art literary character portrait prompt.",
+        "CRITICAL: Remove ALL proper nouns, character names, book titles, author names, studio/brand/trademarked names, and copyrighted costume motifs (for example, replace any famous storybook animal or fictional character with an original antique storybook creature or figure in neutral/natural attire).",
+        `Preserve the subject's general archetype${genderHint}, expression, demeanor, and this art style: ${cleanStyle}.${extraDirection}`,
+        "Keep centered head-and-shoulders to waist 3:4 portrait framing against a clean, soft neutral atmospheric backdrop, crisp silhouette, no text, no labels, no borders, no watermarks.",
+        "Output ONLY the rewritten visual prompt.",
+        "",
+        `Original prompt: ${sanitizedPrompt}`,
+      ].join("\n"),
+    buildFinalFallbackPrompt: () =>
+      `Museum-quality classic literary character portrait illustration in ${cleanStyle} Centered head-and-shoulders portrait of a serene, gentle storybook figure in timeless natural attire against a clean, soft warm neutral atmospheric backdrop, expressive face, crisp silhouette, 3:4 portrait, no text, no labels, no watermarks, no borders or frames.`,
+  });
 
-  const parts: any[] = response?.candidates?.[0]?.content?.parts || [];
-  let base64Image = "";
-  let rawMimeType = "image/jpeg";
-  for (const part of parts) {
-    if (part?.thought) continue;
-    if (part?.inlineData?.data) {
-      base64Image = part.inlineData.data;
-      if (typeof part.inlineData.mimeType === "string" && part.inlineData.mimeType) {
-        rawMimeType = part.inlineData.mimeType;
-      }
-      break;
-    }
-  }
-
-  if (!base64Image) {
-    throw new Error(
-      `Gemini returned no image bytes for character sprite "${params.character.id}".`,
-    );
-  }
-
-  const rawBuffer = Buffer.from(base64Image, "base64");
-  const optimized = await optimizeSpriteWithImageMagick(rawBuffer, rawMimeType);
+  const rawBuffer = Buffer.from(generated.base64, "base64");
+  const optimized = await optimizeSpriteWithImageMagick(rawBuffer, generated.mimeType);
 
   return {
     buffer: optimized.buffer,
     contentType: optimized.contentType,
-    prompt,
+    prompt: generated.usedPrompt,
     optimizedByImageMagick: optimized.optimizedByImageMagick,
   };
 }
