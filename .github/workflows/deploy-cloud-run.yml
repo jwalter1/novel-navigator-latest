@@ -66,7 +66,7 @@ jobs:
         with:
           project_id: ${{ steps.config.outputs.project_id }}
 
-      - name: Deploy to Cloud Run from source
+      - name: Build, push image, and deploy to Cloud Run
         shell: bash
         env:
           PROJECT_ID: ${{ steps.config.outputs.project_id }}
@@ -82,6 +82,25 @@ jobs:
           NEON_DATABASE_URL_UNPOOLED: ${{ secrets.NEON_DATABASE_URL_UNPOOLED }}
           CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS || secrets.CORS_ALLOWED_ORIGINS }}
         run: |
+          REPO_NAME="cloud-run-source-deploy"
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:${GITHUB_SHA}"
+
+          # Create Artifact Registry repository if it does not exist yet
+          if ! gcloud artifacts repositories describe "$REPO_NAME" \
+            --project="$PROJECT_ID" \
+            --location="$REGION" >/dev/null 2>&1; then
+            gcloud artifacts repositories create "$REPO_NAME" \
+              --project="$PROJECT_ID" \
+              --repository-format=docker \
+              --location="$REGION" \
+              --description="Docker images for Cloud Run deployments"
+          fi
+
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
           # Use --update-env-vars with a pipe delimiter (^|^) so commas and '@' in Postgres URLs are safe,
           # and any existing env vars or Secret Manager bindings already on the Cloud Run service are preserved.
           ENV_PAIRS=("NODE_ENV=production")
@@ -108,7 +127,7 @@ jobs:
           gcloud run deploy "$SERVICE_NAME" \
             --project="$PROJECT_ID" \
             --region="$REGION" \
-            --source="." \
+            --image="$IMAGE" \
             --allow-unauthenticated \
             --memory="1Gi" \
             --cpu="1" \
