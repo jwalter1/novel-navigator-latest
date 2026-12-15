@@ -108,6 +108,9 @@ export function RelationshipMapModal({
     panY: 0,
   });
   const containerRef = useRef<HTMLDivElement>(null);
+  const prevNodePositionsRef = useRef<
+    Map<string, { x: number; y: number; wasCenter: boolean }>
+  >(new Map());
 
   const characterList = useMemo(() => {
     return Object.values(characters).filter(c => c.id !== 'narrator');
@@ -226,7 +229,6 @@ export function RelationshipMapModal({
   // Initialize focus when modal opens: compact casts (<= 8 figures) or all-main casts default to 'all'
   useEffect(() => {
     if (!isOpen) return;
-    setZoom(1);
     setPan({ x: 0, y: 0 });
     setFocusHistory([]);
     setActiveFilter('all');
@@ -748,6 +750,19 @@ export function RelationshipMapModal({
       setFocusHistory(mainHistory);
 
       if (!focusedCharId || !mainCharIds.has(focusedCharId)) {
+        const snapshot = new Map<string, { x: number; y: number; wasCenter: boolean }>();
+        if (egoLayout.center) {
+          snapshot.set(egoLayout.center.char.id, {
+            x: egoLayout.center.x,
+            y: egoLayout.center.y,
+            wasCenter: true,
+          });
+        }
+        for (const n of egoLayout.nodes) {
+          snapshot.set(n.conn.otherChar.id, { x: n.x, y: n.y, wasCenter: false });
+        }
+        prevNodePositionsRef.current = snapshot;
+
         const fallbackMain =
           mainHistory[mainHistory.length - 1] ||
           sortedAllCast.find(c => mainCharIds.has(c.id))?.id ||
@@ -755,7 +770,6 @@ export function RelationshipMapModal({
         setFocusedCharId(fallbackMain);
         setSelectedLinkId(null);
         setInspectorTab('character');
-        setZoom(1);
         setPan({ x: 0, y: 0 });
       }
     }
@@ -767,6 +781,21 @@ export function RelationshipMapModal({
       setInspectorTab('character');
       return;
     }
+    // Snapshot current canvas coordinates so the new focal character glides into center
+    // and existing/previous center nodes smoothly glide to their new orbital spots.
+    const snapshot = new Map<string, { x: number; y: number; wasCenter: boolean }>();
+    if (egoLayout.center) {
+      snapshot.set(egoLayout.center.char.id, {
+        x: egoLayout.center.x,
+        y: egoLayout.center.y,
+        wasCenter: true,
+      });
+    }
+    for (const n of egoLayout.nodes) {
+      snapshot.set(n.conn.otherChar.id, { x: n.x, y: n.y, wasCenter: false });
+    }
+    prevNodePositionsRef.current = snapshot;
+
     if (pushHistory && focusedCharId) {
       setFocusHistory(prev => [...prev.slice(-14), focusedCharId]);
     }
@@ -781,7 +810,6 @@ export function RelationshipMapModal({
     setInspectorTab('character');
     setActiveFilter('all');
     setRingPage(0);
-    setZoom(1);
     setPan({ x: 0, y: 0 });
     setIsMobilePickerOpen(false);
   };
@@ -1493,6 +1521,12 @@ export function RelationshipMapModal({
                     <g
                       transform={`translate(${380 + pan.x}, ${290 + pan.y}) scale(${zoom}) translate(-380, -290)`}
                     >
+                      <motion.g
+                        key={`edges-${egoLayout.center.char.id}-${ringPage}-${activeFilter}`}
+                        initial={{ opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.3, delay: 0.08, ease: 'easeOut' }}
+                      >
                       {/* Layer 1: Cross-Connections Between Attached Characters (Curved Arcs) */}
                       {egoLayout.peerEdges.map(({ peer, pathD }) => {
                         const { link, charA, charB } = peer;
@@ -1757,6 +1791,7 @@ export function RelationshipMapModal({
                           );
                         },
                       )}
+                      </motion.g>
 
                       {/* Layer 4: Attached Character Nodes (Click to Shift Focus) */}
                       {egoLayout.nodes.map(({ conn, x, y }) => {
@@ -1796,13 +1831,29 @@ export function RelationshipMapModal({
                         const boxWidth = Math.max(76, displayName.length * 6.1 + 16);
                         const neighborPortrait = getPortraitUrl(otherChar);
 
+                        const prevPos = prevNodePositionsRef.current.get(otherChar.id);
+                        const startX = prevPos
+                          ? prevPos.x
+                          : egoLayout.center!.x + (x - egoLayout.center!.x) * 0.35;
+                        const startY = prevPos
+                          ? prevPos.y
+                          : egoLayout.center!.y + (y - egoLayout.center!.y) * 0.35;
+                        const startScale = prevPos?.wasCenter ? 1.45 : prevPos ? 1 : 0.55;
+                        const startOpacity = prevPos ? 1 : 0;
+
                         return (
-                          <g
+                          <motion.g
                             key={otherChar.id}
                             data-interactive="true"
-                            transform={`translate(${x}, ${y})`}
-                            className="cursor-pointer transition-opacity duration-150"
-                            opacity={isMuted ? 0.42 : 1}
+                            initial={{ x: startX, y: startY }}
+                            animate={{ x, y }}
+                            transition={{
+                              type: 'spring',
+                              stiffness: 240,
+                              damping: 26,
+                              mass: 0.9,
+                            }}
+                            className="cursor-pointer"
                             onMouseEnter={() => setHoveredNeighborId(otherChar.id)}
                             onMouseLeave={() => setHoveredNeighborId(null)}
                             onClick={e => {
@@ -1810,6 +1861,15 @@ export function RelationshipMapModal({
                               handleFocusCharacter(otherChar.id);
                             }}
                           >
+                            <motion.g
+                              initial={{ scale: startScale, opacity: startOpacity }}
+                              animate={{ scale: 1, opacity: isMuted ? 0.42 : 1 }}
+                              transition={{
+                                scale: { type: 'spring', stiffness: 250, damping: 24 },
+                                opacity: { duration: 0.22, ease: 'easeOut' },
+                              }}
+                              style={{ transformOrigin: '0px 0px' }}
+                            >
                             <title>{`Click to focus map on ${otherChar.name} (${otherDegree} ties)`}</title>
 
                             {isHighlight && (
@@ -1899,104 +1959,136 @@ export function RelationshipMapModal({
                                 {displayName}
                               </text>
                             </g>
-                          </g>
+                            </motion.g>
+                          </motion.g>
                         );
                       })}
 
                       {/* Layer 5: Focal Center Character Node */}
-                      <g
-                        data-interactive="true"
-                        transform={`translate(${egoLayout.center.x}, ${egoLayout.center.y})`}
-                        className="cursor-pointer"
-                        onClick={() => {
-                          setSelectedLinkId(null);
-                          setInspectorTab('character');
-                        }}
-                      >
-                        <title>{egoLayout.center.char.name}</title>
-                        <circle
-                          r={44}
-                          fill="none"
-                          stroke={egoLayout.center.char.color || '#d97706'}
-                          strokeWidth="1.5"
-                          strokeOpacity="0.45"
-                          strokeDasharray="4 3"
-                        />
-                        <circle
-                          r={34}
-                          fill={egoLayout.center.char.color || '#8b7355'}
-                          stroke={isDarkMode ? '#141210' : '#ffffff'}
-                          strokeWidth="3.5"
-                        />
+                      {(() => {
+                        const prevCenterPos = prevNodePositionsRef.current.get(
+                          egoLayout.center.char.id,
+                        );
+                        const fromCanvas = Boolean(prevCenterPos && !prevCenterPos.wasCenter);
+                        const startX = fromCanvas ? prevCenterPos!.x : egoLayout.center.x;
+                        const startY = fromCanvas ? prevCenterPos!.y : egoLayout.center.y;
+                        const startScale = fromCanvas ? 0.62 : 0.84;
+                        const startOpacity = fromCanvas ? 0.92 : 0;
 
-                        {(() => {
-                          const focalPortrait = getPortraitUrl(egoLayout.center.char);
-                          return focalPortrait ? (
-                            <image
-                              href={focalPortrait}
-                              x={-34}
-                              y={-34}
-                              width={68}
-                              height={68}
-                              preserveAspectRatio="xMidYMin slice"
-                              clipPath="url(#rm-focal-clip)"
-                              onError={() =>
-                                markPortraitFailed(egoLayout.center!.char.id, focalPortrait)
-                              }
-                            />
-                          ) : (
-                            <text
-                              textAnchor="middle"
-                              y="6"
-                              fill="#ffffff"
-                              fontSize="16"
-                              fontFamily="sans-serif"
-                              fontWeight="700"
-                              pointerEvents="none"
+                        return (
+                          <motion.g
+                            key={`center-${egoLayout.center.char.id}`}
+                            data-interactive="true"
+                            initial={{ x: startX, y: startY }}
+                            animate={{ x: egoLayout.center.x, y: egoLayout.center.y }}
+                            transition={{
+                              type: 'spring',
+                              stiffness: 250,
+                              damping: 26,
+                              mass: 0.9,
+                            }}
+                            className="cursor-pointer"
+                            onClick={() => {
+                              setSelectedLinkId(null);
+                              setInspectorTab('character');
+                            }}
+                          >
+                            <motion.g
+                              initial={{ scale: startScale, opacity: startOpacity }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={{
+                                scale: { type: 'spring', stiffness: 250, damping: 24 },
+                                opacity: { duration: 0.22, ease: 'easeOut' },
+                              }}
+                              style={{ transformOrigin: '0px 0px' }}
                             >
-                              {getCharacterInitials(egoLayout.center.char.name)}
-                            </text>
-                          );
-                        })()}
-
-                        <circle
-                          r={34}
-                          fill="none"
-                          stroke={egoLayout.center.char.color || '#8b7355'}
-                          strokeWidth="2.5"
-                          pointerEvents="none"
-                        />
-
-                        {(() => {
-                          const centerLabel = compactSvgLabel(egoLayout.center.char.name, 26);
-                          const centerBoxW = Math.max(100, centerLabel.length * 6.8 + 22);
-                          return (
-                            <g transform="translate(0, 49)">
-                              <rect
-                                x={-centerBoxW / 2}
-                                y="-11"
-                                width={centerBoxW}
-                                height="22"
-                                rx="4"
-                                fill={isDarkMode ? '#1e1914' : '#ffffff'}
-                                stroke={egoLayout.center.char.color || '#8b7355'}
+                              <title>{egoLayout.center.char.name}</title>
+                              <circle
+                                r={44}
+                                fill="none"
+                                stroke={egoLayout.center.char.color || '#d97706'}
                                 strokeWidth="1.5"
+                                strokeOpacity="0.45"
+                                strokeDasharray="4 3"
                               />
-                              <text
-                                textAnchor="middle"
-                                y="3.5"
-                                fontSize="11"
-                                fontFamily="serif"
-                                fontWeight="700"
-                                fill={isDarkMode ? '#f5efe6' : '#1c1917'}
+                              <circle
+                                r={34}
+                                fill={egoLayout.center.char.color || '#8b7355'}
+                                stroke={isDarkMode ? '#141210' : '#ffffff'}
+                                strokeWidth="3.5"
+                              />
+
+                              {(() => {
+                                const focalPortrait = getPortraitUrl(egoLayout.center.char);
+                                return focalPortrait ? (
+                                  <image
+                                    href={focalPortrait}
+                                    x={-34}
+                                    y={-34}
+                                    width={68}
+                                    height={68}
+                                    preserveAspectRatio="xMidYMin slice"
+                                    clipPath="url(#rm-focal-clip)"
+                                    onError={() =>
+                                      markPortraitFailed(egoLayout.center!.char.id, focalPortrait)
+                                    }
+                                  />
+                                ) : (
+                                  <text
+                                    textAnchor="middle"
+                                    y="6"
+                                    fill="#ffffff"
+                                    fontSize="16"
+                                    fontFamily="sans-serif"
+                                    fontWeight="700"
+                                    pointerEvents="none"
+                                  >
+                                    {getCharacterInitials(egoLayout.center.char.name)}
+                                  </text>
+                                );
+                              })()}
+
+                              <circle
+                                r={34}
+                                fill="none"
+                                stroke={egoLayout.center.char.color || '#8b7355'}
+                                strokeWidth="2.5"
                                 pointerEvents="none"
-                              >
-                                {centerLabel}
-                              </text>
-                            </g>
-                          );
-                        })()}
-                      </g>
+                              />
+
+                              {(() => {
+                                const centerLabel = compactSvgLabel(egoLayout.center.char.name, 26);
+                                const centerBoxW = Math.max(100, centerLabel.length * 6.8 + 22);
+                                return (
+                                  <g transform="translate(0, 49)">
+                                    <rect
+                                      x={-centerBoxW / 2}
+                                      y="-11"
+                                      width={centerBoxW}
+                                      height="22"
+                                      rx="4"
+                                      fill={isDarkMode ? '#1e1914' : '#ffffff'}
+                                      stroke={egoLayout.center.char.color || '#8b7355'}
+                                      strokeWidth="1.5"
+                                    />
+                                    <text
+                                      textAnchor="middle"
+                                      y="3.5"
+                                      fontSize="11"
+                                      fontFamily="serif"
+                                      fontWeight="700"
+                                      fill={isDarkMode ? '#f5efe6' : '#1c1917'}
+                                      pointerEvents="none"
+                                    >
+                                      {centerLabel}
+                                    </text>
+                                  </g>
+                                );
+                              })()}
+                            </motion.g>
+                          </motion.g>
+                        );
+                      })()}
                     </g>
                   </svg>
                 ) : (
@@ -2170,7 +2262,7 @@ export function RelationshipMapModal({
                             className="flex items-center gap-2 text-left hover:opacity-80 transition-opacity min-w-0 pr-3"
                             onClick={() => handleFocusCharacter(activeSelectedLink.source)}
                           >
-                            {renderAvatarBadge(srcChar, 'w-8 h-8', 'text-xs')}
+                            {renderAvatarBadge(srcChar, 'w-11 h-11', 'text-sm')}
                             <div className="min-w-0">
                               <p className="text-xs font-serif font-bold truncate">
                                 {srcChar?.name}
@@ -2201,7 +2293,7 @@ export function RelationshipMapModal({
                               </p>
                               <p className="text-[10px] font-sans opacity-60">Focus Map</p>
                             </div>
-                            {renderAvatarBadge(tgtChar, 'w-8 h-8', 'text-xs')}
+                            {renderAvatarBadge(tgtChar, 'w-11 h-11', 'text-sm')}
                           </button>
                         </div>
 
@@ -2348,13 +2440,35 @@ export function RelationshipMapModal({
                       isDarkMode ? 'border-white/10' : 'border-black/10',
                     )}
                   >
-                    <div className="flex items-start gap-3.5">
-                      {renderAvatarBadge(focusedChar, 'w-12 h-12', 'text-sm')}
-                      <div className="min-w-0 flex-1">
-                        <h4 className="text-base lg:text-lg font-serif font-bold leading-snug">
+                    <div className="flex flex-col items-center text-center gap-3">
+                      {(() => {
+                        const portraitUrl = getPortraitUrl(focusedChar);
+                        return (
+                          <div
+                            className={cn(
+                              'w-32 h-40 rounded-lg shrink-0 flex items-center justify-center text-white font-bold font-serif text-3xl overflow-hidden border shadow-md',
+                              isDarkMode ? 'border-[#4a3d31]' : 'border-[#8f7148]',
+                            )}
+                            style={{ backgroundColor: focusedChar.color || '#8b7355' }}
+                          >
+                            {portraitUrl ? (
+                              <img
+                                src={portraitUrl}
+                                alt={focusedChar.name}
+                                className="w-full h-full object-cover object-top"
+                                onError={() => markPortraitFailed(focusedChar.id, portraitUrl)}
+                              />
+                            ) : (
+                              <span>{getCharacterInitials(focusedChar.name)}</span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      <div className="min-w-0 w-full">
+                        <h4 className="text-lg lg:text-xl font-serif font-bold leading-snug">
                           {focusedChar.name}
                         </h4>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-sans mt-0.5 opacity-75">
+                        <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-xs font-sans mt-1 opacity-75">
                           <span>
                             {mainCharIds.has(focusedChar.id)
                               ? 'Principal Figure'
