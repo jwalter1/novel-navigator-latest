@@ -84,6 +84,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
     const [isHovered, setIsHovered] = React.useState(false);
     const [isFocusWithin, setIsFocusWithin] = React.useState(false);
     const [hasActivatedFlip, setHasActivatedFlip] = React.useState(false);
+    const [isFlip3dActive, setIsFlip3dActive] = React.useState(false);
     const [remoteData, setRemoteData] = React.useState<BookInsideFlapResponse | null>(() =>
       getCachedBookInsideFlap(novel.id),
     );
@@ -92,6 +93,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
       React.useState<PortraitZoomAnchor | null>(null);
 
     const hoverTimerRef = React.useRef<number | null>(null);
+    const flip3dCooldownRef = React.useRef<number | null>(null);
     const hasRequestedRemoteRef = React.useRef<boolean>(Boolean(remoteData));
     const cardRef = React.useRef<HTMLDivElement | null>(null);
     const middleContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -101,12 +103,38 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
 
     const isFlipped = isAvailable && (isHovered || isFocusWithin);
 
+    // Keep 3D compositing active during hover/focus/flip and for 600ms while flipping back,
+    // then demote back to a flat 2D layer so hundreds of covers don't evict GPU tiles on scroll.
+    React.useEffect(() => {
+      if (flip3dCooldownRef.current !== null) {
+        window.clearTimeout(flip3dCooldownRef.current);
+        flip3dCooldownRef.current = null;
+      }
+      if (isFlipped) {
+        setIsFlip3dActive(true);
+        return;
+      }
+      if (isFlip3dActive) {
+        flip3dCooldownRef.current = window.setTimeout(() => {
+          flip3dCooldownRef.current = null;
+          setIsFlip3dActive(false);
+        }, 600);
+      }
+      return () => {
+        if (flip3dCooldownRef.current !== null) {
+          window.clearTimeout(flip3dCooldownRef.current);
+          flip3dCooldownRef.current = null;
+        }
+      };
+    }, [isFlipped, isFlip3dActive]);
+
     // Reset remote state if the card instance is recycled for a different novel
     React.useEffect(() => {
       const cached = getCachedBookInsideFlap(novel.id);
       setRemoteData(cached);
       hasRequestedRemoteRef.current = Boolean(cached);
       setHasActivatedFlip(false);
+      setIsFlip3dActive(false);
       setPortraitFailed(false);
       setPortraitZoomAnchor(null);
     }, [novel.id]);
@@ -157,7 +185,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
       };
     }, [isFlipped, novel]);
 
-    const shouldRenderBackFace = hasActivatedFlip || isFlipped;
+    const shouldRenderBackFace = (hasActivatedFlip || isFlipped) && isFlip3dActive;
 
     const localData = React.useMemo(
       () =>
@@ -179,6 +207,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
     const handleMouseEnter = React.useCallback(() => {
       if (!isAvailable) return;
       setHasActivatedFlip(true);
+      setIsFlip3dActive(true);
       handlersRef.current.schedulePrefetch(novel.id, editionVersion);
       if (hoverTimerRef.current !== null) {
         window.clearTimeout(hoverTimerRef.current);
@@ -524,6 +553,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
             }
           }}
           onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+          data-flip-3d={isFlip3dActive ? 'true' : 'false'}
           className={cn(
             'book-cover-flip-scene group relative block w-full aspect-[2/3] rounded-lg text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2',
             isDarkMode
