@@ -131,18 +131,18 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         {
           id: 'stk-1',
           startSec: 0,
-          endSec: 19.5,
-          label: 'Step 1 · Continuous Reading + Audio',
-          title: 'Auto-Scroll & Auto-Next with Live Narration Audio',
+          endSec: 5.6,
+          label: 'Step 1 · Continuous Stacked Reading',
+          title: 'Smooth Continuous Reading with Auto-Scroll & Auto-Next',
           explanation:
-            'Unmute Sound On to hear the narrator read continuously across passages while word-by-word highlighting, Auto-Scroll, and Auto-Next advance hands-free.',
+            'Read continuously in Light Mode Stacked View as passages flow cleanly down the page with Auto-Scroll and Auto-Next ready whenever you want hands-free pacing.',
           exampleTag: 'Auto-Scroll · Auto-Next',
           hotspot: { x: 48, y: 94, align: 'center' },
         },
         {
           id: 'stk-2',
-          startSec: 19.5,
-          endSec: 26.3,
+          startSec: 5.6,
+          endSec: 12.2,
           label: 'Step 2 · Highlight a Passage',
           title: 'Save Memorable Lines Directly in Stacked View',
           explanation:
@@ -152,8 +152,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-3',
-          startSec: 26.3,
-          endSec: 32.1,
+          startSec: 12.2,
+          endSec: 18.4,
           label: 'Step 3 · Share Quote Card',
           title: 'Generate & Share a Formatted Literary Quote Card',
           explanation:
@@ -163,8 +163,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-4',
-          startSec: 32.1,
-          endSec: 41.2,
+          startSec: 18.4,
+          endSec: 28.4,
           label: 'Step 4 · AI Literary Companion',
           title: 'Ask Context-Aware Questions About Any Line',
           explanation:
@@ -174,8 +174,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-5',
-          startSec: 41.2,
-          endSec: 45.2,
+          startSec: 28.4,
+          endSec: 32.5,
           label: 'Step 5 · Click for Cast Dossier',
           title: 'Tap Any Character Badge Inline to Inspect Their Profile',
           explanation:
@@ -185,8 +185,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-6',
-          startSec: 45.2,
-          endSec: 63,
+          startSec: 32.5,
+          endSec: 47,
           label: 'Step 6 · Character Relationship Map',
           title: 'Explore Family, Romantic & Social Ties Visually',
           explanation:

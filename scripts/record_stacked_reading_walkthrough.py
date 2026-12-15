@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
 """
-Record a broadcast-quality, frame-accurate Light Mode walkthrough video WITH real-time
-synchronized ElevenLabs audio showcasing Continuous Stacked View Reading:
-  1. Continuous Stacked View reading with live ElevenLabs audio, word-by-word highlights,
-     Auto-Scroll & Auto-Next
+Record a crisp Light Mode headless Playwright walkthrough video (NO browser chrome,
+NO audio) with pixel-accurate SVG pointer and floating thought-bubble explainers
+showcasing Continuous Stacked View Reading:
+  1. Continuous Stacked View reading (Auto-Scroll & Auto-Next)
   2. Highlighting a passage via the passage options menu
   3. Sharing a formatted Quote Card via the Share modal
   4. Opening and asking the AI Literary Companion
-  5. Clicking a character badge directly in Stacked View to open their Cast Dossier
+  5. Clicking a character badge inline to open their Cast Dossier
   6. Opening the interactive Character Relationship Map
 
-Uses Xvfb (1280x720 kiosk Chromium) + PulseAudio null sink + simultaneous
-`ffmpeg -f x11grab -f pulse` capture so audio and immersive word highlights stay
-100% hardware-clock synchronized with zero choppiness or keyframe drift, plus a
-pixel-accurate SVG pointer that glides directly to each button's bounding-box center.
-
 Outputs:
-  - static-media/videos/intro/stacked-continuous-reading.mp4 (H.264 + AAC audio)
+  - static-media/videos/intro/stacked-continuous-reading.mp4 (H.264, silent, 1280x720)
   - static-media/videos/intro/stacked-continuous-reading-poster.jpg
   - Prints exact step timestamps JSON for src/data/introductionPageContent.ts
 """
@@ -25,9 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -54,10 +47,10 @@ try {
 } catch (e) {}
 """
 
-CURSOR_INJECT_JS = """() => {
+OVERLAY_INJECT_JS = """() => {
   if (document.getElementById('nn-demo-cursor')) return;
   const style = document.createElement('style');
-  style.id = 'nn-demo-cursor-style';
+  style.id = 'nn-demo-overlay-style';
   style.textContent = `
     #nn-demo-cursor {
       position: fixed;
@@ -69,7 +62,7 @@ CURSOR_INJECT_JS = """() => {
       pointer-events: none;
       transform: translate3d(640px, 360px, 0);
       transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
-      filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.42));
+      filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.42));
       will-change: transform;
     }
     .nn-demo-ripple {
@@ -81,31 +74,149 @@ CURSOR_INJECT_JS = """() => {
       margin-left: -17px;
       margin-top: -17px;
       border-radius: 9999px;
-      border: 2.5px solid #9a5a1a;
-      background: rgba(216, 169, 120, 0.32);
+      border: 2.5px solid #8a4f1d;
+      background: rgba(216, 169, 120, 0.34);
       z-index: 2147483646;
       pointer-events: none;
       transform: scale(0.35);
       opacity: 0.95;
       transition: transform 380ms ease-out, opacity 380ms ease-out;
     }
+    #nn-demo-thought {
+      position: fixed;
+      z-index: 2147483645;
+      pointer-events: none;
+      max-width: 340px;
+      padding: 13px 18px 14px 18px;
+      border-radius: 26px;
+      background: linear-gradient(180deg, rgba(252, 248, 239, 0.97) 0%, rgba(242, 231, 211, 0.97) 100%);
+      border: 2px solid #9a6534;
+      box-shadow: 0 14px 32px rgba(28, 20, 12, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      color: #1c150e;
+      font-family: Georgia, 'Cormorant Garamond', serif;
+      opacity: 0;
+      transform: translateY(8px) scale(0.96);
+      transition: opacity 280ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1), left 320ms ease, top 320ms ease;
+    }
+    #nn-demo-thought[data-visible="true"] {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    #nn-demo-thought .nn-thought-kicker {
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #8a4f1d;
+      margin-bottom: 3px;
+    }
+    #nn-demo-thought .nn-thought-text {
+      font-size: 14.5px;
+      line-height: 1.38;
+      font-weight: 600;
+      color: #21160c;
+    }
+    #nn-demo-thought .nn-thought-dots {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      pointer-events: none;
+    }
+    #nn-demo-thought[data-tail="bottom-left"] .nn-thought-dots {
+      left: 28px;
+      bottom: -22px;
+      align-items: flex-start;
+    }
+    #nn-demo-thought[data-tail="bottom-right"] .nn-thought-dots {
+      right: 28px;
+      bottom: -22px;
+      align-items: flex-end;
+    }
+    #nn-demo-thought[data-tail="top-left"] .nn-thought-dots {
+      left: 28px;
+      top: -22px;
+      flex-direction: column-reverse;
+      align-items: flex-start;
+    }
+    #nn-demo-thought[data-tail="top-right"] .nn-thought-dots {
+      right: 28px;
+      top: -22px;
+      flex-direction: column-reverse;
+      align-items: flex-end;
+    }
+    #nn-demo-thought .nn-dot-lg {
+      width: 11px;
+      height: 11px;
+      border-radius: 9999px;
+      background: #f5ecdc;
+      border: 2px solid #9a6534;
+      box-shadow: 0 2px 6px rgba(28, 20, 12, 0.2);
+    }
+    #nn-demo-thought .nn-dot-sm {
+      width: 6.5px;
+      height: 6.5px;
+      margin: 0 3px;
+      border-radius: 9999px;
+      background: #f5ecdc;
+      border: 1.8px solid #9a6534;
+      box-shadow: 0 2px 4px rgba(28, 20, 12, 0.18);
+    }
   `;
   document.head.appendChild(style);
 
-  const el = document.createElement('div');
-  el.id = 'nn-demo-cursor';
+  const bubble = document.createElement('div');
+  bubble.id = 'nn-demo-thought';
+  bubble.setAttribute('data-visible', 'false');
+  bubble.setAttribute('data-tail', 'bottom-left');
+  bubble.innerHTML = `
+    <div class="nn-thought-kicker"></div>
+    <div class="nn-thought-text"></div>
+    <div class="nn-thought-dots">
+      <span class="nn-dot-lg"></span>
+      <span class="nn-dot-sm"></span>
+    </div>
+  `;
+  document.body.appendChild(bubble);
+
+  const cursor = document.createElement('div');
+  cursor.id = 'nn-demo-cursor';
   // Pointer tip is anchored at exact (0, 0) of the SVG viewBox
-  el.innerHTML = `
+  cursor.innerHTML = `
     <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg">
       <path d="M1.5 1.5L1.5 22.2L6.8 17.3L10.7 25.6L14.2 24.0L10.3 15.8L17.4 15.8L1.5 1.5Z"
             fill="#1c1714" stroke="#faf6ee" stroke-width="2" stroke-linejoin="round"/>
     </svg>
   `;
-  document.body.appendChild(el);
+  document.body.appendChild(cursor);
 }"""
 
 
-def move_cursor_to(page: Page, x: float, y: float, duration_ms: int = 380) -> None:
+def show_thought(
+    page: Page,
+    kicker: str,
+    text: str,
+    left: int,
+    top: int,
+    tail: str = "bottom-left",
+) -> None:
+    page.evaluate(
+        """([kicker, text, left, top, tail]) => {
+            const b = document.getElementById('nn-demo-thought');
+            if (!b) return;
+            b.querySelector('.nn-thought-kicker').textContent = kicker;
+            b.querySelector('.nn-thought-text').textContent = text;
+            b.style.left = `${left}px`;
+            b.style.top = `${top}px`;
+            b.setAttribute('data-tail', tail);
+            b.setAttribute('data-visible', 'true');
+        }""",
+        [kicker, text, left, top, tail],
+    )
+
+
+def move_cursor_to(page: Page, x: float, y: float, duration_ms: int = 360) -> None:
     page.evaluate(
         """([x, y, dur]) => {
             const el = document.getElementById('nn-demo-cursor');
@@ -137,20 +248,20 @@ def show_click_ripple(page: Page, x: float, y: float) -> None:
 
 
 def smooth_click(page: Page, locator: Locator, pause_after_ms: int = 450, force: bool = False) -> bool:
-    """Glides the visible SVG pointer directly to the element's exact center, ripples, and clicks."""
+    """Glides the visible SVG pointer directly to the element's exact bounding-box center, ripples, and clicks."""
     try:
         if locator.count() == 0:
             return False
-        locator.scroll_into_view_if_needed(timeout=5000)
-        page.wait_for_timeout(160)
-        box = locator.bounding_box(timeout=5000)
+        locator.scroll_into_view_if_needed(timeout=4000)
+        page.wait_for_timeout(150)
+        box = locator.bounding_box(timeout=4000)
         if not box or box["width"] <= 0 or box["height"] <= 0:
             return False
         cx = box["x"] + box["width"] / 2.0
         cy = box["y"] + box["height"] / 2.0
         move_cursor_to(page, cx, cy, duration_ms=360)
         show_click_ripple(page, cx, cy)
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(110)
         locator.click(force=force)
         if pause_after_ms > 0:
             page.wait_for_timeout(pause_after_ms)
@@ -177,358 +288,270 @@ def probe_duration(path: Path) -> float:
     return float(out)
 
 
-def setup_pulse_null_sink() -> tuple[str, subprocess.Popen[Any] | None]:
-    """Ensures a PulseAudio daemon with a dedicated virtual null sink is running."""
-    sink_name = "nn_demo_sink"
-    pa_proc = None
-    # Start a user pulseaudio daemon if not already running
-    check = subprocess.run(["pactl", "info"], capture_output=True, text=True)
-    if check.returncode != 0:
-        pa_proc = subprocess.Popen(
-            [
-                "pulseaudio",
-                "--daemonize=no",
-                "--exit-idle-time=-1",
-                "--disallow-exit",
-                "--load=module-native-protocol-unix",
-                "--load=module-null-sink sink_name=nn_demo_sink sink_properties=device.description=NNDemoSink",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        for _ in range(30):
-            if subprocess.run(["pactl", "info"], capture_output=True).returncode == 0:
-                break
-            time.sleep(0.2)
-
-    sinks = subprocess.check_output(["pactl", "list", "short", "sinks"], text=True)
-    if sink_name not in sinks:
-        subprocess.check_call(
-            [
-                "pactl",
-                "load-module",
-                "module-null-sink",
-                f"sink_name={sink_name}",
-                "sink_properties=device.description=NNDemoSink",
-            ],
-            stdout=subprocess.DEVNULL,
-        )
-    subprocess.check_call(["pactl", "set-default-sink", sink_name])
-    return f"{sink_name}.monitor", pa_proc
-
-
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     args = parser.parse_args()
 
-    display = os.environ.get("DISPLAY")
-    if not display:
-        print("DISPLAY is not set; run this script under xvfb-run -s '-screen 0 1280x720x24'", file=sys.stderr)
-        return 1
-
-    if not shutil.which("ffmpeg") or not shutil.which("pactl"):
-        print("ffmpeg and pactl (pulseaudio) are required", file=sys.stderr)
+    if not shutil.which("ffmpeg"):
+        print("ffmpeg not found", file=sys.stderr)
         return 1
 
     VIDEO_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_dir = Path(tempfile.mkdtemp(prefix="nn_stacked_realtime_"))
-    raw_mkv = tmp_dir / "capture.mkv"
+    tmp_dir = Path(tempfile.mkdtemp(prefix="nn_stacked_silent_"))
     out_mp4 = VIDEO_OUT_DIR / "stacked-continuous-reading.mp4"
     poster_path = VIDEO_OUT_DIR / "stacked-continuous-reading-poster.jpg"
-
-    monitor_source, pa_proc = setup_pulse_null_sink()
-    print(f"[audio] PulseAudio virtual sink ready: {monitor_source}")
-
     step_marks: list[dict[str, Any]] = []
-    ffmpeg_proc: subprocess.Popen[Any] | None = None
 
-    try:
-        with sync_playwright() as p:
-            executable = shutil.which("google-chrome") or shutil.which("chromium")
-            browser = p.chromium.launch(
-                headless=False,
-                executable_path=executable if executable else None,
-                args=[
-                    "--no-sandbox",
-                    "--kiosk",
-                    "--start-fullscreen",
-                    "--window-position=0,0",
-                    f"--window-size={VIEWPORT['width']},{VIEWPORT['height']}",
-                    "--autoplay-policy=no-user-gesture-required",
-                    "--disable-infobars",
-                    "--noerrdialogs",
-                    "--disable-session-crashed-bubble",
-                    "--hide-scrollbars",
-                    "--force-device-scale-factor=1",
-                ],
+    with sync_playwright() as p:
+        executable = shutil.which("google-chrome") or shutil.which("chromium")
+        browser = p.chromium.launch(
+            headless=True,
+            executable_path=executable if executable else None,
+            args=["--no-sandbox", "--disable-gpu"],
+        )
+
+        try:
+            ctx = browser.new_context(
+                viewport=VIEWPORT,
+                device_scale_factor=1,
+                record_video_dir=str(tmp_dir),
+                record_video_size=VIEWPORT,
+                color_scheme="light",
             )
+            t_video_start = time.time()
+            page = ctx.new_page()
+            page.add_init_script(INIT_SCRIPT)
 
-            try:
-                ctx = browser.new_context(
-                    viewport=VIEWPORT,
-                    device_scale_factor=1,
-                    color_scheme="light",
+            # Deterministic AI Companion reply so Step 4 is instant and never hits a 503
+            def handle_chat_route(route):
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({
+                        "text": (
+                            "Austen’s famous opening line flips reality with razor-sharp irony: "
+                            "she states as a ‘universally acknowledged’ truth that a wealthy bachelor must be "
+                            "seeking a wife, when the very next sentence reveals it is actually the *surrounding "
+                            "families*—like Mrs. Bennet—who treat him as ‘the rightful property of some one or "
+                            "other of their daughters.’ By adopting the dignified tone of a philosophical maxim "
+                            "for neighborhood marriage-hunting, Austen immediately sets the novel’s satirical lens "
+                            "on class, fortune, and Regency social ambition."
+                        )
+                    }),
                 )
-                page = ctx.new_page()
-                page.add_init_script(INIT_SCRIPT)
 
-                # Deterministic AI Companion reply so Step 4 never hits a transient 503
-                def handle_chat_route(route):
-                    route.fulfill(
-                        status=200,
-                        content_type="application/json",
-                        body=json.dumps({
-                            "text": (
-                                "Austen’s famous opening line flips reality with razor-sharp irony: "
-                                "she states as a ‘universally acknowledged’ truth that a wealthy bachelor must be "
-                                "seeking a wife, when the very next sentence reveals it is actually the *surrounding "
-                                "families*—like Mrs. Bennet—who treat him as ‘the rightful property of some one or "
-                                "other of their daughters.’ By adopting the dignified tone of a philosophical maxim "
-                                "for neighborhood marriage-hunting, Austen immediately sets the novel’s satirical lens "
-                                "on class, fortune, and Regency social ambition."
-                            )
-                        }),
-                    )
+            page.route("**/api/chat", handle_chat_route)
 
-                page.route("**/api/chat", handle_chat_route)
+            # Open Pride and Prejudice Chapter 1 Scene 1 in Light Mode Stacked View
+            page.goto(
+                f"{args.base_url.rstrip('/')}/read/pride-prejudice/1/1/1?mode=stacked&version=unabridged",
+                wait_until="domcontentloaded",
+                timeout=45000,
+            )
+            page.wait_for_selector("button[aria-label='Passage options']", state="visible", timeout=35000)
+            page.wait_for_timeout(1500)
 
-                # Load Pride and Prejudice Chapter 1 Scene 1 in Light Mode Stacked View
-                page.goto(
-                    f"{args.base_url.rstrip('/')}/read/pride-prejudice/1/1/1?mode=stacked&version=unabridged",
-                    wait_until="domcontentloaded",
-                    timeout=45000,
+            page.evaluate(OVERLAY_INJECT_JS)
+            page.wait_for_timeout(200)
+
+            t_trim_start = time.time()
+
+            def mark(step_id: str, label: str) -> None:
+                sec = round(max(0.0, time.time() - t_trim_start), 2)
+                step_marks.append({"id": step_id, "label": label, "t": sec})
+                print(f"[mark] {step_id} ({label}) @ {sec:.2f}s")
+
+            # --- STEP 1: Continuous Stacked View Reading ---
+            mark("continuous-audio", "Step 1")
+            show_thought(
+                page,
+                "Step 1 · Stacked View",
+                "Read continuously in Stacked View — passages flow smoothly with Auto-Scroll & Auto-Next.",
+                left=890,
+                top=120,
+                tail="bottom-left",
+            )
+            page.wait_for_timeout(900)
+            # Save crisp poster frame showing the clean Light Mode Stacked View + thought bubble
+            page.screenshot(path=str(poster_path), type="jpeg", quality=88)
+
+            # Smoothly scroll down through a couple of passages to demonstrate continuous reading
+            for scroll_y in (180, 380, 120):
+                page.evaluate(
+                    """(y) => {
+                        const scroller = document.querySelector('[data-stacked-scroller], main, .overflow-y-auto') || window;
+                        if (scroller === window) {
+                          window.scrollTo({ top: y, behavior: 'smooth' });
+                        } else {
+                          scroller.scrollTo({ top: y, behavior: 'smooth' });
+                        }
+                    }""",
+                    scroll_y,
                 )
-                page.wait_for_selector("button[aria-label='Passage options']", state="visible", timeout=35000)
-                page.wait_for_timeout(1800)
+                page.wait_for_timeout(1350)
 
-                # Inject pixel-accurate SVG pointer
-                page.evaluate(CURSOR_INJECT_JS)
-                page.wait_for_timeout(200)
-
-                # Capture crisp poster frame before starting capture
-                page.screenshot(path=str(poster_path), type="jpeg", quality=88)
-
-                # Start simultaneous real-time X11 + PulseAudio capture at locked 30fps
-                ffmpeg_cmd = [
-                    "ffmpeg",
-                    "-y",
-                    "-thread_queue_size", "512",
-                    "-f", "x11grab",
-                    "-framerate", "30",
-                    "-video_size", f"{VIEWPORT['width']}x{VIEWPORT['height']}",
-                    "-draw_mouse", "0",
-                    "-i", f"{display}+0,0",
-                    "-thread_queue_size", "512",
-                    "-f", "pulse",
-                    "-ac", "2",
-                    "-ar", "48000",
-                    "-i", monitor_source,
-                    "-c:v", "libx264",
-                    "-preset", "ultrafast",
-                    "-crf", "16",
-                    "-pix_fmt", "yuv420p",
-                    "-c:a", "pcm_s16le",
-                    str(raw_mkv),
-                ]
-                ffmpeg_proc = subprocess.Popen(
-                    ffmpeg_cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                t_capture_start = time.time()
-                page.wait_for_timeout(450)
-
-                def mark(step_id: str, label: str) -> None:
-                    sec = round(max(0.0, time.time() - t_capture_start), 2)
-                    step_marks.append({"id": step_id, "label": label, "t": sec})
-                    print(f"[mark] {step_id} ({label}) @ {sec:.2f}s")
-
-                # --- STEP 1: Continuous Stacked View Reading + Audio + Auto-Scroll + Auto-Next ---
-                mark("continuous-audio", "Step 1")
-
-                muted_btn = page.locator("button:has-text('Muted'):visible").first
-                if muted_btn.count() > 0:
-                    smooth_click(page, muted_btn, pause_after_ms=350)
-                    print("[action] Unmuted Voice narration")
-
-                autoscroll_off = page.locator("button:has-text('Auto-Scroll: Off'):visible").first
-                if autoscroll_off.count() > 0:
-                    smooth_click(page, autoscroll_off, pause_after_ms=250)
-
-                autonext_off = page.locator("button:has-text('Auto-Next: Off'):visible").first
-                if autonext_off.count() > 0:
-                    smooth_click(page, autonext_off, pause_after_ms=250)
-
-                play_btn = page.locator(
-                    "button:has-text('READ ONE-BY-ONE'):visible, "
-                    "button:has-text('CONTINUE READING'):visible, "
-                    "button:has-text('RESUME READING'):visible"
-                ).first
-                if play_btn.count() > 0:
-                    smooth_click(page, play_btn, pause_after_ms=200)
-                    print("[action] Started continuous Stacked View reading")
-
-                # Park cursor neatly near the margin while reading plays
-                move_cursor_to(page, 1140, 260, duration_ms=420)
-
-                # Let real ElevenLabs narration + word-by-word highlighting + Auto-Scroll run smoothly (~15s)
-                page.wait_for_timeout(15000)
-
-                # Pause reading cleanly before highlighting/sharing
-                pause_btn = page.locator("button:has-text('PAUSE READING'):visible").first
-                if pause_btn.count() > 0:
-                    smooth_click(page, pause_btn, pause_after_ms=500)
-
-                # --- STEP 2: Highlight a Passage ---
-                mark("highlight-passage", "Step 2")
-                opts_btns = page.locator("button[aria-label='Passage options']")
-                target_idx = min(1, max(0, opts_btns.count() - 1))
-                if opts_btns.count() > 0:
-                    smooth_click(page, opts_btns.nth(target_idx), pause_after_ms=550)
-                    hl_btn = page.locator("[role='toolbar'] button:has-text('Highlight'):visible").first
-                    if hl_btn.count() > 0 and hl_btn.is_visible():
-                        smooth_click(page, hl_btn, pause_after_ms=700)
-                        print("[action] Clicked Highlight in passage toolbar")
-                        save_hl = page.locator(
-                            "button:has-text('Save Highlight'):visible, "
-                            "button:has-text('Save Note'):visible, "
-                            "button:has-text('Save'):visible"
-                        ).last
-                        if save_hl.count() > 0 and save_hl.is_visible():
-                            smooth_click(page, save_hl, pause_after_ms=1200)
-                            print("[action] Saved highlight")
-                        else:
-                            page.wait_for_timeout(1200)
-
-                # --- STEP 3: Share Quote Card ---
-                mark("share-quote", "Step 3")
-                share_btn = page.locator("[role='toolbar'] button:has-text('Share'):visible").first
-                if share_btn.count() == 0 or not share_btn.is_visible():
-                    if opts_btns.count() > 0:
-                        smooth_click(page, opts_btns.nth(target_idx), pause_after_ms=450)
-                    share_btn = page.locator("[role='toolbar'] button:has-text('Share'):visible").first
-                if share_btn.count() > 0 and share_btn.is_visible():
-                    smooth_click(page, share_btn, pause_after_ms=2800)
-                    print("[action] Opened Quote Share modal")
-                    close_share = page.locator(
-                        ".fixed.inset-0 button:has(svg.lucide-x):visible, "
-                        "button[aria-label*='Close']:visible"
+            # --- STEP 2: Highlight a Passage ---
+            mark("highlight-passage", "Step 2")
+            show_thought(
+                page,
+                "Step 2 · Highlight",
+                "Open Passage Options and tap Highlight to save favorite lines in warm gold.",
+                left=890,
+                top=130,
+                tail="bottom-left",
+            )
+            opts_btns = page.locator("button[aria-label='Passage options']")
+            target_idx = min(1, max(0, opts_btns.count() - 1))
+            if opts_btns.count() > 0:
+                smooth_click(page, opts_btns.nth(target_idx), pause_after_ms=650)
+                hl_btn = page.locator("[role='toolbar'] button:has-text('Highlight'):visible").first
+                if hl_btn.count() > 0 and hl_btn.is_visible():
+                    smooth_click(page, hl_btn, pause_after_ms=700)
+                    print("[action] Clicked Highlight")
+                    save_hl = page.locator(
+                        "button:has-text('Save Highlight'):visible, "
+                        "button:has-text('Save Note'):visible, "
+                        "button:has-text('Save'):visible"
                     ).last
-                    if close_share.count() > 0 and close_share.is_visible():
-                        smooth_click(page, close_share, pause_after_ms=450)
+                    if save_hl.count() > 0 and save_hl.is_visible():
+                        smooth_click(page, save_hl, pause_after_ms=1100)
+                        print("[action] Saved highlight")
                     else:
-                        page.keyboard.press("Escape")
-                        page.wait_for_timeout(450)
+                        page.wait_for_timeout(1100)
 
-                # --- STEP 4: AI Literary Companion ---
-                mark("ai-companion", "Step 4")
-                comp_btn = page.locator("button:has-text('Companion'):visible, button[title*='Companion']:visible").first
-                if comp_btn.count() > 0 and comp_btn.is_visible():
-                    smooth_click(page, comp_btn, pause_after_ms=700)
-                    print("[action] Opened AI Companion")
-                    chat_input = page.locator("textarea[placeholder*='Ask']:visible, input[placeholder*='Ask']:visible").first
-                    if chat_input.count() > 0 and chat_input.is_visible():
-                        smooth_click(page, chat_input, pause_after_ms=250)
-                        chat_input.fill("Why is Austen's opening line so ironic?")
-                        page.wait_for_timeout(350)
-                        chat_input.press("Enter")
-                        print("[action] Asked AI Companion a question")
-                        try:
-                            page.wait_for_selector("text=Thinking with passage context", state="hidden", timeout=10000)
-                        except Exception:
-                            pass
-                        page.wait_for_timeout(3000)
-                    else:
-                        page.wait_for_timeout(2000)
-                    close_comp = page.locator(
-                        ".fixed.inset-0 button:has(svg.lucide-x):visible, "
-                        ".fixed.inset-0 button[aria-label*='Close']:visible"
-                    ).first
-                    if close_comp.count() > 0 and close_comp.is_visible():
-                        smooth_click(page, close_comp, pause_after_ms=450)
-                        print("[action] Closed AI Companion modal")
-                    else:
-                        page.keyboard.press("Escape")
-                        page.wait_for_timeout(450)
-
-                # --- STEP 5: Click Character for Cast Dossier ---
-                mark("click-for-cast", "Step 5")
-                char_btns = page.locator("button[aria-label*='in Dramatis Personae']:visible")
-                if char_btns.count() > 0:
-                    smooth_click(page, char_btns.first, pause_after_ms=2800)
-                    print("[action] Clicked character badge for Cast Dossier")
-
-                    # --- STEP 6: Character Relationship Map ---
-                    mark("relationship-map", "Step 6")
-                    map_btn = page.locator("button:has-text('Relationship Map'):visible").last
-                    if map_btn.count() > 0 and map_btn.is_visible():
-                        smooth_click(page, map_btn, pause_after_ms=1200)
-                        print("[action] Opened Relationship Map")
-                        try:
-                            page.wait_for_selector("svg circle, svg g[role='button']", state="visible", timeout=10000)
-                        except Exception:
-                            pass
-                        page.wait_for_timeout(1200)
-                        svg_nodes = page.locator("svg g[role='button'], svg circle")
-                        if svg_nodes.count() > 0:
-                            smooth_click(page, svg_nodes.first, pause_after_ms=2200, force=True)
-                        else:
-                            page.wait_for_timeout(2000)
+            # --- STEP 3: Share Quote Card ---
+            mark("share-quote", "Step 3")
+            show_thought(
+                page,
+                "Step 3 · Share Quote Card",
+                "Turn any passage into a formatted literary quote card ready to copy or share.",
+                left=36,
+                top=120,
+                tail="bottom-right",
+            )
+            share_btn = page.locator("[role='toolbar'] button:has-text('Share'):visible").first
+            if share_btn.count() == 0 or not share_btn.is_visible():
+                if opts_btns.count() > 0:
+                    smooth_click(page, opts_btns.nth(target_idx), pause_after_ms=500)
+                share_btn = page.locator("[role='toolbar'] button:has-text('Share'):visible").first
+            if share_btn.count() > 0 and share_btn.is_visible():
+                smooth_click(page, share_btn, pause_after_ms=2600)
+                print("[action] Opened Quote Share modal")
+                close_share = page.locator(
+                    ".fixed.inset-0 button:has(svg.lucide-x):visible, "
+                    "button[aria-label*='Close']:visible"
+                ).last
+                if close_share.count() > 0 and close_share.is_visible():
+                    smooth_click(page, close_share, pause_after_ms=450)
                 else:
-                    mark("relationship-map", "Step 6")
-                    page.wait_for_timeout(1500)
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(450)
 
-                mark("end", "End")
-                page.wait_for_timeout(400)
-
-                # Gracefully stop ffmpeg so MKV container flushes cleanly
-                if ffmpeg_proc and ffmpeg_proc.poll() is None:
+            # --- STEP 4: AI Literary Companion ---
+            mark("ai-companion", "Step 4")
+            show_thought(
+                page,
+                "Step 4 · AI Companion",
+                "Ask about irony, themes, or historical context — grounded in this exact passage.",
+                left=36,
+                top=120,
+                tail="bottom-right",
+            )
+            comp_btn = page.locator("button:has-text('Companion'):visible, button[title*='Companion']:visible").first
+            if comp_btn.count() > 0 and comp_btn.is_visible():
+                smooth_click(page, comp_btn, pause_after_ms=700)
+                print("[action] Opened AI Companion")
+                chat_input = page.locator("textarea[placeholder*='Ask']:visible, input[placeholder*='Ask']:visible").first
+                if chat_input.count() > 0 and chat_input.is_visible():
+                    smooth_click(page, chat_input, pause_after_ms=250)
+                    chat_input.fill("Why is Austen's opening line so ironic?")
+                    page.wait_for_timeout(350)
+                    chat_input.press("Enter")
+                    print("[action] Asked AI Companion")
                     try:
-                        if ffmpeg_proc.stdin:
-                            ffmpeg_proc.stdin.write(b"q\n")
-                            ffmpeg_proc.stdin.flush()
-                        ffmpeg_proc.wait(timeout=10)
+                        page.wait_for_selector("text=Thinking with passage context", state="hidden", timeout=8000)
                     except Exception:
-                        ffmpeg_proc.send_signal(signal.SIGINT)
-                        ffmpeg_proc.wait(timeout=10)
-                ctx.close()
-            finally:
-                browser.close()
-    finally:
-        if ffmpeg_proc and ffmpeg_proc.poll() is None:
-            ffmpeg_proc.terminate()
-        if pa_proc and pa_proc.poll() is None:
-            pa_proc.terminate()
+                        pass
+                    page.wait_for_timeout(2800)
+                else:
+                    page.wait_for_timeout(1800)
+                close_comp = page.locator(
+                    ".fixed.inset-0 button:has(svg.lucide-x):visible, "
+                    ".fixed.inset-0 button[aria-label*='Close']:visible"
+                ).first
+                if close_comp.count() > 0 and close_comp.is_visible():
+                    smooth_click(page, close_comp, pause_after_ms=450)
+                else:
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(450)
 
-    if not raw_mkv.exists() or raw_mkv.stat().st_size < 10_000:
-        print("[error] Capture MKV missing or empty!", file=sys.stderr)
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-        return 1
+            # --- STEP 5: Click Character for Cast Dossier ---
+            mark("click-for-cast", "Step 5")
+            show_thought(
+                page,
+                "Step 5 · Cast Dossier",
+                "Tap any character portrait inline to open their Dramatis Personae profile.",
+                left=890,
+                top=130,
+                tail="bottom-left",
+            )
+            char_btns = page.locator("button[aria-label*='in Dramatis Personae']:visible")
+            if char_btns.count() > 0:
+                smooth_click(page, char_btns.first, pause_after_ms=2600)
+                print("[action] Opened Cast Dossier")
 
-    # Encode clean web-optimized MP4 (CFR 30fps H.264 + 128k AAC stereo + loudness normalized)
+                # --- STEP 6: Character Relationship Map ---
+                mark("relationship-map", "Step 6")
+                show_thought(
+                    page,
+                    "Step 6 · Relationship Map",
+                    "Switch directly into the interactive map to trace every family and social tie.",
+                    left=36,
+                    top=110,
+                    tail="bottom-right",
+                )
+                map_btn = page.locator("button:has-text('Relationship Map'):visible").last
+                if map_btn.count() > 0 and map_btn.is_visible():
+                    smooth_click(page, map_btn, pause_after_ms=1400)
+                    print("[action] Opened Relationship Map")
+                    try:
+                        page.wait_for_selector("svg circle, svg g[role='button']", state="visible", timeout=8000)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(2400)
+            else:
+                mark("relationship-map", "Step 6")
+                page.wait_for_timeout(1500)
+
+            mark("end", "End")
+            page.wait_for_timeout(400)
+
+            video_path = Path(page.video.path())
+            ctx.close()
+        finally:
+            browser.close()
+
+    trim_sec = max(0.0, t_trim_start - t_video_start)
+    # Place -ss AFTER -i for frame-accurate trimming, strip audio (-an), clean 30fps H.264
     encode_cmd = [
         "ffmpeg",
         "-y",
-        "-i", str(raw_mkv),
+        "-i", str(video_path),
+        "-ss", f"{trim_sec:.3f}",
+        "-an",
         "-c:v", "libx264",
         "-preset", "slow",
         "-crf", "24",
         "-r", "30",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "128k",
-        "-ar", "48000",
-        "-ac", "2",
-        "-af", "dynaudnorm=f=150:g=15:p=0.92",
         "-movflags", "+faststart",
         str(out_mp4),
     ]
     subprocess.check_call(encode_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     final_dur = probe_duration(out_mp4)
     size_kb = out_mp4.stat().st_size / 1024.0
-    print(f"[done] Wrote {out_mp4} ({final_dur:.2f}s, {size_kb:.1f} KB)")
+    print(f"[done] Wrote {out_mp4} ({final_dur:.2f}s, {size_kb:.1f} KB, silent, zero browser chrome)")
     print("TIMESTAMPS_JSON=" + json.dumps({"duration": round(final_dur, 2), "steps": step_marks}))
 
     shutil.rmtree(tmp_dir, ignore_errors=True)

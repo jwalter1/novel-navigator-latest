@@ -43,7 +43,7 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const INTRO_MEDIA_VERSION = 'light6';
+const INTRO_MEDIA_VERSION = 'light7';
 
 function withIntroMediaVersion(src: string): string {
   if (!src) return src;

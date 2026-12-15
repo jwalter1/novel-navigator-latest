@@ -376,10 +376,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     novelLastOpened,
     novelActiveEdition,
   } = landingSummary;
-  const INITIAL_VISIBLE_CARDS = 48;
-  const VISIBLE_CARDS_BATCH = 48;
-  const INITIAL_VISIBLE_GROUPS = 24;
-  const VISIBLE_GROUPS_BATCH = 24;
+  const INITIAL_VISIBLE_CARDS = 24;
+  const VISIBLE_CARDS_BATCH = 24;
+  const INITIAL_VISIBLE_GROUPS = 6;
+  const VISIBLE_GROUPS_BATCH = 6;
   const GROUP_GRID_PREVIEW_COUNT = 3;
   const GROUP_LIST_PREVIEW_COUNT = 6;
   const GROUP_COVERS_PREVIEW_COUNT = 8;
@@ -2107,7 +2107,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           });
         }
       },
-      { rootMargin: '900px 0px' },
+      { rootMargin: '450px 0px' },
     );
 
     observer.observe(sentinel);
