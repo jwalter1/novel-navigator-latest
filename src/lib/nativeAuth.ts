@@ -11,6 +11,9 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signInWithCredential,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   linkWithCredential,
   linkWithPopup,
   linkWithRedirect,
@@ -394,6 +397,93 @@ export async function signInWithFacebookAccount(): Promise<User | null> {
       return null;
     }
     throw normalizeOAuthError(error, 'facebook', nativeCredential);
+  }
+}
+
+function formatEmailPasswordAuthError(error: unknown, fallback: string): Error {
+  const code = String((error as { code?: unknown })?.code || '');
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return new Error('Invalid email or password. Please check your credentials and try again.');
+    case 'auth/invalid-email':
+      return new Error('Please enter a valid email address.');
+    case 'auth/email-already-in-use':
+      return new Error('An account with this email already exists. Try signing in instead.');
+    case 'auth/weak-password':
+      return new Error('Password must be at least 6 characters long.');
+    case 'auth/too-many-requests':
+      return new Error('Too many failed attempts. Please wait a moment and try again.');
+    case 'auth/operation-not-allowed':
+      return new Error('Email/password sign-in is not enabled for this Firebase project.');
+    default:
+      return error instanceof Error ? error : new Error(fallback);
+  }
+}
+
+/**
+ * Signs in with Email and Password via Firebase Auth.
+ */
+export async function signInWithEmailPassword(
+  email: string,
+  password: string,
+): Promise<User> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail || !password) {
+    throw new Error('Please enter both your email and password.');
+  }
+  try {
+    const userCredential = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+    if (pendingLinkState) {
+      try {
+        await linkWithCredential(userCredential.user, pendingLinkState.credential);
+        clearPendingAccountLink();
+        syncFacebookIdentityIfPresent(userCredential.user);
+      } catch {
+        clearPendingAccountLink();
+      }
+    }
+    return userCredential.user;
+  } catch (error) {
+    throw formatEmailPasswordAuthError(error, 'Email sign-in failed.');
+  }
+}
+
+/**
+ * Creates a new account with Email and Password via Firebase Auth.
+ */
+export async function registerWithEmailPassword(
+  email: string,
+  password: string,
+): Promise<User> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail || !password) {
+    throw new Error('Please enter both an email and password.');
+  }
+  if (password.length < 6) {
+    throw new Error('Password must be at least 6 characters long.');
+  }
+  try {
+    const userCredential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+    return userCredential.user;
+  } catch (error) {
+    throw formatEmailPasswordAuthError(error, 'Could not create account.');
+  }
+}
+
+/**
+ * Sends a Firebase password reset email.
+ */
+export async function sendPasswordResetForEmail(email: string): Promise<void> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail) {
+    throw new Error('Enter your email address above first so we can send a reset link.');
+  }
+  try {
+    await sendPasswordResetEmail(auth, trimmedEmail);
+  } catch (error) {
+    throw formatEmailPasswordAuthError(error, 'Could not send password reset email.');
   }
 }
 

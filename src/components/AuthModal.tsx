@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { X, LogOut, Trash2, AlertTriangle, Loader2, ShieldCheck, Link2, Check } from 'lucide-react';
+import { X, LogOut, Trash2, AlertTriangle, Loader2, ShieldCheck, Link2, Check, Mail } from 'lucide-react';
 import type { User } from '../firebase';
 import {
   signInWithAppleAccount,
   signInWithFacebookAccount,
   signInWithGoogleAccount,
   signInWithYahooAccount,
+  signInWithEmailPassword,
+  registerWithEmailPassword,
+  sendPasswordResetForEmail,
   signOutAccount,
   deleteCurrentUserAccount,
   linkProviderToCurrentUser,
@@ -103,6 +106,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     | 'google'
     | 'facebook'
     | 'yahoo'
+    | 'email'
+    | 'email-reset'
     | 'link-apple'
     | 'link-google'
     | 'link-facebook'
@@ -112,6 +117,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     | null
   >(null);
 
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [emailAuthMode, setEmailAuthMode] = useState<'signin' | 'signup'>('signin');
   const [confirmDeleteStep, setConfirmDeleteStep] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -124,6 +132,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setErrorMsg(null);
       setStatusMsg(null);
       setBusyAction(null);
+      setPassword('');
+      setEmailAuthMode('signin');
       setDeleteConfirmText('');
       setPendingLink(getPendingAccountLink());
       setConfirmDeleteStep(initialView === 'delete' && Boolean(user));
@@ -223,6 +233,49 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
+  const handleEmailAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusyAction('email');
+    try {
+      const signedInUser =
+        emailAuthMode === 'signup'
+          ? await registerWithEmailPassword(email, password)
+          : await signInWithEmailPassword(email, password);
+      setPendingLink(getPendingAccountLink());
+      if (signedInUser) {
+        onClose();
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : emailAuthMode === 'signup'
+            ? 'Could not create account.'
+            : 'Email sign-in failed.';
+      setErrorMsg(message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    setErrorMsg(null);
+    setStatusMsg(null);
+    setBusyAction('email-reset');
+    try {
+      await sendPasswordResetForEmail(email);
+      setStatusMsg(`Password reset link sent to ${email.trim()}. Check your inbox.`);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Could not send password reset email.';
+      setErrorMsg(message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleLinkProvider = async (kind: AuthProviderKind, label: string) => {
     setErrorMsg(null);
     setStatusMsg(null);
@@ -284,7 +337,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ? 'Facebook'
             : p.providerId === 'yahoo.com'
               ? 'Yahoo'
-              : p.providerId,
+              : p.providerId === 'password'
+                ? 'Email & Password'
+                : p.providerId,
     )
     .join(', ');
 
@@ -504,6 +559,131 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   ? [googleButton, appleButton, facebookButton, yahooButton]
                   : [appleButton, googleButton, facebookButton, yahooButton];
               })()}
+
+              <div className="relative py-1 flex items-center gap-3">
+                <div
+                  className={cn(
+                    'flex-1 h-px',
+                    isDarkMode ? 'bg-[#383027]' : 'bg-[#b99f78]',
+                  )}
+                />
+                <span className="text-[11px] uppercase tracking-wider opacity-65 font-medium">
+                  or with email
+                </span>
+                <div
+                  className={cn(
+                    'flex-1 h-px',
+                    isDarkMode ? 'bg-[#383027]' : 'bg-[#b99f78]',
+                  )}
+                />
+              </div>
+
+              <form onSubmit={handleEmailAuthSubmit} className="space-y-2.5">
+                <div>
+                  <label htmlFor="auth-email-input" className="sr-only">
+                    Email address
+                  </label>
+                  <input
+                    id="auth-email-input"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="Email address"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    disabled={Boolean(busyAction)}
+                    className={cn(
+                      'w-full h-10 rounded-lg border px-3 text-sm outline-none transition-colors disabled:opacity-60',
+                      isDarkMode
+                        ? 'bg-[#120f0d] border-[#3d342b] text-[#f2ece4] placeholder:text-[#8f8374] focus:border-amber-500/70'
+                        : 'bg-[#f6f1e8] border-[#c4ae8c] text-[#1f1a15] placeholder:text-[#7c6d5b] focus:border-amber-700',
+                    )}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="auth-password-input" className="sr-only">
+                    Password
+                  </label>
+                  <input
+                    id="auth-password-input"
+                    type="password"
+                    required
+                    minLength={6}
+                    autoComplete={
+                      emailAuthMode === 'signup' ? 'new-password' : 'current-password'
+                    }
+                    placeholder={
+                      emailAuthMode === 'signup'
+                        ? 'Password (min. 6 characters)'
+                        : 'Password'
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    disabled={Boolean(busyAction)}
+                    className={cn(
+                      'w-full h-10 rounded-lg border px-3 text-sm outline-none transition-colors disabled:opacity-60',
+                      isDarkMode
+                        ? 'bg-[#120f0d] border-[#3d342b] text-[#f2ece4] placeholder:text-[#8f8374] focus:border-amber-500/70'
+                        : 'bg-[#f6f1e8] border-[#c4ae8c] text-[#1f1a15] placeholder:text-[#7c6d5b] focus:border-amber-700',
+                    )}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={Boolean(busyAction)}
+                  className={cn(
+                    'w-full h-11 rounded-lg border px-4 flex items-center justify-center gap-2 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60',
+                    isDarkMode
+                      ? 'bg-amber-600 border-amber-500 text-white hover:bg-amber-500'
+                      : 'bg-[#6b4423] border-[#59371b] text-[#fdf8f0] hover:bg-[#59371b]',
+                  )}
+                >
+                  {busyAction === 'email' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Mail className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>
+                    {emailAuthMode === 'signup' ? 'Create Account' : 'Sign in with Email'}
+                  </span>
+                </button>
+                <div className="flex items-center justify-between gap-2 text-xs pt-0.5">
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setStatusMsg(null);
+                      setEmailAuthMode((m) => (m === 'signin' ? 'signup' : 'signin'));
+                    }}
+                    className={cn(
+                      'font-medium underline underline-offset-2 transition-colors cursor-pointer disabled:opacity-60',
+                      isDarkMode
+                        ? 'text-amber-300/90 hover:text-amber-200'
+                        : 'text-[#5c3a1d] hover:text-black',
+                    )}
+                  >
+                    {emailAuthMode === 'signup'
+                      ? 'Already have an account? Sign in'
+                      : 'Create an account'}
+                  </button>
+                  {emailAuthMode === 'signin' && (
+                    <button
+                      type="button"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleForgotPassword()}
+                      className={cn(
+                        'font-medium underline underline-offset-2 transition-colors cursor-pointer disabled:opacity-60',
+                        isDarkMode
+                          ? 'text-[#a89c8c] hover:text-white'
+                          : 'text-[#6c5e4d] hover:text-black',
+                      )}
+                    >
+                      {busyAction === 'email-reset' ? 'Sending...' : 'Forgot password?'}
+                    </button>
+                  )}
+                </div>
+              </form>
 
               <div className="pt-2 text-center">
                 <button
