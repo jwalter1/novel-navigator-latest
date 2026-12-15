@@ -413,10 +413,17 @@ function formatEmailPasswordAuthError(error: unknown, fallback: string): Error {
       return new Error('An account with this email already exists. Try signing in instead.');
     case 'auth/weak-password':
       return new Error('Password must be at least 6 characters long.');
+    case 'auth/password-does-not-meet-requirements':
+      return new Error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Password does not meet this project’s password requirements.',
+      );
     case 'auth/too-many-requests':
       return new Error('Too many failed attempts. Please wait a moment and try again.');
     case 'auth/operation-not-allowed':
-      return new Error('Email/password sign-in is not enabled for this Firebase project.');
+    case 'auth/admin-restricted-operation':
+      return new Error('Email/password sign-up is not enabled for this Firebase project.');
     default:
       return error instanceof Error ? error : new Error(fallback);
   }

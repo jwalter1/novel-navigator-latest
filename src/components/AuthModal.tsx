@@ -401,6 +401,40 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         </div>
 
+        {(statusMsg || errorMsg) && (
+          <div className="px-5 pt-3 space-y-2 shrink-0">
+            {statusMsg && (
+              <div
+                role="status"
+                className={cn(
+                  'rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5',
+                  isDarkMode
+                    ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-900',
+                )}
+              >
+                <Check className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{statusMsg}</span>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className={cn(
+                  'rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5',
+                  isDarkMode
+                    ? 'bg-red-950/40 border-red-500/35 text-red-200'
+                    : 'bg-red-50 border-red-200 text-red-800',
+                )}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Body */}
         <div className="p-5 space-y-4 overflow-y-auto">
           {!user && pendingLink && (
@@ -431,36 +465,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Cancel linking
                 </button>
               </div>
-            </div>
-          )}
-
-          {statusMsg && (
-            <div
-              role="status"
-              className={cn(
-                'rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5',
-                isDarkMode
-                  ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
-                  : 'bg-emerald-50 border-emerald-300 text-emerald-900',
-              )}
-            >
-              <Check className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{statusMsg}</span>
-            </div>
-          )}
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className={cn(
-                'rounded-lg border px-3.5 py-2.5 text-xs flex items-start gap-2.5',
-                isDarkMode
-                  ? 'bg-red-950/40 border-red-500/35 text-red-200'
-                  : 'bg-red-50 border-red-200 text-red-800',
-              )}
-            >
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
             </div>
           )}
 
