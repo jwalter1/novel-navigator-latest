@@ -37,6 +37,11 @@ import {
   getCostDashboardSummary,
   type CostDashboardFilters,
 } from "./apiCostTracker.ts";
+import {
+  blockIfUnauthorizedAdaptation,
+  canAccessAdaptations,
+  getAdaptationNovelIdsSet,
+} from "./adaptationAccess.ts";
 
 export function parseCostFiltersFromQuery(req: Request): CostDashboardFilters {
   const q = req.query || {};
@@ -176,12 +181,26 @@ export function registerSearchAndCostRoutes(
       : 0;
 
     try {
-      const archivedSet = await getArchivedBookIdsSet({
-        getS3Client,
-        getS3Bucket,
-      });
-      if (novelId && archivedSet.has(novelId)) {
+      const isAdmin = canAccessAdaptations(req);
+      const [archivedSet, adaptationSet] = await Promise.all([
+        getArchivedBookIdsSet({
+          getS3Client,
+          getS3Bucket,
+        }),
+        isAdmin
+          ? Promise.resolve(new Set<string>())
+          : getAdaptationNovelIdsSet({
+              getS3Client,
+              getS3Bucket,
+              staticCatalogDeps,
+            }),
+      ]);
+      const hiddenSet = new Set<string>(archivedSet);
+      for (const id of adaptationSet) hiddenSet.add(id);
+
+      if (novelId && hiddenSet.has(novelId)) {
         res.setHeader("Cache-Control", "private, max-age=30");
+        res.setHeader("Vary", "Authorization");
         return res.json({
           query: q,
           effectiveQuery: q,
@@ -220,18 +239,18 @@ export function registerSearchAndCostRoutes(
         offset,
         skipAutoCorrect,
       });
-      if (archivedSet.size > 0) {
+      if (hiddenSet.size > 0) {
         const filteredChars = result.characters.filter(
-          (c) => !archivedSet.has(c.novelId),
+          (c) => !hiddenSet.has(c.novelId),
         );
         const filteredChapters = result.chapters.filter(
-          (c) => !archivedSet.has(c.novelId),
+          (c) => !hiddenSet.has(c.novelId),
         );
         const filteredScenes = result.scenes.filter(
-          (s) => !archivedSet.has(s.novelId),
+          (s) => !hiddenSet.has(s.novelId),
         );
         const filteredMatches = result.matches.filter(
-          (m) => !archivedSet.has(m.novelId),
+          (m) => !hiddenSet.has(m.novelId),
         );
         const removedChars = result.characters.length - filteredChars.length;
         const removedChapters =
@@ -260,6 +279,7 @@ export function registerSearchAndCostRoutes(
         );
       }
       res.setHeader("Cache-Control", "private, max-age=30");
+      res.setHeader("Vary", "Authorization");
       return res.json(result);
     } catch (err) {
       if (isTooManyConnectionsError(err)) {
@@ -322,18 +342,36 @@ export function registerSearchAndCostRoutes(
     if (!novelId || novelId.length > 100 || !/^[a-z0-9-]+$/i.test(novelId)) {
       return res.status(400).json({ error: "Invalid novel ID." });
     }
+    const adaptationDeps = {
+      getS3Client,
+      getS3Bucket,
+      staticCatalogDeps,
+    };
+    const { blocked } = await blockIfUnauthorizedAdaptation(
+      req,
+      res,
+      novelId,
+      adaptationDeps,
+    );
+    if (blocked) return;
     try {
       const { result, cached } = await getOrGenerateRelatedBooks(
         novelId,
         relatedBooksDeps,
         { forceRegenerate: false },
       );
+      let imported = result.imported;
+      if (!canAccessAdaptations(req) && Array.isArray(imported) && imported.length > 0) {
+        const adaptationIds = await getAdaptationNovelIdsSet(adaptationDeps);
+        imported = imported.filter((item) => !adaptationIds.has(item.novelId));
+      }
       res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Vary", "Authorization");
       return res.json({
         novelId: result.novelId,
         generatedAt: result.generatedAt,
         cached,
-        imported: result.imported,
+        imported,
         unimported: result.unimported,
       });
     } catch (err: any) {
@@ -350,19 +388,37 @@ export function registerSearchAndCostRoutes(
     if (!novelId || novelId.length > 100 || !/^[a-z0-9-]+$/i.test(novelId)) {
       return res.status(400).json({ error: "Invalid novel ID." });
     }
+    const adaptationDeps = {
+      getS3Client,
+      getS3Bucket,
+      staticCatalogDeps,
+    };
+    const { blocked } = await blockIfUnauthorizedAdaptation(
+      req,
+      res,
+      novelId,
+      adaptationDeps,
+    );
+    if (blocked) return;
     try {
       const { result } = await getOrGenerateRelatedBooks(
         novelId,
         relatedBooksDeps,
         { forceRegenerate: true },
       );
+      let imported = result.imported;
+      if (!canAccessAdaptations(req) && Array.isArray(imported) && imported.length > 0) {
+        const adaptationIds = await getAdaptationNovelIdsSet(adaptationDeps);
+        imported = imported.filter((item) => !adaptationIds.has(item.novelId));
+      }
       res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Vary", "Authorization");
       return res.json({
         novelId: result.novelId,
         generatedAt: result.generatedAt,
         cached: false,
         regenerated: true,
-        imported: result.imported,
+        imported,
         unimported: result.unimported,
       });
     } catch (err: any) {

@@ -6,6 +6,8 @@ import {
   searchChaptersAndScenes,
   splitHighlightSegments,
 } from "../lib/quickJumpSearch";
+import { useLanguage } from "../contexts/LanguageContext";
+import { useNovelOutlineTranslation } from "../hooks/useTranslatedTexts";
 
 interface MenuQuickJumpBarProps {
   chapters: Chapter[];
@@ -24,9 +26,17 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
   onJumpTo,
   onOpenModal,
 }) => {
+  const { t } = useLanguage();
   const [query, setQuery] = useState("");
   const [isOpen, setIsOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+
+  const tr = useNovelOutlineTranslation({
+    chapters,
+    currentChapterIndex,
+    enabled: !disabled && isOpen && chapters.length > 0,
+    includeAllChapters: true,
+  });
 
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -141,8 +151,8 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
             setIsOpen(true);
           }}
           onKeyDown={handleKeyDown}
-          placeholder="Quick Jump: Search chapter or scene..."
-          aria-label="Quick Jump to chapter or scene"
+          placeholder={t("quickJumpMenuPlaceholder")}
+          aria-label={t("quickJumpMenuPlaceholder")}
           className={cn(
             "flex-1 min-w-0 h-full px-2.5 bg-transparent text-xs sm:text-sm font-sans outline-none",
             isDarkMode
@@ -157,7 +167,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
               setQuery("");
               inputRef.current?.focus();
             }}
-            aria-label="Clear Quick Jump search"
+            aria-label={t("clearFilter")}
             className={cn(
               "p-1.5 cursor-pointer transition-colors shrink-0",
               isDarkMode
@@ -175,7 +185,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
             setIsOpen(false);
             onOpenModal(query);
           }}
-          title="Open full Quick Jump index (Ctrl/Cmd + K)"
+          title={t("openFullQuickJump")}
           className={cn(
             "h-full px-2.5 border-l text-[11px] font-sans font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors",
             isDarkMode
@@ -183,7 +193,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
               : "border-[#96784e] text-[#3d2817] hover:bg-[#bca076] hover:text-[#241910]",
           )}
         >
-          Browse All
+          {t("browseAll")}
         </button>
       </div>
 
@@ -199,17 +209,18 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
           {matches.length === 0 ? (
             <div className="px-4 py-4 text-center text-xs font-sans">
               <p className={isDarkMode ? "text-[#a99b89]" : "text-[#6e604f]"}>
-                No chapters or scenes matching &ldquo;{query}&rdquo;
+                {t("noMatchingChaptersScenes")}
               </p>
             </div>
           ) : (
             <div>
               {matches.map((item, idx) => {
                 const isActive = idx === activeIndex;
+                const translatedChapterTitle = tr(item.chapterTitle);
                 const title =
                   item.kind === "chapter"
-                    ? item.chapterTitle
-                    : item.sceneTitle || "";
+                    ? translatedChapterTitle
+                    : tr(item.sceneTitle || "");
                 return (
                   <button
                     key={item.id}
@@ -239,8 +250,8 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
                         )}
                       >
                         {item.kind === "chapter"
-                          ? `Chapter ${item.chapterNumber}`
-                          : `Chapter ${item.chapterNumber} · Scene ${item.sceneIndex} · ${item.chapterTitle}`}
+                          ? `${t("chapter")} ${item.chapterNumber}`
+                          : `${t("chapter")} ${item.chapterNumber} · ${t("scene")} ${item.sceneIndex} · ${translatedChapterTitle}`}
                       </span>
                       <span className="text-sm font-serif font-medium truncate">
                         {renderHighlighted(title)}
@@ -268,7 +279,7 @@ export const MenuQuickJumpBar: React.FC<MenuQuickJumpBarProps> = ({
                     : "border-[#e8e0d2] bg-[#f7f1e6] text-amber-800 hover:bg-[#ede3d2] hover:text-amber-950",
                 )}
               >
-                Open full Quick Jump view
+                {t("openFullQuickJump")}
               </button>
             </div>
           )}

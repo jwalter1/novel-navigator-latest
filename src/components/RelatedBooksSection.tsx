@@ -35,6 +35,8 @@ import {
   ensureAuxiliaryCatalogLoaded,
   subscribeCatalogHydration,
 } from "../lib/catalogDataLoader";
+import { useOfflineBooks, useOfflineMode } from "../hooks/useOfflineMode";
+import { useTranslatedTexts } from "../hooks/useTranslatedTexts";
 
 const INITIAL_UNIMPORTED_VISIBLE = 4;
 const UNIMPORTED_LOAD_STEP = 4;
@@ -480,6 +482,21 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
   onSelectNovel,
   onOpenImportQueue,
 }) => {
+  const { isOffline } = useOfflineMode();
+  const offlineBooks = useOfflineBooks();
+  const offlineNovelIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rec of offlineBooks) {
+      ids.add(rec.novelId);
+    }
+    return ids;
+  }, [offlineBooks]);
+
+  const effectiveAllNovels = useMemo(
+    () => (isOffline ? allNovels.filter((n) => offlineNovelIdSet.has(n.id)) : allNovels),
+    [isOffline, allNovels, offlineNovelIdSet],
+  );
+
   const sliderRef = useRef<HTMLDivElement | null>(null);
   const [canScrollPrev, setCanScrollPrev] = useState(false);
   const [canScrollNext, setCanScrollNext] = useState(false);
@@ -555,6 +572,11 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
       return;
     }
 
+    if (isOffline) {
+      setIsLoadingRelated(false);
+      return;
+    }
+
     const controller = new AbortController();
     setIsLoadingRelated(true);
 
@@ -600,7 +622,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     return () => {
       controller.abort();
     };
-  }, [currentMetadata.id]);
+  }, [currentMetadata.id, isOffline]);
 
   const handleRegenerateRelated = useCallback(async () => {
     if (isRegeneratingRelated) return;
@@ -666,7 +688,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
   const relatedMatches = useMemo(() => {
     if (geminiRelated && geminiRelated.imported.length > 0) {
       const byId = new Map<string, NovelMetadata>(
-        allNovels.map((n) => [n.id, n]),
+        effectiveAllNovels.map((n) => [n.id, n]),
       );
       const seen = new Set<string>([currentMetadata.id]);
       const resolved: RelatedNovelMatch[] = [];
@@ -688,8 +710,8 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     if (isLoadingRelated && !geminiRelated) {
       return [];
     }
-    return getRelatedNovels(currentMetadata, allNovels, 12);
-  }, [geminiRelated, isLoadingRelated, currentMetadata, allNovels]);
+    return getRelatedNovels(currentMetadata, effectiveAllNovels, 12);
+  }, [geminiRelated, isLoadingRelated, currentMetadata, effectiveAllNovels]);
 
   useEffect(() => {
     const el = sliderRef.current;
@@ -1065,6 +1087,24 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
   const canCollapseUnimported =
     visibleUnimported.length > INITIAL_UNIMPORTED_VISIBLE;
 
+  const relatedTextsToTranslate = useMemo(() => {
+    const texts: (string | null | undefined)[] = [];
+    for (const match of relatedMatches.slice(0, 12)) {
+      texts.push(match.novel.title, match.reason);
+      const premise = getQuickBookOverview(match.novel.id, match.novel.description);
+      if (premise) texts.push(premise);
+    }
+    return texts;
+  }, [relatedMatches]);
+
+  const trRelated = useTranslatedTexts(relatedTextsToTranslate, {
+    enabled: relatedMatches.length > 0,
+  });
+
+  if (isOffline && relatedMatches.length === 0) {
+    return null;
+  }
+
   return (
     <section
       aria-labelledby={
@@ -1279,7 +1319,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                     {primarySrc ? (
                       <img
                         src={primarySrc}
-                        alt={rel.title}
+                        alt={trRelated(rel.title)}
                         loading="lazy"
                         decoding="async"
                         referrerPolicy="no-referrer"
@@ -1299,7 +1339,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center bg-gradient-to-br from-[#2c251f] to-[#141210] text-[#f5efe6]">
                         <span className="text-[11px] font-bold line-clamp-3">
-                          {rel.title}
+                          {trRelated(rel.title)}
                         </span>
                       </div>
                     )}
@@ -1315,7 +1355,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
 
                     <div className="absolute bottom-1.5 left-1.5 right-1.5 pointer-events-none">
                       <span className="inline-block max-w-full truncate px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs text-[9px] font-sans font-medium uppercase tracking-wider text-amber-100">
-                        {reason}
+                        {trRelated(reason)}
                       </span>
                     </div>
                   </div>
@@ -1328,7 +1368,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                         : "text-[#1b1109] group-hover:text-amber-800",
                     )}
                   >
-                    {rel.title}
+                    {trRelated(rel.title)}
                   </h3>
                   <p
                     className={cn(
@@ -1346,7 +1386,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
                         isDarkMode ? "text-[#bfb5a8]/90" : "text-[#4b453e]",
                       )}
                     >
-                      {premise}
+                      {trRelated(premise)}
                     </p>
                   )}
                 </button>
@@ -1357,6 +1397,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         </>
       )}
 
+      {!isOffline && (
       <div
         aria-labelledby="unimported-related-books-heading"
         className={cn(
@@ -1778,6 +1819,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
           </div>
         )}
       </div>
+      )}
     </section>
   );
 };

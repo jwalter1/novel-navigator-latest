@@ -40,7 +40,7 @@ export const VisualImmersiveProgressBar: React.FC<VisualImmersiveProgressBarProp
       >
         <div
           className={cn(
-            "h-full w-full origin-left will-change-transform",
+            "h-full w-full origin-left rtl:origin-right will-change-transform",
             isDarkMode ? "bg-amber-400" : "bg-[#8b5718]",
           )}
           style={{
@@ -54,6 +54,8 @@ VisualImmersiveProgressBar.displayName = "VisualImmersiveProgressBar";
 
 export interface VisualImmersiveDialogueTextProps {
   rawText: string;
+  alignedOriginalText?: string;
+  isTranslatedText?: boolean;
   chapterIndex: number;
   sceneIndex: number;
   dialogueIndex: number;
@@ -81,6 +83,8 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
   React.memo(
     ({
       rawText,
+      alignedOriginalText,
+      isTranslatedText = false,
       chapterIndex,
       sceneIndex,
       dialogueIndex,
@@ -97,10 +101,11 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
         isVisualReadAlongActive,
         progressSource,
         rawText,
+        isTranslatedText ? alignedOriginalText : undefined,
       );
 
       const intervals = useMemo<TextHighlightInterval[]>(() => {
-        if (!rawText) return [];
+        if (!rawText || isTranslatedText) return [];
         const result: TextHighlightInterval[] = [];
 
         const activeStart = touchSelectionRange
@@ -176,6 +181,7 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
         return result;
       }, [
         rawText,
+        isTranslatedText,
         chapterIndex,
         sceneIndex,
         dialogueIndex,
@@ -199,7 +205,7 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
               progress: 0,
               activeWordIndex,
             },
-            keyPrefix: `vis-${chapterIndex}-${sceneIndex}-${dialogueIndex}`,
+            keyPrefix: `${isTranslatedText ? "vis-tr" : "vis"}-${chapterIndex}-${sceneIndex}-${dialogueIndex}`,
           })}
         </>
       );

@@ -14,6 +14,7 @@ import {
   attachAuthUserMiddleware,
   requireAdminMiddleware,
 } from "./authAndQuota.ts";
+import { blockIfUnauthorizedAdaptation } from "./adaptationAccess.ts";
 import { isSqlConfigured } from "../src/db/index.ts";
 import { upsertImportedNovelInNeon } from "../src/db/importStore.ts";
 import {
@@ -567,10 +568,23 @@ export function registerUserAndBookDataRoutes(
       return res.status(400).json({ error: "INVALID_NOVEL_ID" });
     }
 
+    const { blocked, isAdaptation } = await blockIfUnauthorizedAdaptation(
+      req,
+      res,
+      novelId,
+      { getS3Client: deps.getS3Client, getS3Bucket: deps.getS3Bucket },
+    );
+    if (blocked) return;
+
+    const cacheHeader = isAdaptation
+      ? "private, no-store"
+      : "public, max-age=60, stale-while-revalidate=300";
+
     const forceRefresh = req.query.refresh === "1";
     const cached = !forceRefresh ? promptConfigCache.get(novelId) : undefined;
     if (cached && Date.now() - cached.cachedAt < PROMPT_CACHE_TTL_MS) {
-      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.setHeader("Cache-Control", cacheHeader);
+      if (isAdaptation) res.setHeader("Vary", "Authorization");
       return res.status(200).json({ exists: Boolean(cached.doc), config: cached.doc });
     }
 
@@ -578,7 +592,8 @@ export function registerUserAndBookDataRoutes(
       const s3Key = `novel-data/${novelId}/prompt-config.json`;
       const doc = await readJsonFromS3OrLocal<StoredPromptConfigDocument>(deps, s3Key);
       setPromptCache(novelId, doc);
-      res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.setHeader("Cache-Control", cacheHeader);
+      if (isAdaptation) res.setHeader("Vary", "Authorization");
       return res.status(200).json({ exists: Boolean(doc), config: doc });
     } catch (err: any) {
       console.error(`[BookPromptConfig] GET error for ${novelId}:`, err?.message || err);

@@ -42,8 +42,10 @@ import {
   type ClientImportJobSnapshot,
   DEFAULT_REIMPORT_PRESERVATION_OPTIONS,
   discardBookImportJob,
+  type DetectedOriginalLanguageDto,
   type DiscoveredBookSource,
   type DiscoverySourceArchive,
+  type OriginalLanguageSourceCandidateDto,
   fetchImportCoverPreviewBlobUrl,
   fetchImportSpritePreviewBlobUrl,
   fetchReimportSnapshot,
@@ -57,6 +59,7 @@ import {
   researchBookAdaptation,
   runBookImportJobInBackground,
   searchMultiArchiveBookSources,
+  searchOriginalLanguageSources,
   type SourceCleaningOptions,
   startBookImportJob,
   updateImportReview,
@@ -282,6 +285,12 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [options, setOptions] = useState<ImportPipelineOptions>({
     bookMode: "public_domain_prose",
     includeAbridged: true,
+    importOriginalLanguageText: false,
+    castOriginalLanguageVoices: true,
+    originalLanguageCode: "",
+    originalLanguageName: "",
+    originalLanguageSourceUrl: "",
+    originalLanguageSourceLabel: "",
     generateCover: true,
     runCoverCritic: true,
     generateSprites: true,
@@ -292,6 +301,14 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     generateEmbeddings: true,
     maxChapters: null,
   });
+
+  // Authoritative Original-Language Verbatim Source Discovery UI state
+  const [isSearchingOrigLang, setIsSearchingOrigLang] = useState(false);
+  const [origLangSearchError, setOrigLangSearchError] = useState<string | null>(null);
+  const [origLangDetected, setOrigLangDetected] = useState<DetectedOriginalLanguageDto | null>(null);
+  const [origLangCandidates, setOrigLangCandidates] = useState<OriginalLanguageSourceCandidateDto[]>(
+    [],
+  );
 
   // Resumable Job & Step Runner State (single book)
   const [activeJob, setActiveJob] = useState<ClientImportJobSnapshot | null>(null);
@@ -321,7 +338,15 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [reviewOpenLibraryWorkId, setReviewOpenLibraryWorkId] = useState("");
   const [reviewWikipediaUrl, setReviewWikipediaUrl] = useState("");
   const [reviewVoices, setReviewVoices] = useState<
-    Record<string, { voiceId: string; voiceName: string }>
+    Record<
+      string,
+      {
+        voiceId: string;
+        voiceName: string;
+        originalLanguageVoiceId?: string;
+        originalLanguageVoiceName?: string;
+      }
+    >
   >({});
   const [coverPreviewUrl, setCoverPreviewUrl] = useState<string | null>(null);
   const [customCoverNote, setCustomCoverNote] = useState("");
@@ -371,11 +396,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     setReviewWikidataId(draft.wikidataId || "");
     setReviewOpenLibraryWorkId(draft.openLibraryWorkId || "");
     setReviewWikipediaUrl(draft.wikipediaUrl || "");
-    const voiceMap: Record<string, { voiceId: string; voiceName: string }> = {};
+    const voiceMap: Record<
+      string,
+      {
+        voiceId: string;
+        voiceName: string;
+        originalLanguageVoiceId?: string;
+        originalLanguageVoiceName?: string;
+      }
+    > = {};
     for (const c of draft.characters || []) {
       voiceMap[c.id] = {
         voiceId: c.voiceId || "",
         voiceName: c.voiceName || "",
+        originalLanguageVoiceId: c.originalLanguageVoiceId || "",
+        originalLanguageVoiceName: c.originalLanguageVoiceName || "",
       };
     }
     setReviewVoices(voiceMap);
@@ -1023,6 +1058,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           indexForSearch: prev.indexForSearch && res.capabilities.sqlReady,
           generateEmbeddings: prev.generateEmbeddings && res.capabilities.sqlReady,
           autoAssignVoices: prev.autoAssignVoices && res.capabilities.elevenLabsReady,
+          castOriginalLanguageVoices:
+            prev.castOriginalLanguageVoices !== false && res.capabilities.elevenLabsReady,
           maxChapters: null,
         }));
       }
@@ -1115,8 +1152,53 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     return Number(n.toFixed(2));
   };
 
+  const handleSearchOriginalLanguageSources = async () => {
+    const queryTitle = (titleHint.trim() || analysis?.metrics.title || "").trim();
+    if (!queryTitle) {
+      setOrigLangSearchError("Enter or analyze a book title before searching original sources.");
+      return;
+    }
+    setIsSearchingOrigLang(true);
+    setOrigLangSearchError(null);
+    try {
+      const res = await searchOriginalLanguageSources({
+        title: queryTitle,
+        author: (authorHint.trim() || analysis?.metrics.author || "").trim() || undefined,
+        year: (yearHint.trim() || analysis?.metrics.year || "").trim() || undefined,
+        translatedBy: translatedByHint.trim() || undefined,
+        languageCode: options.originalLanguageCode?.trim() || undefined,
+        languageName: options.originalLanguageName?.trim() || undefined,
+        includeWebSearch: true,
+      });
+      setOrigLangDetected(res.detected);
+      setOrigLangCandidates(res.candidates);
+      if (res.detected && !res.detected.isOriginallyEnglish) {
+        setOptions((prev) => ({
+          ...prev,
+          originalLanguageCode: prev.originalLanguageCode || res.detected.languageCode,
+          originalLanguageName: prev.originalLanguageName || res.detected.languageName,
+          ...(prev.originalLanguageSourceUrl
+            ? {}
+            : res.candidates[0]
+              ? {
+                  originalLanguageSourceUrl: res.candidates[0].textUrl,
+                  originalLanguageSourceLabel: res.candidates[0].sourceLabel,
+                }
+              : {}),
+        }));
+      }
+    } catch (err: any) {
+      setOrigLangSearchError(
+        err?.message || "Failed to search authoritative original-language sources.",
+      );
+    } finally {
+      setIsSearchingOrigLang(false);
+    }
+  };
+
   const handleStartImport = async () => {
-    if (!analysis) return;
+    const isNativeOnlyReimport = Boolean(isReimportMode && reimportOptions.nativeLanguageOnly);
+    if (!isNativeOnlyReimport && !analysis) return;
     setErrorMessage(null);
     setIsStartingJob(true);
     setFirestoreSaveStatus("idle");
@@ -1124,13 +1206,34 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       const targetNovelId =
         (isReimportMode && reimportTargetNovelId) ||
         novelIdInput.trim() ||
-        analysis.metrics.suggestedId;
+        analysis?.metrics.suggestedId ||
+        "";
+      if (!targetNovelId) {
+        setErrorMessage("Missing target book ID for reimport.");
+        return;
+      }
+
+      const effectiveOptions: ImportPipelineOptions = isNativeOnlyReimport
+        ? {
+            ...options,
+            importOriginalLanguageText: true,
+            castOriginalLanguageVoices: options.castOriginalLanguageVoices !== false,
+            generateCover: false,
+            runCoverCritic: false,
+            generateSprites: false,
+            autoAssignVoices: false,
+            runValidationHarness: false,
+            indexForSearch: false,
+            generateEmbeddings: false,
+            maxChapters: null,
+          }
+        : options;
 
       const job = await startBookImportJob({
-        analysisToken: analysis.analysisToken,
+        ...(isNativeOnlyReimport ? {} : { analysisToken: analysis!.analysisToken }),
         novelId: targetNovelId,
-        title: titleHint.trim() || analysis.metrics.title,
-        author: authorHint.trim() || analysis.metrics.author,
+        title: titleHint.trim() || analysis?.metrics.title || targetNovelId,
+        author: authorHint.trim() || analysis?.metrics.author || "Unknown Author",
         translatedBy: translatedByHint.trim() || undefined,
         year: yearHint.trim() || undefined,
         culture,
@@ -1139,7 +1242,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         goodreadsRating: parseOptionalFloat(goodreadsRatingInput, 0, 5),
         goodreadsUrl: goodreadsUrlInput.trim() || undefined,
         originalPageLength:
-          options.bookMode === "editorial_adaptation"
+          effectiveOptions.bookMode === "editorial_adaptation"
             ? adaptationResearch?.originalPageLength ?? undefined
             : undefined,
         wikidataId: wikidataIdHint.trim() || undefined,
@@ -1149,7 +1252,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         isReimport: isReimportMode,
         reimportOptions: isReimportMode ? reimportOptions : undefined,
         queueItemId: !isReimportMode ? linkedQueueItemId || undefined : undefined,
-        options,
+        options: effectiveOptions,
       });
       setActiveJob(job);
       if (linkedQueueItemId && !isReimportMode) {
@@ -1171,10 +1274,20 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     setIsSavingReview(true);
     setErrorMessage(null);
     try {
+      const hasOrigLangVoiceReview = Boolean(
+        activeJob.reviewDraft?.originalLanguageCode &&
+          activeJob.reviewDraft.originalLanguageCode !== "en",
+      );
       const voiceOverrides = Object.entries(reviewVoices).map(([characterId, v]) => ({
         characterId,
         voiceId: v.voiceId,
         voiceName: v.voiceName,
+        ...(hasOrigLangVoiceReview
+          ? {
+              originalLanguageVoiceId: v.originalLanguageVoiceId || "",
+              originalLanguageVoiceName: v.originalLanguageVoiceName || "",
+            }
+          : {}),
       }));
       const updated = await updateImportReview(activeJob.jobId, {
         title: reviewTitle.trim(),
@@ -1315,6 +1428,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 setReimportReason(null);
                 setPreferredReimportBookMode(null);
                 setReimportSnapshot(null);
+                setReimportOptions({ ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS });
                 setOptions((prev) => ({
                   ...prev,
                   generateCover: true,
@@ -1387,12 +1501,337 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </div>
             </div>
           ) : null}
+          {reimportSnapshot?.metadataAudit.hasOriginalLanguageText && (
+            <div className="text-[11px] text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Existing verbatim original-language text:{" "}
+                <strong>{reimportSnapshot.metadataAudit.originalLanguage || "Imported"}</strong>
+                {" — enable Original Authored Language Text below to re-fetch & realign."}
+              </span>
+            </div>
+          )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-900/40 text-[11px]">
+          {/* Prominent Native-Language-Only (No Book Rework) Reimport Option */}
+          <div className="pt-1 border-t border-emerald-200/70 dark:border-emerald-900/40 space-y-3">
+            <label
+              className={cn(
+                "flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition-colors",
+                reimportOptions.nativeLanguageOnly
+                  ? "bg-emerald-100/80 dark:bg-emerald-950/50 border-emerald-500 dark:border-emerald-700"
+                  : "bg-[#decaa9]/80 dark:bg-[#191613] border-emerald-300/60 dark:border-emerald-900/50 hover:border-emerald-500/70",
+              )}
+            >
+              <input
+                type="checkbox"
+                checked={Boolean(reimportOptions.nativeLanguageOnly)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setReimportOptions((prev) =>
+                    checked
+                      ? {
+                          ...prev,
+                          nativeLanguageOnly: true,
+                          preserveCover: true,
+                          preserveThematicBackgrounds: true,
+                          preserveSpritesAndCharacterIds: true,
+                          preserveVoices: true,
+                          preserveMetadata: true,
+                          cleanStaleAudio: false,
+                          cleanStaleSceneBackgrounds: false,
+                          useAdaptiveSourceParser: false,
+                        }
+                      : {
+                          ...prev,
+                          nativeLanguageOnly: false,
+                          cleanStaleAudio: true,
+                          cleanStaleSceneBackgrounds: true,
+                          useAdaptiveSourceParser: true,
+                        },
+                  );
+                  if (checked) {
+                    setOptions((prev) => ({
+                      ...prev,
+                      importOriginalLanguageText: true,
+                      ...(reimportSnapshot?.metadataAudit.originalLanguageSourceUrl &&
+                      !prev.originalLanguageSourceUrl
+                        ? {
+                            originalLanguageSourceUrl:
+                              reimportSnapshot.metadataAudit.originalLanguageSourceUrl,
+                            originalLanguageCode:
+                              reimportSnapshot.metadataAudit.originalLanguageCode ||
+                              prev.originalLanguageCode,
+                            originalLanguageName:
+                              reimportSnapshot.metadataAudit.originalLanguage ||
+                              prev.originalLanguageName,
+                          }
+                        : {}),
+                    }));
+                  }
+                }}
+                className="mt-0.5 accent-emerald-700"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-emerald-950 dark:text-emerald-200 flex items-center gap-1.5 flex-wrap">
+                  <Globe className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>Add Native Language Only (Do Not Rework Book)</span>
+                </div>
+                <p className="text-[11px] text-emerald-900/85 dark:text-emerald-300/85 mt-0.5">
+                  Skips English source upload/analysis and leaves all existing chapters, scenes,
+                  English text, metadata, cover, sprites, English voices, cached audio &amp;
+                  backgrounds untouched. Only aligns verbatim original-language text (and optional
+                  native-language voices) onto the existing book in S3.
+                </p>
+              </div>
+            </label>
+
+            {reimportOptions.nativeLanguageOnly && !activeJob && (
+              <div className="p-3.5 rounded-lg bg-[#decaa9] dark:bg-[#1b1713] border border-[#96784e] dark:border-[#3a2f24] space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b] mb-1">
+                      Original Language (Optional)
+                    </label>
+                    <select
+                      value={options.originalLanguageCode || ""}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        const labelMap: Record<string, string> = {
+                          "": "",
+                          fr: "French",
+                          es: "Spanish",
+                          de: "German",
+                          it: "Italian",
+                          pt: "Portuguese",
+                          ru: "Russian",
+                          uk: "Ukrainian",
+                          ja: "Japanese",
+                          zh: "Chinese",
+                          ko: "Korean",
+                          ar: "Arabic",
+                          he: "Hebrew",
+                          arc: "Aramaic",
+                          pi: "Pali",
+                          grc: "Ancient Greek",
+                          la: "Latin",
+                          sa: "Sanskrit",
+                          no: "Norwegian",
+                          sv: "Swedish",
+                          pl: "Polish",
+                        };
+                        setOptions((o) => ({
+                          ...o,
+                          originalLanguageCode: code,
+                          originalLanguageName: labelMap[code] || "",
+                        }));
+                      }}
+                      className="w-full h-8 px-2 rounded bg-[#ede1cc] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
+                    >
+                      <option value="">Auto-detect original language</option>
+                      <option value="fr">French (Français)</option>
+                      <option value="es">Spanish (Español)</option>
+                      <option value="de">German (Deutsch)</option>
+                      <option value="it">Italian (Italiano)</option>
+                      <option value="pt">Portuguese (Português)</option>
+                      <option value="ru">Russian (Русский)</option>
+                      <option value="uk">Ukrainian (Українська)</option>
+                      <option value="ja">Japanese (日本語)</option>
+                      <option value="zh">Chinese / Classical Chinese (中文)</option>
+                      <option value="ko">Korean (한국어)</option>
+                      <option value="ar">Arabic (العربية)</option>
+                      <option value="he">Hebrew (עברית)</option>
+                      <option value="arc">Aramaic (ארמית)</option>
+                      <option value="pi">Pali (Pāli)</option>
+                      <option value="grc">Ancient Greek (Ἑλληνική)</option>
+                      <option value="la">Latin (Latina)</option>
+                      <option value="sa">Sanskrit (संस्कृतम्)</option>
+                      <option value="no">Norwegian (Norsk)</option>
+                      <option value="sv">Swedish (Svenska)</option>
+                      <option value="pl">Polish (Polski)</option>
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b] mb-1">
+                      Authoritative Verbatim Source URL (Leave Blank to Auto-Discover)
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="url"
+                        value={options.originalLanguageSourceUrl || ""}
+                        onChange={(e) =>
+                          setOptions((o) => ({
+                            ...o,
+                            originalLanguageSourceUrl: e.target.value,
+                            originalLanguageSourceLabel: e.target.value
+                              ? o.originalLanguageSourceLabel
+                              : "",
+                          }))
+                        }
+                        placeholder="https://fr.wikisource.org/wiki/... or https://www.gutenberg.org/..."
+                        className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#ede1cc] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={isSearchingOrigLang}
+                        onClick={() => void handleSearchOriginalLanguageSources()}
+                        className="h-8 px-2.5 text-xs shrink-0 border-[#8b7355] text-[#21150c] dark:text-[#f5efe6]"
+                      >
+                        {isSearchingOrigLang ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />
+                        ) : (
+                          <Search className="w-3.5 h-3.5 mr-1" />
+                        )}
+                        Find Source
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {origLangSearchError && (
+                  <div className="text-[11px] text-red-700 dark:text-red-300">
+                    {origLangSearchError}
+                  </div>
+                )}
+
+                {origLangDetected && (
+                  <div className="text-[11px] text-[#5c4d3c] dark:text-[#b8afa2]">
+                    {origLangDetected.isOriginallyEnglish ? (
+                      <span>
+                        Detected original authored language: <strong>English</strong> — unless you
+                        provide an explicit non-English source URL, this work has no separate native
+                        edition.
+                      </span>
+                    ) : (
+                      <span>
+                        Detected: <strong>{origLangDetected.languageName}</strong> (
+                        <code>{origLangDetected.languageCode}</code>) · Native title:{" "}
+                        <strong>{origLangDetected.originalTitle}</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {origLangCandidates.length > 0 && (
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {origLangCandidates.map((cand) => {
+                      const isSelected = options.originalLanguageSourceUrl === cand.textUrl;
+                      return (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() =>
+                            setOptions((o) => ({
+                              ...o,
+                              originalLanguageCode: cand.languageCode,
+                              originalLanguageName: cand.languageName,
+                              originalLanguageSourceUrl: cand.textUrl,
+                              originalLanguageSourceLabel: cand.sourceLabel,
+                            }))
+                          }
+                          className={cn(
+                            "w-full text-left p-2 rounded border transition-colors text-[11px] cursor-pointer",
+                            isSelected
+                              ? "bg-[#cbb48f]/70 dark:bg-amber-950/40 border-amber-600 dark:border-amber-500"
+                              : "bg-[#ede1cc]/70 dark:bg-[#141210] border-[#c5b095] dark:border-[#2e261f] hover:border-[#8b7355]",
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#21150c] dark:text-[#f5efe6] truncate">
+                              {cand.title}
+                            </span>
+                            <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-900/15 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-200">
+                              {cand.qualityBadge}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#6b5d4d] dark:text-[#9c8f7f] truncate mt-0.5">
+                            {cand.textUrl}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-4 text-xs">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={options.castOriginalLanguageVoices !== false}
+                        onChange={(e) =>
+                          setOptions((o) => ({
+                            ...o,
+                            castOriginalLanguageVoices: e.target.checked,
+                          }))
+                        }
+                        className="accent-emerald-700"
+                      />
+                      <span className="font-medium text-[#21150c] dark:text-[#f5efe6] inline-flex items-center gap-1">
+                        <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
+                        Cast Native-Language Voices
+                        {(reimportSnapshot?.characterAudit.originalLanguageVoiceCount || 0) > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/15 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-200">
+                            {reimportSnapshot?.characterAudit.originalLanguageVoiceCount} existing
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={options.pauseForReview}
+                        onChange={(e) =>
+                          setOptions((o) => ({
+                            ...o,
+                            pauseForReview: e.target.checked,
+                          }))
+                        }
+                        className="accent-emerald-700"
+                      />
+                      <span className="font-medium text-[#21150c] dark:text-[#f5efe6]">
+                        Pause for Review Gate
+                      </span>
+                    </label>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={isStartingJob || !reimportTargetNovelId}
+                    onClick={() => void handleStartImport()}
+                    className="h-8 px-4 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
+                  >
+                    {isStartingJob ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                        Loading Existing Book...
+                      </>
+                    ) : (
+                      <>
+                        <Globe className="w-3.5 h-3.5 mr-1.5" />
+                        Add Native Language Only
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div
+            className={cn(
+              "grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-emerald-200/70 dark:border-emerald-900/40 text-[11px]",
+              reimportOptions.nativeLanguageOnly && "opacity-55 pointer-events-none",
+            )}
+          >
             <label className="flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
                 checked={reimportOptions.preserveCover}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) => {
                   const checked = e.target.checked;
                   setReimportOptions((prev) => ({ ...prev, preserveCover: checked }));
@@ -1412,6 +1851,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.preserveThematicBackgrounds}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({
                     ...prev,
@@ -1426,6 +1866,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.preserveSpritesAndCharacterIds}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({
                     ...prev,
@@ -1440,6 +1881,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.preserveVoices}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({ ...prev, preserveVoices: e.target.checked }))
                 }
@@ -1451,6 +1893,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.preserveMetadata}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({ ...prev, preserveMetadata: e.target.checked }))
                 }
@@ -1462,6 +1905,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.useAdaptiveSourceParser}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({
                     ...prev,
@@ -1476,6 +1920,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.cleanStaleAudio}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({ ...prev, cleanStaleAudio: e.target.checked }))
                 }
@@ -1487,6 +1932,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               <input
                 type="checkbox"
                 checked={reimportOptions.cleanStaleSceneBackgrounds}
+                disabled={Boolean(reimportOptions.nativeLanguageOnly)}
                 onChange={(e) =>
                   setReimportOptions((prev) => ({
                     ...prev,
@@ -1723,6 +2169,43 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               </span>
             </div>
           </div>
+
+          {activeJob.options.importOriginalLanguageText && (
+            <div className="p-2.5 rounded-md bg-[#decaa9]/80 dark:bg-[#191613] border border-[#c5b095] dark:border-[#352c23] text-xs flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Globe className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
+                <span className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
+                  Original Language Verbatim Text:
+                </span>
+                <span className="text-[#5c4d3c] dark:text-[#b8afa2]">
+                  {activeJob.originalLanguageStatus === "skipped_english"
+                    ? "Skipped (originally authored in English)"
+                    : activeJob.originalLanguageStatus === "source_not_found"
+                      ? `Unavailable (${activeJob.originalLanguage || "source not found"})`
+                      : activeJob.originalLanguageStatus === "imported"
+                        ? `${activeJob.originalLanguage || "Original"} · ${activeJob.originalLanguageAlignedLines ?? 0}/${activeJob.originalLanguageTotalLines ?? 0} passages aligned`
+                        : activeJob.originalLanguage
+                          ? `${activeJob.originalLanguage} (${activeJob.originalLanguageCompletedChapters ?? 0}/${activeJob.totalChapters} ch)`
+                          : "Queued for authoritative source lookup"}
+                  {(activeJob.originalLanguageVoicesAssigned || 0) > 0
+                    ? ` · ${activeJob.originalLanguageVoicesAssigned} ${activeJob.originalLanguage || activeJob.originalLanguageCode} voices cast`
+                    : ""}
+                </span>
+              </div>
+              {activeJob.originalLanguageSourceUrl &&
+                /^https?:\/\//i.test(activeJob.originalLanguageSourceUrl) && (
+                  <a
+                    href={activeJob.originalLanguageSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8b7355] dark:text-[#d4b88c] hover:underline shrink-0"
+                  >
+                    <span>{activeJob.originalLanguageSourceLabel || "Authoritative Source"}</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+            </div>
+          )}
 
           {/* Live Token & Cloud Usage Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
@@ -2149,114 +2632,175 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                             </span>
                           )}
                         </span>
-                        {activeJob.reviewDraft.voiceAuditSummary && (
-                          <span className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b] truncate max-w-[60%]">
-                            {activeJob.reviewDraft.voiceAuditSummary}
-                          </span>
-                        )}
+                        <div className="flex flex-col items-end gap-0.5 max-w-[65%]">
+                          {activeJob.reviewDraft.voiceAuditSummary && (
+                            <span className="text-[11px] text-[#6b5d4d] dark:text-[#a89b8b] truncate max-w-full">
+                              {activeJob.reviewDraft.voiceAuditSummary}
+                            </span>
+                          )}
+                          {activeJob.reviewDraft.originalLanguageVoiceAuditSummary && (
+                            <span className="text-[11px] text-emerald-800 dark:text-emerald-300 truncate max-w-full">
+                              {activeJob.reviewDraft.originalLanguageVoiceAuditSummary}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="max-h-56 overflow-y-auto divide-y divide-[#ebe3d4] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded custom-scrollbar">
+                      <div className="max-h-72 overflow-y-auto divide-y divide-[#ebe3d4] dark:divide-[#2e261f] border border-[#e0d4c0] dark:border-[#2e261f] rounded custom-scrollbar">
                         {activeJob.reviewDraft.characters.map((ch) => {
                           const entry = reviewVoices[ch.id] || {
                             voiceId: ch.voiceId || "",
                             voiceName: ch.voiceName || "",
+                            originalLanguageVoiceId: ch.originalLanguageVoiceId || "",
+                            originalLanguageVoiceName: ch.originalLanguageVoiceName || "",
                           };
+                          const showOrigLangVoiceRow = Boolean(
+                            activeJob.reviewDraft?.originalLanguageCode &&
+                              activeJob.reviewDraft.originalLanguageCode !== "en" &&
+                              (activeJob.options.importOriginalLanguageText ||
+                                entry.originalLanguageVoiceId ||
+                                ch.originalLanguageVoiceId),
+                          );
+                          const origLangLabel =
+                            activeJob.reviewDraft?.originalLanguage ||
+                            activeJob.reviewDraft?.originalLanguageCode?.toUpperCase() ||
+                            "Original";
                           const spriteUrl = spritePreviewUrls[ch.id];
                           const isNarrator = ch.id === "narrator";
                           const isRegenThis = regeneratingSpriteCharId === ch.id;
                           return (
                             <div
                               key={ch.id}
-                              className="px-2.5 py-1.5 grid grid-cols-12 gap-2 items-center text-xs"
+                              className="px-2.5 py-1.5 space-y-1.5 text-xs"
                             >
-                              <div className="col-span-5 flex items-center gap-2 min-w-0">
-                                {!isNarrator && (
-                                  <div className="w-8 h-10 rounded overflow-hidden shrink-0 border border-[#96784e] dark:border-[#352c23] bg-[#f4efe4] dark:bg-[#211c18] flex items-center justify-center">
-                                    {spriteUrl ? (
-                                      <img
-                                        src={spriteUrl}
-                                        alt={ch.name}
-                                        className="w-full h-full object-cover"
-                                      />
-                                    ) : (
-                                      <span className="text-[10px] font-bold text-[#8b7355]">
-                                        {ch.name.slice(0, 1).toUpperCase()}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                                <div className="min-w-0 flex-1">
-                                  <div className="truncate">
-                                    <span className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
-                                      {ch.name}
-                                    </span>{" "}
-                                    <span className="text-[10px] text-[#8b7355]">
-                                      ({ch.gender[0].toUpperCase()})
-                                    </span>
-                                  </div>
+                              <div className="grid grid-cols-12 gap-2 items-center">
+                                <div className="col-span-5 flex items-center gap-2 min-w-0">
                                   {!isNarrator && (
-                                    <div className="flex items-center gap-1.5 mt-0.5">
-                                      <span
-                                        className={cn(
-                                          "text-[10px] font-medium",
-                                          ch.hasSpriteDraft
-                                            ? "text-emerald-700 dark:text-emerald-400"
-                                            : ch.hasExistingSprite
-                                              ? "text-sky-700 dark:text-sky-400"
-                                              : "text-[#8b7355]",
-                                        )}
-                                      >
-                                        {ch.hasSpriteDraft
-                                          ? "Staged"
-                                          : ch.hasExistingSprite
-                                            ? "Preserved"
-                                            : "No sprite"}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        disabled={Boolean(regeneratingSpriteCharId)}
-                                        onClick={() => void handleRegenerateSprite(ch.id)}
-                                        className="text-[10px] text-[#8b7355] hover:text-[#2d1f13] dark:hover:text-[#f5efe6] underline disabled:opacity-50 inline-flex items-center gap-0.5 cursor-pointer"
-                                      >
-                                        {isRegenThis ? (
-                                          <>
-                                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                            Generating...
-                                          </>
-                                        ) : ch.hasSpriteDraft || ch.hasExistingSprite ? (
-                                          "Regen"
-                                        ) : (
-                                          "Generate"
-                                        )}
-                                      </button>
+                                    <div className="w-8 h-10 rounded overflow-hidden shrink-0 border border-[#96784e] dark:border-[#352c23] bg-[#f4efe4] dark:bg-[#211c18] flex items-center justify-center">
+                                      {spriteUrl ? (
+                                        <img
+                                          src={spriteUrl}
+                                          alt={ch.name}
+                                          className="w-full h-full object-cover"
+                                        />
+                                      ) : (
+                                        <span className="text-[10px] font-bold text-[#8b7355]">
+                                          {ch.name.slice(0, 1).toUpperCase()}
+                                        </span>
+                                      )}
                                     </div>
                                   )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate">
+                                      <span className="font-semibold text-[#21150c] dark:text-[#f5efe6]">
+                                        {ch.name}
+                                      </span>{" "}
+                                      <span className="text-[10px] text-[#8b7355]">
+                                        ({ch.gender[0].toUpperCase()})
+                                      </span>
+                                    </div>
+                                    {!isNarrator && (
+                                      <div className="flex items-center gap-1.5 mt-0.5">
+                                        <span
+                                          className={cn(
+                                            "text-[10px] font-medium",
+                                            ch.hasSpriteDraft
+                                              ? "text-emerald-700 dark:text-emerald-400"
+                                              : ch.hasExistingSprite
+                                                ? "text-sky-700 dark:text-sky-400"
+                                                : "text-[#8b7355]",
+                                          )}
+                                        >
+                                          {ch.hasSpriteDraft
+                                            ? "Staged"
+                                            : ch.hasExistingSprite
+                                              ? "Preserved"
+                                              : "No sprite"}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          disabled={Boolean(regeneratingSpriteCharId)}
+                                          onClick={() => void handleRegenerateSprite(ch.id)}
+                                          className="text-[10px] text-[#8b7355] hover:text-[#2d1f13] dark:hover:text-[#f5efe6] underline disabled:opacity-50 inline-flex items-center gap-0.5 cursor-pointer"
+                                        >
+                                          {isRegenThis ? (
+                                            <>
+                                              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                              Generating...
+                                            </>
+                                          ) : ch.hasSpriteDraft || ch.hasExistingSprite ? (
+                                            "Regen"
+                                          ) : (
+                                            "Generate"
+                                          )}
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
+                                <input
+                                  type="text"
+                                  value={entry.voiceName}
+                                  onChange={(e) =>
+                                    setReviewVoices((prev) => ({
+                                      ...prev,
+                                      [ch.id]: { ...entry, voiceName: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="English Voice Name"
+                                  className="col-span-3 h-7 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-[11px]"
+                                />
+                                <input
+                                  type="text"
+                                  value={entry.voiceId}
+                                  onChange={(e) =>
+                                    setReviewVoices((prev) => ({
+                                      ...prev,
+                                      [ch.id]: { ...entry, voiceId: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="English Voice ID"
+                                  className="col-span-4 h-7 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-[10px] font-mono"
+                                />
                               </div>
-                              <input
-                                type="text"
-                                value={entry.voiceName}
-                                onChange={(e) =>
-                                  setReviewVoices((prev) => ({
-                                    ...prev,
-                                    [ch.id]: { ...entry, voiceName: e.target.value },
-                                  }))
-                                }
-                                placeholder="Voice Name"
-                                className="col-span-3 h-7 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-[11px]"
-                              />
-                              <input
-                                type="text"
-                                value={entry.voiceId}
-                                onChange={(e) =>
-                                  setReviewVoices((prev) => ({
-                                    ...prev,
-                                    [ch.id]: { ...entry, voiceId: e.target.value },
-                                  }))
-                                }
-                                placeholder="ElevenLabs Voice ID"
-                                className="col-span-4 h-7 px-2 rounded bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-[10px] font-mono"
-                              />
+
+                              {showOrigLangVoiceRow && (
+                                <div className="grid grid-cols-12 gap-2 items-center">
+                                  <div className="col-span-5 pl-1 flex items-center gap-1.5 text-[10px] text-emerald-800 dark:text-emerald-300 font-medium truncate">
+                                    <Globe className="w-3 h-3 shrink-0 opacity-80" />
+                                    <span className="truncate">{origLangLabel} Voice</span>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={entry.originalLanguageVoiceName || ""}
+                                    onChange={(e) =>
+                                      setReviewVoices((prev) => ({
+                                        ...prev,
+                                        [ch.id]: {
+                                          ...entry,
+                                          originalLanguageVoiceName: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder={`${origLangLabel} Voice Name`}
+                                    className="col-span-3 h-7 px-2 rounded bg-[#ede1cc] dark:bg-[#161c17] border border-emerald-700/40 dark:border-emerald-700/60 text-[11px]"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={entry.originalLanguageVoiceId || ""}
+                                    onChange={(e) =>
+                                      setReviewVoices((prev) => ({
+                                        ...prev,
+                                        [ch.id]: {
+                                          ...entry,
+                                          originalLanguageVoiceId: e.target.value,
+                                        },
+                                      }))
+                                    }
+                                    placeholder={`${origLangLabel} Voice ID`}
+                                    className="col-span-4 h-7 px-2 rounded bg-[#ede1cc] dark:bg-[#161c17] border border-emerald-700/40 dark:border-emerald-700/60 text-[10px] font-mono"
+                                  />
+                                </div>
+                              )}
                             </div>
                           );
                         })}
@@ -2332,6 +2876,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 Voices:{" "}
                 <strong>
                   {activeJob.result.voicesAssigned}
+                  {(activeJob.result.originalLanguageVoicesAssigned || 0) > 0
+                    ? ` + ${activeJob.result.originalLanguageVoicesAssigned} ${activeJob.originalLanguage || activeJob.originalLanguageCode || "original"}`
+                    : ""}
                   {activeJob.result.voiceRegistrySynced ? " (S3 Registry Synced)" : ""}
                 </strong>
               </span>
@@ -2514,8 +3061,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         </div>
       )}
 
-      {/* Step 1: Choose Source (hidden while a single-book job is active so focus stays on that book) */}
-      {!activeJob && (
+      {/* Step 1: Choose Source (hidden while a single-book job is active or in Native-Language-Only Reimport mode) */}
+      {!activeJob && !(isReimportMode && reimportOptions.nativeLanguageOnly) && (
       <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -2964,7 +3511,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       )}
 
       {/* Step 2: Configure Import, Mode & Interactive Cost Estimator */}
-      {!activeJob && analysis && liveEstimate && (
+      {!activeJob && !(isReimportMode && reimportOptions.nativeLanguageOnly) && analysis && liveEstimate && (
         <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded-lg p-4 sm:p-5 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -3427,6 +3974,253 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 </p>
               </div>
             </label>
+
+            {/* Optional Authoritative Original-Language Verbatim Text Import */}
+            <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-2.5">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(options.importOriginalLanguageText)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setOptions((o) => ({
+                      ...o,
+                      importOriginalLanguageText: checked,
+                      ...(checked &&
+                      isReimportMode &&
+                      !o.originalLanguageSourceUrl &&
+                      reimportSnapshot?.metadataAudit.originalLanguageSourceUrl
+                        ? {
+                            originalLanguageSourceUrl:
+                              reimportSnapshot.metadataAudit.originalLanguageSourceUrl,
+                            originalLanguageCode:
+                              reimportSnapshot.metadataAudit.originalLanguageCode || o.originalLanguageCode,
+                            originalLanguageName:
+                              reimportSnapshot.metadataAudit.originalLanguage || o.originalLanguageName,
+                          }
+                        : {}),
+                    }));
+                  }}
+                  className="mt-0.5 accent-[#8b7355]"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5 flex-wrap">
+                    <Globe className="w-3.5 h-3.5 text-[#8b7355]" />
+                    <span>Import Original Authored Language Text (Verbatim)</span>
+                    <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[#cbb48f] dark:bg-[#2a231c] text-[#5c4d3c] dark:text-[#c4b5a0]">
+                      Optional
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                    Fetches verbatim text in the book&apos;s originally authored language from an
+                    authoritative public-domain archive (Wikisource, Project Gutenberg, Sefaria,
+                    Perseus, SuttaCentral, CText, etc.) and aligns passages line-by-line (auto-skipped
+                    if originally authored in English).
+                  </p>
+                </div>
+              </label>
+
+              {options.importOriginalLanguageText && (
+                <div className="pt-2 border-t border-[#c5b095]/70 dark:border-[#2e261f] space-y-2.5 pl-6">
+                  <label className="flex items-start gap-2.5 p-2 rounded-md bg-[#ede1cc]/70 dark:bg-[#141210] border border-[#c5b095] dark:border-[#2e261f] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={options.castOriginalLanguageVoices !== false}
+                      disabled={Boolean(analysis && !analysis.capabilities.elevenLabsReady)}
+                      onChange={(e) =>
+                        setOptions((o) => ({
+                          ...o,
+                          castOriginalLanguageVoices: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 accent-[#8b7355]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5 flex-wrap">
+                        <Mic className="w-3.5 h-3.5 text-[#8b7355]" />
+                        <span>Cast Additional Original-Language Voices (ElevenLabs)</span>
+                        {isReimportMode &&
+                          (reimportSnapshot?.characterAudit.originalLanguageVoiceCount || 0) > 0 && (
+                            <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-900/15 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-200">
+                              {reimportSnapshot?.characterAudit.originalLanguageVoiceCount} existing
+                            </span>
+                          )}
+                      </div>
+                      <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                        Casts a dedicated native-language narrator &amp; character voice ensemble
+                        for the original authored language alongside English voices (saved per
+                        language and used automatically when reading in that language).
+                      </p>
+                    </div>
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b] mb-1">
+                        Original Language (Optional)
+                      </label>
+                      <select
+                        value={options.originalLanguageCode || ""}
+                        onChange={(e) => {
+                          const code = e.target.value;
+                          const labelMap: Record<string, string> = {
+                            "": "",
+                            fr: "French",
+                            es: "Spanish",
+                            de: "German",
+                            it: "Italian",
+                            pt: "Portuguese",
+                            ru: "Russian",
+                            uk: "Ukrainian",
+                            ja: "Japanese",
+                            zh: "Chinese",
+                            ko: "Korean",
+                            ar: "Arabic",
+                            he: "Hebrew",
+                            arc: "Aramaic",
+                            pi: "Pali",
+                            grc: "Ancient Greek",
+                            la: "Latin",
+                            sa: "Sanskrit",
+                            no: "Norwegian",
+                            sv: "Swedish",
+                            pl: "Polish",
+                          };
+                          setOptions((o) => ({
+                            ...o,
+                            originalLanguageCode: code,
+                            originalLanguageName: labelMap[code] || "",
+                          }));
+                        }}
+                        className="w-full h-8 px-2 rounded bg-[#ede1cc] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
+                      >
+                        <option value="">Auto-detect original language</option>
+                        <option value="fr">French (Français)</option>
+                        <option value="es">Spanish (Español)</option>
+                        <option value="de">German (Deutsch)</option>
+                        <option value="it">Italian (Italiano)</option>
+                        <option value="pt">Portuguese (Português)</option>
+                        <option value="ru">Russian (Русский)</option>
+                        <option value="uk">Ukrainian (Українська)</option>
+                        <option value="ja">Japanese (日本語)</option>
+                        <option value="zh">Chinese / Classical Chinese (中文)</option>
+                        <option value="ko">Korean (한국어)</option>
+                        <option value="ar">Arabic (العربية)</option>
+                        <option value="he">Hebrew (עברית)</option>
+                        <option value="arc">Aramaic (ארמית)</option>
+                        <option value="pi">Pali (Pāli)</option>
+                        <option value="grc">Ancient Greek (Ἑλληνική)</option>
+                        <option value="la">Latin (Latina)</option>
+                        <option value="sa">Sanskrit (संस्कृतम्)</option>
+                        <option value="no">Norwegian (Norsk)</option>
+                        <option value="sv">Swedish (Svenska)</option>
+                        <option value="pl">Polish (Polski)</option>
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-bold uppercase tracking-wider text-[#6b5d4d] dark:text-[#a89b8b] mb-1">
+                        Authoritative Verbatim Source URL (Leave Blank to Auto-Discover)
+                      </label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="url"
+                          value={options.originalLanguageSourceUrl || ""}
+                          onChange={(e) =>
+                            setOptions((o) => ({
+                              ...o,
+                              originalLanguageSourceUrl: e.target.value,
+                              originalLanguageSourceLabel: e.target.value ? o.originalLanguageSourceLabel : "",
+                            }))
+                          }
+                          placeholder="https://fr.wikisource.org/wiki/... or https://www.gutenberg.org/..."
+                          className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[#ede1cc] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] text-xs"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isSearchingOrigLang}
+                          onClick={() => void handleSearchOriginalLanguageSources()}
+                          className="h-8 px-2.5 text-xs shrink-0 border-[#8b7355] text-[#21150c] dark:text-[#f5efe6]"
+                        >
+                          {isSearchingOrigLang ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />
+                          ) : (
+                            <Search className="w-3.5 h-3.5 mr-1" />
+                          )}
+                          Find Source
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {origLangSearchError && (
+                    <div className="text-[11px] text-red-700 dark:text-red-300">
+                      {origLangSearchError}
+                    </div>
+                  )}
+
+                  {origLangDetected && (
+                    <div className="text-[11px] text-[#5c4d3c] dark:text-[#b8afa2]">
+                      {origLangDetected.isOriginallyEnglish ? (
+                        <span>
+                          Detected original authored language: <strong>English</strong> — this stage
+                          will automatically skip unless you supply an explicit source URL.
+                        </span>
+                      ) : (
+                        <span>
+                          Detected: <strong>{origLangDetected.languageName}</strong> (
+                          <code>{origLangDetected.languageCode}</code>) · Native title:{" "}
+                          <strong>{origLangDetected.originalTitle}</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {origLangCandidates.length > 0 && (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                      {origLangCandidates.map((cand) => {
+                        const isSelected = options.originalLanguageSourceUrl === cand.textUrl;
+                        return (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            onClick={() =>
+                              setOptions((o) => ({
+                                ...o,
+                                originalLanguageCode: cand.languageCode,
+                                originalLanguageName: cand.languageName,
+                                originalLanguageSourceUrl: cand.textUrl,
+                                originalLanguageSourceLabel: cand.sourceLabel,
+                              }))
+                            }
+                            className={cn(
+                              "w-full text-left p-2 rounded border transition-colors text-[11px] cursor-pointer",
+                              isSelected
+                                ? "bg-[#cbb48f]/70 dark:bg-amber-950/40 border-amber-600 dark:border-amber-500"
+                                : "bg-[#ede1cc]/70 dark:bg-[#141210] border-[#c5b095] dark:border-[#2e261f] hover:border-[#8b7355]",
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#21150c] dark:text-[#f5efe6] truncate">
+                                {cand.title}
+                              </span>
+                              <span className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-900/15 dark:bg-emerald-900/40 text-emerald-900 dark:text-emerald-200">
+                                {cand.qualityBadge}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#6b5d4d] dark:text-[#9c8f7f] truncate mt-0.5">
+                              {cand.textUrl}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
 
             <label className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] cursor-pointer hover:border-[#8b7355]/60 transition-colors">
               <input

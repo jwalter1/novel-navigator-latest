@@ -217,6 +217,35 @@ export interface MultiArchiveSearchResponse {
   archiveCounts: Record<DiscoverySourceArchive, number>;
 }
 
+export interface DetectedOriginalLanguageDto {
+  isOriginallyEnglish: boolean;
+  languageCode: string;
+  languageName: string;
+  originalTitle: string;
+  nativeAuthorName: string;
+  searchQueries: string[];
+  confidence: "high" | "medium" | "low";
+}
+
+export interface OriginalLanguageSourceCandidateDto {
+  id: string;
+  title: string;
+  author: string;
+  languageCode: string;
+  languageName: string;
+  sourceLabel: string;
+  authorityTier: "authoritative" | "scholarly" | "archive";
+  format: "wikisource" | "sefaria" | "txt" | "epub" | "html";
+  textUrl: string;
+  qualityBadge: string;
+  notes?: string;
+}
+
+export interface OriginalLanguageSearchResponse {
+  detected: DetectedOriginalLanguageDto;
+  candidates: OriginalLanguageSourceCandidateDto[];
+}
+
 export interface SourceCleaningOptions {
   stripFrontBackMatter: boolean;
   scrubOcrArtifacts: boolean;
@@ -269,6 +298,7 @@ export interface ReimportPreservationOptions {
   cleanStaleAudio: boolean;
   cleanStaleSceneBackgrounds: boolean;
   useAdaptiveSourceParser: boolean;
+  nativeLanguageOnly?: boolean;
 }
 
 export const DEFAULT_REIMPORT_PRESERVATION_OPTIONS: ReimportPreservationOptions = {
@@ -280,6 +310,7 @@ export const DEFAULT_REIMPORT_PRESERVATION_OPTIONS: ReimportPreservationOptions 
   cleanStaleAudio: true,
   cleanStaleSceneBackgrounds: true,
   useAdaptiveSourceParser: true,
+  nativeLanguageOnly: false,
 };
 
 export interface SourceParseReport {
@@ -306,6 +337,10 @@ export interface ReimportSnapshotSummary {
     hasOpenLibraryWorkId?: boolean;
     hasWikipediaUrl?: boolean;
     hasTranslatedBy?: boolean;
+    hasOriginalLanguageText?: boolean;
+    originalLanguage?: string | null;
+    originalLanguageCode?: string | null;
+    originalLanguageSourceUrl?: string | null;
     canPreserveDirectly: boolean;
   };
   cover: {
@@ -325,6 +360,7 @@ export interface ReimportSnapshotSummary {
     principalCharacterIds?: string[];
     validVoiceCharacterIds: string[];
     invalidOrMissingVoiceIds: string[];
+    originalLanguageVoiceCount?: number;
     sparseProfileIds: string[];
     spriteCharacterIds: string[];
     principalSpriteCharacterIds?: string[];
@@ -504,6 +540,8 @@ export interface ImportReviewCharacterSummary {
   isMain: boolean;
   voiceId?: string;
   voiceName?: string;
+  originalLanguageVoiceId?: string;
+  originalLanguageVoiceName?: string;
   hasSpriteDraft?: boolean;
   hasExistingSprite?: boolean;
 }
@@ -528,6 +566,14 @@ export interface ImportReviewDraft {
   wikidataId?: string;
   openLibraryWorkId?: string;
   wikipediaUrl?: string;
+  originalLanguage?: string;
+  originalLanguageCode?: string;
+  originalLanguageSourceUrl?: string;
+  originalLanguageSourceLabel?: string;
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageAlignedLines?: number;
+  originalLanguageTotalLines?: number;
+  originalLanguageNotes?: string;
   hasCoverDraft: boolean;
   coverRevision: number;
   coverCritic: CoverCriticResult | null;
@@ -535,6 +581,8 @@ export interface ImportReviewDraft {
   spritesGeneratedCount?: number;
   spritesPreservedCount?: number;
   voiceAuditSummary: string | null;
+  originalLanguageVoicesAssigned?: number;
+  originalLanguageVoiceAuditSummary?: string | null;
   validationReport: ImportValidationReport | null;
   characters: ImportReviewCharacterSummary[];
   chapterTitles: string[];
@@ -545,6 +593,7 @@ export interface ClientImportJobSnapshot {
   novelId: string;
   queueItemId?: string;
   isReimport?: boolean;
+  nativeLanguageOnly?: boolean;
   title: string;
   author: string;
   status: "queued" | "running" | "awaiting_review" | "completed" | "failed" | "cancelled";
@@ -555,6 +604,16 @@ export interface ClientImportJobSnapshot {
   resumeCount?: number;
   completedChapters: number;
   abridgedCompletedChapters: number;
+  originalLanguageCompletedChapters?: number;
+  originalLanguage?: string;
+  originalLanguageCode?: string;
+  originalLanguageSourceUrl?: string;
+  originalLanguageSourceLabel?: string;
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageAlignedLines?: number;
+  originalLanguageTotalLines?: number;
+  originalLanguageVoicesAssigned?: number;
+  originalLanguageVoiceAuditSummary?: string | null;
   totalChapters: number;
   startedAt: number;
   updatedAt: number;
@@ -580,6 +639,7 @@ export interface ClientImportJobSnapshot {
     spritesGenerated?: number;
     spritesPreserved?: number;
     voicesAssigned: number;
+    originalLanguageVoicesAssigned?: number;
     voiceRegistrySynced: boolean;
     searchIndexed: boolean;
     embeddingsGenerated: number;
@@ -619,6 +679,34 @@ export async function searchMultiArchiveBookSources(
       wikisource: 0,
       web_search: 0,
     },
+  };
+}
+
+export async function searchOriginalLanguageSources(params: {
+  title: string;
+  author?: string;
+  year?: string;
+  translatedBy?: string;
+  languageCode?: string;
+  languageName?: string;
+  includeWebSearch?: boolean;
+}): Promise<OriginalLanguageSearchResponse> {
+  const queryParams = new URLSearchParams({ title: params.title.trim() });
+  if (params.author?.trim()) queryParams.set("author", params.author.trim());
+  if (params.year?.trim()) queryParams.set("year", params.year.trim());
+  if (params.translatedBy?.trim()) queryParams.set("translatedBy", params.translatedBy.trim());
+  if (params.languageCode?.trim()) queryParams.set("languageCode", params.languageCode.trim());
+  if (params.languageName?.trim()) queryParams.set("languageName", params.languageName.trim());
+  if (params.includeWebSearch === false) queryParams.set("web", "0");
+
+  const res = await fetch(`/api/import/search-original-sources?${queryParams.toString()}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to search authoritative original-language sources");
+  }
+  return {
+    detected: data.detected,
+    candidates: Array.isArray(data.candidates) ? data.candidates : [],
   };
 }
 
@@ -687,7 +775,7 @@ export async function fetchReimportSnapshot(novelId: string): Promise<{
 }
 
 export async function startBookImportJob(payload: {
-  analysisToken: string;
+  analysisToken?: string;
   novelId: string;
   title: string;
   author: string;
@@ -972,6 +1060,8 @@ export async function updateImportReview(
       characterId: string;
       voiceId: string;
       voiceName: string;
+      originalLanguageVoiceId?: string;
+      originalLanguageVoiceName?: string;
     }>;
   },
 ): Promise<ClientImportJobSnapshot> {
@@ -1342,6 +1432,8 @@ export interface HeadlessBatchSettingsDto {
   autoPublish: boolean;
   continueOnError: boolean;
   includeAbridged: boolean;
+  importOriginalLanguageText?: boolean;
+  castOriginalLanguageVoices?: boolean;
   generateCover: boolean;
   runCoverCritic: boolean;
   generateSprites: boolean;
@@ -1558,7 +1650,7 @@ export async function warmupHeadlessImportWorkers(opts?: {
   probeCount?: number;
   timeoutMs?: number;
 }): Promise<HeadlessWarmupClusterSummaryDto> {
-  const probeCount = Math.max(1, Math.min(6, Math.round(opts?.probeCount ?? 3)));
+  const probeCount = Math.max(1, Math.min(12, Math.round(opts?.probeCount ?? 6)));
   const timeoutMs = Math.max(1500, Math.min(20_000, Math.round(opts?.timeoutMs ?? 8_000)));
 
   const runSingleProbe = async (): Promise<HeadlessWarmupResponseDto | null> => {
@@ -1634,7 +1726,7 @@ export async function startHeadlessImportBatch(payload: {
 }): Promise<HeadlessWorkerStatusResponseDto> {
   if (!payload.skipWarmup) {
     const warmup = await warmupHeadlessImportWorkers({
-      probeCount: payload.items.length > 1 ? 3 : 1,
+      probeCount: payload.items.length > 1 ? Math.min(8, Math.max(5, payload.items.length)) : 1,
       timeoutMs: 8_000,
     }).catch(() => null);
     if (warmup && warmup.probedInstances.length > 0 && !warmup.ready) {
@@ -1663,7 +1755,10 @@ export async function startHeadlessImportBatch(payload: {
 
   // Nudge sibling warm containers to immediately discover and join a multi-book distributed batch
   if (!payload.skipWarmup && parsed.distributedMode && payload.items.length > 1) {
-    void warmupHeadlessImportWorkers({ probeCount: 2, timeoutMs: 5_000 }).catch(() => {});
+    void warmupHeadlessImportWorkers({
+      probeCount: Math.min(8, Math.max(5, payload.items.length)),
+      timeoutMs: 5_000,
+    }).catch(() => {});
   }
   return parsed;
 }
@@ -1685,7 +1780,7 @@ export async function resumeHeadlessImportBatch(
 ): Promise<HeadlessWorkerStatusResponseDto> {
   if (!opts?.skipWarmup) {
     const warmup = await warmupHeadlessImportWorkers({
-      probeCount: 3,
+      probeCount: 6,
       timeoutMs: 8_000,
     }).catch(() => null);
     if (warmup && warmup.probedInstances.length > 0 && !warmup.ready) {
@@ -1712,7 +1807,7 @@ export async function resumeHeadlessImportBatch(
   const parsed = parseHeadlessStatusResponse(data);
 
   if (!opts?.skipWarmup && parsed.distributedMode) {
-    void warmupHeadlessImportWorkers({ probeCount: 2, timeoutMs: 5_000 }).catch(() => {});
+    void warmupHeadlessImportWorkers({ probeCount: 6, timeoutMs: 5_000 }).catch(() => {});
   }
   return parsed;
 }

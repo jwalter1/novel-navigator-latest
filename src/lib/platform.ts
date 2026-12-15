@@ -145,10 +145,20 @@ export function resolveCdnAssetUrl(url: string): string | null {
       (apiBase && parsed.origin === new URL(apiBase).origin);
     if (!isSameOrApiOrigin) return null;
 
+    const hasCacheBustParam =
+      parsed.searchParams.has('v') ||
+      parsed.searchParams.has('t') ||
+      parsed.searchParams.has('cb');
+
     // 1. /api/s3/get?key=<eligibleMediaKey>
     if (parsed.pathname === '/api/s3/get') {
       const key = parsed.searchParams.get('key') || '';
       if (!isCdnEligibleS3Key(key)) return null;
+      // CloudFront's cache policy ignores query strings; bypass CDN for explicitly
+      // cache-busted cover images so newly updated covers appear immediately.
+      if (hasCacheBustParam && key.toLowerCase().startsWith('covers/')) {
+        return null;
+      }
       return buildCdnUrlForKey(cdnBase, key, parsed.searchParams);
     }
 
@@ -157,6 +167,7 @@ export function resolveCdnAssetUrl(url: string): string | null {
       /^\/images\/covers\/thumbs\/([a-z0-9._-]+)\.jpg$/i,
     );
     if (coverThumbMatch) {
+      if (hasCacheBustParam) return null;
       return buildCdnUrlForKey(
         cdnBase,
         `covers/thumbs/${coverThumbMatch[1]}.jpg`,
@@ -168,6 +179,7 @@ export function resolveCdnAssetUrl(url: string): string | null {
       /^\/images\/covers\/([a-z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i,
     );
     if (coverMatch) {
+      if (hasCacheBustParam) return null;
       return buildCdnUrlForKey(cdnBase, `covers/${coverMatch[1]}`, parsed.searchParams);
     }
 

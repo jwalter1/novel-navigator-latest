@@ -360,6 +360,9 @@ export async function guardS3AccessMiddleware(
   const method = req.method.toUpperCase();
   const bodyObj = req.body && typeof req.body === "object" ? req.body : undefined;
   const key = normalizeS3ObjectKey(bodyObj?.key ?? req.query.key);
+  const liveKey = normalizeS3ObjectKey(bodyObj?.liveKey ?? req.query.liveKey);
+  const rawVersionId = bodyObj?.versionId ?? req.query.versionId;
+  const versionId = typeof rawVersionId === "string" ? rawVersionId.trim() : "";
   const prefix = normalizeS3ObjectKey(bodyObj?.prefix ?? req.query.prefix);
   const sourceKey = normalizeS3ObjectKey(bodyObj?.sourceKey ?? req.query.sourceKey);
   const destinationKey = normalizeS3ObjectKey(
@@ -371,9 +374,14 @@ export async function guardS3AccessMiddleware(
   const hasInvalidNovelId =
     Boolean(novelId) &&
     (hasUnsafePathSegments(novelId) || novelId.includes("/") || novelId.includes("\\"));
+  const hasInvalidVersionId =
+    Boolean(versionId) &&
+    (hasUnsafePathSegments(versionId) || versionId.includes("/") || versionId.includes("\\"));
 
   if (
     hasUnsafePathSegments(key) ||
+    hasUnsafePathSegments(liveKey) ||
+    hasInvalidVersionId ||
     hasUnsafePathSegments(prefix) ||
     hasUnsafePathSegments(sourceKey) ||
     hasUnsafePathSegments(destinationKey) ||

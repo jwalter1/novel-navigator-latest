@@ -1,9 +1,6 @@
-import crypto from "crypto";
 import fs from "fs";
-import os from "os";
 import path from "path";
-import { execFile } from "child_process";
-import { promisify } from "util";
+import sharp from "sharp";
 import type { Express, RequestHandler } from "express";
 import {
   CopyObjectCommand,
@@ -19,8 +16,21 @@ import {
   updateThematicBackgroundsInS3Catalog,
   type ThematicCatalogBundlePayload,
 } from "./catalogStore.ts";
-
-const execFileAsync = promisify(execFile);
+import {
+  archiveLiveAssetVersion,
+  createArchiveStorageBackend,
+  deleteArchivedAssetVersion,
+  isArchivedOrInternalAssetKey,
+  listAssetVersions,
+  restoreArchivedAssetVersion,
+  stripEmbeddedImagesFromJson,
+} from "./stageImageArchive.ts";
+import {
+  canAccessAdaptations,
+  extractNovelIdFromS3Key,
+  getAdaptationNovelIdsSet,
+  isAdminOnlyMetadataS3Key,
+} from "./adaptationAccess.ts";
 
 export interface S3CoverCacheEntry {
   buffer: Buffer;
@@ -50,39 +60,27 @@ async function convertImageBufferToOptimizedJpeg(
   rawBuffer: Buffer,
   keyStr: string,
 ): Promise<Buffer> {
-  const token = crypto.randomBytes(8).toString("hex");
-  const tmpIn = path.join(os.tmpdir(), `s3-upload-in-${token}.img`);
-  const tmpOut = path.join(os.tmpdir(), `s3-upload-out-${token}.jpg`);
   const isSprite = keyStr.toLowerCase().includes("/sprites/");
-  const resizeTarget = isSprite ? "600x800>" : "1440x900>";
+  const maxWidth = isSprite ? 600 : 1440;
+  const maxHeight = isSprite ? 800 : 900;
   try {
-    await fs.promises.writeFile(tmpIn, rawBuffer);
-    await execFileAsync(
-      "convert",
-      [
-        tmpIn,
-        "-resize",
-        resizeTarget,
-        "-strip",
-        "-sampling-factor",
-        "4:2:0",
-        "-interlace",
-        "Plane",
-        "-quality",
-        "82",
-        tmpOut,
-      ],
-      { timeout: 25_000 },
-    );
-    return await fs.promises.readFile(tmpOut);
+    return await sharp(rawBuffer)
+      .resize({
+        width: maxWidth,
+        height: maxHeight,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .flatten({ background: "#141210" })
+      .jpeg({
+        quality: 82,
+        progressive: true,
+        chromaSubsampling: "4:2:0",
+      })
+      .toBuffer();
   } catch (convErr) {
-    console.warn(`[S3 Upload] ImageMagick JPEG optimize fallback for ${keyStr}:`, convErr);
+    console.warn(`[S3 Upload] Sharp JPEG optimize fallback for ${keyStr}:`, convErr);
     return rawBuffer;
-  } finally {
-    await Promise.all([
-      fs.promises.unlink(tmpIn).catch(() => {}),
-      fs.promises.unlink(tmpOut).catch(() => {}),
-    ]);
   }
 }
 
@@ -163,7 +161,10 @@ export function registerS3StorageRoutes(
     }
 
     try {
-      const buffer = Buffer.from(JSON.stringify(req.body), "utf-8");
+      const payloadToStore = String(key).toLowerCase().endsWith(".json")
+        ? stripEmbeddedImagesFromJson(req.body)
+        : req.body;
+      const buffer = Buffer.from(JSON.stringify(payloadToStore), "utf-8");
 
       const command = new PutObjectCommand({
         Bucket: bucket,
@@ -183,9 +184,21 @@ export function registerS3StorageRoutes(
     }
   });
 
-  // S3 Upload Route (normalizes all uploaded images to optimized progressive JPEG)
+  const archiveBackend = createArchiveStorageBackend({
+    getS3Client,
+    getS3Bucket,
+  });
+
+  // S3 Upload Route (normalizes all uploaded images to optimized progressive JPEG
+  // and automatically archives any existing live stage image into /_archive/ before overwriting)
   app.post("/api/s3/upload", async (req, res) => {
-    const { key: rawKey, base64Data, contentType } = req.body;
+    const {
+      key: rawKey,
+      base64Data,
+      contentType,
+      skipAutoArchive,
+      archiveReason,
+    } = req.body;
     const client = getS3Client();
     const bucket = getS3Bucket();
 
@@ -209,6 +222,25 @@ export function registerS3StorageRoutes(
         finalContentType = "image/jpeg";
       }
 
+      // Automatically archive the existing live image BEFORE overwriting so no stage version is ever lost
+      let archivedVersion = undefined;
+      if (isImageUpload && !skipAutoArchive) {
+        try {
+          const archiveRes = await archiveLiveAssetVersion(archiveBackend, {
+            liveKey: key,
+            reason: typeof archiveReason === "string" && archiveReason.trim()
+              ? archiveReason.trim()
+              : "overwrite",
+            incomingBuffer: buffer,
+          });
+          if (archiveRes.archived && archiveRes.version) {
+            archivedVersion = archiveRes.version;
+          }
+        } catch (archiveErr) {
+          console.warn(`[S3 Upload] Pre-overwrite archival warning for ${key}:`, archiveErr);
+        }
+      }
+
       const command = new PutObjectCommand({
         Bucket: bucket,
         Key: key,
@@ -225,7 +257,12 @@ export function registerS3StorageRoutes(
         invalidateNovelAssetsBundleCache(key);
       }
       const proxyUrl = `/api/s3/get?key=${encodeURIComponent(key)}`;
-      res.json({ success: true, url: proxyUrl, key });
+      res.json({
+        success: true,
+        url: proxyUrl,
+        key,
+        ...(archivedVersion ? { archivedVersion } : {}),
+      });
     } catch (error) {
       console.error("S3 Upload failed:", error);
       res.status(400).json({ error: "S3 upload failed" });
@@ -268,7 +305,21 @@ export function registerS3StorageRoutes(
         continuationToken = response.NextContinuationToken;
       }
 
+      if (!canAccessAdaptations(req)) {
+        const adaptationIds = await getAdaptationNovelIdsSet({
+          getS3Client,
+          getS3Bucket,
+        });
+        allItems = allItems.filter((item) => {
+          const itemKey = String(item?.key || "");
+          if (isAdminOnlyMetadataS3Key(itemKey)) return false;
+          const novelId = extractNovelIdFromS3Key(itemKey);
+          return !(novelId && adaptationIds.has(novelId));
+        });
+      }
+
       res.setHeader("Content-Type", "application/json");
+      res.setHeader("Vary", "Authorization");
       res.json({ success: true, items: allItems });
     } catch (error: any) {
       console.error("S3 List failed:", error);
@@ -468,7 +519,7 @@ export function registerS3StorageRoutes(
         const filename = key.split("/").pop() || "";
         const lowerKey = key.toLowerCase();
         const isImage = imageExtensions.some((ext) => filename.toLowerCase().endsWith(ext));
-        if (!isImage || filename.includes("_hist_")) return;
+        if (!isImage || isArchivedOrInternalAssetKey(key)) return;
 
         const normalizedName = filename.replace(/\.(jpg|jpeg)$/i, "");
         const isUnabridged = lowerKey.includes("/unabridged/");
@@ -539,8 +590,14 @@ export function registerS3StorageRoutes(
     }
 
     try {
+      const sanitizedData =
+        typeof data === "string"
+          ? data
+          : String(key).toLowerCase().endsWith(".json")
+            ? stripEmbeddedImagesFromJson(data)
+            : data;
       const buffer = Buffer.from(
-        typeof data === "string" ? data : JSON.stringify(data),
+        typeof sanitizedData === "string" ? sanitizedData : JSON.stringify(sanitizedData),
         "utf-8",
       );
 
@@ -561,6 +618,82 @@ export function registerS3StorageRoutes(
     }
   });
 
+  // Stage Image Version Archive: list all archived versions for a live asset key
+  app.get("/api/s3/versions", async (req, res) => {
+    const key = String(req.query.key || "").trim();
+    if (!key || !isValidS3Key(key)) {
+      return res.status(400).json({ error: "Missing or invalid key" });
+    }
+    try {
+      const result = await listAssetVersions(archiveBackend, key);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      console.error("S3 list versions failed:", error);
+      res.status(500).json({ error: "Failed to list archived versions", message: error?.message });
+    }
+  });
+
+  // Stage Image Version Archive: explicitly archive the current live image before an overwrite
+  app.post("/api/s3/archive-version", async (req, res) => {
+    const key = String(req.body?.key || req.body?.liveKey || "").trim();
+    if (!key || !isValidS3Key(key)) {
+      return res.status(400).json({ error: "Missing or invalid key" });
+    }
+    try {
+      const result = await archiveLiveAssetVersion(archiveBackend, {
+        liveKey: key,
+        reason: typeof req.body?.reason === "string" ? req.body.reason : "manual-archive",
+        forceArchive: Boolean(req.body?.forceArchive),
+        extraMetadata:
+          req.body?.metadata && typeof req.body.metadata === "object"
+            ? req.body.metadata
+            : undefined,
+      });
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      console.error("S3 archive version failed:", error);
+      res.status(500).json({ error: "Failed to archive image version", message: error?.message });
+    }
+  });
+
+  // Stage Image Version Archive: safely restore an archived version (archives current live first!)
+  app.post("/api/s3/restore-version", async (req, res) => {
+    const liveKey = String(req.body?.liveKey || req.body?.key || "").trim();
+    const versionId = String(req.body?.versionId || "").trim();
+    if (!liveKey || !isValidS3Key(liveKey) || !versionId) {
+      return res.status(400).json({ error: "Missing or invalid liveKey or versionId" });
+    }
+    try {
+      const result = await restoreArchivedAssetVersion(archiveBackend, { liveKey, versionId });
+      if (liveKey.startsWith("covers/")) {
+        invalidateS3CoverCache(liveKey);
+      }
+      invalidateNovelAssetsBundleCache(liveKey);
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      console.error("S3 restore version failed:", error);
+      const status = /not found|missing/i.test(String(error?.message || "")) ? 404 : 500;
+      res.status(status).json({ error: "Failed to restore archived version", message: error?.message });
+    }
+  });
+
+  // Stage Image Version Archive: delete a single archived version cleanly
+  app.delete("/api/s3/versions", async (req, res) => {
+    const liveKey = String(req.body?.liveKey || req.body?.key || "").trim();
+    const versionId = String(req.body?.versionId || "").trim();
+    if (!liveKey || !isValidS3Key(liveKey) || !versionId) {
+      return res.status(400).json({ error: "Missing or invalid liveKey or versionId" });
+    }
+    try {
+      const result = await deleteArchivedAssetVersion(archiveBackend, { liveKey, versionId });
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      console.error("S3 delete version failed:", error);
+      res.status(500).json({ error: "Failed to delete archived version", message: error?.message });
+    }
+  });
+
   // Primary S3 streaming & cover-LRU cached GET proxy
   app.get("/api/s3/get", async (req, res) => {
     const { key } = req.query;
@@ -571,7 +704,10 @@ export function registerS3StorageRoutes(
       return res.status(400).json({ error: "Invalid key" });
     }
     const hasVersionParam = Boolean(req.query.v || req.query.t);
-    const cacheControlHeader = getS3ObjectCacheControl(keyStr, hasVersionParam);
+    const isPrivateAdaptationMedia = Boolean(res.locals.isPrivateAdaptationMedia);
+    const cacheControlHeader = isPrivateAdaptationMedia
+      ? "private, max-age=3600"
+      : getS3ObjectCacheControl(keyStr, hasVersionParam);
     const cacheableCover = !req.headers.range && isCacheableS3CoverKey(keyStr);
 
     if (cacheableCover) {
@@ -585,6 +721,9 @@ export function registerS3StorageRoutes(
         res.setHeader("Accept-Ranges", "bytes");
         res.setHeader("ETag", cached.etag);
         res.setHeader("Cache-Control", cacheControlHeader);
+        if (isPrivateAdaptationMedia) {
+          res.setHeader("Vary", "Authorization, Cookie");
+        }
         if (req.headers["if-none-match"] === cached.etag) {
           return res.status(304).end();
         }
@@ -635,6 +774,9 @@ export function registerS3StorageRoutes(
         res.setHeader("Accept-Ranges", "bytes");
         res.setHeader("ETag", entry.etag);
         res.setHeader("Cache-Control", cacheControlHeader);
+        if (isPrivateAdaptationMedia) {
+          res.setHeader("Vary", "Authorization, Cookie");
+        }
         if (req.headers["if-none-match"] === entry.etag) {
           return res.status(304).end();
         }
@@ -660,6 +802,9 @@ export function registerS3StorageRoutes(
       res.removeHeader("Expires");
       res.removeHeader("Surrogate-Control");
       res.setHeader("Cache-Control", cacheControlHeader);
+      if (isPrivateAdaptationMedia) {
+        res.setHeader("Vary", "Authorization, Cookie");
+      }
 
       if (response.Body) {
         const stream = response.Body as any;

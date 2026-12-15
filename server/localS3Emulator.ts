@@ -2,6 +2,15 @@ import fs from "fs";
 import path from "path";
 import type { RequestHandler } from "express";
 import type { S3Client } from "@aws-sdk/client-s3";
+import {
+  archiveLiveAssetVersion,
+  createArchiveStorageBackend,
+  deleteArchivedAssetVersion,
+  isArchivedOrInternalAssetKey,
+  listAssetVersions,
+  restoreArchivedAssetVersion,
+  stripEmbeddedImagesFromJson,
+} from "./stageImageArchive.ts";
 
 export interface LocalS3EmulatorDeps {
   getS3Client: () => S3Client | null;
@@ -89,6 +98,11 @@ export function createLocalS3EmulatorMiddleware(
 ): RequestHandler {
   const { getS3Client, getS3Bucket } = deps;
   const s3LocalDir = path.resolve(deps.s3LocalDir || path.join(process.cwd(), "s3_local"));
+  const archiveBackend = createArchiveStorageBackend({
+    getS3Client,
+    getS3Bucket,
+    s3LocalDir,
+  });
 
   return async (req, res, next) => {
     const client = getS3Client();
@@ -130,16 +144,42 @@ export function createLocalS3EmulatorMiddleware(
       }
 
       if (s3Path === "/upload") {
-        const { key, base64Data } = req.body || {};
+        const { key, base64Data, skipAutoArchive, archiveReason } = req.body || {};
         if (!key || typeof base64Data !== "string") {
           return res.status(400).json({ error: "Missing key or base64Data" });
         }
         const localPath = resolveSafeLocalS3Path(s3LocalDir, key);
         if (!localPath) return res.status(400).json({ error: "Invalid key" });
-        fs.mkdirSync(path.dirname(localPath), { recursive: true });
         const buffer = Buffer.from(base64Data, "base64");
+
+        // Archive existing live image BEFORE overwriting so no stage version is ever lost
+        let archivedVersion = undefined;
+        if (!skipAutoArchive && /\.(jpe?g|png|webp)$/i.test(String(key))) {
+          try {
+            const archiveRes = await archiveLiveAssetVersion(archiveBackend, {
+              liveKey: String(key),
+              reason:
+                typeof archiveReason === "string" && archiveReason.trim()
+                  ? archiveReason.trim()
+                  : "overwrite",
+              incomingBuffer: buffer,
+            });
+            if (archiveRes.archived && archiveRes.version) {
+              archivedVersion = archiveRes.version;
+            }
+          } catch (archiveErr) {
+            console.warn(`[S3 Emulator] Pre-overwrite archival warning for ${key}:`, archiveErr);
+          }
+        }
+
+        fs.mkdirSync(path.dirname(localPath), { recursive: true });
         fs.writeFileSync(localPath, buffer);
-        return res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
+        return res.json({
+          success: true,
+          url: `/api/s3/get?key=${encodeURIComponent(key)}`,
+          key,
+          ...(archivedVersion ? { archivedVersion } : {}),
+        });
       }
 
       if (s3Path === "/upload-json") {
@@ -148,7 +188,10 @@ export function createLocalS3EmulatorMiddleware(
         const localPath = resolveSafeLocalS3Path(s3LocalDir, key);
         if (!localPath) return res.status(400).json({ error: "Invalid key" });
         fs.mkdirSync(path.dirname(localPath), { recursive: true });
-        fs.writeFileSync(localPath, JSON.stringify(req.body, null, 2), "utf8");
+        const sanitized = String(key).toLowerCase().endsWith(".json")
+          ? stripEmbeddedImagesFromJson(req.body)
+          : req.body;
+        fs.writeFileSync(localPath, JSON.stringify(sanitized, null, 2), "utf8");
         return res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
       }
 
@@ -158,9 +201,78 @@ export function createLocalS3EmulatorMiddleware(
         const localPath = resolveSafeLocalS3Path(s3LocalDir, key);
         if (!localPath) return res.status(400).json({ error: "Invalid key" });
         fs.mkdirSync(path.dirname(localPath), { recursive: true });
-        const contentStr = typeof data === "string" ? data : JSON.stringify(data, null, 2);
+        const sanitized =
+          typeof data === "string"
+            ? data
+            : String(key).toLowerCase().endsWith(".json")
+              ? stripEmbeddedImagesFromJson(data)
+              : data;
+        const contentStr =
+          typeof sanitized === "string" ? sanitized : JSON.stringify(sanitized, null, 2);
         fs.writeFileSync(localPath, contentStr, "utf8");
         return res.json({ success: true, url: `/api/s3/get?key=${encodeURIComponent(key)}` });
+      }
+
+      if (s3Path === "/versions" && method === "GET") {
+        const key = String(req.query.key || "").trim();
+        if (!key) return res.status(400).json({ error: "Missing key" });
+        const localPath = resolveSafeLocalS3Path(s3LocalDir, key);
+        if (!localPath) return res.status(400).json({ error: "Invalid key" });
+        const result = await listAssetVersions(archiveBackend, key);
+        res.setHeader("Cache-Control", "no-store");
+        return res.json({ success: true, ...result });
+      }
+
+      if (s3Path === "/versions" && method === "DELETE") {
+        const liveKey = String(req.body?.liveKey || req.body?.key || "").trim();
+        const versionId = String(req.body?.versionId || "").trim();
+        if (!liveKey || !versionId) {
+          return res.status(400).json({ error: "Missing liveKey or versionId" });
+        }
+        if (!resolveSafeLocalS3Path(s3LocalDir, liveKey)) {
+          return res.status(400).json({ error: "Invalid liveKey" });
+        }
+        const result = await deleteArchivedAssetVersion(archiveBackend, { liveKey, versionId });
+        return res.json({ success: true, ...result });
+      }
+
+      if (s3Path === "/archive-version" && method === "POST") {
+        const key = String(req.body?.key || req.body?.liveKey || "").trim();
+        if (!key) return res.status(400).json({ error: "Missing key" });
+        if (!resolveSafeLocalS3Path(s3LocalDir, key)) {
+          return res.status(400).json({ error: "Invalid key" });
+        }
+        const result = await archiveLiveAssetVersion(archiveBackend, {
+          liveKey: key,
+          reason: typeof req.body?.reason === "string" ? req.body.reason : "manual-archive",
+          forceArchive: Boolean(req.body?.forceArchive),
+          extraMetadata:
+            req.body?.metadata && typeof req.body.metadata === "object"
+              ? req.body.metadata
+              : undefined,
+        });
+        return res.json({ success: true, ...result });
+      }
+
+      if (s3Path === "/restore-version" && method === "POST") {
+        const liveKey = String(req.body?.liveKey || req.body?.key || "").trim();
+        const versionId = String(req.body?.versionId || "").trim();
+        if (!liveKey || !versionId) {
+          return res.status(400).json({ error: "Missing liveKey or versionId" });
+        }
+        if (!resolveSafeLocalS3Path(s3LocalDir, liveKey)) {
+          return res.status(400).json({ error: "Invalid liveKey" });
+        }
+        try {
+          const result = await restoreArchivedAssetVersion(archiveBackend, { liveKey, versionId });
+          return res.json({ success: true, ...result });
+        } catch (restoreErr: any) {
+          const status = /not found|missing/i.test(String(restoreErr?.message || "")) ? 404 : 500;
+          return res.status(status).json({
+            error: "Failed to restore archived version",
+            message: restoreErr?.message,
+          });
+        }
       }
 
       if (s3Path === "/get-object-post") {
@@ -305,7 +417,7 @@ export function createLocalS3EmulatorMiddleware(
           const filename = key.split("/").pop() || "";
           const lowerKey = key.toLowerCase();
           const isImage = imageExtensions.some((ext) => filename.toLowerCase().endsWith(ext));
-          if (!isImage || filename.includes("_hist_")) continue;
+          if (!isImage || isArchivedOrInternalAssetKey(key)) continue;
 
           const normalizedName = filename.replace(/\.(jpg|jpeg)$/i, "");
           const isUnabridged = lowerKey.includes("/unabridged/");

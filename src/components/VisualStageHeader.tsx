@@ -10,6 +10,7 @@ import {
   Highlighter,
   Home,
   Image as ImageIcon,
+  Languages,
   List,
   LogIn,
   Maximize2,
@@ -33,6 +34,10 @@ import { ReaderNovelTimer } from "./ReaderNovelTimer";
 import { SessionGoalTimerButton } from "./SessionGoalTimer";
 import { ReadingSpeedControl } from "./ReadingSpeedControl";
 import { AmbientAtmosphereSelector } from "./AmbientAtmosphereSelector";
+import { LanguageSelector } from "./LanguageSelector";
+import { useLanguage } from "../contexts/LanguageContext";
+import { useNovelOutlineTranslation } from "../hooks/useTranslatedTexts";
+import { getCachedPassageTranslation } from "../services/translationService";
 
 export type VisualStageNavMenu = "chapter" | "scene" | "passage" | null;
 
@@ -139,6 +144,24 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
   const navDropdownRef = useRef<HTMLDivElement | null>(null);
   const dropdownListRef = useRef<HTMLDivElement | null>(null);
   const [navSearchQuery, setNavSearchQuery] = useState("");
+  const {
+    language,
+    languageMeta,
+    isNonEnglish,
+    translateBookText,
+    setTranslateBookText,
+    bilingualTranslation,
+    setBilingualTranslation,
+    t,
+  } = useLanguage();
+
+  const tr = useNovelOutlineTranslation({
+    metadata: novel.metadata,
+    chapters,
+    currentChapterIndex,
+    enabled: true,
+    includeAllChapters: true,
+  });
 
   // Close Chapter / Scene / Passage dropdown when clicking outside
   useEffect(() => {
@@ -191,17 +214,21 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
 
   const pinnedPositionLabels = useMemo(() => {
     const chapterNum = currentChapter?.id || currentChapterIndex + 1;
-    const chapterTitleRaw = currentChapter?.title?.trim() || `Chapter ${chapterNum}`;
-    const hasChapterPrefix = !/^chapter\b/i.test(chapterTitleRaw);
-    const chapterPrefix = hasChapterPrefix ? `Ch. ${chapterNum}` : null;
+    const chapterTitleRaw = currentChapter?.title?.trim()
+      ? tr(currentChapter.title)
+      : `${t("chapter")} ${chapterNum}`;
+    const hasChapterPrefix = !/^chapter\b/i.test(currentChapter?.title?.trim() || "");
+    const chapterPrefix = hasChapterPrefix ? `${t("chapter")} ${chapterNum}` : null;
     const chapterLabel = hasChapterPrefix
       ? `${chapterPrefix} · ${chapterTitleRaw}`
       : chapterTitleRaw;
 
     const sceneNum = currentSceneIndex + 1;
-    const sceneTitleRaw = currentScene?.title?.trim() || `Scene ${sceneNum}`;
-    const hasScenePrefix = !/^scene\b/i.test(sceneTitleRaw);
-    const scenePrefix = hasScenePrefix ? `Sc. ${sceneNum}` : null;
+    const sceneTitleRaw = currentScene?.title?.trim()
+      ? tr(currentScene.title)
+      : `${t("scene")} ${sceneNum}`;
+    const hasScenePrefix = !/^scene\b/i.test(currentScene?.title?.trim() || "");
+    const scenePrefix = hasScenePrefix ? `${t("scene")} ${sceneNum}` : null;
     const sceneLabel = hasScenePrefix
       ? `${scenePrefix} · ${sceneTitleRaw}`
       : sceneTitleRaw;
@@ -220,7 +247,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
       passageNum,
       sceneTotal,
     };
-  }, [currentChapter, currentChapterIndex, currentScene, currentSceneIndex, currentDialogueIndex]);
+  }, [currentChapter, currentChapterIndex, currentScene, currentSceneIndex, currentDialogueIndex, tr, t]);
 
   const navSearchMatches = useMemo(() => {
     if (!navSearchQuery.trim() || openNavMenu === "passage") return [];
@@ -309,7 +336,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
             )}
           >
             <Home className="w-3.5 h-3.5 xl:mr-1.5 shrink-0" />
-            <span className="hidden xl:inline">Landing Page</span>
+            <span className="hidden xl:inline">{t("landingPage")}</span>
           </Button>
 
           {/* Pinned Current Position Bar: Book · Chapter · Scene · Passage */}
@@ -325,7 +352,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
             <button
               type="button"
               onClick={onBackToBookMenu}
-              title={`Book: ${novel.metadata.title} (${activeVersion === "abridged" ? "Abridged" : "Unabridged"}) — Open Book Cover Menu`}
+              title={`${tr(novel.metadata.title)} (${activeVersion === "abridged" ? t("abridged") : t("unabridged")}) — ${t("bookMenu")}`}
               className={cn(
                 "flex items-center gap-1.5 px-2 min-[480px]:px-2.5 h-full min-w-0 max-w-[95px] sm:max-w-[140px] md:max-w-[180px] lg:max-w-[220px] text-left transition-colors cursor-pointer shrink-0",
                 isDarkMode
@@ -335,7 +362,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
             >
               <BookOpen className="w-3.5 h-3.5 shrink-0 opacity-70" />
               <span className="hidden min-[480px]:inline truncate text-xs font-serif font-semibold">
-                {novel.metadata.title}
+                {tr(novel.metadata.title)}
               </span>
             </button>
 
@@ -426,7 +453,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               )}
             >
               <span className="hidden lg:inline text-[11px] opacity-75">
-                Passage
+                {t("passage")}
               </span>
               <span className="font-mono font-semibold">
                 <span className="lg:hidden">P.</span>
@@ -507,10 +534,10 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                 >
                   <span className="text-[11px] font-semibold uppercase tracking-widest opacity-85">
                     {openNavMenu === "chapter"
-                      ? "Select Chapter"
+                      ? t("selectChapter")
                       : openNavMenu === "scene"
-                        ? "Select Scene"
-                        : "Jump to Passage"}
+                        ? t("selectScene")
+                        : t("jumpToPassage")}
                   </span>
                   <button
                     type="button"
@@ -519,7 +546,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                       setOpenNavMenu(null);
                       setNavSearchQuery("");
                     }}
-                    aria-label="Close dropdown"
+                    aria-label={t("close")}
                     className={cn(
                       "h-8 px-2.5 inline-flex items-center gap-1 text-xs font-semibold border touch-manipulation cursor-pointer transition-colors",
                       isDarkMode
@@ -527,7 +554,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                         : "border-[#9b7d53] bg-[#e6d5b9] text-[#1b1109] active:bg-[#c8af89]",
                     )}
                   >
-                    <span>Close</span>
+                    <span>{t("close")}</span>
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -547,8 +574,8 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                     onChange={(e) => setNavSearchQuery(e.target.value)}
                     placeholder={
                       openNavMenu === "passage"
-                        ? "Filter passages by #, speaker, or text..."
-                        : "Quick jump to chapter or scene..."
+                        ? t("filterPassagesPlaceholder")
+                        : t("quickJumpPlaceholder")
                     }
                     autoFocus={shouldAutoFocusDropdownInput()}
                     className={cn(
@@ -604,7 +631,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                   {openNavMenu === "passage" ? (
                     passageMatches.length === 0 ? (
                       <div className="py-8 text-center text-xs opacity-60">
-                        No matching passages in this scene
+                        {t("noMatchingPassages")}
                       </div>
                     ) : (
                       passageMatches.map(({ line, dIdx, speakerName }) => {
@@ -632,7 +659,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                           >
                             <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-65 tabular-nums leading-tight flex items-center justify-between gap-2">
                               <span>
-                                Passage #{String(dIdx + 1).padStart(2, "0")} ·{" "}
+                                {t("passage")} #{String(dIdx + 1).padStart(2, "0")} ·{" "}
                                 {speakerName}
                               </span>
                               {isActiveRow && (
@@ -643,12 +670,12 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                                       : "text-[#78531f]"
                                   }
                                 >
-                                  Active
+                                  {t("active")}
                                 </span>
                               )}
                             </span>
                             <span className="text-[14px] leading-snug md:text-xs md:leading-normal font-serif line-clamp-2 md:truncate font-normal opacity-95">
-                              {line.text}
+                              {(isNonEnglish && translateBookText && getCachedPassageTranslation(language, line.text)) || line.text}
                             </span>
                           </button>
                         );
@@ -657,14 +684,14 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                   ) : navSearchQuery.trim() ? (
                     navSearchMatches.length === 0 ? (
                       <div className="py-8 text-center text-xs opacity-60">
-                        No matching chapters or scenes
+                        {t("noMatchingChaptersScenes")}
                       </div>
                     ) : (
                       navSearchMatches.map((m) => {
                         const label =
                           m.kind === "chapter"
-                            ? m.chapterTitle
-                            : m.sceneTitle || "";
+                            ? tr(m.chapterTitle)
+                            : tr(m.sceneTitle || "");
                         return (
                           <button
                             key={m.id}
@@ -683,8 +710,8 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                           >
                             <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-60 tabular-nums leading-tight">
                               {m.kind === "chapter"
-                                ? `Chapter ${m.chapterNumber}`
-                                : `Chapter ${m.chapterNumber} · Scene ${m.sceneIndex + 1}`}
+                                ? `${t("chapter")} ${m.chapterNumber}`
+                                : `${t("chapter")} ${m.chapterNumber} · ${t("scene")} ${m.sceneIndex + 1}`}
                             </span>
                             <span className="text-[15px] leading-snug md:text-xs md:leading-normal font-serif font-medium line-clamp-2 md:truncate">
                               {splitHighlightSegments(label, navSearchQuery).map(
@@ -731,11 +758,11 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                           )}
                         >
                           <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-60 tabular-nums leading-tight">
-                            Chapter {chap.id || idx + 1} · {chap.scenes.length}{" "}
-                            {chap.scenes.length === 1 ? "Scene" : "Scenes"}
+                            {t("chapter")} {chap.id || idx + 1} · {chap.scenes.length}{" "}
+                            {chap.scenes.length === 1 ? t("scene") : t("scenes")}
                           </span>
                           <span className="text-[15px] leading-snug md:text-xs md:leading-normal font-serif font-medium md:font-normal line-clamp-2 md:truncate">
-                            {chap.title}
+                            {tr(chap.title)}
                           </span>
                         </button>
                       );
@@ -764,10 +791,10 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                           )}
                         >
                           <span className="text-[10px] uppercase tracking-wider md:tracking-widest opacity-60 tabular-nums leading-tight">
-                            Scene {idx + 1} · {sc.dialogue.length} Passages
+                            {t("scene")} {idx + 1} · {sc.dialogue.length} {t("passages")}
                           </span>
                           <span className="text-[15px] leading-snug md:text-xs md:leading-normal font-serif font-medium md:font-normal line-clamp-2 md:truncate">
-                            {sc.title}
+                            {tr(sc.title)}
                           </span>
                         </button>
                       );
@@ -795,7 +822,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
             )}
           >
             <List className="w-3.5 h-3.5 md:mr-1.5 shrink-0" />
-            <span className="hidden md:inline">Stacked View</span>
+            <span className="hidden md:inline">{t("stackedView")}</span>
           </Button>
 
           {user ? (
@@ -827,7 +854,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               variant="ghost"
               size="icon"
               onClick={onLogin}
-              title="Sign In"
+              title={t("signIn")}
               className={cn(
                 "h-8 w-8 rounded-none border shrink-0 cursor-pointer",
                 isDarkMode
@@ -895,7 +922,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               ) : (
                 <VolumeX className="w-3 h-3 shrink-0" />
               )}
-              <span className="hidden sm:inline">Audio</span>
+              <span className="hidden sm:inline">{t("audio")}</span>
             </Button>
 
             <Button
@@ -921,19 +948,79 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               )}
             >
               <BookOpenCheck className="w-3 h-3 shrink-0" />
-              <span className="hidden sm:inline">Immersive</span>
+              <span className="hidden sm:inline">{t("immersive")}</span>
             </Button>
+
+            {isNonEnglish && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setTranslateBookText(!translateBookText)}
+                aria-pressed={translateBookText}
+                title={
+                  translateBookText
+                    ? t("hideTranslationTitle")
+                    : t("toggleTranslationTitle", {
+                        language: languageMeta.nativeName,
+                      })
+                }
+                className={cn(
+                  "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1",
+                  translateBookText
+                    ? isDarkMode
+                      ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                      : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
+                    : isDarkMode
+                      ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
+                      : "light-vellum-btn",
+                )}
+              >
+                <Languages className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline">
+                  {translateBookText ? languageMeta.shortLabel : t("translate")}
+                </span>
+              </Button>
+            )}
+
+            {isNonEnglish && translateBookText && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setBilingualTranslation(!bilingualTranslation)}
+                aria-pressed={bilingualTranslation}
+                title={
+                  bilingualTranslation
+                    ? t("hideInlineOriginalTitle")
+                    : t("showInlineOriginalTitle")
+                }
+                className={cn(
+                  "h-7 px-2 rounded-none border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1",
+                  bilingualTranslation
+                    ? isDarkMode
+                      ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
+                      : "border-[#9c7840] bg-[#cfb282] text-[#5c3d14]"
+                    : isDarkMode
+                      ? "border-[#332b23] bg-[#1b1714] text-[#b8afa2] hover:text-white hover:bg-[#28221c]"
+                      : "light-vellum-btn",
+                )}
+              >
+                <BookOpen className="w-3 h-3 shrink-0" />
+                <span className="hidden sm:inline">{t("inlineOriginal")}</span>
+              </Button>
+            )}
 
             <Button
               type="button"
               variant="ghost"
               size="sm"
               onClick={() => onOpenBookmarksModal("highlights")}
-              title="Highlights & Bookmarks"
+              title={t("highlights")}
               className={cn(row2BtnClass, "relative tabular-nums")}
             >
               <Highlighter className="w-3 h-3 shrink-0" />
-              <span className="hidden md:inline">Saved</span>
+              <span className="hidden md:inline">{t("saved")}</span>
               {novelSavedCount > 0 && (
                 <span
                   className={cn(
@@ -953,11 +1040,11 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               variant="ghost"
               size="sm"
               onClick={onSaveBookmark}
-              title="Bookmark Current Passage"
+              title={t("bookmark")}
               className={row2BtnClass}
             >
               <BookmarkIcon className="w-3 h-3 shrink-0" />
-              <span className="hidden xl:inline">Bookmark</span>
+              <span className="hidden xl:inline">{t("bookmark")}</span>
             </Button>
 
             <Button
@@ -965,12 +1052,12 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               variant="ghost"
               size="sm"
               onClick={onOpenVocabularyModal}
-              title="Vocabulary Builder"
-              aria-label="Open Vocabulary Builder"
+              title={t("vocabulary")}
+              aria-label={t("vocabulary")}
               className={cn(row2BtnClass, "relative tabular-nums")}
             >
               <BookA className="w-3 h-3 shrink-0" />
-              <span className="hidden md:inline">Vocab</span>
+              <span className="hidden md:inline">{t("vocab")}</span>
               {vocabCount > 0 && (
                 <span
                   className={cn(
@@ -994,7 +1081,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               className={cn(row2BtnClass, "relative tabular-nums")}
             >
               <MessageSquare className="w-3 h-3 shrink-0" />
-              <span className="hidden md:inline">Companion</span>
+              <span className="hidden md:inline">{t("companion")}</span>
               {bookChatsCount > 0 && (
                 <span
                   className={cn(
@@ -1010,8 +1097,9 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
             </Button>
           </div>
 
-          {/* Right group: Ambient Atmosphere, Fullscreen, Settings */}
+          {/* Right group: Language, Ambient Atmosphere, Fullscreen, Settings */}
           <div className="reader-toolbar-right">
+            <LanguageSelector isDarkMode={isDarkMode} variant="toolbar" />
             <AmbientAtmosphereSelector variant="stacked" isDarkMode={isDarkMode} />
 
             <Button
@@ -1019,7 +1107,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               variant="ghost"
               size="icon"
               onClick={onToggleFullscreen}
-              title={isFullscreen ? "Exit Fullscreen" : "Toggle Fullscreen"}
+              title={isFullscreen ? t("exitFullscreen") : t("fullscreen")}
               className={cn(
                 row2IconBtnClass,
                 isFullscreen &&
@@ -1041,7 +1129,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
                 variant="ghost"
                 size="icon"
                 onClick={onOpenBackgroundSelector}
-                title="Select Scene Background"
+                title="Select Stage Image"
                 className={row2IconBtnClass}
               >
                 <ImageIcon className="w-3.5 h-3.5" />
@@ -1053,7 +1141,7 @@ export const VisualStageHeader: React.FC<VisualStageHeaderProps> = ({
               variant="ghost"
               size="icon"
               onClick={onOpenSettingsModal}
-              title="Reader Settings"
+              title={t("settings")}
               className={row2IconBtnClass}
             >
               <Settings className="w-3.5 h-3.5" />

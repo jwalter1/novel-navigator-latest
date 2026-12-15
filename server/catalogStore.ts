@@ -17,6 +17,14 @@ import {
   createKeyedAsyncWriteLock,
   readS3BodyBuffer,
 } from "./s3JsonStore.ts";
+import {
+  canAccessAdaptations,
+  filterCoreCatalogForPublic,
+  filterThematicCatalogForPublic,
+  invalidateAdaptationNovelIdsCache,
+  signAdaptationUrlsInCoreCatalog,
+  signAdaptationUrlsInThematicCatalog,
+} from "./adaptationAccess.ts";
 
 export type CatalogBundleKind = "core" | "themes" | "auxiliary";
 
@@ -80,6 +88,15 @@ const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{0,120}$/;
 
 const bundleCache = new Map<CatalogBundleKind, CachedBundleEntry<unknown>>();
+const publicBundleCache = new Map<
+  "core" | "themes",
+  { sourceEtag: string; entry: CachedBundleEntry<unknown> }
+>();
+const signedAdminBundleCache = new Map<
+  "core" | "themes",
+  { sourceEtag: string; createdAt: number; entry: CachedBundleEntry<unknown> }
+>();
+const SIGNED_ADMIN_CACHE_TTL_MS = 30 * 60 * 1000;
 const inFlightLoads = new Map<
   CatalogBundleKind,
   Promise<CachedBundleEntry<unknown>>
@@ -163,7 +180,14 @@ export async function loadCatalogBundleFromS3<K extends CatalogBundleKind>(
     const parsed = JSON.parse(jsonBuf.toString("utf8")) as CatalogBundleMap[K];
     const entry = buildCachedEntry(parsed, wasGzip ? rawBuf : undefined);
     bundleCache.set(kind, entry);
+    if (kind === "core" || kind === "themes") {
+      publicBundleCache.delete(kind);
+      signedAdminBundleCache.delete(kind);
+    }
     if (kind === "core") {
+      publicBundleCache.delete("themes");
+      signedAdminBundleCache.delete("themes");
+      invalidateAdaptationNovelIdsCache();
       deps.onCoreCatalogLoaded?.(parsed as CoreCatalogBundlePayload);
     } else if (kind === "themes") {
       deps.onThematicCatalogLoaded?.(parsed as ThematicCatalogBundlePayload);
@@ -206,7 +230,14 @@ export async function writeCatalogBundleToS3<K extends CatalogBundleKind>(
   );
 
   bundleCache.set(kind, entry);
+  if (kind === "core" || kind === "themes") {
+    publicBundleCache.delete(kind);
+    signedAdminBundleCache.delete(kind);
+  }
   if (kind === "core") {
+    publicBundleCache.delete("themes");
+    signedAdminBundleCache.delete("themes");
+    invalidateAdaptationNovelIdsCache();
     deps.onCoreCatalogLoaded?.(payload as CoreCatalogBundlePayload);
   } else if (kind === "themes") {
     deps.onThematicCatalogLoaded?.(payload as ThematicCatalogBundlePayload);
@@ -270,6 +301,45 @@ export async function updateNovelCoverInS3Catalog(
   });
 }
 
+export async function updateMultipleNovelCoversInS3Catalog(
+  updates: Record<string, string>,
+  deps: CatalogStoreDeps,
+): Promise<{ updatedCount: number; updatedIds: string[] }> {
+  const validEntries = Object.entries(updates).filter(
+    ([novelId, coverUrl]) =>
+      SAFE_NOVEL_ID_RE.test(novelId) && isValidSafeCoverUrl(coverUrl),
+  );
+  if (validEntries.length === 0) {
+    return { updatedCount: 0, updatedIds: [] };
+  }
+
+  return withCatalogBundleWriteLock("core", async () => {
+    const entry = await loadCatalogBundleFromS3("core", deps, true);
+    const updateMap = new Map(
+      validEntries.map(([id, url]) => [id, url.trim()]),
+    );
+    const updatedIds: string[] = [];
+    const novels = entry.payload.novelsMetadata.map((item) => {
+      const nextUrl = updateMap.get(item.id);
+      if (!nextUrl) return { ...item };
+      updatedIds.push(item.id);
+      return { ...item, coverImage: nextUrl };
+    });
+
+    if (updatedIds.length === 0) {
+      return { updatedCount: 0, updatedIds: [] };
+    }
+
+    const nextPayload: CoreCatalogBundlePayload = {
+      ...entry.payload,
+      version: new Date().toISOString(),
+      novelsMetadata: novels,
+    };
+    await writeCatalogBundleToS3("core", nextPayload, deps);
+    return { updatedCount: updatedIds.length, updatedIds };
+  });
+}
+
 const SAFE_THEME_KEY_RE = /^[a-zA-Z0-9_-]{1,120}$/;
 
 export async function updateThematicBackgroundsInS3Catalog(
@@ -316,8 +386,20 @@ export async function updateThematicBackgroundsInS3Catalog(
 export function invalidateServerCatalogCache(kind?: CatalogBundleKind): void {
   if (kind) {
     bundleCache.delete(kind);
+    if (kind === "core" || kind === "themes") {
+      publicBundleCache.delete(kind);
+      signedAdminBundleCache.delete(kind);
+    }
+    if (kind === "core") {
+      publicBundleCache.delete("themes");
+      signedAdminBundleCache.delete("themes");
+      invalidateAdaptationNovelIdsCache();
+    }
   } else {
     bundleCache.clear();
+    publicBundleCache.clear();
+    signedAdminBundleCache.clear();
+    invalidateAdaptationNovelIdsCache();
   }
 }
 
@@ -369,6 +451,7 @@ function sendCachedBundleResponse<K extends CatalogBundleKind>(
   res: Response,
   entry: CachedBundleEntry<CatalogBundleMap[K]>,
   force: boolean,
+  isPrivate = false,
 ): Response {
   res.removeHeader("Pragma");
   res.removeHeader("Expires");
@@ -376,9 +459,16 @@ function sendCachedBundleResponse<K extends CatalogBundleKind>(
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader(
     "Cache-Control",
-    force ? "no-store" : "public, max-age=300, stale-while-revalidate=86400",
+    force
+      ? "no-store"
+      : isPrivate
+        ? "private, max-age=0, must-revalidate"
+        : "public, max-age=0, must-revalidate",
   );
-  res.setHeader("Vary", "Accept-Encoding");
+  res.setHeader(
+    "Vary",
+    isPrivate ? "Accept-Encoding, Authorization" : "Accept-Encoding",
+  );
   res.setHeader("ETag", entry.etag);
 
   if (!force && req.headers["if-none-match"] === entry.etag) {
@@ -406,8 +496,118 @@ export function registerStaticCatalogRoutes(
     app.get(`/api/catalog/${kind}`, async (req: Request, res: Response) => {
       try {
         const force = req.query.refresh === "1";
+        const isAdmin = canAccessAdaptations(req);
         const entry = await loadCatalogBundleFromS3(kind, deps, force);
-        return sendCachedBundleResponse(req, res, entry, force);
+
+        if (kind === "core") {
+          const coreEntry = entry as CachedBundleEntry<CoreCatalogBundlePayload>;
+          if (isAdmin) {
+            const cachedSigned = signedAdminBundleCache.get("core");
+            if (
+              !force &&
+              cachedSigned &&
+              cachedSigned.sourceEtag === coreEntry.etag &&
+              Date.now() - cachedSigned.createdAt < SIGNED_ADMIN_CACHE_TTL_MS
+            ) {
+              return sendCachedBundleResponse(
+                req,
+                res,
+                cachedSigned.entry as CachedBundleEntry<CoreCatalogBundlePayload>,
+                force,
+                true,
+              );
+            }
+            const signedPayload = signAdaptationUrlsInCoreCatalog(coreEntry.payload);
+            const signedEntry = buildCachedEntry(signedPayload);
+            signedAdminBundleCache.set("core", {
+              sourceEtag: coreEntry.etag,
+              createdAt: Date.now(),
+              entry: signedEntry,
+            });
+            return sendCachedBundleResponse(req, res, signedEntry, force, true);
+          }
+
+          const cachedPub = publicBundleCache.get("core");
+          if (!force && cachedPub && cachedPub.sourceEtag === coreEntry.etag) {
+            return sendCachedBundleResponse(
+              req,
+              res,
+              cachedPub.entry as CachedBundleEntry<CoreCatalogBundlePayload>,
+              force,
+              true,
+            );
+          }
+          const { payload: publicPayload } = filterCoreCatalogForPublic(coreEntry.payload);
+          const publicEntry = buildCachedEntry(publicPayload);
+          publicBundleCache.set("core", {
+            sourceEtag: coreEntry.etag,
+            entry: publicEntry,
+          });
+          return sendCachedBundleResponse(req, res, publicEntry, force, true);
+        }
+
+        if (kind === "themes") {
+          const themesEntry = entry as CachedBundleEntry<ThematicCatalogBundlePayload>;
+          const coreEntry = await loadCatalogBundleFromS3("core", deps, false).catch(
+            () => null,
+          );
+          const adaptationIds = coreEntry
+            ? filterCoreCatalogForPublic(coreEntry.payload).adaptationIds
+            : new Set<string>();
+          const combinedEtag = `${themesEntry.etag}|${coreEntry?.etag || "none"}`;
+
+          if (isAdmin) {
+            const cachedSigned = signedAdminBundleCache.get("themes");
+            if (
+              !force &&
+              cachedSigned &&
+              cachedSigned.sourceEtag === combinedEtag &&
+              Date.now() - cachedSigned.createdAt < SIGNED_ADMIN_CACHE_TTL_MS
+            ) {
+              return sendCachedBundleResponse(
+                req,
+                res,
+                cachedSigned.entry as CachedBundleEntry<ThematicCatalogBundlePayload>,
+                force,
+                true,
+              );
+            }
+            const signedPayload = signAdaptationUrlsInThematicCatalog(
+              themesEntry.payload,
+              adaptationIds,
+            );
+            const signedEntry = buildCachedEntry(signedPayload);
+            signedAdminBundleCache.set("themes", {
+              sourceEtag: combinedEtag,
+              createdAt: Date.now(),
+              entry: signedEntry,
+            });
+            return sendCachedBundleResponse(req, res, signedEntry, force, true);
+          }
+
+          const cachedPub = publicBundleCache.get("themes");
+          if (!force && cachedPub && cachedPub.sourceEtag === combinedEtag) {
+            return sendCachedBundleResponse(
+              req,
+              res,
+              cachedPub.entry as CachedBundleEntry<ThematicCatalogBundlePayload>,
+              force,
+              true,
+            );
+          }
+          const publicPayload = filterThematicCatalogForPublic(
+            themesEntry.payload,
+            adaptationIds,
+          );
+          const publicEntry = buildCachedEntry(publicPayload);
+          publicBundleCache.set("themes", {
+            sourceEtag: combinedEtag,
+            entry: publicEntry,
+          });
+          return sendCachedBundleResponse(req, res, publicEntry, force, true);
+        }
+
+        return sendCachedBundleResponse(req, res, entry, force, false);
       } catch (err: any) {
         console.error(`[CatalogStore] Failed to serve /api/catalog/${kind}:`, err);
         return res.status(500).json({

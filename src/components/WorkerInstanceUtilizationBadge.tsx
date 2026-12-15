@@ -1,9 +1,11 @@
-import React from "react";
-import { ChevronDown, ChevronUp, Cpu } from "lucide-react";
+import React, { useState } from "react";
+import { ChevronDown, ChevronUp, Cpu, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  fetchHeadlessImportStatus,
   formatShortInstanceId,
   summarizeWorkerInstanceUtilization,
+  warmupHeadlessImportWorkers,
   type HeadlessWorkerStatusResponseDto,
 } from "../services/importService";
 
@@ -115,18 +117,35 @@ export const WorkerInstanceUtilizationBadge: React.FC<WorkerInstanceUtilizationB
 interface WorkerInstanceBreakdownStripProps {
   status?: HeadlessWorkerStatusResponseDto | null;
   isDarkMode?: boolean;
+  onWorkersRefreshed?: (status: HeadlessWorkerStatusResponseDto) => void;
   className?: string;
 }
 
 export const WorkerInstanceBreakdownStrip: React.FC<WorkerInstanceBreakdownStripProps> = ({
   status,
   isDarkMode = true,
+  onWorkersRefreshed,
   className,
 }) => {
+  const [isScanning, setIsScanning] = useState(false);
   const summary = summarizeWorkerInstanceUtilization(status);
   if (summary.workers.length === 0) return null;
 
   const mutedText = isDarkMode ? "text-[#9c9284]" : "text-[#665e53]";
+
+  const handleScanInstances = async () => {
+    if (isScanning) return;
+    setIsScanning(true);
+    try {
+      await warmupHeadlessImportWorkers({ probeCount: 10, timeoutMs: 8_000 }).catch(() => null);
+      const fresh = await fetchHeadlessImportStatus().catch(() => null);
+      if (fresh) {
+        onWorkersRefreshed?.(fresh);
+      }
+    } finally {
+      setIsScanning(false);
+    }
+  };
 
   return (
     <div
@@ -145,11 +164,28 @@ export const WorkerInstanceBreakdownStrip: React.FC<WorkerInstanceBreakdownStrip
             Worker Instances ({summary.activeInstances}/{summary.totalInstances} utilized)
           </span>
         </span>
-        <span className={cn("tabular-nums", mutedText)}>
-          {summary.totalActiveSlots}/{summary.totalCapacitySlots} active book{" "}
-          {summary.totalCapacitySlots === 1 ? "slot" : "slots"} ·{" "}
-          {summary.distributedMode ? "Distributed" : "Single Instance"}
-        </span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className={cn("tabular-nums", mutedText)}>
+            {summary.totalActiveSlots}/{summary.totalCapacitySlots} active book{" "}
+            {summary.totalCapacitySlots === 1 ? "slot" : "slots"} ·{" "}
+            {summary.distributedMode ? "Distributed" : "Single Instance"}
+          </span>
+          <button
+            type="button"
+            disabled={isScanning}
+            onClick={() => void handleScanInstances()}
+            title="Probe and wake available Cloud Run worker instances so newly scaled containers register immediately"
+            className={cn(
+              "inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-50",
+              isDarkMode
+                ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+                : "bg-[#efe7d8] border-[#d4c8b5] text-[#26211b] hover:bg-[#e5d9c4]",
+            )}
+          >
+            <RefreshCw className={cn("w-2.5 h-2.5", isScanning && "animate-spin")} />
+            <span>{isScanning ? "Scanning…" : "Detect Instances"}</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">

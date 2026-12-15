@@ -1,7 +1,33 @@
 import type { Novel, NovelMetadata } from '../types';
+import { getNovelSourceType } from './novelSource';
 
 export interface ImportedCatalogItemLike {
   metadata?: NovelMetadata | null;
+}
+
+function extractCoverVersionTimestamp(url?: string): number {
+  if (!url || typeof url !== 'string') return 0;
+  const match = url.match(/[?&]v=(\d+)/);
+  return match ? Number(match[1]) || 0 : 0;
+}
+
+function stripCoverQuery(url?: string): string {
+  if (!url || typeof url !== 'string') return '';
+  const idx = url.indexOf('?');
+  return idx >= 0 ? url.slice(0, idx) : url;
+}
+
+function pickPreferredCoverImage(incoming?: string, existing?: string): string {
+  if (!incoming) return existing || '';
+  if (!existing) return incoming;
+  if (stripCoverQuery(incoming) === stripCoverQuery(existing)) {
+    const incomingVer = extractCoverVersionTimestamp(incoming);
+    const existingVer = extractCoverVersionTimestamp(existing);
+    if (existingVer > incomingVer) {
+      return existing;
+    }
+  }
+  return incoming;
 }
 
 /**
@@ -27,7 +53,7 @@ export function mergeCatalogMetadata(
       combined[existingByIdIdx] = {
         ...prev,
         ...meta,
-        coverImage: meta.coverImage || prev.coverImage,
+        coverImage: pickPreferredCoverImage(meta.coverImage, prev.coverImage),
         translatedBy: meta.translatedBy || prev.translatedBy,
         originalPageLength: meta.originalPageLength ?? prev.originalPageLength,
         wikidataId: meta.wikidataId || prev.wikidataId,
@@ -92,10 +118,16 @@ export function mergeHydratedBaseMetadata(
 export function filterVisibleLibraryMetadata(
   allMetadata: NovelMetadata[],
   archivedNovelIdSet: ReadonlySet<string>,
+  allowAdaptations = true,
 ): NovelMetadata[] {
-  return archivedNovelIdSet.size === 0
-    ? allMetadata
-    : allMetadata.filter((m) => !archivedNovelIdSet.has(m.id));
+  if (archivedNovelIdSet.size === 0 && allowAdaptations) {
+    return allMetadata;
+  }
+  return allMetadata.filter((m) => {
+    if (archivedNovelIdSet.has(m.id)) return false;
+    if (!allowAdaptations && getNovelSourceType(m) === 'adaptation') return false;
+    return true;
+  });
 }
 
 export function resolveActiveTitleMetadata(

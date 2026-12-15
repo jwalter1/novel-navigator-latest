@@ -10,12 +10,16 @@ import {
 } from "../lib/dynamicCatalog";
 import type { BookMetadataUpdatePayload } from "../components/admin/AdminBookMetadataTab";
 import {
+  clearCatalogBrowserCache,
   ensureAuxiliaryCatalogLoaded,
   ensureCoreCatalogLoaded,
+  ensureThematicBackgroundsLoaded,
   isCoreCatalogHydrated,
   isThemesCatalogHydrated,
   subscribeCatalogHydration,
 } from "../lib/catalogDataLoader";
+import { getNovelSourceType } from "../lib/novelSource";
+import { isAdminUser } from "../services/adminUsersService";
 import { loadNovelThemes } from "../lib/thematicBackgroundsLoader";
 import { fetchCatalogBootstrap, listImportedNovels } from "../services/novelService";
 import {
@@ -86,6 +90,9 @@ export function useCatalogState({
   const [coverRefreshVersion, setCoverRefreshVersion] = useState(0);
   const [themesReadyVersion, setThemesReadyVersion] = useState(0);
 
+  const canSeeAdaptations = useMemo(() => isAdminUser(user), [user]);
+  const prevCanSeeAdaptationsRef = useRef<boolean>(canSeeAdaptations);
+
   const [availableNovelsFilters, setAvailableNovelsFilters] =
     useState<AvailableNovelsFilters>(() => loadAvailableNovelsFiltersLocal(null));
   const activeFilterUidRef = useRef<string | null>(null);
@@ -98,12 +105,20 @@ export function useCatalogState({
     ) => {
       setAvailableNovelsFilters((prev) => {
         const nextRaw = typeof updater === "function" ? updater(prev) : updater;
-        const next = sanitizeAvailableNovelsFilters(nextRaw);
+        const sanitized = sanitizeAvailableNovelsFilters(nextRaw);
+        const next = canSeeAdaptations
+          ? sanitized
+          : {
+              ...sanitized,
+              selectedSources: sanitized.selectedSources.filter(
+                (s) => s !== "adaptation",
+              ),
+            };
         saveAvailableNovelsFiltersLocal(next, user?.uid ?? null);
         return next;
       });
     },
-    [user?.uid],
+    [user?.uid, canSeeAdaptations],
   );
 
   const syncAvailableNovelsFiltersForUser = useCallback((uid: string | null) => {
@@ -128,15 +143,33 @@ export function useCatalogState({
   const [isCatalogLoading, setIsCatalogLoading] = useState(
     () => !isCoreCatalogHydrated() && NOVELS_METADATA.length === 0,
   );
+  const [hasLoadedFullCatalog, setHasLoadedFullCatalog] = useState(false);
   const [archivedNovelIds, setArchivedNovelIds] = useState<string[]>([]);
   const archivedNovelIdSet = useMemo(
     () => new Set(archivedNovelIds),
     [archivedNovelIds],
   );
   const visibleLibraryMetadata = useMemo(
-    () => filterVisibleLibraryMetadata(allMetadata, archivedNovelIdSet),
-    [allMetadata, archivedNovelIdSet],
+    () =>
+      filterVisibleLibraryMetadata(
+        allMetadata,
+        archivedNovelIdSet,
+        canSeeAdaptations,
+      ),
+    [allMetadata, archivedNovelIdSet, canSeeAdaptations],
   );
+
+  // Strip any persisted 'adaptation' source filter for non-admin accounts
+  useEffect(() => {
+    if (canSeeAdaptations) return;
+    setAvailableNovelsFilters((prev) => {
+      if (!prev.selectedSources.includes("adaptation")) return prev;
+      return {
+        ...prev,
+        selectedSources: prev.selectedSources.filter((s) => s !== "adaptation"),
+      };
+    });
+  }, [canSeeAdaptations]);
 
   useEffect(() => {
     let active = true;
@@ -232,8 +265,28 @@ export function useCatalogState({
     if (selectedNovelId && archivedNovelIdSet.has(selectedNovelId)) {
       setSelectedNovelId(null);
       setNovel(null);
+      return;
     }
-  }, [selectedNovelId, archivedNovelIdSet, setSelectedNovelId, setNovel]);
+    if (!canSeeAdaptations) {
+      const activeMeta =
+        (novel && novel.metadata) ||
+        (selectedNovelId
+          ? allMetadata.find((m) => m.id === selectedNovelId) || null
+          : null);
+      if (activeMeta && getNovelSourceType(activeMeta) === "adaptation") {
+        setSelectedNovelId(null);
+        setNovel(null);
+      }
+    }
+  }, [
+    selectedNovelId,
+    archivedNovelIdSet,
+    canSeeAdaptations,
+    novel,
+    allMetadata,
+    setSelectedNovelId,
+    setNovel,
+  ]);
 
   const activeTitleMetadata = useMemo(
     () => resolveActiveTitleMetadata(selectedNovelId, novel, allMetadata, NOVELS_METADATA),
@@ -290,6 +343,7 @@ export function useCatalogState({
         // Merge with NOVELS_METADATA: reimported records override static metadata by ID, new books append
         const combined = mergeCatalogMetadata(NOVELS_METADATA, importedList);
         setAllMetadata(combined);
+        setHasLoadedFullCatalog(true);
         setProgressRefreshKey((prev) => prev + 1);
         if (forceRefresh) {
           const refreshStamp = Date.now();
@@ -414,10 +468,26 @@ export function useCatalogState({
     ],
   );
 
-  // Fetch imported novels
+  // Fetch imported novels (and force-refresh catalog + themes whenever admin access changes)
   useEffect(() => {
+    const adminAccessChanged =
+      prevCanSeeAdaptationsRef.current !== canSeeAdaptations;
+    prevCanSeeAdaptationsRef.current = canSeeAdaptations;
+
+    if (adminAccessChanged) {
+      void clearCatalogBrowserCache()
+        .then(() =>
+          Promise.all([
+            handleRefreshLibrary({ forceRefresh: true }),
+            ensureThematicBackgroundsLoaded({ forceRefresh: true }).catch(() => {}),
+          ]),
+        )
+        .catch(() => {});
+      return;
+    }
+
     handleRefreshLibrary();
-  }, [handleRefreshLibrary]);
+  }, [handleRefreshLibrary, canSeeAdaptations]);
 
   const handleCoverUpdated = useCallback(
     (targetNovelId: string, rawCoverUrl: string) => {
@@ -504,6 +574,7 @@ export function useCatalogState({
     allMetadata,
     setAllMetadata,
     isCatalogLoading,
+    hasLoadedFullCatalog,
     archivedNovelIds,
     setArchivedNovelIds,
     archivedNovelIdSet,

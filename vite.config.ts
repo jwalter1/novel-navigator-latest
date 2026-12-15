@@ -6,7 +6,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 process.env.BROWSERSLIST_IGNORE_OLD_DATA = '1';
 
-export default defineConfig(({mode}) => {
+export default defineConfig(({command, mode}) => {
   const env = loadEnv(mode, '.', '');
   const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
   return {
@@ -14,7 +14,7 @@ export default defineConfig(({mode}) => {
       react(),
       tailwindcss(),
       VitePWA({
-        disable: isCapacitorBuild,
+        disable: isCapacitorBuild || command === 'serve',
         registerType: 'autoUpdate',
         includeAssets: [
           'apple-touch-icon.png',
@@ -137,7 +137,7 @@ export default defineConfig(({mode}) => {
                   url.pathname.startsWith('/audio/')),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'local-visual-assets-cache-v3',
+                cacheName: 'local-visual-assets-cache-v4',
                 expiration: {
                   maxEntries: 450,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
@@ -197,6 +197,40 @@ export default defineConfig(({mode}) => {
                 },
               },
             },
+            {
+              urlPattern: ({url}) =>
+                url.origin === self.location.origin &&
+                url.pathname.startsWith('/api/novels/') &&
+                url.pathname.endsWith('/data-bundle'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'novel-data-bundle-cache-v1',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: ({url}) =>
+                url.origin === self.location.origin &&
+                url.pathname === '/api/s3/get' &&
+                /\.(?:png|jpe?g|webp|avif)(?:$|\?)/i.test(url.searchParams.get('key') || ''),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 's3-novel-artwork-cache-v1',
+                expiration: {
+                  maxEntries: 400,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
           ],
         },
         devOptions: {
@@ -204,9 +238,6 @@ export default defineConfig(({mode}) => {
         },
       }),
     ],
-    define: {
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

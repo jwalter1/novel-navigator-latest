@@ -1,4 +1,5 @@
 import { apiFetch } from '../lib/apiAuthFetch';
+import { isAppOffline } from './offlineModeService';
 import type { PinnedElevenLabsVoice } from './pinnedVoicesService';
 import type { VoiceTagsMap } from './voiceTagsService';
 import {
@@ -34,7 +35,8 @@ export type NovelStatusFilterOption =
   | 'not-started'
   | 'in-progress'
   | 'not-completed'
-  | 'completed';
+  | 'completed'
+  | 'offline-ready';
 
 export type NovelSortOption =
   | 'default'
@@ -83,6 +85,7 @@ const VALID_STATUS_FILTERS = new Set<string>([
   'in-progress',
   'not-completed',
   'completed',
+  'offline-ready',
 ]);
 
 const VALID_GROUP_OPTIONS = new Set<string>([
@@ -233,7 +236,7 @@ export async function syncSettingsToCloud(
   settings: UserSettings,
 ): Promise<void> {
   if (!uid || !novelId) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (isAppOffline()) return;
 
   const { voiceOverrides, voiceIdOverrides, ...basicSettings } = settings;
   const payload: UserSettings = {

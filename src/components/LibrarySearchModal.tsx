@@ -91,6 +91,7 @@ import {
 } from '../lib/librarySearchHelpers';
 import { SearchEmptyRecentView } from './search/SearchEmptyRecentView';
 import { SearchResultsSections } from './search/SearchResultsSections';
+import { useOfflineBooks, useOfflineMode } from '../hooks/useOfflineMode';
 
 export type {
   UnifiedSearchTab,
@@ -187,6 +188,19 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   externalInputRef,
 }) => {
   const isInline = variant === 'inline';
+  const { isOffline } = useOfflineMode();
+  const offlineBooks = useOfflineBooks();
+  const offlineNovelIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rec of offlineBooks) {
+      ids.add(rec.novelId);
+    }
+    return ids;
+  }, [offlineBooks]);
+  const effectiveNovels = useMemo(
+    () => (isOffline ? novels.filter((n) => offlineNovelIdSet.has(n.id)) : novels),
+    [isOffline, novels, offlineNovelIdSet],
+  );
   const currentlyReadingSet = useMemo(
     () => new Set(currentlyReadingNovelIds ?? []),
     [currentlyReadingNovelIds],
@@ -313,26 +327,26 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
 
   const novelById = useMemo(() => {
     const map = new Map<string, NovelMetadata>();
-    for (const n of novels) {
+    for (const n of effectiveNovels) {
       map.set(n.id, n);
     }
     return map;
-  }, [novels]);
+  }, [effectiveNovels]);
 
   const authorsList = useMemo(() => {
     const set = new Set<string>();
-    for (const n of novels) {
+    for (const n of effectiveNovels) {
       if (n.author?.trim()) set.add(n.author.trim());
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [novels]);
+  }, [effectiveNovels]);
 
   const filteredBooksForSelect = useMemo(() => {
     const base = selectedAuthor
-      ? novels.filter((n) => n.author === selectedAuthor)
-      : novels;
+      ? effectiveNovels.filter((n) => n.author === selectedAuthor)
+      : effectiveNovels;
     return [...base].sort((a, b) => a.title.localeCompare(b.title));
-  }, [novels, selectedAuthor]);
+  }, [effectiveNovels, selectedAuthor]);
 
   // Instant client-side book matches (0ms latency, accent-insensitive + 1-edit typo tolerance)
   const matchedBooks = useMemo(() => {
@@ -350,7 +364,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     const terms = clean.split(/\s+/).filter(Boolean);
 
     const scored: Array<{ book: NovelMetadata; score: number }> = [];
-    for (const book of novels) {
+    for (const book of effectiveNovels) {
       if (selectedAuthor && book.author !== selectedAuthor) continue;
       if (selectedNovelId && book.id !== selectedNovelId) continue;
       const score = scoreBookMatch(book, clean, terms);
@@ -363,7 +377,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   }, [
     shouldMatchBooks,
     activeTab,
-    novels,
+    effectiveNovels,
     query,
     autoCorrectedFrom,
     effectiveQuery,
@@ -521,7 +535,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         }, 50)
       : null;
 
-    if (!warmedRef.current) {
+    if (!warmedRef.current && !isOffline) {
       warmedRef.current = true;
       fetch(resolveBackendUrl('/api/library-search/warm'), {
         method: 'POST',
@@ -534,13 +548,13 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return () => {
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [isOpen, initialQuery, isControlled, isInline]);
+  }, [isOpen, initialQuery, isControlled, isInline, isOffline]);
 
-  // Reset book filter if selected author changes and book no longer matches
+  // Reset book filter if selected book is no longer visible (e.g. offline mode or author filter)
   useEffect(() => {
-    if (selectedNovelId && selectedAuthor) {
+    if (selectedNovelId) {
       const book = novelById.get(selectedNovelId);
-      if (book && book.author !== selectedAuthor) {
+      if (!book || (selectedAuthor && book.author !== selectedAuthor)) {
         setSelectedNovelId('');
       }
     }
@@ -862,12 +876,20 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       clearServerResults();
     }
 
-    // Client-only tabs (Books, Saved, Companion) never hit the search backend
-    if (activeServerScope === null) {
+    // Client-only tabs (Books, Saved, Companion) and Offline Mode never hit the search backend
+    if (activeServerScope === null || isOffline) {
       searchGenerationRef.current += 1;
       abortControllerRef.current?.abort();
       cancelSemanticStage();
-      setErrorMsg(null);
+      if (isOffline) {
+        fetchedSearchKeyRef.current = '';
+        fetchedScopesRef.current = new Set();
+        setFetchedScopesKey('');
+        setFetchedScopes(new Set());
+        clearServerResults();
+      } else {
+        setErrorMsg(null);
+      }
       setIsLoading(false);
       setIsLoadingMore(false);
       return;
@@ -920,6 +942,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return () => window.clearTimeout(handle);
   }, [
     isOpen,
+    isOffline,
     trimmedQuery,
     currentSearchKey,
     activeServerScope,
@@ -952,14 +975,15 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     [matchedBooks],
   );
 
-  const dedupedCharacters = useMemo(
-    () =>
-      deduplicateSearchItems(characters, (c) => [
-        `cid:${c.novelId}:${normalizeDedupeText(c.characterId)}`,
-        `vis:${c.novelId}:${normalizeDedupeText(c.name)}:${normalizeDedupeText(c.snippet)}`,
-      ]),
-    [characters],
-  );
+  const dedupedCharacters = useMemo(() => {
+    const src = isOffline
+      ? characters.filter((c) => offlineNovelIdSet.has(c.novelId))
+      : characters;
+    return deduplicateSearchItems(src, (c) => [
+      `cid:${c.novelId}:${normalizeDedupeText(c.characterId)}`,
+      `vis:${c.novelId}:${normalizeDedupeText(c.name)}:${normalizeDedupeText(c.snippet)}`,
+    ]);
+  }, [characters, isOffline, offlineNovelIdSet]);
 
   const dedupedSaved = useMemo(
     () =>
@@ -979,53 +1003,56 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     [matchedChats],
   );
 
-  const dedupedChapters = useMemo(
-    () =>
-      deduplicateSearchItems(
-        chapters,
-        (ch) => [
-          `id:${ch.id}`,
-          `sec:${ch.novelId}|${ch.version}|${ch.chapterIndex}`,
-          `vis:${ch.novelId}|${ch.chapterNumber}|${normalizeDedupeText(ch.chapterTitle)}`,
-        ],
-        (ch) =>
-          (isSectionBookmarked(ch.novelId, ch.version, ch.chapterIndex, 0) ? 10 : 0) +
-          (ch.version === 'unabridged' ? 2 : 0),
-      ),
-    [chapters, isSectionBookmarked],
-  );
+  const dedupedChapters = useMemo(() => {
+    const src = isOffline
+      ? chapters.filter((ch) => offlineNovelIdSet.has(ch.novelId))
+      : chapters;
+    return deduplicateSearchItems(
+      src,
+      (ch) => [
+        `id:${ch.id}`,
+        `sec:${ch.novelId}|${ch.version}|${ch.chapterIndex}`,
+        `vis:${ch.novelId}|${ch.chapterNumber}|${normalizeDedupeText(ch.chapterTitle)}`,
+      ],
+      (ch) =>
+        (isSectionBookmarked(ch.novelId, ch.version, ch.chapterIndex, 0) ? 10 : 0) +
+        (ch.version === 'unabridged' ? 2 : 0),
+    );
+  }, [chapters, isSectionBookmarked, isOffline, offlineNovelIdSet]);
 
-  const dedupedScenes = useMemo(
-    () =>
-      deduplicateSearchItems(
-        scenes,
-        (sc) => [
-          `id:${sc.id}`,
-          `sec:${sc.novelId}|${sc.version}|${sc.chapterIndex}|${sc.sceneIndex}`,
-          `vis:${sc.novelId}|${sc.chapterNumber}|${normalizeDedupeText(sc.chapterTitle)}|${normalizeDedupeText(sc.sceneTitle || sc.title)}`,
-        ],
-        (sc) =>
-          (isSectionBookmarked(sc.novelId, sc.version, sc.chapterIndex, sc.sceneIndex) ? 10 : 0) +
-          (sc.version === 'unabridged' ? 2 : 0),
-      ),
-    [scenes, isSectionBookmarked],
-  );
+  const dedupedScenes = useMemo(() => {
+    const src = isOffline
+      ? scenes.filter((sc) => offlineNovelIdSet.has(sc.novelId))
+      : scenes;
+    return deduplicateSearchItems(
+      src,
+      (sc) => [
+        `id:${sc.id}`,
+        `sec:${sc.novelId}|${sc.version}|${sc.chapterIndex}|${sc.sceneIndex}`,
+        `vis:${sc.novelId}|${sc.chapterNumber}|${normalizeDedupeText(sc.chapterTitle)}|${normalizeDedupeText(sc.sceneTitle || sc.title)}`,
+      ],
+      (sc) =>
+        (isSectionBookmarked(sc.novelId, sc.version, sc.chapterIndex, sc.sceneIndex) ? 10 : 0) +
+        (sc.version === 'unabridged' ? 2 : 0),
+    );
+  }, [scenes, isSectionBookmarked, isOffline, offlineNovelIdSet]);
 
-  const dedupedPassages = useMemo(
-    () =>
-      deduplicateSearchItems(
-        passages,
-        (p) => [
-          `id:${p.novelId}:${p.id}`,
-          `loc:${p.novelId}|${p.version}|${p.chapterIndex}|${p.sceneIndex}|${p.dialogueIndex}`,
-          `vis:${p.novelId}|${p.chapterNumber}|${normalizeDedupeText(p.chapterTitle)}|${normalizeDedupeText(p.sceneTitle)}|${normalizeDedupeText(p.speakerName)}|${normalizeDedupeText(p.snippet || p.text)}`,
-        ],
-        (p) =>
-          (p.matchSource === 'hybrid' ? 4 : p.matchSource === 'exact' ? 3 : 1) +
-          (p.version === 'unabridged' ? 2 : 0),
-      ),
-    [passages],
-  );
+  const dedupedPassages = useMemo(() => {
+    const src = isOffline
+      ? passages.filter((p) => offlineNovelIdSet.has(p.novelId))
+      : passages;
+    return deduplicateSearchItems(
+      src,
+      (p) => [
+        `id:${p.novelId}:${p.id}`,
+        `loc:${p.novelId}|${p.version}|${p.chapterIndex}|${p.sceneIndex}|${p.dialogueIndex}`,
+        `vis:${p.novelId}|${p.chapterNumber}|${normalizeDedupeText(p.chapterTitle)}|${normalizeDedupeText(p.sceneTitle)}|${normalizeDedupeText(p.speakerName)}|${normalizeDedupeText(p.snippet || p.text)}`,
+      ],
+      (p) =>
+        (p.matchSource === 'hybrid' ? 4 : p.matchSource === 'exact' ? 3 : 1) +
+        (p.version === 'unabridged' ? 2 : 0),
+    );
+  }, [passages, isOffline, offlineNovelIdSet]);
 
   const visibleBooks = useMemo(
     () =>
@@ -1226,7 +1253,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const fallbackRecentBooks = useMemo<LibraryRecentBookItem[]>(() => {
     if (recentBooksProp || !isOpen) return [];
     try {
-      const { summary } = getLandingProgressSummarySync(novels);
+      const { summary } = getLandingProgressSummarySync(effectiveNovels);
       const historyEntries = getReadingHistoryEntries();
       const latestHistoryByNovel = new Map<string, ReadingHistoryEntry>();
       for (const entry of historyEntries) {
@@ -1238,7 +1265,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       }
 
       const availableById = new Map<string, NovelMetadata>();
-      for (const n of novels) {
+      for (const n of effectiveNovels) {
         if (n.available !== false) availableById.set(n.id, n);
       }
 
@@ -1316,7 +1343,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     } catch {
       return [];
     }
-  }, [recentBooksProp, isOpen, novels, activeUserId]);
+  }, [recentBooksProp, isOpen, effectiveNovels, activeUserId]);
 
   const [recentSearchItems, setRecentSearchItems] = useState<RecentSearchSelection[]>(() =>
     loadRecentSearchItems(activeUserId),
@@ -1336,14 +1363,17 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   }, [activeUserId]);
 
   const effectiveRecentBooks = useMemo(() => {
-    const base = recentBooksProp ?? fallbackRecentBooks;
+    const rawBase = recentBooksProp ?? fallbackRecentBooks;
+    const base = isOffline
+      ? rawBase.filter((item) => offlineNovelIdSet.has(item.novel.id))
+      : rawBase;
     if (!selectedAuthor && !selectedNovelId) return base;
     return base.filter((item) => {
       if (selectedAuthor && item.novel.author !== selectedAuthor) return false;
       if (selectedNovelId && item.novel.id !== selectedNovelId) return false;
       return true;
     });
-  }, [recentBooksProp, fallbackRecentBooks, selectedAuthor, selectedNovelId]);
+  }, [recentBooksProp, fallbackRecentBooks, isOffline, offlineNovelIdSet, selectedAuthor, selectedNovelId]);
 
   const filteredRecentSearchItems = useMemo(() => {
     return recentSearchItems.filter((item) => {

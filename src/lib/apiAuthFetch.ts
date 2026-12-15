@@ -7,6 +7,7 @@ import {
   resolveBackendUrl,
   resolveCdnAssetUrl,
 } from "./platform";
+import { isAppOffline } from "../services/offlineModeService";
 
 export interface ApiQuotaHeaderSnapshot {
   category: "ai" | "tts";
@@ -20,6 +21,17 @@ const quotaEmitter = new EventTarget();
 let lastQuotaSnapshots: Partial<Record<"ai" | "tts", ApiQuotaHeaderSnapshot>> = {};
 let isInstalled = false;
 let capturedNativeFetch: typeof globalThis.fetch | null = null;
+let apiResponseObserver:
+  | ((info: { method: string; url: string; status: number; requestId: string | null }) => void)
+  | null = null;
+
+export function setApiResponseObserver(
+  fn:
+    | ((info: { method: string; url: string; status: number; requestId: string | null }) => void)
+    | null,
+): void {
+  apiResponseObserver = fn;
+}
 
 // Strictly in-memory ID token cache (never written to localStorage/sessionStorage)
 // so synchronous pagehide/beforeunload keepalive flushes can attach a fresh Bearer token.
@@ -88,6 +100,7 @@ export function apiKeepalivePost(
   bodyJson: string,
   expectedUid?: string | null,
 ): Promise<Response> | null {
+  if (isAppOffline()) return null;
   const token = getCachedAuthTokenSync(expectedUid);
   if (!token) return null;
   const resolvedUrl = resolveBackendUrl(path);
@@ -295,7 +308,7 @@ async function fetchWithTransientRetry(
   init: RequestInit | undefined,
   allowRetry: boolean,
 ): Promise<Response> {
-  if (!allowRetry) {
+  if (!allowRetry || isAppOffline()) {
     return nativeFetch(input, init);
   }
 
@@ -332,6 +345,7 @@ async function fetchWithTransientRetry(
     } catch (err) {
       lastError = err;
       if (
+        isAppOffline() ||
         !isTransientNetworkError(err) ||
         attempt >= TRANSIENT_API_RETRY_DELAYS_MS.length ||
         isAbortSignalAborted(input, init)
@@ -479,6 +493,22 @@ export async function apiFetch(
     idToken = null;
   }
 
+  const notifyResponse = (response: Response) => {
+    captureQuotaHeaders(response);
+    if (apiResponseObserver && !rawUrl.includes("/api/error-logs")) {
+      try {
+        apiResponseObserver({
+          method: rawMethod,
+          url: rawUrl,
+          status: response.status,
+          requestId: response.headers.get("X-Request-Id"),
+        });
+      } catch {
+        // Non-fatal observer error
+      }
+    }
+  };
+
   if (!idToken) {
     const response = await fetchWithTransientRetry(
       nativeFetch,
@@ -486,7 +516,7 @@ export async function apiFetch(
       init,
       allowRetry,
     );
-    captureQuotaHeaders(response);
+    notifyResponse(response);
     return response;
   }
 
@@ -509,7 +539,7 @@ export async function apiFetch(
     },
     allowRetry,
   );
-  captureQuotaHeaders(response);
+  notifyResponse(response);
   return response;
 }
 

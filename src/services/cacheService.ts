@@ -1,5 +1,6 @@
 import { apiFetch } from '../lib/apiAuthFetch';
 import { beginCloudSyncOperation } from './cloudSyncStatusService';
+import { isAppOffline } from './offlineModeService';
 
 const CLOUD_SYNC_TIMEOUT_MS = 20_000;
 
@@ -14,7 +15,7 @@ function isTransientSyncError(error: unknown): boolean {
 }
 
 function isOnline(): boolean {
-  return typeof navigator === 'undefined' || navigator.onLine !== false;
+  return !isAppOffline();
 }
 
 function withSyncTimeout<T>(promise: Promise<T>, label: string, timeoutMs = CLOUD_SYNC_TIMEOUT_MS): Promise<T> {

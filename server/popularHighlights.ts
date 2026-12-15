@@ -12,6 +12,7 @@ import {
   type PopularHighlightMatchType,
 } from "../src/lib/popularHighlightsMatcher.ts";
 import { validateQuotationsAgainstCanonicalBook } from "./geminiHighlightsDiscovery.ts";
+import { blockIfUnauthorizedAdaptation } from "./adaptationAccess.ts";
 
 export interface PopularHighlightsRouteDeps {
   getGenAI: () => GoogleGenAI | null;
@@ -416,6 +417,14 @@ export function registerPopularHighlightsRoutes(
       return res.status(400).json({ error: "Invalid novelId" });
     }
 
+    const { blocked, isAdaptation } = await blockIfUnauthorizedAdaptation(
+      req,
+      res,
+      novelId,
+      { getS3Client: deps.getS3Client, getS3Bucket: deps.getS3Bucket },
+    );
+    if (blocked) return;
+
     const versionFilter =
       req.query.version === "abridged" || req.query.version === "unabridged"
         ? req.query.version
@@ -426,7 +435,13 @@ export function registerPopularHighlightsRoutes(
       const highlights = versionFilter
         ? doc.highlights.filter((h) => h.version === versionFilter)
         : doc.highlights;
-      res.setHeader("Cache-Control", "public, max-age=30");
+      res.setHeader(
+        "Cache-Control",
+        isAdaptation ? "private, no-store" : "public, max-age=30",
+      );
+      if (isAdaptation) {
+        res.setHeader("Vary", "Authorization");
+      }
       return res.json({
         novelId,
         updatedAt: doc.updatedAt,

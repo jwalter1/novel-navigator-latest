@@ -109,6 +109,13 @@ export function buildPublishedNovelMetadata(params: {
     | "options"
     | "goodreadsRating"
     | "goodreadsUrl"
+    | "originalLanguage"
+    | "originalLanguageCode"
+    | "originalLanguageSourceUrl"
+    | "originalLanguageSourceLabel"
+    | "originalLanguageStatus"
+    | "originalLanguageAlignedLines"
+    | "originalLanguageVoicesAssigned"
   >;
   coverImage: string;
   resolvedHomepage?: string;
@@ -162,6 +169,24 @@ export function buildPublishedNovelMetadata(params: {
     allowedVersions: hasAbridged ? ["unabridged", "abridged"] : ["unabridged"],
     hideChapterNumbering: true,
     ...(hasModernEnglish ? { hasModernEnglish: true } : {}),
+    ...(plan.originalLanguage && plan.originalLanguage.trim()
+      ? { originalLanguage: plan.originalLanguage.trim().slice(0, 60) }
+      : {}),
+    ...(plan.originalLanguageCode && plan.originalLanguageCode.trim()
+      ? { originalLanguageCode: plan.originalLanguageCode.trim().slice(0, 12) }
+      : {}),
+    ...(plan.originalLanguageSourceUrl && /^https?:\/\//i.test(plan.originalLanguageSourceUrl)
+      ? { originalLanguageSourceUrl: plan.originalLanguageSourceUrl.trim().slice(0, 500) }
+      : {}),
+    ...(plan.originalLanguageSourceLabel && plan.originalLanguageSourceLabel.trim()
+      ? { originalLanguageSourceLabel: plan.originalLanguageSourceLabel.trim().slice(0, 120) }
+      : {}),
+    ...(plan.originalLanguageStatus === "imported" || (plan.originalLanguageAlignedLines || 0) > 0
+      ? { hasOriginalLanguageText: true }
+      : {}),
+    ...((plan.originalLanguageVoicesAssigned || 0) > 0
+      ? { hasOriginalLanguageVoices: true }
+      : {}),
     sourceType:
       plan.options.bookMode === "editorial_adaptation"
         ? "adaptation"
@@ -377,22 +402,34 @@ export async function publishScratchJobAtomically(
       throw new Error("Characters draft missing from S3 scratch.");
     }
 
+    const isNativeLanguageOnlyReimport = Boolean(
+      plan.isReimport && plan.reimportOptions?.nativeLanguageOnly,
+    );
+    const abridgedReadCount =
+      isNativeLanguageOnlyReimport && typeof plan.nativeOnlyAbridgedCount === "number"
+        ? plan.nativeOnlyAbridgedCount
+        : plan.options.includeAbridged
+          ? plan.totalChapters
+          : 0;
     const S3_PUBLISH_READ_BATCH = 10;
     const unabridgedSlots: Array<Chapter | null> = new Array(plan.totalChapters).fill(null);
-    const abridgedSlots: Array<Chapter | null> = new Array(plan.totalChapters).fill(null);
-    for (let start = 1; start <= plan.totalChapters; start += S3_PUBLISH_READ_BATCH) {
-      const end = Math.min(plan.totalChapters, start + S3_PUBLISH_READ_BATCH - 1);
+    const abridgedSlots: Array<Chapter | null> = new Array(abridgedReadCount).fill(null);
+    const maxReadIdx = Math.max(plan.totalChapters, abridgedReadCount);
+    for (let start = 1; start <= maxReadIdx; start += S3_PUBLISH_READ_BATCH) {
+      const end = Math.min(maxReadIdx, start + S3_PUBLISH_READ_BATCH - 1);
       const indices: number[] = [];
       for (let i = start; i <= end; i++) indices.push(i);
       await Promise.all(
         indices.map(async (idx) => {
           const [ch, ab] = await Promise.all([
-            readS3JsonObject<Chapter>(
-              s3Client,
-              bucket,
-              scratchKey(jobId, `chapters/${chapterFileName(idx)}`),
-            ),
-            plan.options.includeAbridged
+            idx <= plan.totalChapters
+              ? readS3JsonObject<Chapter>(
+                  s3Client,
+                  bucket,
+                  scratchKey(jobId, `chapters/${chapterFileName(idx)}`),
+                )
+              : Promise.resolve(null),
+            idx <= abridgedReadCount
               ? readS3JsonObject<Chapter>(
                   s3Client,
                   bucket,
@@ -400,8 +437,8 @@ export async function publishScratchJobAtomically(
                 )
               : Promise.resolve(null),
           ]);
-          unabridgedSlots[idx - 1] = ch;
-          abridgedSlots[idx - 1] = ab;
+          if (idx <= plan.totalChapters) unabridgedSlots[idx - 1] = ch;
+          if (idx <= abridgedReadCount) abridgedSlots[idx - 1] = ab;
         }),
       );
     }
@@ -466,9 +503,23 @@ export async function publishScratchJobAtomically(
       }
     }
 
-    // 2. Sync Voices into Global S3 Registry (metadata/all_voice_assignments.json)
+    // 2. Sync Voices (English + Original Language Casts) into Global S3 Registry (metadata/all_voice_assignments.json)
     let voiceRegistrySynced = false;
-    let voicesAssigned = Object.values(characters).filter((c) => Boolean(c.voiceId)).length;
+    const origLangCodeForPublish = plan.originalLanguageCode?.trim().toLowerCase() || "";
+    const originalLanguageVoicesAssigned =
+      origLangCodeForPublish && origLangCodeForPublish !== "en"
+        ? Object.values(characters).filter((c) =>
+            Boolean(c.voicesByLanguage?.[origLangCodeForPublish]?.voiceId),
+          ).length
+        : 0;
+    if (originalLanguageVoicesAssigned > 0) {
+      plan.originalLanguageVoicesAssigned = originalLanguageVoicesAssigned;
+    }
+    let voicesAssigned = Object.values(characters).filter(
+      (c) =>
+        Boolean(c.voiceId) ||
+        Boolean(c.voicesByLanguage && Object.keys(c.voicesByLanguage).length > 0),
+    ).length;
     if (voicesAssigned > 0) {
       try {
         voicesAssigned = await syncVoiceAssignmentsToS3Registry(
@@ -481,7 +532,7 @@ export async function publishScratchJobAtomically(
         plan.actualUsage.s3PutCount += 1;
         ctx.appendPlanLog(
           plan,
-          `Merged ${voicesAssigned} voice assignments into S3 global registry (metadata/all_voice_assignments.json).`,
+          `Merged ${voicesAssigned} voice assignments${originalLanguageVoicesAssigned > 0 ? ` (including ${originalLanguageVoicesAssigned} ${plan.originalLanguage || origLangCodeForPublish} voices)` : ""} into S3 global registry (metadata/all_voice_assignments.json).`,
         );
       } catch (vErr: any) {
         await ctx.recordPlanErrorAndEnqueue(s3Client, bucket, plan, {
@@ -490,27 +541,29 @@ export async function publishScratchJobAtomically(
           severity: "warning",
           code: "VOICE_REGISTRY_SYNC_WARNING",
           message: `Voice registry sync warning: ${vErr?.message || "S3 error"}`,
-          params: { novelId: plan.novelId, voicesAssigned },
+          params: { novelId: plan.novelId, voicesAssigned, originalLanguageVoicesAssigned },
           stepInput: { novelId: plan.novelId, voicesAssigned, targetKey: VOICE_REGISTRY_S3_KEY },
         });
       }
     }
 
-    // 3. Guarantee complete character profiles at write time, then compress & upload production datasets
-    const canonicalCharacters = enrichNovelCharacters(
-      {
-        id: plan.novelId,
-        title: plan.title,
-        author: plan.author,
-        year: plan.year || "",
-        description: plan.description || "",
-        coverImage,
-        accentColor: plan.accentColor || "#5c4d3c",
-        available: true,
-      },
-      characters,
-      unabridgedChapters,
-    );
+    // 3. Guarantee complete character profiles at write time (skip enrichment in nativeLanguageOnly mode so existing profiles stay untouched)
+    const canonicalCharacters = isNativeLanguageOnlyReimport
+      ? characters
+      : enrichNovelCharacters(
+          {
+            id: plan.novelId,
+            title: plan.title,
+            author: plan.author,
+            year: plan.year || "",
+            description: plan.description || "",
+            coverImage,
+            accentColor: plan.accentColor || "#5c4d3c",
+            available: true,
+          },
+          characters,
+          unabridgedChapters,
+        );
     const charsGz = zlib.gzipSync(Buffer.from(JSON.stringify(canonicalCharacters), "utf8"), {
       level: 9,
     });
@@ -523,11 +576,27 @@ export async function publishScratchJobAtomically(
       level: 9,
     });
 
-    const prodUploads = [
+    const prodUploads: Array<{ key: string; body: Buffer }> = [
       { key: `novel-data/${plan.novelId}/characters.json.gz`, body: charsGz },
       { key: `novel-data/${plan.novelId}/unabridged.json.gz`, body: unabridgedGz },
-      { key: `novel-data/${plan.novelId}/abridged.json.gz`, body: abridgedGz },
+      ...(!isNativeLanguageOnlyReimport || abridgedChapters.length > 0
+        ? [{ key: `novel-data/${plan.novelId}/abridged.json.gz`, body: abridgedGz }]
+        : []),
     ];
+
+    if (plan.options.importOriginalLanguageText && plan.originalLanguageStatus === "imported") {
+      const origLangGz = await readS3BufferObject(
+        s3Client,
+        bucket,
+        scratchKey(jobId, "original-language-source.json.gz"),
+      ).catch(() => null);
+      if (origLangGz && origLangGz.length > 0) {
+        prodUploads.push({
+          key: `novel-data/${plan.novelId}/original-language.json.gz`,
+          body: origLangGz,
+        });
+      }
+    }
 
     deps.invalidateS3NovelDataCache(`novel-data/${plan.novelId}/`);
     deps.invalidateNovelAssetsBundleCache?.(plan.novelId);
@@ -585,10 +654,30 @@ export async function publishScratchJobAtomically(
         ? { wikipediaUrl: plan.wikipediaUrl.trim().slice(0, 400) }
         : {}),
     };
+    const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
+      getS3Client: deps.getS3Client,
+      getS3Bucket: deps.getS3Bucket,
+    };
+
+    let existingCoreMetadataForNativeOnly: NovelMetadata | null = null;
+    let existingCorePageCountsForNativeOnly: NovelPageCountInfo | null = null;
+    if (isNativeLanguageOnlyReimport) {
+      try {
+        const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
+        existingCoreMetadataForNativeOnly =
+          coreEntry.payload.novelsMetadata.find((item) => item.id === plan.novelId) || null;
+        existingCorePageCountsForNativeOnly =
+          coreEntry.payload.novelPageCounts[plan.novelId] || null;
+      } catch {
+        // Non-fatal fallback to built metadata below
+      }
+    }
+
     if (
-      !resolvedWorkAuthorityIds.wikidataId ||
-      !resolvedWorkAuthorityIds.openLibraryWorkId ||
-      !resolvedWorkAuthorityIds.wikipediaUrl
+      !isNativeLanguageOnlyReimport &&
+      (!resolvedWorkAuthorityIds.wikidataId ||
+        !resolvedWorkAuthorityIds.openLibraryWorkId ||
+        !resolvedWorkAuthorityIds.wikipediaUrl)
     ) {
       try {
         const lookedUp = await resolveWorkAuthorityIdsForBook({
@@ -621,7 +710,11 @@ export async function publishScratchJobAtomically(
       }
     }
 
-    if (!plan.translatedBy && plan.options.bookMode !== "editorial_adaptation") {
+    if (
+      !isNativeLanguageOnlyReimport &&
+      !plan.translatedBy &&
+      plan.options.bookMode !== "editorial_adaptation"
+    ) {
       try {
         const openingLines: string[] = [];
         for (const ch of unabridgedChapters.slice(0, 2)) {
@@ -647,7 +740,11 @@ export async function publishScratchJobAtomically(
       }
     }
 
-    if (!plan.originalPageLength && plan.options.bookMode === "editorial_adaptation") {
+    if (
+      !isNativeLanguageOnlyReimport &&
+      !plan.originalPageLength &&
+      plan.options.bookMode === "editorial_adaptation"
+    ) {
       const gAI = deps.getGenAI();
       if (gAI) {
         try {
@@ -668,16 +765,49 @@ export async function publishScratchJobAtomically(
 
     const normalizedOriginalPageLength = normalizeOriginalPageLength(plan.originalPageLength);
 
-    const metadata = buildPublishedNovelMetadata({
-      plan,
-      coverImage,
-      resolvedHomepage,
-      resolvedWorkAuthorityIds,
-      normalizedOriginalPageLength,
-      effectiveWordCount,
-      hasAbridged: abridgedChapters.length > 0,
-      nowIso,
-    });
+    const nativeLanguageMetaPatch: Partial<NovelMetadata> = {
+      ...(plan.originalLanguage && plan.originalLanguage.trim()
+        ? { originalLanguage: plan.originalLanguage.trim().slice(0, 60) }
+        : {}),
+      ...(plan.originalLanguageCode && plan.originalLanguageCode.trim()
+        ? { originalLanguageCode: plan.originalLanguageCode.trim().slice(0, 12) }
+        : {}),
+      ...(plan.originalLanguageSourceUrl && /^https?:\/\//i.test(plan.originalLanguageSourceUrl)
+        ? { originalLanguageSourceUrl: plan.originalLanguageSourceUrl.trim().slice(0, 500) }
+        : {}),
+      ...(plan.originalLanguageSourceLabel && plan.originalLanguageSourceLabel.trim()
+        ? { originalLanguageSourceLabel: plan.originalLanguageSourceLabel.trim().slice(0, 120) }
+        : {}),
+      ...(plan.originalLanguageStatus === "imported" || (plan.originalLanguageAlignedLines || 0) > 0
+        ? { hasOriginalLanguageText: true }
+        : {}),
+      ...((plan.originalLanguageVoicesAssigned || 0) > 0
+        ? { hasOriginalLanguageVoices: true }
+        : {}),
+    };
+
+    const metadata: NovelMetadata =
+      isNativeLanguageOnlyReimport && existingCoreMetadataForNativeOnly
+        ? {
+            ...existingCoreMetadataForNativeOnly,
+            ...nativeLanguageMetaPatch,
+            id: plan.novelId,
+          }
+        : buildPublishedNovelMetadata({
+            plan,
+            coverImage,
+            resolvedHomepage,
+            resolvedWorkAuthorityIds,
+            normalizedOriginalPageLength,
+            effectiveWordCount,
+            hasAbridged: abridgedChapters.length > 0,
+            nowIso,
+          });
+
+    const effectivePageCounts =
+      isNativeLanguageOnlyReimport && existingCorePageCountsForNativeOnly
+        ? existingCorePageCountsForNativeOnly
+        : pageCounts;
 
     const themeBackgroundKeys = collectThemeBackgroundKeys([
       ...unabridgedChapters,
@@ -687,7 +817,7 @@ export async function publishScratchJobAtomically(
     const catalogRecord = buildPublishedCatalogRecord({
       plan,
       metadata,
-      pageCounts,
+      pageCounts: effectivePageCounts,
       dataVersion,
       themeBackgroundKeys,
       characterCount: Object.keys(characters).length,
@@ -703,15 +833,13 @@ export async function publishScratchJobAtomically(
     plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
     ctx.appendPlanLog(
       plan,
-      `Published version "${dataVersion}" to S3 production & refreshed dynamic catalog manifest.`,
+      isNativeLanguageOnlyReimport
+        ? `Published native-language layer (v"${dataVersion}") to S3 without altering existing English text, metadata, cover, sprites, or cached assets.`
+        : `Published version "${dataVersion}" to S3 production & refreshed dynamic catalog manifest.`,
     );
 
     // 4b. Keep S3 core catalog page counts & metadata fresh whenever reimporting OR overwriting
     // an existing book already present in core-catalog.json.gz.
-    const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
-      getS3Client: deps.getS3Client,
-      getS3Bucket: deps.getS3Bucket,
-    };
     try {
       await withCatalogBundleWriteLock("core", async () => {
         const coreEntry = await loadCatalogBundleFromS3("core", effectiveCatalogDeps, true);
@@ -725,11 +853,17 @@ export async function publishScratchJobAtomically(
         }
         const nextNovels = coreEntry.payload.novelsMetadata.map((item) => ({ ...item }));
         if (existingIdx >= 0) {
-          nextNovels[existingIdx] = {
-            ...nextNovels[existingIdx],
-            ...metadata,
-            id: plan.novelId,
-          };
+          nextNovels[existingIdx] = isNativeLanguageOnlyReimport
+            ? {
+                ...nextNovels[existingIdx],
+                ...nativeLanguageMetaPatch,
+                id: plan.novelId,
+              }
+            : {
+                ...nextNovels[existingIdx],
+                ...metadata,
+                id: plan.novelId,
+              };
         } else {
           nextNovels.push(metadata);
         }
@@ -737,14 +871,18 @@ export async function publishScratchJobAtomically(
           ...coreEntry.payload,
           version: nowIso,
           novelsMetadata: nextNovels,
-          novelPageCounts: {
-            ...coreEntry.payload.novelPageCounts,
-            [plan.novelId]: pageCounts,
-          },
-          novelShortOverviews: {
-            ...coreEntry.payload.novelShortOverviews,
-            ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
-          },
+          novelPageCounts: isNativeLanguageOnlyReimport
+            ? coreEntry.payload.novelPageCounts
+            : {
+                ...coreEntry.payload.novelPageCounts,
+                [plan.novelId]: effectivePageCounts,
+              },
+          novelShortOverviews: isNativeLanguageOnlyReimport
+            ? coreEntry.payload.novelShortOverviews
+            : {
+                ...coreEntry.payload.novelShortOverviews,
+                ...(plan.shortOverview ? { [plan.novelId]: plan.shortOverview } : {}),
+              },
         };
         await writeCatalogBundleToS3("core", nextCore, effectiveCatalogDeps);
       });
@@ -757,7 +895,8 @@ export async function publishScratchJobAtomically(
 
     // 4c. Dedicated Reimport Harness Finalization: update S3 themes catalog bundle
     // (preserving bespoke S3 thematic plates & curated scores) and selectively clean ONLY stale assets.
-    if (plan.isReimport) {
+    // Skipped completely in nativeLanguageOnly mode so existing backgrounds, audio & assignments remain untouched.
+    if (plan.isReimport && !isNativeLanguageOnlyReimport) {
       try {
         // Preserve every existing bespoke S3 thematic plate; map only brand-new scene keys to coverImage
         const themesEntry = await loadCatalogBundleFromS3("themes", effectiveCatalogDeps, true);
@@ -1215,6 +1354,7 @@ export async function publishScratchJobAtomically(
         spritesGenerated,
         spritesPreserved,
         voicesAssigned,
+        ...(originalLanguageVoicesAssigned > 0 ? { originalLanguageVoicesAssigned } : {}),
         voiceRegistrySynced,
         searchIndexed,
         embeddingsGenerated,

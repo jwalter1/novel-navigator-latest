@@ -123,6 +123,9 @@ export function formatGeminiRouteError(
 }
 
 export function isNonRetryableGeminiError(error: any): boolean {
+  if (error?.name === "AbortError" || error?.name === "TimeoutError") {
+    return true;
+  }
   const { httpStatus, apiStatus, rawMessage } = parseGeminiUpstreamError(error);
   const lower = rawMessage.toLowerCase();
   return (

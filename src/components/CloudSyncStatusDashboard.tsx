@@ -30,6 +30,7 @@ import {
 } from '../services/progressService';
 import { cn } from '@/lib/utils';
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { useOnlineStatus } from '../hooks/usePWAInstall';
 
 export interface CloudSyncStatusDashboardProps {
   user: User | null;
@@ -70,9 +71,7 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
     getTrackedProgressBookCount(),
   );
   const [now, setNow] = useState<number>(() => Date.now());
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator === 'undefined' ? true : navigator.onLine !== false,
-  );
+  const isOnline = useOnlineStatus();
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [lastManualSyncMs, setLastManualSyncMs] = useState<number | null>(null);
 
@@ -97,17 +96,6 @@ export const CloudSyncStatusDashboard: React.FC<CloudSyncStatusDashboardProps> =
       setNow(Date.now());
     }, 30_000);
     return () => window.clearInterval(interval);
-  }, []);
-
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
   }, []);
 
   const isAnySyncing =

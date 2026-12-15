@@ -41,6 +41,7 @@ import {
   useLiveReadProgress,
 } from "../lib/audioProgressStore";
 import { findSavedHighlightSpansInText } from "../lib/highlightMatcher";
+import { useLanguage } from "../contexts/LanguageContext";
 
 export type StackedFontSizePreset = "sm" | "base" | "lg" | "xl";
 
@@ -132,6 +133,7 @@ interface LiveImmersiveRowTextProps {
   sIdx: number;
   dIdx: number;
   isModern?: boolean;
+  isTranslated?: boolean;
   originalText?: string;
   rowHighlights: Highlight[];
   searchTerm: string;
@@ -157,6 +159,7 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
     sIdx,
     dIdx,
     isModern = false,
+    isTranslated = false,
     originalText,
     rowHighlights,
     searchTerm,
@@ -169,11 +172,12 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
     rowImmersiveActive,
     progressSource,
   }) => {
+    const isSecondaryParallel = isModern || isTranslated;
     const activeWordIndex = useActiveImmersiveWordIndex(
       rowImmersiveActive,
       progressSource,
       rawText,
-      isModern ? originalText : undefined,
+      isSecondaryParallel ? originalText : undefined,
     );
 
     const intervals = useMemo<TextHighlightInterval[]>(() => {
@@ -184,7 +188,7 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
         rowRecentHighlightText && rowRecentHighlightText.length > 0,
       );
 
-      if (!isModern && rowHighlights.length > 0) {
+      if (!isSecondaryParallel && rowHighlights.length > 0) {
         const spans = findSavedHighlightSpansInText(
           rawText,
           rowHighlights.map((h) => h.text),
@@ -223,7 +227,7 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
       }
 
       if (
-        !isModern &&
+        !isSecondaryParallel &&
         rowSelectionStart !== null &&
         rowSelectionEnd !== null
       ) {
@@ -244,7 +248,7 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
         }
       }
 
-      if (vocabLookup && vocabLookup.byForm.size > 0) {
+      if (!isTranslated && vocabLookup && vocabLookup.byForm.size > 0) {
         const vocabMatches = findVocabIntervalsInText(rawText, vocabLookup);
         for (const vm of vocabMatches) {
           result.push({
@@ -259,7 +263,8 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
       return result;
     }, [
       rawText,
-      isModern,
+      isSecondaryParallel,
+      isTranslated,
       rowHighlights,
       searchTerm,
       rowSelectionStart,
@@ -269,6 +274,8 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
     ]);
 
     if (!rawText) return null;
+
+    const keyTag = isTranslated ? "tr" : isModern ? "m" : "o";
 
     return (
       <>
@@ -282,7 +289,7 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
             progress: 0,
             activeWordIndex,
           },
-          keyPrefix: `${isModern ? "m" : "o"}-${cIdx}-${sIdx}-${dIdx}`,
+          keyPrefix: `${keyTag}-${cIdx}-${sIdx}-${dIdx}`,
         })}
       </>
     );
@@ -314,7 +321,7 @@ const LiveActiveRowProgressBar: React.FC<LiveActiveRowProgressBarProps> =
       >
         <div
           className={cn(
-            "h-full w-full origin-left will-change-transform",
+            "h-full w-full origin-left rtl:origin-right will-change-transform",
             isDarkMode ? "bg-amber-400" : "bg-[#8b6328]",
           )}
           style={{ transform: `scaleX(${scale})` }}
@@ -358,6 +365,10 @@ export interface StackedDialogueRowProps {
   fontSize: StackedFontSizePreset;
   isShakespeareWork: boolean;
   showModernEnglish: boolean;
+  translatedText?: string | null;
+  translationLanguageLabel?: string;
+  translationDir?: "ltr" | "rtl";
+  showBilingualOriginal?: boolean;
   prefersReducedMotion: boolean;
   activePageDirection: 1 | -1;
   chapterFadeGen: number;
@@ -400,6 +411,10 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
     fontSize,
     isShakespeareWork,
     showModernEnglish,
+    translatedText,
+    translationLanguageLabel,
+    translationDir,
+    showBilingualOriginal,
     prefersReducedMotion,
     activePageDirection,
     chapterFadeGen,
@@ -443,6 +458,8 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
         });
       }
     };
+
+    const { t } = useLanguage();
 
     const hasNotes = useMemo(
       () =>
@@ -628,7 +645,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                         : "text-[#716353]",
                   )}
                 >
-                  Narration
+                  {t("narration")}
                 </span>
               )}
 
@@ -657,25 +674,25 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 {activeStatus === "loading" ? (
                   <>
                     <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>Loading Voice</span>
+                    <span>{t("loadingVoice")}</span>
                   </>
                 ) : activeStatus === "speaking" ? (
                   <>
                     <Volume2 className="w-3 h-3" />
-                    <span>Speaking</span>
+                    <span>{t("speaking")}</span>
                   </>
                 ) : activeStatus === "paused" ? (
                   <>
                     <Pause className="w-3 h-3" />
-                    <span>Paused</span>
+                    <span>{t("paused")}</span>
                   </>
                 ) : activeStatus === "reading" ? (
                   <>
                     <BookOpen className="w-3 h-3" />
-                    <span>Reading</span>
+                    <span>{t("reading")}</span>
                   </>
                 ) : (
-                  <span>Active</span>
+                  <span>{t("active")}</span>
                 )}
               </span>
             )}
@@ -790,7 +807,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   )}
                 />
                 <span className="truncate max-w-full">
-                  {isBookmarked ? "Saved" : "Bookmark"}
+                  {isBookmarked ? t("saved") : t("bookmark")}
                 </span>
               </button>
 
@@ -813,7 +830,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 )}
               >
                 <Highlighter className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate max-w-full">Highlight</span>
+                <span className="truncate max-w-full">{t("highlight")}</span>
               </button>
 
               <button
@@ -835,7 +852,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 )}
               >
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate max-w-full">Explain</span>
+                <span className="truncate max-w-full">{t("explain")}</span>
               </button>
 
               {handlersRef.current?.onShareLine && (
@@ -857,7 +874,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   )}
                 >
                   <Share2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate max-w-full">Share</span>
+                  <span className="truncate max-w-full">{t("share")}</span>
                 </button>
               )}
             </div>
@@ -913,12 +930,12 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 )}
                 <span>
                   {playButtonState === "pause"
-                    ? "Pause"
+                    ? t("pause")
                     : playButtonState === "resume"
-                      ? "Resume"
+                      ? t("resume")
                       : playButtonState === "play"
-                        ? "Read"
-                        : "Read Here"}
+                        ? t("read")
+                        : t("readHere")}
                 </span>
               </button>
 
@@ -937,7 +954,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 )}
               >
                 <Mic className="w-3 h-3 shrink-0" />
-                <span>Voice</span>
+                <span>{t("voice")}</span>
               </button>
 
               {canRegenerateAudio && (
@@ -948,7 +965,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     handlersRef.current?.onRegenerateAudio?.();
                   }}
                   disabled={isAudioLoadingForActive}
-                  title="Regenerate Audio"
+                  title={t("regenerate")}
                   className={cn(
                     "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors disabled:opacity-50",
                     isDarkMode
@@ -957,7 +974,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   )}
                 >
                   <RefreshCw className="w-3 h-3 shrink-0" />
-                  <span>Regenerate</span>
+                  <span>{t("regenerate")}</span>
                 </button>
               )}
 
@@ -967,7 +984,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   e.stopPropagation();
                   handlersRef.current?.onBookmarkDialogue(dIdx, cIdx, sIdx);
                 }}
-                title={isBookmarked ? "Edit Bookmark" : "Bookmark Passage"}
+                title={isBookmarked ? t("saved") : t("bookmark")}
                 className={cn(
                   "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors",
                   isDarkMode
@@ -981,7 +998,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     isBookmarked && "fill-current text-amber-500",
                   )}
                 />
-                <span>{isBookmarked ? "Saved" : "Bookmark"}</span>
+                <span>{isBookmarked ? t("saved") : t("bookmark")}</span>
               </button>
 
               <button
@@ -995,7 +1012,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     sIdx,
                   );
                 }}
-                title="Highlight & Annotate Passage"
+                title={t("highlight")}
                 className={cn(
                   "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors",
                   isDarkMode
@@ -1004,7 +1021,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 )}
               >
                 <Highlighter className="w-3 h-3 shrink-0" />
-                <span>Highlight</span>
+                <span>{t("highlight")}</span>
               </button>
 
               <button
@@ -1018,7 +1035,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     sIdx,
                   );
                 }}
-                title="Explain with Literary Companion"
+                title={t("explain")}
                 className={cn(
                   "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors",
                   isDarkMode
@@ -1027,7 +1044,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 )}
               >
                 <Sparkles className="w-3 h-3 shrink-0" />
-                <span>Explain</span>
+                <span>{t("explain")}</span>
               </button>
 
               <button
@@ -1040,7 +1057,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     speakerName,
                   );
                 }}
-                title="Copy Quote"
+                title={t("copy")}
                 className={cn(
                   "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors",
                   isDarkMode
@@ -1053,7 +1070,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 ) : (
                   <Copy className="w-3 h-3 shrink-0" />
                 )}
-                <span>{isCopied ? "Copied" : "Copy"}</span>
+                <span>{isCopied ? t("copied") : t("copy")}</span>
               </button>
 
               {handlersRef.current?.onShareLine && (
@@ -1067,7 +1084,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                       cIdx,
                     );
                   }}
-                  title="Share quote card"
+                  title={t("share")}
                   className={cn(
                     "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors",
                     isDarkMode
@@ -1076,7 +1093,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   )}
                 >
                   <Share2 className="w-3 h-3 shrink-0" />
-                  <span>Share</span>
+                  <span>{t("share")}</span>
                 </button>
               )}
             </div>
@@ -1140,23 +1157,142 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   : "text-[#221e1a] selection:bg-amber-300/40",
           )}
         >
-          <LiveImmersiveRowText
-            rawText={line.text}
-            cIdx={cIdx}
-            sIdx={sIdx}
-            dIdx={dIdx}
-            rowHighlights={rowHighlights}
-            searchTerm={searchTerm}
-            rowSelectionStart={rowSelectionStart}
-            rowSelectionEnd={rowSelectionEnd}
-            rowRecentHighlightText={rowRecentHighlightText}
-            vocabLookup={vocabLookup}
-            isDarkMode={isDarkMode}
-            isImmersiveReaderEnabled={isImmersiveReaderEnabled}
-            rowImmersiveActive={rowImmersiveActive}
-            progressSource={progressSource}
-          />
+          {translatedText ? (
+            <span dir={translationDir} className="block">
+              <LiveImmersiveRowText
+                rawText={translatedText}
+                cIdx={cIdx}
+                sIdx={sIdx}
+                dIdx={dIdx}
+                isTranslated
+                originalText={line.text}
+                rowHighlights={rowHighlights}
+                searchTerm={searchTerm}
+                rowSelectionStart={null}
+                rowSelectionEnd={null}
+                rowRecentHighlightText={null}
+                vocabLookup={null}
+                isDarkMode={isDarkMode}
+                isImmersiveReaderEnabled={isImmersiveReaderEnabled}
+                rowImmersiveActive={rowImmersiveActive}
+                progressSource={progressSource}
+              />
+            </span>
+          ) : (
+            <LiveImmersiveRowText
+              rawText={line.text}
+              cIdx={cIdx}
+              sIdx={sIdx}
+              dIdx={dIdx}
+              rowHighlights={rowHighlights}
+              searchTerm={searchTerm}
+              rowSelectionStart={rowSelectionStart}
+              rowSelectionEnd={rowSelectionEnd}
+              rowRecentHighlightText={rowRecentHighlightText}
+              vocabLookup={vocabLookup}
+              isDarkMode={isDarkMode}
+              isImmersiveReaderEnabled={isImmersiveReaderEnabled}
+              rowImmersiveActive={rowImmersiveActive}
+              progressSource={progressSource}
+            />
+          )}
         </motion.p>
+
+        {/* Inline Original Passage Block (displayed beneath translated text when bilingual mode is enabled) */}
+        {translatedText && showBilingualOriginal && (
+          <div
+            dir="ltr"
+            className={cn(
+              "mt-2.5 pt-2.5 ps-3 border-t border-s-2 transition-colors",
+              isActive
+                ? isDarkMode
+                  ? "border-t-[#2e261f] border-s-amber-400/75"
+                  : "border-t-[#e6dccb] border-s-[#9c7336]"
+                : isDarkMode
+                  ? "border-t-[#26201a] border-s-[#3d342b]"
+                  : "border-t-[#eae1d2] border-s-[#d4c5b0]",
+            )}
+          >
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <span
+                className={cn(
+                  "text-[10px] font-sans uppercase tracking-[0.16em] font-semibold",
+                  isActive
+                    ? isDarkMode
+                      ? "text-amber-300/90"
+                      : "text-[#78531f]"
+                    : isDarkMode
+                      ? "text-[#9c9080]"
+                      : "text-[#6f6150]",
+                )}
+              >
+                {t("inlineOriginal")}
+              </span>
+              {rowImmersiveActive && isImmersiveReaderEnabled && (
+                <span
+                  className={cn(
+                    "text-[10px] font-sans uppercase tracking-[0.14em] font-semibold",
+                    isDarkMode ? "text-amber-300" : "text-[#78350f]",
+                  )}
+                >
+                  {t("synced")}
+                </span>
+              )}
+            </div>
+            <p
+              data-reader-selectable="true"
+              data-chapter-index={cIdx}
+              data-scene-index={sIdx}
+              data-dialogue-index={dIdx}
+              onDoubleClick={(e) => {
+                handlersRef.current?.onDoubleClickText(
+                  e,
+                  line.text,
+                  cIdx,
+                  sIdx,
+                  dIdx,
+                );
+              }}
+              onTouchStart={(e) => {
+                handlersRef.current?.onTouchStartText(e);
+              }}
+              onTouchEnd={(e) => {
+                handlersRef.current?.onTouchEndText(
+                  e,
+                  line.text,
+                  cIdx,
+                  sIdx,
+                  dIdx,
+                );
+              }}
+              className={cn(
+                readerTypography === "serif"
+                  ? "font-reader-serif"
+                  : "font-reader-sans",
+                "leading-[1.68] cursor-text select-text break-words [overflow-wrap:anywhere]",
+                isShakespeareWork && "whitespace-pre-line",
+                isDarkMode ? "text-[#ded4c6]/90" : "text-[#2c2117]/90",
+              )}
+            >
+              <LiveImmersiveRowText
+                rawText={line.text}
+                cIdx={cIdx}
+                sIdx={sIdx}
+                dIdx={dIdx}
+                rowHighlights={rowHighlights}
+                searchTerm={searchTerm}
+                rowSelectionStart={rowSelectionStart}
+                rowSelectionEnd={rowSelectionEnd}
+                rowRecentHighlightText={rowRecentHighlightText}
+                vocabLookup={vocabLookup}
+                isDarkMode={isDarkMode}
+                isImmersiveReaderEnabled={isImmersiveReaderEnabled}
+                rowImmersiveActive={rowImmersiveActive}
+                progressSource={progressSource}
+              />
+            </p>
+          </div>
+        )}
 
         {/* Parallel Synchronized Modern English Translation (Shakespeare Plays) */}
         {isShakespeareWork && showModernEnglish && line.modernText?.trim() && (
@@ -1185,7 +1321,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                       : "text-[#6f6150]",
                 )}
               >
-                Modern English
+                {t("modernEnglishFull")}
               </span>
               {rowImmersiveActive && (
                 <span
@@ -1194,7 +1330,7 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                     isDarkMode ? "text-amber-300" : "text-[#78350f]",
                   )}
                 >
-                  Synced Read-Along
+                  {t("syncedReadAlong")}
                 </span>
               )}
             </div>

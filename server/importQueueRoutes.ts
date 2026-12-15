@@ -39,6 +39,12 @@ import {
   type ImportedCatalogManifestNeonStore,
 } from "./importedCatalogManifest.ts";
 import {
+  appendAdaptationMediaSigToUrl,
+  canAccessAdaptations,
+  invalidateAdaptationNovelIdsCache,
+  isAdaptationMetadata,
+} from "./adaptationAccess.ts";
+import {
   archiveBookInS3,
   batchRemoveReimportQueueEntries,
   bulkUpsertReimportQueueInS3,
@@ -197,24 +203,59 @@ export function registerImportCatalogAndQueueRoutes(
     neonStore: deps.manifestNeonStore,
   };
 
-  // Public fast server-cached dynamic catalog manifest (Neon primary + ETag + in-memory cache)
+  const prepareImportedRecordsForCaller = (
+    records: ImportedCatalogRecord[],
+    isAdmin: boolean,
+  ): ImportedCatalogRecord[] => {
+    if (!isAdmin) {
+      return records.filter((rec) => !isAdaptationMetadata(rec?.metadata));
+    }
+    return records.map((rec) => {
+      if (!isAdaptationMetadata(rec?.metadata) || !rec?.metadata?.coverImage) {
+        return rec;
+      }
+      const signed = appendAdaptationMediaSigToUrl(rec.metadata.coverImage);
+      if (signed === rec.metadata.coverImage) return rec;
+      return {
+        ...rec,
+        metadata: {
+          ...rec.metadata,
+          coverImage: signed,
+        },
+      };
+    });
+  };
+
+  // Fast server-cached dynamic catalog manifest (Neon primary + ETag + in-memory cache)
   app.get("/api/catalog/imported", async (req: Request, res: Response) => {
     try {
       const force = req.query.refresh === "1";
+      const isAdmin = canAccessAdaptations(req);
       const manifest = await loadCatalogManifestFromS3(manifestDeps, force);
+      const records = prepareImportedRecordsForCaller(manifest.payload.records, isAdmin);
+      const bodyStr = JSON.stringify({
+        ...manifest.payload,
+        records,
+      });
+      const etag = `"${crypto
+        .createHash("sha1")
+        .update(`${isAdmin ? "adm" : "pub"}|${manifest.etag}|${records.length}`)
+        .digest("hex")
+        .slice(0, 20)}"`;
       res.removeHeader("Pragma");
       res.removeHeader("Expires");
       res.removeHeader("Surrogate-Control");
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader(
         "Cache-Control",
-        force ? "no-store" : "public, max-age=60, stale-while-revalidate=300",
+        force ? "no-store" : "private, max-age=0, must-revalidate",
       );
-      res.setHeader("ETag", manifest.etag);
-      if (!force && req.headers["if-none-match"] === manifest.etag) {
+      res.setHeader("Vary", "Authorization");
+      res.setHeader("ETag", etag);
+      if (!force && req.headers["if-none-match"] === etag) {
         return res.status(304).end();
       }
-      return res.status(200).send(manifest.jsonBuffer);
+      return res.status(200).send(bodyStr);
     } catch (err: any) {
       return res.status(500).json({
         success: false,
@@ -278,6 +319,7 @@ export function registerImportCatalogAndQueueRoutes(
         updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso,
       };
       await upsertCatalogManifestRecord(manifestDeps, record);
+      invalidateAdaptationNovelIdsCache();
       return res.json({ success: true, record });
     } catch (err: any) {
       return res.status(500).json({
@@ -591,11 +633,13 @@ export function registerImportCatalogAndQueueRoutes(
   app.get("/api/catalog/bootstrap", async (req: Request, res: Response) => {
     try {
       const force = req.query.refresh === "1";
+      const isAdmin = canAccessAdaptations(req);
       const [manifest, archivedState] = await Promise.all([
         loadCatalogManifestFromS3(manifestDeps, force),
         loadArchivedBooksStateFromS3(deps, force),
       ]);
-      const etagSource = `${manifest.etag}|${archivedState.updatedAt}|${archivedState.archivedIds.join(",")}`;
+      const records = prepareImportedRecordsForCaller(manifest.payload.records, isAdmin);
+      const etagSource = `${isAdmin ? "adm" : "pub"}|${manifest.etag}|${records.length}|${archivedState.updatedAt}|${archivedState.archivedIds.join(",")}`;
       const etag = `"${crypto.createHash("sha1").update(etagSource).digest("hex").slice(0, 20)}"`;
       res.removeHeader("Pragma");
       res.removeHeader("Expires");
@@ -603,8 +647,9 @@ export function registerImportCatalogAndQueueRoutes(
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader(
         "Cache-Control",
-        force ? "no-store" : "public, max-age=30, stale-while-revalidate=120",
+        force ? "no-store" : "private, max-age=0, must-revalidate",
       );
+      res.setHeader("Vary", "Authorization");
       res.setHeader("ETag", etag);
       if (!force && req.headers["if-none-match"] === etag) {
         return res.status(304).end();
@@ -613,7 +658,7 @@ export function registerImportCatalogAndQueueRoutes(
         success: true,
         manifestVersion: manifest.payload.version,
         manifestUpdatedAt: manifest.payload.updatedAt,
-        records: manifest.payload.records,
+        records,
         archivedUpdatedAt: archivedState.updatedAt,
         archivedIds: archivedState.archivedIds,
         archivedAt: archivedState.archivedAt,

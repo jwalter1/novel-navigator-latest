@@ -8,6 +8,8 @@ import { getSceneCompletion, getChapterCompletion, getBookCompletion, markChapte
 import { cn } from '@/lib/utils';
 import { Chapter, BookVersion } from '../types';
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { useLanguage } from '../contexts/LanguageContext';
+import { useNovelOutlineTranslation } from '../hooks/useTranslatedTexts';
 
 import { useState, useEffect, useMemo } from 'react';
 
@@ -34,6 +36,12 @@ export function ProgressView({
   onJumpTo,
   onReset,
 }: ProgressViewProps) {
+  const { t } = useLanguage();
+  const tr = useNovelOutlineTranslation({
+    chapters,
+    enabled: true,
+    includeAllChapters: true,
+  });
   const { isMaximized, toggleMaximize } = useModalMaximize(true);
   const [isConfirmingReset, setIsConfirmingReset] = useState(false);
   const [isConfirmingComplete, setIsConfirmingComplete] = useState(false);
@@ -646,10 +654,10 @@ export function ProgressView({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <div className="flex flex-col min-w-0">
                           <span className={cn("text-[9px] uppercase tracking-widest font-bold leading-none", isDarkMode ? "text-amber-500/80" : "text-[#966a35]")}>
-                            Chapter {cIdx + 1}
+                            {t('chapter')} {cIdx + 1}
                           </span>
                           <h3 className={cn("text-sm font-serif font-bold truncate mt-0.5", isDarkMode ? "text-[#ece6dd]" : "text-[#251b11]")}>
-                            {chapter.title}
+                            {tr(chapter.title)}
                           </h3>
                         </div>
                         <Badge className={cn("font-bold text-[9px] px-1.5 py-0 h-4 md:h-4.5 shrink-0 border", getCompletionColor(chapterPercent))}>
@@ -673,7 +681,7 @@ export function ProgressView({
                             }}
                           >
                             <CheckCircle2 className="w-3 h-3 sm:w-2.5 sm:h-2.5" />
-                            <span className="hidden sm:inline">Complete</span>
+                            <span className="hidden sm:inline">{t('complete')}</span>
                           </Button>
                         )}
                         {chapterPercent > 0 && (
@@ -691,7 +699,7 @@ export function ProgressView({
                             }}
                           >
                             <RotateCcw className="w-3 h-3 sm:w-2.5 sm:h-2.5" />
-                            <span className="hidden sm:inline">Reset</span>
+                            <span className="hidden sm:inline">{t('reset')}</span>
                           </Button>
                         )}
                       </div>
@@ -712,7 +720,7 @@ export function ProgressView({
                             whileHover={{ scale: 1.01 }}
                             whileTap={{ scale: 0.99 }}
                             onClick={() => onJumpTo(cIdx, sIdx)}
-                            title={`Scene ${sIdx}: ${scene.title} (${scenePercent}%)`}
+                            title={`${t('scene')} ${sIdx}: ${tr(scene.title)} (${scenePercent}%)`}
                             className={cn(
                               "px-2.5 py-1.5 sm:px-2 rounded-lg sm:rounded-md border text-left transition-all duration-150 flex items-center gap-1.5 h-9 sm:h-8 group relative overflow-hidden cursor-pointer",
                               isDarkMode
@@ -782,7 +790,7 @@ export function ProgressView({
                                       : "text-[#3b2d1f] group-hover:text-[#1f160d]",
                               )}
                             >
-                              {scene.title}
+                              {tr(scene.title)}
                             </span>
                           </motion.button>
                         );

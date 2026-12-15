@@ -3395,6 +3395,11 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 <WorkerInstanceBreakdownStrip
                   status={headlessWorkerStatus}
                   isDarkMode={isDarkMode}
+                  onWorkersRefreshed={(fresh) => {
+                    setHeadlessServerBatch(fresh.state);
+                    setHeadlessWorkerStatus(fresh);
+                    setHeadlessActiveSingleJobIds(fresh.activeSingleJobIds || []);
+                  }}
                 />
               )}
 

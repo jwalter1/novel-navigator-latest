@@ -116,6 +116,8 @@ export interface HeadlessBatchSettings {
   autoPublish: boolean;
   continueOnError: boolean;
   includeAbridged: boolean;
+  importOriginalLanguageText: boolean;
+  castOriginalLanguageVoices: boolean;
   generateCover: boolean;
   runCoverCritic: boolean;
   generateSprites: boolean;
@@ -433,6 +435,8 @@ const DEFAULT_HEADLESS_BATCH_SETTINGS: HeadlessBatchSettings = {
   autoPublish: true,
   continueOnError: true,
   includeAbridged: true,
+  importOriginalLanguageText: false,
+  castOriginalLanguageVoices: true,
   generateCover: true,
   runCoverCritic: true,
   generateSprites: true,
@@ -484,6 +488,12 @@ function normalizeHeadlessSettings(
       reimportOptions: { ...base.reimportOptions },
     };
   }
+  const normalizedReimportOptions = raw.reimportOptions
+    ? normalizeReimportPreservationOptions({
+        ...base.reimportOptions,
+        ...raw.reimportOptions,
+      })
+    : normalizeReimportPreservationOptions({ ...base.reimportOptions });
   return {
     concurrency: clampBatchConcurrency(
       raw.concurrency !== undefined ? raw.concurrency : base.concurrency,
@@ -494,6 +504,15 @@ function normalizeHeadlessSettings(
       typeof raw.continueOnError === "boolean" ? raw.continueOnError : base.continueOnError,
     includeAbridged:
       typeof raw.includeAbridged === "boolean" ? raw.includeAbridged : base.includeAbridged,
+    importOriginalLanguageText: normalizedReimportOptions.nativeLanguageOnly
+      ? true
+      : typeof raw.importOriginalLanguageText === "boolean"
+        ? raw.importOriginalLanguageText
+        : base.importOriginalLanguageText,
+    castOriginalLanguageVoices:
+      typeof raw.castOriginalLanguageVoices === "boolean"
+        ? raw.castOriginalLanguageVoices
+        : base.castOriginalLanguageVoices,
     generateCover:
       typeof raw.generateCover === "boolean" ? raw.generateCover : base.generateCover,
     runCoverCritic:
@@ -518,12 +537,7 @@ function normalizeHeadlessSettings(
       typeof raw.fallbackToAdaptationIfMissing === "boolean"
         ? raw.fallbackToAdaptationIfMissing
         : base.fallbackToAdaptationIfMissing,
-    reimportOptions: raw.reimportOptions
-      ? normalizeReimportPreservationOptions({
-          ...base.reimportOptions,
-          ...raw.reimportOptions,
-        })
-      : { ...base.reimportOptions },
+    reimportOptions: normalizedReimportOptions,
   };
 }
 
@@ -1054,7 +1068,7 @@ export class HeadlessImportWorker {
     let liveWorkers: DistributedWorkerInstanceInfo[] = [];
     if (neonReady) {
       liveWorkers = await this.distributedStore
-        .listLiveWorkerInstances(Math.max(45_000, this.distributedDiscoveryIntervalMs * 3))
+        .listLiveWorkerInstances(Math.max(60_000, this.distributedDiscoveryIntervalMs * 4))
         .catch(() => []);
     }
     if (!liveWorkers.some((w) => w.instanceId === this.workerInstanceId)) {
@@ -2141,6 +2155,7 @@ export class HeadlessImportWorker {
   }
 
   public async getStatus(): Promise<HeadlessWorkerStatusResponse> {
+    this.startInstanceHeartbeatAndDiscovery();
     await this.ensureStateLoaded(true);
     let effectiveState = this.state;
     const distributedMode = this.isDistributedModeEnabled();
@@ -2176,7 +2191,7 @@ export class HeadlessImportWorker {
       }
       effectiveState = clonedState;
       liveWorkers = await this.distributedStore
-        .listLiveWorkerInstances(Math.max(45_000, this.distributedDiscoveryIntervalMs * 3))
+        .listLiveWorkerInstances(Math.max(60_000, this.distributedDiscoveryIntervalMs * 4))
         .catch(() => []);
     }
 
@@ -2891,6 +2906,7 @@ export class HeadlessImportWorker {
       this.startInstanceHeartbeatAndDiscovery();
 
       const state = await this.ensureStateLoaded(true);
+      void this.publishWorkerHeartbeat();
       if (state.status !== "running" && state.status !== "pausing") return;
 
       // In distributed Neon mode, multiple containers safely share the same running batch!
@@ -5281,12 +5297,78 @@ export class HeadlessImportWorker {
           return "paused";
         }
 
+        if (isReimport && cfg.reimportOptions.nativeLanguageOnly) {
+          const targetNovelId = String(item.novelId || "").trim();
+          if (!targetNovelId) {
+            throw new Error(
+              "Native-language-only reimport requires an existing catalog book ID (novelId).",
+            );
+          }
+
+          const nativeLockKeys = buildBookLockKeys({
+            novelId: targetNovelId,
+            title: item.title,
+            author: item.author,
+          });
+          if (!this.acquireBookLock(nativeLockKeys, lockOwnerId, item.title)) {
+            entry.status = "skipped";
+            entry.statusMessage = `Another import for "${targetNovelId}" is already running`;
+            this.appendItemLog(
+              entry,
+              `Skipping duplicate — another worker slot is already importing "${targetNovelId}".`,
+            );
+            await this.persistState();
+            return "skipped";
+          }
+
+          const nativeOnlyJobOptions: ImportPipelineOptions = {
+            bookMode: item.recommendedBookMode || "public_domain_prose",
+            includeAbridged: false,
+            importOriginalLanguageText: true,
+            castOriginalLanguageVoices: cfg.castOriginalLanguageVoices !== false,
+            generateCover: false,
+            runCoverCritic: false,
+            generateSprites: false,
+            autoAssignVoices: false,
+            runValidationHarness: false,
+            pauseForReview: !cfg.autoPublish,
+            indexForSearch: false,
+            generateEmbeddings: false,
+            maxChapters: null,
+          };
+
+          this.appendItemLog(
+            entry,
+            `Native-Language-Only Reimport enabled — skipping English source discovery/rework and loading existing "${targetNovelId}" directly from S3.`,
+          );
+
+          entry.status = "running";
+          entry.resolvedSourceLabel = "Existing S3 Book (Native Language Only)";
+          entry.resolvedBookMode = item.recommendedBookMode || "public_domain_prose";
+          entry.progressPercent = 10;
+          entry.statusMessage = "Loading existing S3 book for native-language alignment…";
+          await this.persistState();
+
+          currentJob = await this.deps.createBookImportJob({
+            novelId: targetNovelId,
+            title: item.title,
+            author: item.author,
+            isReimport: true,
+            reimportOptions: cfg.reimportOptions,
+            options: nativeOnlyJobOptions,
+            importedByUid: this.state.startedByUid,
+            queueItemId: item.queueItemId,
+          });
+        } else {
         const shouldSkipCoverForReimport =
           isReimport && cfg.reimportOptions.preserveCover && existingCoverExists;
 
         const basePipelineOptions: ImportPipelineOptions = {
           bookMode: item.recommendedBookMode || "public_domain_prose",
           includeAbridged: cfg.includeAbridged,
+          importOriginalLanguageText: cfg.importOriginalLanguageText,
+          castOriginalLanguageVoices:
+            cfg.importOriginalLanguageText && cfg.castOriginalLanguageVoices !== false,
           generateCover: shouldSkipCoverForReimport ? false : cfg.generateCover,
           runCoverCritic: shouldSkipCoverForReimport
             ? false
@@ -5678,6 +5760,10 @@ export class HeadlessImportWorker {
             basePipelineOptions.generateEmbeddings && analysisResult.capabilities.sqlReady,
           autoAssignVoices:
             basePipelineOptions.autoAssignVoices && analysisResult.capabilities.elevenLabsReady,
+          castOriginalLanguageVoices:
+            Boolean(basePipelineOptions.importOriginalLanguageText) &&
+            basePipelineOptions.castOriginalLanguageVoices !== false &&
+            analysisResult.capabilities.elevenLabsReady,
         };
 
         const targetNovelId =
@@ -5771,6 +5857,7 @@ export class HeadlessImportWorker {
           },
           analysisResult.entry,
         );
+        }
 
         const createdKeys = buildBookLockKeys({
           novelId: currentJob.novelId,

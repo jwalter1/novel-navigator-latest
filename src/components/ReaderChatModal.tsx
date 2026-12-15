@@ -20,7 +20,9 @@ import {
   Edit3,
   ChevronLeft,
   ChevronRight,
+  WifiOff,
 } from "lucide-react";
+import { useOfflineMode } from "../hooks/useOfflineMode";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -85,6 +87,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
+  const { isOffline } = useOfflineMode();
   const [isContextExpanded, setIsContextExpanded] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -205,6 +208,12 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
   const handleSend = async (promptOverride?: string) => {
     const textToSend = (promptOverride ?? input).trim();
     if (!textToSend || isSending) return;
+    if (isOffline) {
+      setError(
+        "AI Reader Companion requires an internet connection. Your saved chats remain readable offline.",
+      );
+      return;
+    }
 
     setError(null);
     if (!promptOverride) setInput("");
@@ -960,17 +969,34 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                 {/* Input Area */}
                 <div
                   className={cn(
-                    "p-3 sm:p-4 border-t shrink-0",
+                    "p-3 sm:p-4 border-t shrink-0 space-y-2",
                     isDarkMode
                       ? "bg-[#191613] border-[#352c23]"
                       : "bg-[#d4bc97] border-[#a78a61]",
                   )}
                 >
+                  {isOffline && (
+                    <div
+                      role="status"
+                      className={cn(
+                        "flex items-center gap-2 px-3 py-2 rounded-lg border text-xs",
+                        isDarkMode
+                          ? "bg-amber-950/35 border-amber-700/50 text-amber-200"
+                          : "bg-amber-100/80 border-amber-500/60 text-amber-950",
+                      )}
+                    >
+                      <WifiOff className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                      <span>
+                        Offline Mode active — saved conversations are still readable, and new AI responses resume once you reconnect.
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-end gap-2">
                     <textarea
                       ref={textareaRef}
                       rows={2}
                       value={input}
+                      disabled={isOffline}
                       onChange={(e) => setInput(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
@@ -978,9 +1004,13 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                           handleSend();
                         }
                       }}
-                      placeholder={`Ask a question about "${context.novelTitle}" or this scene...`}
+                      placeholder={
+                        isOffline
+                          ? "Reconnect to the internet to ask new questions..."
+                          : `Ask a question about "${context.novelTitle}" or this scene...`
+                      }
                       className={cn(
-                        "flex-1 resize-none rounded-lg border px-3.5 py-2.5 text-sm outline-none transition-colors",
+                        "flex-1 resize-none rounded-lg border px-3.5 py-2.5 text-sm outline-none transition-colors disabled:opacity-60 disabled:cursor-not-allowed",
                         isDarkMode
                           ? "bg-[#120f0d] border-[#3d342b] text-[#ece6dd] placeholder:text-[#7c7063] focus:border-[#8b7355]"
                           : "bg-[#decaa9] border-[#96784e] text-[#21150c] placeholder:text-[#9c8c78] focus:border-[#8b7355]",
@@ -988,7 +1018,7 @@ export const ReaderChatModal: React.FC<ReaderChatModalProps> = ({
                     />
                     <Button
                       onClick={() => handleSend()}
-                      disabled={!input.trim() || isSending}
+                      disabled={isOffline || !input.trim() || isSending}
                       className={cn(
                         "h-11 px-4 rounded-lg gap-1.5 cursor-pointer shrink-0",
                         isDarkMode

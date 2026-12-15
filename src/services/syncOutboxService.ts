@@ -1,6 +1,7 @@
 import { auth } from '../firebase';
 import { apiFetch, apiKeepalivePost } from '../lib/apiAuthFetch';
 import { beginCloudSyncOperation } from './cloudSyncStatusService';
+import { isAppOffline, onAppReconnect } from './offlineModeService';
 
 const OUTBOX_STORAGE_PREFIX = 'visual_library_sync_outbox_v1';
 const MAX_OUTBOX_PROGRESS = 100;
@@ -72,6 +73,17 @@ const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const retryAttempts = new Map<string, number>();
 const inFlightFlushes = new Map<string, Promise<void>>();
 const lastKeepaliveDispatch = new Map<string, { sig: string; at: number }>();
+const outboxChangeListeners = new Set<() => void>();
+
+function notifyOutboxChange(): void {
+  for (const listener of outboxChangeListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
 
 function getOutboxStorageKey(uid: string): string {
   return `${OUTBOX_STORAGE_PREFIX}:${uid}`;
@@ -103,7 +115,7 @@ function isOutboxEmpty(outbox: UserSyncOutbox): boolean {
 }
 
 function isNavigatorOffline(): boolean {
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
+  return isAppOffline();
 }
 
 function canSyncForUid(uid: string | null | undefined): uid is string {
@@ -179,6 +191,7 @@ function persistOutbox(uid: string, outbox: UserSyncOutbox): void {
       }
     }
   }
+  notifyOutboxChange();
 }
 
 function trimOutboxBounds(outbox: UserSyncOutbox): void {
@@ -455,7 +468,7 @@ function ensureLifecycleListeners(): void {
     });
   }
 
-  window.addEventListener('online', () => {
+  onAppReconnect(() => {
     const uid = activeOutboxUid ?? auth.currentUser?.uid ?? null;
     if (!uid) return;
     retryAttempts.set(uid, 0);
@@ -481,12 +494,31 @@ export function setActiveSyncOutboxUser(uid: string | null): void {
       scheduleFlush(uid, 200);
     }
   }
+  notifyOutboxChange();
 }
 
 export function hasPendingOutboxItems(uidOverride?: string | null): boolean {
   const uid = uidOverride ?? activeOutboxUid ?? auth.currentUser?.uid ?? null;
   if (!uid) return false;
   return !isOutboxEmpty(loadOutbox(uid));
+}
+
+export function getPendingOutboxCount(uidOverride?: string | null): number {
+  const uid = uidOverride ?? activeOutboxUid ?? auth.currentUser?.uid ?? null;
+  if (!uid) return 0;
+  const outbox = loadOutbox(uid);
+  return (
+    Object.keys(outbox.progress).length +
+    Object.keys(outbox.sessions).length +
+    Object.keys(outbox.history).length
+  );
+}
+
+export function subscribeOutboxChanges(listener: () => void): () => void {
+  outboxChangeListeners.add(listener);
+  return () => {
+    outboxChangeListeners.delete(listener);
+  };
 }
 
 export function enqueueProgressSync(

@@ -21,6 +21,7 @@ import {
   uploadToS3,
   uploadMetadataWithHistory,
   deleteMetadataHistoryEntry,
+  restoreAssetVersion,
   getS3Metadata,
   copyS3Object,
   checkS3Exists,
@@ -36,6 +37,8 @@ import { NOVELS_METADATA } from '../data/bookData';
 import { resolveSceneBackground, resolveCoverImage, getDeterministicSceneKey, getDeterministicPageKey } from '../lib/resolutionUtils';
 import { buildTextGroundedImagePrompt, distillVisualPromptWithAI } from '../lib/backgroundPromptUtils';
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from './ModalMaximizeButton';
+import { useLanguage } from '../contexts/LanguageContext';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 
 interface BackgroundSelectorProps {
   isOpen: boolean;
@@ -208,6 +211,34 @@ export function BackgroundSelector({
   }, [chapters]);
 
   const selectedScene = (allScenes.find(s => s.id === selectedSceneId) || allScenes.find(s => s.id === currentSceneId) || allScenes[0] || null) as (Scene & { chapterTitle: string, cIdx: number, sIdx: number }) | null;
+
+  const { t } = useLanguage();
+  const bgTextsToTranslate = useMemo(() => {
+    if (!isOpen) return [];
+    const list: (string | null | undefined)[] = [];
+    if (selectedScene) {
+      list.push(
+        selectedScene.chapterTitle,
+        selectedScene.title,
+        selectedScene.backgroundDescription,
+        selectedScene.precedence,
+      );
+    }
+    if (isSceneMenuOpen) {
+      for (const ch of chapters) {
+        list.push(ch.title);
+        for (const sc of ch.scenes) {
+          list.push(sc.title);
+        }
+      }
+    }
+    return list;
+  }, [isOpen, isSceneMenuOpen, selectedScene, chapters]);
+
+  const trBg = useTranslatedTexts(bgTextsToTranslate, {
+    novelTitle: novelId ? NOVELS_METADATA[novelId]?.title : undefined,
+    enabled: isOpen,
+  });
 
   // Fetch metadata for the current selection
   React.useEffect(() => {
@@ -448,7 +479,7 @@ export function BackgroundSelector({
     }
   }, [isOpen, selectedScene?.id, sceneKey, currentImageOverride, selectedPageIndex]);
   
-  const handleRestoreHistory = async (entry: { base64?: string, url?: string, key?: string, contentType?: string, prompt: string }) => {
+  const handleRestoreHistory = async (entry: { versionId?: string, base64?: string, url?: string, key?: string, contentType?: string, prompt: string }) => {
     if (!selectedScene || !novelId) return;
     setIsProcessing(true);
 
@@ -462,44 +493,47 @@ export function BackgroundSelector({
         s3Key = `novels/${novelId}/pages/${assetFilter}/${pKey}.jpg`;
       }
 
-      // 1. Update metadata with history (Backs up the CURRENT image if it exists)
-      const metaKey = s3Key.replace(/\.jpg$/i, '.json');
-      await uploadMetadataWithHistory(
-        metaKey,
-        {
-          prompt: entry.prompt,
-          generatedAt: new Date().toISOString(),
-          novelId,
-          sceneId: selectedScene.id,
-          pageIndex: scope === 'page' ? selectedPageIndex : undefined
-        },
-        s3Key // provide the key to backup the PREVIOUS image content (which is being replaced)
-      );
-
       let finalUrl = '';
 
-      // 2. Overwrite with the restored image
-      if (entry.base64) {
-        // Old format: Restore from base64
-        finalUrl = await uploadToS3(s3Key, entry.base64, entry.contentType || 'image/jpeg');
-      } else if (entry.key) {
-        // New format: Restore by copying from history key back to active key
-        const { exists } = await checkS3Exists(entry.key);
-        if (!exists) throw new Error("The source image no longer exists in history storage.");
-        await copyS3Object(entry.key, s3Key);
-        finalUrl = `/api/s3/get?key=${encodeURIComponent(s3Key)}`;
-      } else if (entry.url) {
-        // Fallback for URls: We can't easily "restore" from a proxy URL without key, 
-        // but often URL and Key are both present or we can derive key from URL
-        const urlObj = new URL(entry.url, window.location.origin);
-        const urlKey = urlObj.searchParams.get('key');
-        if (urlKey) {
-          const { exists } = await checkS3Exists(urlKey);
+      if (entry.versionId) {
+        // Atomic server-side version restore (archives current live image first, then restores)
+        const restored = await restoreAssetVersion(s3Key, entry.versionId);
+        finalUrl = restored.liveUrl || `/api/s3/get?key=${encodeURIComponent(s3Key)}`;
+      } else {
+        // Legacy fallback: Archive current live image before overwriting
+        const metaKey = s3Key.replace(/\.jpg$/i, '.json');
+        await uploadMetadataWithHistory(
+          metaKey,
+          {
+            prompt: entry.prompt,
+            generatedAt: new Date().toISOString(),
+            novelId,
+            sceneId: selectedScene.id,
+            pageIndex: scope === 'page' ? selectedPageIndex : undefined
+          },
+          s3Key
+        );
+
+        if (entry.base64) {
+          finalUrl = await uploadToS3(s3Key, entry.base64, entry.contentType || 'image/jpeg', {
+            skipAutoArchive: true,
+          });
+        } else if (entry.key) {
+          const { exists } = await checkS3Exists(entry.key);
           if (!exists) throw new Error("The source image no longer exists in history storage.");
-          await copyS3Object(urlKey, s3Key);
+          await copyS3Object(entry.key, s3Key);
           finalUrl = `/api/s3/get?key=${encodeURIComponent(s3Key)}`;
-        } else {
-          throw new Error("Could not restore from URL: Key missing");
+        } else if (entry.url) {
+          const urlObj = new URL(entry.url, window.location.origin);
+          const urlKey = urlObj.searchParams.get('key');
+          if (urlKey) {
+            const { exists } = await checkS3Exists(urlKey);
+            if (!exists) throw new Error("The source image no longer exists in history storage.");
+            await copyS3Object(urlKey, s3Key);
+            finalUrl = `/api/s3/get?key=${encodeURIComponent(s3Key)}`;
+          } else {
+            throw new Error("Could not restore from URL: Key missing");
+          }
         }
       }
 
@@ -513,7 +547,7 @@ export function BackgroundSelector({
       else onGeneratePage?.(selectedScene.id, selectedPageIndex, finalUrl);
     } catch (error: any) {
       console.error("Restore failed:", error);
-      alert(`Failed to restore background. ${error?.message || "Please try again."}`);
+      alert(`Failed to restore stage image. ${error?.message || "Please try again."}`);
     } finally {
       setIsProcessing(false);
     }
@@ -630,8 +664,8 @@ export function BackgroundSelector({
           console.warn("Failed to save scene background metadata:", e);
         }
 
-        // 2. Overwrite current active with newly generated
-        const url = await uploadToS3(s3Key, base64);
+        // 2. Overwrite current active with newly generated (already archived above)
+        const url = await uploadToS3(s3Key, base64, 'image/jpeg', { skipAutoArchive: true });
 
         // Clear cache for this URL
         const cleanUrl = url.split('?')[0];
@@ -661,8 +695,8 @@ export function BackgroundSelector({
           console.warn("Failed to save page background metadata:", e);
         }
 
-        // 2. Overwrite current active with newly generated
-        const url = await uploadToS3(s3Key, base64);
+        // 2. Overwrite current active with newly generated (already archived above)
+        const url = await uploadToS3(s3Key, base64, 'image/jpeg', { skipAutoArchive: true });
 
         // Clear cache for this URL
         const cleanUrl = url.split('?')[0];
@@ -673,7 +707,7 @@ export function BackgroundSelector({
       }
     } catch (error: any) {
       console.error("Generation failed:", error);
-      alert(`Failed to generate background. ${error?.message || "Please try again."}`);
+      alert(`Failed to generate stage image. ${error?.message || "Please try again."}`);
     } finally {
       setIsGenerating(false);
     }
@@ -719,7 +753,7 @@ export function BackgroundSelector({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <h2 className={cn("text-xl sm:text-2xl font-bold font-serif truncate", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
-                  Background Selector
+                  Stage Image Selector
                 </h2>
                 <Button 
                   variant="ghost" 
@@ -752,7 +786,7 @@ export function BackgroundSelector({
                   onClick={onClose}
                   isDarkMode={isDarkMode}
                   shape="square"
-                  ariaLabel="Close Background Selector"
+                  ariaLabel="Close Stage Image Selector"
                 />
               </div>
             </div>
@@ -808,8 +842,8 @@ export function BackgroundSelector({
                         : "bg-[#decaa9] border-[#96784e] text-[#21150c]"
                     )}
                   >
-                    <span className="opacity-60">{selectedScene?.chapterTitle || 'Chapter'}:</span>
-                    <span className="font-bold">{selectedScene?.title || 'Loading...'}</span>
+                    <span className="opacity-60">{selectedScene?.chapterTitle ? trBg(selectedScene.chapterTitle) : t('chapter')}:</span>
+                    <span className="font-bold">{selectedScene?.title ? trBg(selectedScene.title) : t('loading')}</span>
                     <ChevronDown className={cn("w-3 h-3 transition-transform", isSceneMenuOpen && "rotate-180")} />
                   </Button>
 
@@ -830,7 +864,7 @@ export function BackgroundSelector({
                               isDarkMode ? "bg-[#141210] text-[#c4a77d]" : "bg-[#d7c09c] text-[#8b7355]"
                             )}
                           >
-                            Chapter {chapter.id}: {chapter.title}
+                            {t('chapter')} {chapter.id}: {trBg(chapter.title)}
                           </div>
                           {chapter.scenes.map(scene => (
                             <button
@@ -851,7 +885,7 @@ export function BackgroundSelector({
                                 setIsSceneMenuOpen(false);
                               }}
                             >
-                              {scene.title}
+                              {trBg(scene.title)}
                             </button>
                           ))}
                         </div>
@@ -934,7 +968,9 @@ export function BackgroundSelector({
                   Scene Description
                 </h4>
                 <p className={cn("leading-relaxed italic", isDarkMode ? "text-[#ece6dd]" : "text-[#21150c]")}>
-                  {selectedScene?.backgroundDescription || selectedScene?.dialogue?.[0]?.text?.slice(0, 220) || "Atmospheric setting derived from the active reading passage."}
+                  {selectedScene?.backgroundDescription
+                    ? trBg(selectedScene.backgroundDescription)
+                    : selectedScene?.dialogue?.[0]?.text?.slice(0, 220) || "Atmospheric setting derived from the active reading passage."}
                 </p>
               </div>
               <div>
@@ -942,7 +978,11 @@ export function BackgroundSelector({
                   Precedence
                 </h4>
                 <p className={cn("leading-relaxed", isDarkMode ? "text-[#b8afa2]" : "text-[#5c4d3c]")}>
-                  {selectedScene?.precedence || selectedScene?.chapterTitle || "Active narrative scene."}
+                  {selectedScene?.precedence
+                    ? trBg(selectedScene.precedence)
+                    : selectedScene?.chapterTitle
+                      ? trBg(selectedScene.chapterTitle)
+                      : "Active narrative scene."}
                 </p>
               </div>
             </div>
@@ -1728,7 +1768,7 @@ export function BackgroundSelector({
                       <span className="text-[10px] bg-[#8b7355]/15 text-[#c4a77d] px-1 font-bold uppercase shrink-0">AI</span>
                     </div>
                     <p className={cn("text-[10px] italic uppercase tracking-wider", isDarkMode ? "text-[#a89b8b]" : "text-[#5c4d3c]")}>
-                      Page Background
+                      Page Stage Image
                     </p>
                     <Button 
                       variant="ghost" 

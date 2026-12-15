@@ -2,15 +2,19 @@ import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import {AppRouterProvider} from './contexts/AppRouterContext.tsx';
+import {LanguageProvider} from './contexts/LanguageContext.tsx';
 import App from './App.tsx';
 import {MarketingPage} from './components/MarketingPage.tsx';
 import {PrivacyPolicyPage} from './components/PrivacyPolicyPage.tsx';
 import {SupportPage} from './components/SupportPage.tsx';
+import {FeaturesPage} from './components/FeaturesPage.tsx';
 import './index.css';
 import {installApiAuthFetchInterceptor} from './lib/apiAuthFetch';
 import {ensureCoreCatalogLoaded} from './lib/catalogDataLoader';
 import {isDynamicImportFetchError, triggerGuardedReloadOnce} from './lib/lazyWithRetry';
 import {initNativeShell, isNativeApp} from './lib/platform';
+import {AppErrorBoundary} from './components/AppErrorBoundary';
+import {installGlobalClientErrorCapture} from './services/errorRepositoryService';
 
 const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
 const standalonePage = /^\/privacy(?:-policy)?\/?$/i.test(pathname)
@@ -19,7 +23,9 @@ const standalonePage = /^\/privacy(?:-policy)?\/?$/i.test(pathname)
     ? 'support'
     : /^\/(?:marketing|about)\/?$/i.test(pathname)
       ? 'marketing'
-      : null;
+      : /^\/(?:features|guide)\/?$/i.test(pathname)
+        ? 'features'
+        : null;
 
 if (standalonePage) {
   const StandaloneView =
@@ -27,7 +33,9 @@ if (standalonePage) {
       ? PrivacyPolicyPage
       : standalonePage === 'support'
         ? SupportPage
-        : MarketingPage;
+        : standalonePage === 'features'
+          ? FeaturesPage
+          : MarketingPage;
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <StandaloneView />
@@ -40,6 +48,7 @@ if (standalonePage) {
   });
 } else {
   installApiAuthFetchInterceptor();
+  installGlobalClientErrorCapture();
   initNativeShell(true);
   void ensureCoreCatalogLoaded().catch(() => {});
 
@@ -102,9 +111,13 @@ if (standalonePage) {
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <AppRouterProvider>
-        <App />
-      </AppRouterProvider>
+      <AppErrorBoundary>
+        <LanguageProvider>
+          <AppRouterProvider>
+            <App />
+          </AppRouterProvider>
+        </LanguageProvider>
+      </AppErrorBoundary>
     </StrictMode>,
   );
 }

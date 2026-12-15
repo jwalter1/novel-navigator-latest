@@ -90,6 +90,8 @@ const DEFAULT_SETTINGS: HeadlessBatchSettingsDto = {
   concurrency: 1,
   autoPublish: true,
   includeAbridged: true,
+  importOriginalLanguageText: false,
+  castOriginalLanguageVoices: true,
   generateCover: true,
   runCoverCritic: true,
   generateSprites: true,
@@ -949,7 +951,13 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
         </div>
 
         {showInstanceBreakdown && (
-          <WorkerInstanceBreakdownStrip status={workerStatus} isDarkMode={isDarkMode} />
+          <WorkerInstanceBreakdownStrip
+            status={workerStatus}
+            isDarkMode={isDarkMode}
+            onWorkersRefreshed={(fresh) => {
+              applyServerResponse(fresh, attachToServerBatch || isAttachedToServer);
+            }}
+          />
         )}
 
         {/* Always-Visible Straight-Through vs Manual Review Mode Switcher */}
@@ -1260,6 +1268,57 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   </span>
                 </label>
 
+                <div className="space-y-1.5">
+                  <label className="flex items-start gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.importOriginalLanguageText)}
+                      disabled={isRunning}
+                      onChange={(e) =>
+                        void handleUpdateSetting({
+                          importOriginalLanguageText: e.target.checked,
+                          ...(e.target.checked && settings.castOriginalLanguageVoices === undefined
+                            ? { castOriginalLanguageVoices: true }
+                            : {}),
+                        })
+                      }
+                      className="mt-0.5 accent-amber-600"
+                    />
+                    <span>
+                      <strong className="block font-medium">
+                        Import Original Language (Verbatim)
+                      </strong>
+                      <span className={cn("text-[11px]", mutedText)}>
+                        Fetches authoritative original-language verbatim text &amp; aligns passages
+                        (auto-skips originally English works)
+                      </span>
+                    </span>
+                  </label>
+                  {settings.importOriginalLanguageText && (
+                    <label className="flex items-start gap-2 cursor-pointer select-none pl-5">
+                      <input
+                        type="checkbox"
+                        checked={settings.castOriginalLanguageVoices !== false}
+                        disabled={isRunning}
+                        onChange={(e) =>
+                          void handleUpdateSetting({
+                            castOriginalLanguageVoices: e.target.checked,
+                          })
+                        }
+                        className="mt-0.5 accent-amber-600"
+                      />
+                      <span>
+                        <strong className="block font-medium text-[11px]">
+                          Cast Additional Original-Language Voices
+                        </strong>
+                        <span className={cn("text-[10px]", mutedText)}>
+                          Casts a native-language ElevenLabs voice ensemble alongside English voices
+                        </span>
+                      </span>
+                    </label>
+                  )}
+                </div>
+
                 <label className="flex items-start gap-2 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1409,23 +1468,86 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           {isReimportBatch && (
             <div
               className={cn(
-                "pt-3 border-t space-y-2",
+                "pt-3 border-t space-y-2.5",
                 isDarkMode ? "border-[#2a241e]" : "border-[#e3dcd0]",
               )}
             >
+              <label
+                className={cn(
+                  "flex items-start gap-2.5 p-2.5 rounded-lg border cursor-pointer select-none transition-colors",
+                  settings.reimportOptions.nativeLanguageOnly
+                    ? isDarkMode
+                      ? "bg-emerald-950/35 border-emerald-700/70"
+                      : "bg-emerald-50 border-emerald-400"
+                    : isDarkMode
+                      ? "bg-[#1a1612] border-[#2e261f] hover:border-amber-700/60"
+                      : "bg-[#f8f4ec] border-[#dfd5c4] hover:border-amber-500/70",
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.reimportOptions.nativeLanguageOnly)}
+                  disabled={isRunning}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    void handleUpdateSetting({
+                      ...(checked ? { importOriginalLanguageText: true } : {}),
+                      reimportOptions: checked
+                        ? {
+                            ...settings.reimportOptions,
+                            nativeLanguageOnly: true,
+                            preserveCover: true,
+                            preserveThematicBackgrounds: true,
+                            preserveSpritesAndCharacterIds: true,
+                            preserveVoices: true,
+                            preserveMetadata: true,
+                            cleanStaleAudio: false,
+                            cleanStaleSceneBackgrounds: false,
+                            useAdaptiveSourceParser: false,
+                          }
+                        : {
+                            ...settings.reimportOptions,
+                            nativeLanguageOnly: false,
+                            cleanStaleAudio: true,
+                            cleanStaleSceneBackgrounds: true,
+                            useAdaptiveSourceParser: true,
+                          },
+                    });
+                  }}
+                  className="mt-0.5 accent-emerald-600"
+                />
+                <span className="min-w-0 flex-1 text-xs">
+                  <strong className="block font-semibold text-emerald-700 dark:text-emerald-300">
+                    Add Native Language Only (Do Not Rework Book)
+                  </strong>
+                  <span className={cn("text-[11px] block mt-0.5", mutedText)}>
+                    Skips English source discovery &amp; book restructuring. Loads each existing
+                    published book directly from S3, attaches verbatim original-language text (and
+                    additional native-language voices if enabled above), and leaves all existing
+                    English text, scenes, metadata, covers, sprites, English voices &amp; cached
+                    assets untouched.
+                  </span>
+                </span>
+              </label>
+
               <div className="text-xs font-semibold text-amber-500">
                 Reimport Asset Preservation (applied to every book in this batch)
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+              <div
+                className={cn(
+                  "grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]",
+                  settings.reimportOptions.nativeLanguageOnly && "opacity-55 pointer-events-none",
+                )}
+              >
                 {(
                   [
                     ["preserveCover", "Preserve Existing Cover"],
-                    ["preserveThematicBackgrounds", "Preserve Thematic BGs"],
+                    ["preserveThematicBackgrounds", "Preserve Thematic Stage Images"],
                     ["preserveSpritesAndCharacterIds", "Preserve Sprites & Cast IDs"],
                     ["preserveVoices", "Preserve Valid Voices"],
                     ["preserveMetadata", "Preserve Valid Metadata"],
                     ["cleanStaleAudio", "Clean Stale Audio"],
-                    ["cleanStaleSceneBackgrounds", "Clean Stale Scene BGs"],
+                    ["cleanStaleSceneBackgrounds", "Clean Stale Stage Images"],
                     ["useAdaptiveSourceParser", "Adaptive LLM Source Parser"],
                   ] as Array<[keyof ReimportPreservationOptions, string]>
                 ).map(([key, label]) => (
@@ -1435,8 +1557,8 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                   >
                     <input
                       type="checkbox"
-                      checked={settings.reimportOptions[key]}
-                      disabled={isRunning}
+                      checked={Boolean(settings.reimportOptions[key])}
+                      disabled={isRunning || Boolean(settings.reimportOptions.nativeLanguageOnly)}
                       onChange={(e) =>
                         void handleUpdateSetting({
                           reimportOptions: {

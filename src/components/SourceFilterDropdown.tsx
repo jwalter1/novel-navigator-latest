@@ -8,6 +8,7 @@ import {
   PUBLIC_DOMAIN_SOURCE_KEYS,
   type NovelSourceKey,
 } from '../lib/novelSource';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export interface SourceFacetCounts {
   all: number;
@@ -20,6 +21,7 @@ interface SourceFilterDropdownProps {
   onChangeSources: (next: NovelSourceKey[]) => void;
   sourceCounts: SourceFacetCounts;
   catalogSourceTotals: Record<NovelSourceKey, number>;
+  allowAdaptations?: boolean;
   isDarkMode: boolean;
   className?: string;
 }
@@ -43,14 +45,21 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
   onChangeSources,
   sourceCounts,
   catalogSourceTotals,
+  allowAdaptations = (catalogSourceTotals.adaptation ?? 0) > 0,
   isDarkMode,
   className,
 }) => {
+  const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const selectedSet = useMemo(() => new Set<NovelSourceKey>(selectedSources), [selectedSources]);
+  const selectedSet = useMemo(() => {
+    const filtered = allowAdaptations
+      ? selectedSources
+      : selectedSources.filter((s) => s !== 'adaptation');
+    return new Set<NovelSourceKey>(filtered);
+  }, [selectedSources, allowAdaptations]);
 
   const visiblePdKeys = useMemo(
     () =>
@@ -62,11 +71,14 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
 
   const activeCatalogKeys = useMemo<NovelSourceKey[]>(() => {
     const keys: NovelSourceKey[] = [...visiblePdKeys];
-    if ((catalogSourceTotals.adaptation ?? 0) > 0 || selectedSet.has('adaptation')) {
+    if (
+      allowAdaptations &&
+      ((catalogSourceTotals.adaptation ?? 0) > 0 || selectedSet.has('adaptation'))
+    ) {
       keys.push('adaptation');
     }
     return keys;
-  }, [visiblePdKeys, catalogSourceTotals.adaptation, selectedSet]);
+  }, [visiblePdKeys, catalogSourceTotals.adaptation, selectedSet, allowAdaptations]);
 
   const selectedPdCount = useMemo(
     () => visiblePdKeys.filter((k) => selectedSet.has(k)).length,
@@ -75,8 +87,8 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
 
   const isAllPdSelected = visiblePdKeys.length > 0 && selectedPdCount === visiblePdKeys.length;
   const isSomePdSelected = selectedPdCount > 0 && !isAllPdSelected;
-  const isAdaptationSelected = selectedSet.has('adaptation');
-  const hasActiveFilter = selectedSources.length > 0;
+  const isAdaptationSelected = allowAdaptations && selectedSet.has('adaptation');
+  const hasActiveFilter = selectedSet.size > 0;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -139,16 +151,16 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
 
   const triggerLabel = useMemo(() => {
     if (!hasActiveFilter) {
-      return `All Sources (${sourceCounts.all})`;
+      return `${t('allSources')} (${sourceCounts.all})`;
     }
     if (isAllPdSelected && !isAdaptationSelected) {
-      return `Public Domain (${sourceCounts.publicDomain})`;
+      return `${t('publicDomain')} (${sourceCounts.publicDomain})`;
     }
     if (selectedSources.length === 1) {
       const only = selectedSources[0];
       return `${NOVEL_SOURCE_SHORT_LABELS[only]} (${sourceCounts.bySource[only] ?? 0})`;
     }
-    return `${selectedSources.length} Sources (${selectedMatchTotal})`;
+    return `${t('sourcesCount', { count: selectedSources.length })} (${selectedMatchTotal})`;
   }, [
     hasActiveFilter,
     isAllPdSelected,
@@ -156,6 +168,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
     selectedSources,
     sourceCounts,
     selectedMatchTotal,
+    t,
   ]);
 
   const triggerTooltip = useMemo(() => {
@@ -290,7 +303,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
                     : 'opacity-0',
                 )}
               />
-              <span>All Sources</span>
+              <span>{t('allSources')}</span>
               <span
                 className={cn(
                   'text-[11px]',
@@ -312,7 +325,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
                     : 'text-[#7a4813] hover:text-[#4e2a06] hover:bg-[#9c631c]/15',
                 )}
               >
-                Reset
+                {t('reset')}
               </button>
             )}
           </div>
@@ -345,7 +358,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
                       ? 'indeterminate'
                       : 'unchecked',
                 )}
-                <span className="truncate font-medium">Public Domain Source</span>
+                <span className="truncate font-medium">{t('publicDomainSource')}</span>
               </span>
               <span
                 className={cn(
@@ -402,51 +415,55 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
               })}
             </div>
 
-            <div
-              className={cn(
-                'my-1 border-t',
-                isDarkMode ? 'border-[#2c251e]' : 'border-[#8f6d43]/30',
-              )}
-            />
-
-            {/* Generated Original Adaptation */}
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={isAdaptationSelected}
-              onClick={() => toggleSourceKey('adaptation')}
-              className={cn(
-                'w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors cursor-pointer',
-                isDarkMode
-                  ? 'hover:bg-[#2a231c] text-[#ece6dd]'
-                  : 'hover:bg-[#dfc9a5]/80 text-[#1b1109]',
-                isAdaptationSelected &&
-                  (isDarkMode
-                    ? 'text-amber-200 font-medium'
-                    : 'text-[#6c3c0c] font-semibold'),
-              )}
-            >
-              <span className="flex items-center gap-2 min-w-0">
-                {renderCheckbox(isAdaptationSelected ? 'checked' : 'unchecked')}
-                <Sparkles
+            {allowAdaptations && (
+              <>
+                <div
                   className={cn(
-                    'w-3 h-3 shrink-0',
-                    isDarkMode ? 'text-amber-400/80' : 'text-[#8a5418]',
+                    'my-1 border-t',
+                    isDarkMode ? 'border-[#2c251e]' : 'border-[#8f6d43]/30',
                   )}
                 />
-                <span className="truncate font-medium">
-                  {NOVEL_SOURCE_LABELS.adaptation}
-                </span>
-              </span>
-              <span
-                className={cn(
-                  'text-[11px] shrink-0',
-                  isDarkMode ? 'text-[#9c9284]' : 'text-[#5b4027]',
-                )}
-              >
-                ({sourceCounts.bySource.adaptation ?? 0})
-              </span>
-            </button>
+
+                {/* Generated Original Adaptation */}
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={isAdaptationSelected}
+                  onClick={() => toggleSourceKey('adaptation')}
+                  className={cn(
+                    'w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left transition-colors cursor-pointer',
+                    isDarkMode
+                      ? 'hover:bg-[#2a231c] text-[#ece6dd]'
+                      : 'hover:bg-[#dfc9a5]/80 text-[#1b1109]',
+                    isAdaptationSelected &&
+                      (isDarkMode
+                        ? 'text-amber-200 font-medium'
+                        : 'text-[#6c3c0c] font-semibold'),
+                  )}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    {renderCheckbox(isAdaptationSelected ? 'checked' : 'unchecked')}
+                    <Sparkles
+                      className={cn(
+                        'w-3 h-3 shrink-0',
+                        isDarkMode ? 'text-amber-400/80' : 'text-[#8a5418]',
+                      )}
+                    />
+                    <span className="truncate font-medium">
+                      {NOVEL_SOURCE_LABELS.adaptation}
+                    </span>
+                  </span>
+                  <span
+                    className={cn(
+                      'text-[11px] shrink-0',
+                      isDarkMode ? 'text-[#9c9284]' : 'text-[#5b4027]',
+                    )}
+                  >
+                    ({sourceCounts.bySource.adaptation ?? 0})
+                  </span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

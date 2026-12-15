@@ -3,7 +3,9 @@ import { motion, AnimatePresence } from "motion/react";
 import {
   Check,
   ChevronRight,
+  Globe,
   Image as ImageIcon,
+  Languages,
   List,
   LogIn,
   Moon,
@@ -13,7 +15,11 @@ import {
   Sun,
   Volume2,
   Waves,
+  WifiOff,
+  HardDriveDownload,
 } from "lucide-react";
+import { useOfflineBooks, useOfflineMode } from "../hooks/useOfflineMode";
+import { useLanguage } from "../contexts/LanguageContext";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { User } from "../firebase";
@@ -84,6 +90,7 @@ export interface SettingsModalProps {
   onOpenBackgroundSelector: () => void;
   onManageAccount: () => void;
   onLogin: () => void;
+  onOpenOfflineLibrary?: () => void;
 }
 
 export function SettingsModal({
@@ -124,9 +131,26 @@ export function SettingsModal({
   onOpenBackgroundSelector,
   onManageAccount,
   onLogin,
+  onOpenOfflineLibrary,
 }: SettingsModalProps) {
   const ambientSoundscape = ambientSnapshot.type;
   const ambientVolume = ambientSnapshot.volume;
+  const { isOffline, isBrowserOnline, manualOfflineMode, setManualOffline } =
+    useOfflineMode();
+  const offlineBooks = useOfflineBooks();
+  const offlineBookCount = new Set(offlineBooks.map((b) => b.novelId)).size;
+  const {
+    language,
+    languageMeta,
+    isNonEnglish,
+    supportedLanguages,
+    setLanguage,
+    translateBookText,
+    setTranslateBookText,
+    bilingualTranslation,
+    setBilingualTranslation,
+    t,
+  } = useLanguage();
 
   return (
     <AnimatePresence>
@@ -177,7 +201,7 @@ export function SettingsModal({
                     id="settings-modal-title"
                     className="text-xl sm:text-2xl font-bold font-serif tracking-tight truncate"
                   >
-                    Settings
+                    {t("settingsTitle")}
                   </h2>
                 </div>
                 <p
@@ -186,7 +210,7 @@ export function SettingsModal({
                     isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                   )}
                 >
-                  Appearance, narration pace, voices, and soundscapes
+                  {t("settingsSubtitle")}
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -203,8 +227,8 @@ export function SettingsModal({
                 <ModalCloseButton
                   onClick={onClose}
                   isDarkMode={isDarkMode}
-                  ariaLabel="Close settings"
-                  title="Close Settings (Esc)"
+                  ariaLabel={t("closeSettings")}
+                  title={`${t("closeSettings")} (Esc)`}
                 />
               </div>
             </div>
@@ -222,14 +246,14 @@ export function SettingsModal({
                 {/* Appearance */}
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold">Theme</div>
+                    <div className="text-sm font-semibold">{t("themeLabel")}</div>
                     <p
                       className={cn(
                         "text-xs mt-0.5",
                         isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                       )}
                     >
-                      Switch between warm paper and dark reading mode
+                      {t("themeDescription")}
                     </p>
                   </div>
                   <div
@@ -251,7 +275,7 @@ export function SettingsModal({
                       )}
                     >
                       <Sun className="w-3.5 h-3.5 text-amber-600" />
-                      <span>Light</span>
+                      <span>{t("lightPaper")}</span>
                     </button>
                     <button
                       type="button"
@@ -264,9 +288,190 @@ export function SettingsModal({
                       )}
                     >
                       <Moon className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Dark</span>
+                      <span>{t("darkModeLabel")}</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Language & Live Translation */}
+                <div
+                  className={cn(
+                    "pt-5 border-t space-y-3",
+                    isDarkMode ? "border-[#2e261f]" : "border-[#e6dac8]",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold flex items-center gap-1.5">
+                        <Globe className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span>{t("languageSectionTitle")}</span>
+                      </div>
+                      <p
+                        className={cn(
+                          "text-xs mt-0.5",
+                          isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
+                        )}
+                      >
+                        {t("languageSectionDescription")}
+                      </p>
+                    </div>
+                    <span
+                      className={cn(
+                        "text-[11px] font-semibold px-2 py-0.5 rounded-md border shrink-0",
+                        isDarkMode
+                          ? "bg-[#141210] border-[#352c23] text-amber-300"
+                          : "bg-[#f1e9dd] border-[#c8b290] text-[#5c360b]",
+                      )}
+                    >
+                      {languageMeta.nativeName}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {supportedLanguages.map((item) => {
+                      const active = item.code === language;
+                      return (
+                        <button
+                          key={item.code}
+                          type="button"
+                          onClick={() => setLanguage(item.code)}
+                          aria-pressed={active}
+                          className={cn(
+                            "px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-1",
+                            active
+                              ? isDarkMode
+                                ? "bg-amber-500/20 border-amber-500/60 text-amber-200 font-semibold"
+                                : "bg-[#c9ab7a]/75 border-[#8f5e24] text-[#241305] font-semibold"
+                              : isDarkMode
+                                ? "bg-[#141210] border-[#302821] text-[#cfc5b7] hover:bg-[#221d18]"
+                                : "bg-[#f1e9dd]/80 border-[#d5c3a7] text-[#3a2614] hover:bg-[#e7d6ba]",
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs leading-tight truncate">
+                              {item.nativeName}
+                            </div>
+                            <div
+                              className={cn(
+                                "text-[10px] leading-tight truncate",
+                                active
+                                  ? isDarkMode
+                                    ? "text-amber-300/80"
+                                    : "text-[#5c3812]"
+                                  : isDarkMode
+                                    ? "text-[#8d8172]"
+                                    : "text-[#6f573d]",
+                              )}
+                            >
+                              {item.englishName}
+                            </div>
+                          </div>
+                          {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {isNonEnglish && (
+                    <div
+                      className={cn(
+                        "rounded-lg border p-3 space-y-2.5",
+                        isDarkMode
+                          ? "bg-[#141210] border-[#302821]"
+                          : "bg-[#f1e9dd]/75 border-[#d5c3a7]",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold flex items-center gap-1.5">
+                            <Languages className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>{t("autoTranslateBookText")}</span>
+                          </div>
+                          <p
+                            className={cn(
+                              "text-[11px] mt-0.5",
+                              isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
+                            )}
+                          >
+                            {t("autoTranslateBookTextDesc", {
+                              language: languageMeta.nativeName,
+                            })}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          dir="ltr"
+                          role="switch"
+                          aria-checked={translateBookText}
+                          onClick={() => setTranslateBookText(!translateBookText)}
+                          className={cn(
+                            "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer",
+                            translateBookText
+                              ? "bg-amber-600"
+                              : isDarkMode
+                                ? "bg-[#352c23]"
+                                : "bg-[#bca788]",
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform",
+                              translateBookText ? "translate-x-4.5" : "translate-x-1",
+                            )}
+                          />
+                        </button>
+                      </div>
+
+                      {translateBookText && (
+                        <div
+                          className={cn(
+                            "flex items-center justify-between gap-3 pt-2.5 border-t",
+                            isDarkMode ? "border-[#2a231c]" : "border-[#dfd1ba]",
+                          )}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium">
+                              {t("bilingualDisplay")}
+                            </div>
+                            <p
+                              className={cn(
+                                "text-[11px] mt-0.5",
+                                isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
+                              )}
+                            >
+                              {t("bilingualDisplayDesc")}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            dir="ltr"
+                            role="switch"
+                            aria-checked={bilingualTranslation}
+                            onClick={() =>
+                              setBilingualTranslation(!bilingualTranslation)
+                            }
+                            className={cn(
+                              "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer",
+                              bilingualTranslation
+                                ? "bg-amber-600"
+                                : isDarkMode
+                                  ? "bg-[#352c23]"
+                                  : "bg-[#bca788]",
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform",
+                                bilingualTranslation
+                                  ? "translate-x-4.5"
+                                  : "translate-x-1",
+                              )}
+                            />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Reader View Mode */}
@@ -277,15 +482,14 @@ export function SettingsModal({
                   )}
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold">Reader View</div>
+                    <div className="text-sm font-semibold">{t("readingViewLabel")}</div>
                     <p
                       className={cn(
                         "text-xs mt-0.5",
                         isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                       )}
                     >
-                      Switch between illustrated stage view and stacked
-                      one-by-one dialogue list
+                      {t("readingViewDescription")}
                     </p>
                   </div>
                   <div
@@ -311,7 +515,7 @@ export function SettingsModal({
                       )}
                     >
                       <ImageIcon className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>Stage</span>
+                      <span>{t("visualMode")}</span>
                     </button>
                     <button
                       type="button"
@@ -331,7 +535,7 @@ export function SettingsModal({
                       )}
                     >
                       <List className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      <span>Stacked</span>
+                      <span>{t("stackedMode")}</span>
                     </button>
                   </div>
                 </div>
@@ -344,16 +548,14 @@ export function SettingsModal({
                   )}
                 >
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold">Typography</div>
+                    <div className="text-sm font-semibold">{t("typographyLabel")}</div>
                     <p
                       className={cn(
                         "text-xs mt-0.5",
                         isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                       )}
                     >
-                      {readerTypography === "serif"
-                        ? "Cormorant Garamond · Classic literary serif"
-                        : "Inter · Clean sans-serif for crisp readability"}
+                      {t("typographyDescription")}
                     </p>
                   </div>
                   <div
@@ -413,7 +615,7 @@ export function SettingsModal({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold">
-                        Stage Surface Texture
+                        {t("stageSurfaceTexture")}
                       </div>
                       <p
                         className={cn(
@@ -421,8 +623,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                         )}
                       >
-                        Apply a subtle paper, canvas, or parchment finish to
-                        stage artwork
+                        {t("stageSurfaceTextureDesc")}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0 pt-0.5">
@@ -447,7 +648,7 @@ export function SettingsModal({
                                 : "text-amber-700",
                             )}
                           >
-                            Reset
+                            {t("reset")}
                           </button>
                         ) : null;
                       })()}
@@ -462,7 +663,7 @@ export function SettingsModal({
                             (o) => o.id === stageTexture,
                           );
                           if (!activeOpt || activeOpt.id === "none") {
-                            return "Off";
+                            return t("off");
                           }
                           return `${Math.round(stageTextureIntensity * 100)}%`;
                         })()}
@@ -568,7 +769,7 @@ export function SettingsModal({
                               : "text-[#7a6b59]",
                           )}
                         >
-                          {Math.round(MIN_STAGE_TEXTURE_INTENSITY * 100)}% Subtle
+                          {Math.round(MIN_STAGE_TEXTURE_INTENSITY * 100)}% {t("subtle")}
                         </span>
                         <span
                           className={cn(
@@ -577,7 +778,7 @@ export function SettingsModal({
                               : "text-[#7a6b59]",
                           )}
                         >
-                          {Math.round(MAX_STAGE_TEXTURE_INTENSITY * 100)}% Full
+                          {Math.round(MAX_STAGE_TEXTURE_INTENSITY * 100)}% {t("full")}
                         </span>
                       </div>
                     </div>
@@ -597,7 +798,7 @@ export function SettingsModal({
                         htmlFor="settings-reading-speed"
                         className="text-sm font-semibold block"
                       >
-                        Reading Speed
+                        {t("readingSpeed")}
                       </label>
                       <p
                         className={cn(
@@ -605,7 +806,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                         )}
                       >
-                        Adjust voice narration &amp; Read One-by-One tempo
+                        {t("readingSpeedDesc")}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -620,7 +821,7 @@ export function SettingsModal({
                               : "text-amber-700",
                           )}
                         >
-                          Reset
+                          {t("reset")}
                         </button>
                       )}
                       <span
@@ -661,7 +862,7 @@ export function SettingsModal({
                         isDarkMode ? "text-[#9c9284]" : "text-[#7a6b59]",
                       )}
                     >
-                      0.5x Slower
+                      {t("slower")}
                     </span>
                     <div className="flex items-center gap-1.5">
                       {[0.75, 1.0, 1.25, 1.5, 2.0].map((preset) => {
@@ -694,7 +895,7 @@ export function SettingsModal({
                         isDarkMode ? "text-[#9c9284]" : "text-[#7a6b59]",
                       )}
                     >
-                      2.5x Faster
+                      {t("faster")}
                     </span>
                   </div>
                 </div>
@@ -709,7 +910,7 @@ export function SettingsModal({
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold">
-                        Voice Narration
+                        {t("voiceNarration")}
                       </div>
                       <p
                         className={cn(
@@ -717,7 +918,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                         )}
                       >
-                        Read passages aloud using character voices
+                        {t("voiceNarrationDesc")}
                       </p>
                     </div>
                     <div
@@ -744,7 +945,7 @@ export function SettingsModal({
                               : "text-[#6b5b49] hover:text-[#2d1f13]",
                         )}
                       >
-                        On
+                        {t("on")}
                       </button>
                       <button
                         type="button"
@@ -765,7 +966,7 @@ export function SettingsModal({
                               : "text-[#6b5b49] hover:text-[#2d1f13]",
                         )}
                       >
-                        Off
+                        {t("off")}
                       </button>
                     </div>
                   </div>
@@ -773,7 +974,7 @@ export function SettingsModal({
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold">
-                        Immersive Reader
+                        {t("immersiveReader")}
                       </div>
                       <p
                         className={cn(
@@ -781,8 +982,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                         )}
                       >
-                        Highlight text word-by-word as it is read and sync
-                        Shakespeare&apos;s Modern English translation
+                        {t("immersiveReaderDesc")}
                       </p>
                     </div>
                     <div
@@ -807,7 +1007,7 @@ export function SettingsModal({
                               : "text-[#6b5b49] hover:text-[#2d1f13]",
                         )}
                       >
-                        On
+                        {t("on")}
                       </button>
                       <button
                         type="button"
@@ -823,7 +1023,7 @@ export function SettingsModal({
                               : "text-[#6b5b49] hover:text-[#2d1f13]",
                         )}
                       >
-                        Off
+                        {t("off")}
                       </button>
                     </div>
                   </div>
@@ -831,7 +1031,7 @@ export function SettingsModal({
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold">
-                        Auto-Advance
+                        {t("autoAdvance")}
                       </div>
                       <p
                         className={cn(
@@ -839,8 +1039,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                         )}
                       >
-                        Automatically move to the next passage after audio
-                        finishes
+                        {t("autoAdvanceDesc")}
                       </p>
                     </div>
                     <div
@@ -865,7 +1064,7 @@ export function SettingsModal({
                               : "text-[#6b5b49] hover:text-[#2d1f13]",
                         )}
                       >
-                        On
+                        {t("on")}
                       </button>
                       <button
                         type="button"
@@ -881,7 +1080,7 @@ export function SettingsModal({
                               : "text-[#6b5b49] hover:text-[#2d1f13]",
                         )}
                       >
-                        Off
+                        {t("off")}
                       </button>
                     </div>
                   </div>
@@ -890,7 +1089,7 @@ export function SettingsModal({
                     <div className="flex items-center justify-between gap-4">
                       <div className="min-w-0">
                         <div className="text-sm font-semibold">
-                          Variable Narration Pacing
+                          {t("variablePacing")}
                         </div>
                         <p
                           className={cn(
@@ -899,8 +1098,8 @@ export function SettingsModal({
                           )}
                         >
                           {isVariableNarrationPacing
-                            ? "Dynamic cadence pauses longer after dialogue-heavy passages for a natural visual novel rhythm"
-                            : "Static speed keeps a uniform delivery tempo and fixed transition delay on every passage"}
+                            ? t("variablePacingDynamicDesc")
+                            : t("variablePacingStaticDesc")}
                         </p>
                       </div>
                       <div
@@ -925,7 +1124,7 @@ export function SettingsModal({
                                 : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
-                          Dynamic
+                          {t("dynamic")}
                         </button>
                         <button
                           type="button"
@@ -941,7 +1140,7 @@ export function SettingsModal({
                                 : "text-[#6b5b49] hover:text-[#2d1f13]",
                           )}
                         >
-                          Static
+                          {t("staticLabel")}
                         </button>
                       </div>
                     </div>
@@ -1006,8 +1205,8 @@ export function SettingsModal({
                           className="text-xs font-semibold"
                         >
                           {isVariableNarrationPacing
-                            ? "Base Delay After Audio"
-                            : "Delay After Audio"}
+                            ? t("baseDelayAfterAudio")
+                            : t("delayAfterAudio")}
                         </label>
                         <span className="font-mono text-xs font-semibold tabular-nums">
                           {autoAdvanceDelay.toFixed(1)}s
@@ -1050,7 +1249,7 @@ export function SettingsModal({
                   >
                     <span className="flex items-center gap-2">
                       <Volume2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                      <span>Character Voice Settings</span>
+                      <span>{t("characterVoiceSettings")}</span>
                     </span>
                     <ChevronRight className="w-4 h-4 opacity-60" />
                   </Button>
@@ -1068,7 +1267,7 @@ export function SettingsModal({
                       <div className="flex items-center gap-2">
                         <Waves className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                         <span className="text-sm font-semibold">
-                          Ambient Atmosphere &amp; Music
+                          {t("ambientAtmosphereMusic")}
                         </span>
                       </div>
                       <p
@@ -1077,7 +1276,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                         )}
                       >
-                        Crossfades atmospheres across scenes &amp; mood metadata, or plays generated music
+                        {t("ambientAtmosphereMusicDesc")}
                       </p>
                     </div>
                     {ambientSoundscape !== "none" && (
@@ -1103,7 +1302,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#9c9284]" : "text-[#7a6b58]",
                         )}
                       >
-                        Ambient Atmosphere
+                        {t("ambientAtmosphere")}
                       </div>
                       {ambientSnapshot.bookMoods.length > 0 && (
                         <span
@@ -1209,7 +1408,7 @@ export function SettingsModal({
                           isDarkMode ? "text-[#9c9284]" : "text-[#7a6b58]",
                         )}
                       >
-                        Light Thematic Music
+                        {t("lightThematicMusic")}
                       </div>
                       {novelTitle && (
                         <span
@@ -1325,8 +1524,8 @@ export function SettingsModal({
                           className="text-xs font-semibold"
                         >
                           {isMusicSoundscape(ambientSoundscape)
-                            ? "Background Music Volume"
-                            : "Soundscape Volume"}
+                            ? t("backgroundMusicVolume")
+                            : t("soundscapeVolume")}
                         </label>
                         <span className="font-mono text-xs font-semibold tabular-nums">
                           {Math.round(ambientVolume * 100)}%
@@ -1363,7 +1562,7 @@ export function SettingsModal({
                   )}
                 >
                   <div className="text-sm font-semibold">
-                    Visuals &amp; Storage
+                    {t("visualsAndStorage")}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1383,7 +1582,7 @@ export function SettingsModal({
                         }}
                       >
                         <ImageIcon className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                        <span>Scene Background</span>
+                        <span>{t("stageImage")}</span>
                       </Button>
                     )}
                   </div>
@@ -1404,7 +1603,7 @@ export function SettingsModal({
                           onManageAccount();
                         }}
                       >
-                        <span>Account Settings &amp; Data Deletion</span>
+                        <span>{t("accountSettings")}</span>
                       </Button>
                     ) : (
                       <Button
@@ -1422,9 +1621,91 @@ export function SettingsModal({
                         }}
                       >
                         <LogIn className="w-4 h-4 shrink-0" />
-                        <span>Sign In (Apple / Google)</span>
+                        <span>{t("signInProviders")}</span>
                       </Button>
                     )}
+                    {/* Offline Mode & Downloads */}
+                    <div
+                      className={cn(
+                        "rounded-lg border p-3 space-y-2.5",
+                        isDarkMode
+                          ? "border-[#3d342b] bg-[#211c18]"
+                          : "border-[#b4966c] bg-[#e6d3b3]/70",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs font-sans font-semibold">
+                            <WifiOff
+                              className={cn(
+                                "w-3.5 h-3.5 shrink-0",
+                                isOffline ? "text-amber-500" : "opacity-65",
+                              )}
+                            />
+                            <span>{t("offlineModeToggle")}</span>
+                          </div>
+                          <p
+                            className={cn(
+                              "text-[11px] font-sans mt-0.5",
+                              isDarkMode ? "text-[#9c9284]" : "text-[#5b432a]",
+                            )}
+                          >
+                            {!isBrowserOnline
+                              ? t("offlineAutoDetected")
+                              : manualOfflineMode
+                                ? t("offlineCacheReading")
+                                : t("offlineReadyCount", { count: offlineBookCount })}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          dir="ltr"
+                          role="switch"
+                          aria-checked={isOffline}
+                          disabled={!isBrowserOnline}
+                          onClick={() => setManualOffline(!manualOfflineMode)}
+                          className={cn(
+                            "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
+                            !isBrowserOnline
+                              ? "opacity-65 cursor-not-allowed"
+                              : "cursor-pointer",
+                            isOffline
+                              ? "bg-amber-600 border-amber-500"
+                              : isDarkMode
+                                ? "bg-[#2d2620] border-[#453a2f]"
+                                : "bg-[#cbb38e] border-[#96784e]",
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform",
+                              isOffline ? "translate-x-6" : "translate-x-1",
+                            )}
+                          />
+                        </button>
+                      </div>
+
+                      {onOpenOfflineLibrary && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className={cn(
+                            "w-full h-9 rounded-lg text-xs font-sans font-semibold flex items-center justify-center gap-2 cursor-pointer transition-colors",
+                            isDarkMode
+                              ? "border-[#3d342b] bg-[#191511] text-[#ece6dd] hover:bg-[#2c251f]"
+                              : "border-[#96784e] bg-[#decaa9] text-[#21150c] hover:bg-[#c1a67d]",
+                          )}
+                          onClick={() => {
+                            onClose();
+                            onOpenOfflineLibrary();
+                          }}
+                        >
+                          <HardDriveDownload className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>{t("manageOfflineLibrary")} ({offlineBookCount})</span>
+                        </Button>
+                      )}
+                    </div>
+
                     <PWAInstallButton variant="settings" isDarkMode={isDarkMode} />
                   </div>
                 </div>
@@ -1449,9 +1730,9 @@ export function SettingsModal({
                     : "bg-[#2c241a] text-white hover:bg-[#3f3426]",
                 )}
                 onClick={onClose}
-                title="Close Settings (Esc)"
+                title={`${t("closeSettings")} (Esc)`}
               >
-                Done
+                {t("done")}
               </Button>
             </div>
           </motion.div>

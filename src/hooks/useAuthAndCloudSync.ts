@@ -203,6 +203,16 @@ export function useAuthAndCloudSync({
         setBookChats(scopedChats);
       }
 
+      if (currentUser && isAdminUser(currentUser)) {
+        void fetch("/api/auth/admin-media-session", {
+          method: "POST",
+        }).catch(() => {});
+      } else {
+        void fetch("/api/auth/admin-media-session", {
+          method: "DELETE",
+        }).catch(() => {});
+      }
+
       void syncImportQueueFromCloud().catch((e) => {
         console.warn("Failed to sync import queue on auth change:", e);
       });

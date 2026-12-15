@@ -11,6 +11,26 @@ import {
   subscribeDynamicCatalog,
   type ImportedCatalogRecord,
 } from '../lib/dynamicCatalog';
+import { isAppOffline } from '../services/offlineModeService';
+import {
+  getAnyOfflineNovelData,
+  getOfflineNovelData,
+  recordAutoCachedOfflineBook,
+} from '../services/offlineBooksService';
+
+export class OfflineBookUnavailableError extends Error {
+  novelId: string;
+  version: BookVersion;
+
+  constructor(novelId: string, version: BookVersion) {
+    super(
+      `This book isn't saved for offline reading yet. Reconnect to the internet or choose an offline-ready book.`,
+    );
+    this.name = 'OfflineBookUnavailableError';
+    this.novelId = novelId;
+    this.version = version;
+  }
+}
 
 interface ResolvedNovelVersionInfo {
   dataVersion?: string;
@@ -229,6 +249,15 @@ async function loadStaticJsonWithRetry<T>(url: string): Promise<T | null> {
   }
 
   const loadPromise = (async () => {
+    if (isAppOffline()) {
+      const fallback = await readFallbackCacheJson<T>(url);
+      if (fallback !== null) {
+        jsonCache[url] = fallback;
+        return fallback;
+      }
+      throw new TypeError(`Offline: cached data unavailable for ${url}`);
+    }
+
     const retryDelays = [400, 1000, 2000, 3000, 4000, 5000];
     let lastError: unknown = null;
 
@@ -242,7 +271,7 @@ async function loadStaticJsonWithRetry<T>(url: string): Promise<T | null> {
         return data;
       } catch (err) {
         lastError = err;
-        if (!isRetriableStaticFetchError(err) || attempt >= retryDelays.length) {
+        if (isAppOffline() || !isRetriableStaticFetchError(err) || attempt >= retryDelays.length) {
           break;
         }
         await waitForRetryOrOnline(retryDelays[attempt]);
@@ -339,7 +368,7 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
   const versionTag = buildNovelVersionTag(versionInfo);
 
   if (resolvedNovelCache[cacheKey]) {
-    if (hasNovelVersionChanged(resolvedNovelVersionCache[cacheKey], versionInfo)) {
+    if (!isAppOffline() && hasNovelVersionChanged(resolvedNovelVersionCache[cacheKey], versionInfo)) {
       delete resolvedNovelCache[cacheKey];
       delete resolvedNovelVersionCache[cacheKey];
       delete staticNovelPromiseCache[cacheKey];
@@ -351,6 +380,22 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
         return refreshed;
       }
       return cached;
+    }
+  }
+
+  // Offline fast path: serve directly from saved offline book cache without waiting on network
+  if (isAppOffline()) {
+    const offlineExact = await getOfflineNovelData(id, version);
+    const offlineNovel = offlineExact || (await getAnyOfflineNovelData(id, version));
+    if (offlineNovel) {
+      const resolvedMeta = metadata || offlineNovel.metadata;
+      const hydrated: Novel = {
+        ...offlineNovel,
+        metadata: resolvedMeta,
+      };
+      resolvedNovelCache[cacheKey] = hydrated;
+      resolvedNovelVersionCache[cacheKey] = versionInfo;
+      return hydrated;
     }
   }
 
@@ -422,6 +467,7 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
       };
       resolvedNovelCache[cacheKey] = novelObj;
       resolvedNovelVersionCache[cacheKey] = versionInfo;
+      void recordAutoCachedOfflineBook(novelObj);
       return novelObj;
     })();
 
@@ -436,8 +482,24 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
       if (staticMeta) return null;
     } catch (err) {
       delete staticNovelPromiseCache[cacheKey];
+      const offlineFallback = await getAnyOfflineNovelData(id, version);
+      if (offlineFallback) {
+        const hydrated: Novel = {
+          ...offlineFallback,
+          metadata: metadata || offlineFallback.metadata,
+        };
+        resolvedNovelCache[cacheKey] = hydrated;
+        return hydrated;
+      }
+      if (isAppOffline()) {
+        throw new OfflineBookUnavailableError(id, version);
+      }
       if (staticMeta) throw err;
     }
+  }
+
+  if (isAppOffline()) {
+    throw new OfflineBookUnavailableError(id, version);
   }
 
   // Otherwise, check dynamically imported novels (and wait for catalog hydration if needed)
@@ -469,10 +531,19 @@ export async function getNovelData(id: string, version: BookVersion = 'abridged'
           resolvedMeta,
         );
       }
+      void recordAutoCachedOfflineBook(novelObj);
       return novelObj;
     }
   } catch (error) {
     console.warn('Failed to load imported novel:', error);
+    const offlineFallback = await getAnyOfflineNovelData(id, version);
+    if (offlineFallback) {
+      resolvedNovelCache[cacheKey] = offlineFallback;
+      return offlineFallback;
+    }
+    if (isAppOffline()) {
+      throw new OfflineBookUnavailableError(id, version);
+    }
   }
 
   return null;

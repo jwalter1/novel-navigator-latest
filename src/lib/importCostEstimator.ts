@@ -179,6 +179,12 @@ export const MAX_SPRITES_PER_BOOK = 15;
 export interface ImportPipelineOptions {
   bookMode: ImportBookMode;
   includeAbridged: boolean;
+  importOriginalLanguageText?: boolean;
+  castOriginalLanguageVoices?: boolean;
+  originalLanguageCode?: string;
+  originalLanguageName?: string;
+  originalLanguageSourceUrl?: string;
+  originalLanguageSourceLabel?: string;
   generateCover: boolean;
   runCoverCritic: boolean;
   generateSprites?: boolean;
@@ -195,6 +201,7 @@ export interface ImportCostEstimateContext {
   preserveExistingSprites?: boolean;
   estimatedCastSize?: number;
   originalPageLength?: number | null;
+  nativeLanguageOnly?: boolean;
 }
 
 export interface AnalyzedBookMetrics {
@@ -326,45 +333,54 @@ export function estimateImportCost(
           )
         : Math.max(1, effectiveChapterCount, Math.ceil(effectiveCharCount / MAX_CHAPTER_CHUNK_CHARS));
 
+  const nativeOnly = Boolean(context?.nativeLanguageOnly);
   const lineItems: CostLineItem[] = [];
 
   // 1. Metadata + Short Overview + Genres
-  const metaInputTokens = Math.min(2_800, Math.ceil(Math.min(metrics.charCount, 8_000) / CHARS_PER_TOKEN) + 600);
-  const metaOutputTokens = 850;
-  const metaUsd =
-    (metaInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-    (metaOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+  const metaInputTokens = nativeOnly
+    ? 0
+    : Math.min(2_800, Math.ceil(Math.min(metrics.charCount, 8_000) / CHARS_PER_TOKEN) + 600);
+  const metaOutputTokens = nativeOnly ? 0 : 850;
+  const metaUsd = nativeOnly
+    ? 0
+    : (metaInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (metaOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
   lineItems.push({
     id: 'metadata',
     label: 'Metadata, Genres & Overview',
     provider: 'Gemini',
     modelOrResource: 'gemini-4-hydrogen',
-    enabled: true,
+    enabled: !nativeOnly,
     inputTokens: metaInputTokens,
     outputTokens: metaOutputTokens,
-    unitsLabel: '1 call',
+    unitsLabel: nativeOnly ? 'Preserved (untouched)' : '1 call',
     estimatedUsd: metaUsd,
-    notes: 'Extracts title, author, year, mood, style prompt & 10–15 word overview.',
+    notes: nativeOnly
+      ? 'Existing published metadata is preserved untouched.'
+      : 'Extracts title, author, year, mood, style prompt & 10–15 word overview.',
   });
 
   // 2. Character Dramatis Personae extraction
   const charSampleChars = Math.min(Math.max(effectiveCharCount, 4_000), 36_000);
-  const charInputTokens = Math.ceil(charSampleChars / CHARS_PER_TOKEN) + 750;
-  const charOutputTokens = 2_400;
-  const charUsd =
-    (charInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-    (charOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+  const charInputTokens = nativeOnly ? 0 : Math.ceil(charSampleChars / CHARS_PER_TOKEN) + 750;
+  const charOutputTokens = nativeOnly ? 0 : 2_400;
+  const charUsd = nativeOnly
+    ? 0
+    : (charInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (charOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
   lineItems.push({
     id: 'characters',
     label: 'Dramatis Personae Extraction',
     provider: 'Gemini',
     modelOrResource: 'gemini-4-hydrogen',
-    enabled: true,
+    enabled: !nativeOnly,
     inputTokens: charInputTokens,
     outputTokens: charOutputTokens,
-    unitsLabel: '1 call',
+    unitsLabel: nativeOnly ? 'Preserved (untouched)' : '1 call',
     estimatedUsd: charUsd,
-    notes: 'Builds full character profiles, relationships & voice-matching age/tone cues.',
+    notes: nativeOnly
+      ? 'Existing cast profiles and English voices are preserved untouched.'
+      : 'Builds full character profiles, relationships & voice-matching age/tone cues.',
   });
 
   // 3. Main Edition Structuring (Prose / Early-Modern Verse + Modern English / Editorial Adaptation)
@@ -372,18 +388,21 @@ export function estimateImportCost(
   const isVerse = options.bookMode === 'early_modern_verse';
   const isAdaptation = options.bookMode === 'editorial_adaptation';
 
-  const unabridgedInputTokens =
-    isAdaptation && adaptationPlan
+  const unabridgedInputTokens = nativeOnly
+    ? 0
+    : isAdaptation && adaptationPlan
       ? effectiveChapterCount * Math.round(adaptationPlan.subCallsPerChapter * 1_600)
       : rawBodyTokens + estimatedChunkCalls * (isVerse ? 950 : 750);
-  const unabridgedOutputTokens =
-    isAdaptation && adaptationPlan
+  const unabridgedOutputTokens = nativeOnly
+    ? 0
+    : isAdaptation && adaptationPlan
       ? effectiveChapterCount * Math.round(adaptationPlan.targetWordsPerChapter * 2.15)
       : Math.ceil(rawBodyTokens * (isVerse ? 2.25 : 1.42)) + estimatedChunkCalls * 350;
 
-  const unabridgedUsd =
-    (unabridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-    (unabridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+  const unabridgedUsd = nativeOnly
+    ? 0
+    : (unabridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (unabridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
 
   lineItems.push({
     id: 'unabridged',
@@ -394,16 +413,18 @@ export function estimateImportCost(
         : 'Unabridged Scene & Dialogue Structuring',
     provider: 'Gemini',
     modelOrResource: 'gemini-4-hydrogen',
-    enabled: true,
+    enabled: !nativeOnly,
     inputTokens: unabridgedInputTokens,
     outputTokens: unabridgedOutputTokens,
-    unitsLabel:
-      isAdaptation && adaptationPlan
+    unitsLabel: nativeOnly
+      ? 'Preserved (untouched)'
+      : isAdaptation && adaptationPlan
         ? `${effectiveChapterCount} ch (${effectiveChapterCount * adaptationPlan.targetScenesPerChapter} scenes · ${estimatedChunkCalls} calls)`
         : `${effectiveChapterCount} ch (${estimatedChunkCalls} ${estimatedChunkCalls === 1 ? 'chunk' : 'chunks'})`,
     estimatedUsd: unabridgedUsd,
-    notes:
-      isAdaptation && adaptationPlan
+    notes: nativeOnly
+      ? 'Existing published chapters, scenes, and English text remain untouched.'
+      : isAdaptation && adaptationPlan
         ? adaptationPlan.originalPageLength
           ? `Targets ~${adaptationPlan.targetPages} pp. (50% of ${adaptationPlan.originalPageLength} pp. original): ${adaptationPlan.minScenesPerChapter}–${adaptationPlan.maxScenesPerChapter} scenes/ch, ${adaptationPlan.minDialogsPerScene}–${adaptationPlan.maxDialogsPerScene} lines/scene.`
           : 'Two-stage scene blueprints + 5–7 rich scenes/chapter with rolling continuity & Editorial Note disclosure.'
@@ -413,14 +434,15 @@ export function estimateImportCost(
   });
 
   // 4. Optional Abridged Edition condensation
-  const abridgedCalls = options.includeAbridged ? Math.max(1, effectiveChapterCount) : 0;
-  const abridgedInputTokens = options.includeAbridged
+  const runAbridgedGen = !nativeOnly && options.includeAbridged;
+  const abridgedCalls = runAbridgedGen ? Math.max(1, effectiveChapterCount) : 0;
+  const abridgedInputTokens = runAbridgedGen
     ? Math.ceil(Math.max(rawBodyTokens * 0.45, effectiveChapterCount * 1_100)) + abridgedCalls * 450
     : 0;
-  const abridgedOutputTokens = options.includeAbridged
+  const abridgedOutputTokens = runAbridgedGen
     ? Math.ceil(Math.max(rawBodyTokens * (isVerse ? 0.30 : 0.18), effectiveChapterCount * 950)) + abridgedCalls * 250
     : 0;
-  const abridgedUsd = options.includeAbridged
+  const abridgedUsd = runAbridgedGen
     ? (abridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
       (abridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
     : 0;
@@ -429,14 +451,49 @@ export function estimateImportCost(
     label: 'Abridged Edition Generation',
     provider: 'Gemini',
     modelOrResource: 'gemini-4-hydrogen',
-    enabled: options.includeAbridged,
+    enabled: runAbridgedGen,
     inputTokens: abridgedInputTokens,
     outputTokens: abridgedOutputTokens,
-    unitsLabel: options.includeAbridged ? `${effectiveChapterCount} ch condensed` : 'Skipped',
+    unitsLabel: nativeOnly
+      ? 'Preserved (propagated)'
+      : runAbridgedGen
+        ? `${effectiveChapterCount} ch condensed`
+        : 'Skipped',
     estimatedUsd: abridgedUsd,
-    notes: options.includeAbridged
-      ? 'Creates a concise ~15–20% highlights edition alongside Unabridged.'
-      : 'Unabridged edition only (can generate abridged later).',
+    notes: nativeOnly
+      ? 'Propagates aligned verbatim native text onto existing abridged chapters at $0.'
+      : runAbridgedGen
+        ? 'Creates a concise ~15–20% highlights edition alongside Unabridged.'
+        : 'Unabridged edition only (can generate abridged later).',
+  });
+
+  // 4b. Optional Original Authored Language Verbatim Text Import & Alignment
+  const origLangEnabled = nativeOnly || Boolean(options.importOriginalLanguageText);
+  const origLangInputTokens = origLangEnabled
+    ? Math.ceil(rawBodyTokens * 1.9) + Math.max(1, effectiveChapterCount) * 700 + 1_200
+    : 0;
+  const origLangOutputTokens = origLangEnabled
+    ? Math.ceil(rawBodyTokens * 1.15) + Math.max(1, effectiveChapterCount) * 300
+    : 0;
+  const origLangUsd = origLangEnabled
+    ? (origLangInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
+      (origLangOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    : 0;
+  lineItems.push({
+    id: 'original_language',
+    label: 'Original Authored Language (Verbatim Source Alignment)',
+    provider: 'Gemini',
+    modelOrResource: 'authoritative archive + gemini-4-hydrogen',
+    enabled: origLangEnabled,
+    inputTokens: origLangInputTokens,
+    outputTokens: origLangOutputTokens,
+    unitsLabel: origLangEnabled
+      ? `${effectiveChapterCount} ch aligned${options.originalLanguageName ? ` · ${options.originalLanguageName}` : ''}`
+      : 'Optional (off)',
+    estimatedUsd: origLangUsd,
+    notes: origLangEnabled
+      ? 'Fetches verbatim text from an authoritative public-domain archive (Wikisource, Project Gutenberg, Perseus, Sefaria, etc.) and aligns passages line-by-line (auto-skipped if originally English).'
+      : 'Enable to import verbatim originally authored language text from an authoritative source.',
   });
 
   // 5. Validation & Auto-Repair Harness (estimated ~10% of chapters need targeted repair)
@@ -535,23 +592,40 @@ export function estimateImportCost(
   });
 
   // 8. ElevenLabs Voice Library matching + LLM Quality Audit + Global Registry Sync
-  const voiceAuditInputTokens = options.autoAssignVoices ? 1_800 : 0;
-  const voiceAuditOutputTokens = options.autoAssignVoices ? 450 : 0;
-  const voiceAuditUsd = options.autoAssignVoices
+  const castOrigLangVoices = Boolean(
+    options.importOriginalLanguageText && options.castOriginalLanguageVoices !== false,
+  );
+  const voicesEnabled = Boolean(options.autoAssignVoices || castOrigLangVoices);
+  const voicePasses = (options.autoAssignVoices ? 1 : 0) + (castOrigLangVoices ? 1 : 0);
+  const voiceAuditInputTokens = voicePasses * 1_800;
+  const voiceAuditOutputTokens = voicePasses * 450;
+  const voiceAuditUsd = voicesEnabled
     ? (voiceAuditInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
       (voiceAuditOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
     : 0;
+  const origLangVoiceLabel = options.originalLanguageName?.trim() || 'Original Language';
   lineItems.push({
     id: 'voices',
-    label: 'ElevenLabs Voice Match, Quality Audit & Registry Sync',
+    label:
+      options.autoAssignVoices && castOrigLangVoices
+        ? `ElevenLabs Voice Casting (English + ${origLangVoiceLabel}) & Registry Sync`
+        : castOrigLangVoices
+          ? `ElevenLabs Voice Casting (${origLangVoiceLabel}) & Registry Sync`
+          : 'ElevenLabs Voice Match, Quality Audit & Registry Sync',
     provider: 'ElevenLabs',
     modelOrResource: 'Voice Library ($0) + LLM QA',
-    enabled: options.autoAssignVoices,
+    enabled: voicesEnabled,
     inputTokens: voiceAuditInputTokens || undefined,
     outputTokens: voiceAuditOutputTokens || undefined,
-    unitsLabel: options.autoAssignVoices ? 'Catalog lookup + audit' : 'Skipped',
+    unitsLabel: !voicesEnabled
+      ? 'Skipped'
+      : options.autoAssignVoices && castOrigLangVoices
+        ? `2 language casts + LLM QA`
+        : 'Catalog lookup + audit',
     estimatedUsd: voiceAuditUsd,
-    notes: 'Matches voices ($0 TTS credits), filters novelty/mismatched picks & syncs global S3 voice registry.',
+    notes: castOrigLangVoices
+      ? `Casts dedicated ${origLangVoiceLabel} native voices alongside English voices ($0 TTS credits), audits quality, and syncs global S3 voice registry.`
+      : 'Matches voices ($0 TTS credits), filters novelty/mismatched picks & syncs global S3 voice registry.',
   });
 
   // 9. Optional Search & Semantic Embeddings
@@ -634,19 +708,30 @@ export function estimateImportCost(
   const totalInputTokens = lineItems.reduce((sum, item) => sum + (item.enabled ? item.inputTokens || 0 : 0), 0);
   const totalOutputTokens = lineItems.reduce((sum, item) => sum + (item.enabled ? item.outputTokens || 0 : 0), 0);
 
-  const estimatedDurationSeconds = Math.max(
-    15,
-    Math.round(
-      7 +
-        (isAdaptation ? effectiveChapterCount * 16 : (estimatedChunkCalls / 2) * 10) +
-        (options.includeAbridged ? Math.max(4, effectiveChapterCount * 2.2) : 0) +
-        (options.runValidationHarness ? expectedRepairs * 6 : 0) +
-        (options.generateCover ? (options.runCoverCritic ? 14 : 9) : 0) +
-        estimatedSpritesToGenerate * 6 +
-        (options.autoAssignVoices ? 5 : 0) +
-        (options.indexForSearch ? 5 + (options.generateEmbeddings ? Math.ceil(effectiveWordCount / 15_000) * 3 : 0) : 0),
-    ),
-  );
+  const estimatedDurationSeconds = nativeOnly
+    ? Math.max(
+        10,
+        Math.round(
+          6 +
+            Math.max(1, effectiveChapterCount) * 4.5 +
+            (castOrigLangVoices ? 5 : 0),
+        ),
+      )
+    : Math.max(
+        15,
+        Math.round(
+          7 +
+            (isAdaptation ? effectiveChapterCount * 16 : (estimatedChunkCalls / 2) * 10) +
+            (options.includeAbridged ? Math.max(4, effectiveChapterCount * 2.2) : 0) +
+            (origLangEnabled ? Math.max(4, effectiveChapterCount * 4) : 0) +
+            (options.runValidationHarness ? expectedRepairs * 6 : 0) +
+            (options.generateCover ? (options.runCoverCritic ? 14 : 9) : 0) +
+            estimatedSpritesToGenerate * 6 +
+            (options.autoAssignVoices ? 5 : 0) +
+            (castOrigLangVoices ? 5 : 0) +
+            (options.indexForSearch ? 5 + (options.generateEmbeddings ? Math.ceil(effectiveWordCount / 15_000) * 3 : 0) : 0),
+        ),
+      );
 
   return {
     currency: 'USD',
