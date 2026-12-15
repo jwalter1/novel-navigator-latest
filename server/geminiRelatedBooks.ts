@@ -44,7 +44,7 @@ export interface CachedRelatedBooksResult {
 export interface RelatedBooksDeps {
   getS3Client: () => S3Client | null;
   getS3Bucket: () => string | undefined;
-  getGenAI: () => GoogleGenAI;
+  getGenAI: () => GoogleGenAI | null;
   getAllCatalogNovels: () => Promise<NovelMetadata[]>;
 }
 
@@ -460,6 +460,9 @@ Return JSON with:
 2. "unimported": ${TARGET_UNIMPORTED_COUNT} deeply related real published books that are NOT in the IMPORTED CATALOG above.`;
 
   const gAI = deps.getGenAI();
+  if (!gAI) {
+    throw new Error("Gemini API key is not configured.");
+  }
   let lastErr: unknown = null;
   let parsed: any = null;
 
@@ -594,6 +597,97 @@ Return JSON with:
   }
 
   return sanitized;
+}
+
+/**
+ * Deterministic catalog-based fallback used when S3 cache misses and Gemini is
+ * unavailable or fails, so public title-page loads never fail with HTTP 502.
+ */
+export function buildFallbackRelatedBooks(
+  rawNovelId: string,
+  allNovels: NovelMetadata[],
+): CachedRelatedBooksResult {
+  const cleanNovelId = validateNovelId(rawNovelId);
+  const currentNovel = allNovels.find((n) => n.id === cleanNovelId);
+  if (!currentNovel) {
+    throw new Error(`Novel "${cleanNovelId}" not found.`);
+  }
+
+  const currentAuthor = normalizeAuthorKey(currentNovel.author);
+  const currentGenres = new Set(
+    toStringList(currentNovel.genre).map((g) => g.toLowerCase()),
+  );
+  const currentMoods = new Set(
+    toStringList(currentNovel.mood).map((m) => m.toLowerCase()),
+  );
+  const currentYear = Number.parseInt(String(currentNovel.year || ""), 10);
+
+  const scored = allNovels
+    .filter((n) => n && n.available !== false && n.id !== cleanNovelId)
+    .map((candidate) => {
+      let score = 0;
+      let reason = "Literary Peer";
+
+      const candAuthor = normalizeAuthorKey(candidate.author);
+      const sameAuthor = Boolean(currentAuthor && candAuthor && currentAuthor === candAuthor);
+      if (sameAuthor) {
+        score += 5;
+        reason = "Same Author";
+      }
+
+      const candGenres = toStringList(candidate.genre);
+      const sharedGenres = candGenres.filter((g) => currentGenres.has(g.toLowerCase()));
+      if (sharedGenres.length > 0) {
+        score += sharedGenres.length * 4;
+        if (!sameAuthor) {
+          reason = sharedGenres[0].slice(0, 40);
+        }
+      }
+
+      const candMoods = toStringList(candidate.mood);
+      const sharedMoods = candMoods.filter((m) => currentMoods.has(m.toLowerCase()));
+      if (sharedMoods.length > 0) {
+        score += sharedMoods.length * 2;
+        if (!sameAuthor && sharedGenres.length === 0) {
+          reason = "Similar Mood";
+        }
+      }
+
+      const candYear = Number.parseInt(String(candidate.year || ""), 10);
+      if (Number.isFinite(currentYear) && Number.isFinite(candYear)) {
+        const diff = Math.abs(currentYear - candYear);
+        if (diff <= 30) score += 2;
+        else if (diff <= 75) score += 1;
+      }
+
+      return { novel: candidate, score, reason };
+    })
+    .sort((a, b) => b.score - a.score || a.novel.title.localeCompare(b.novel.title));
+
+  const authorCounts = new Map<string, number>();
+  const primary: GeminiRelatedImportedBook[] = [];
+  const deferred: GeminiRelatedImportedBook[] = [];
+  for (const item of scored) {
+    const aKey = normalizeAuthorKey(item.novel.author);
+    const count = aKey ? authorCounts.get(aKey) || 0 : 0;
+    const maxForSlot = primary.length < 6 ? 1 : 2;
+    if (!aKey || count < maxForSlot) {
+      primary.push({ novelId: item.novel.id, reason: item.reason });
+      if (aKey) authorCounts.set(aKey, count + 1);
+    } else {
+      deferred.push({ novelId: item.novel.id, reason: item.reason });
+    }
+  }
+
+  return {
+    version: CACHE_SCHEMA_VERSION,
+    novelId: cleanNovelId,
+    generatedAt: new Date().toISOString(),
+    model: "catalog-fallback",
+    catalogCount: scored.length,
+    imported: [...primary, ...deferred].slice(0, TARGET_IMPORTED_COUNT),
+    unimported: [],
+  };
 }
 
 /**

@@ -24,7 +24,10 @@ import {
 } from "../src/middleware/auth.ts";
 import { loadImportedCatalogNovelsFromS3 } from "./importedCatalogManifest.ts";
 import { getArchivedBookIdsSet } from "./reimportAndArchiveStore.ts";
-import { getOrGenerateRelatedBooks } from "./geminiRelatedBooks.ts";
+import {
+  buildFallbackRelatedBooks,
+  getOrGenerateRelatedBooks,
+} from "./geminiRelatedBooks.ts";
 import {
   ensureServerCatalogHydrated,
   loadCatalogBundleFromS3,
@@ -376,9 +379,47 @@ export function registerSearchAndCostRoutes(
       });
     } catch (err: any) {
       const message = err?.message || "Failed to load related books.";
-      const status = /not found/i.test(message) ? 404 : 502;
-      console.error(`[RelatedBooks] GET failed for ${novelId}:`, message);
-      return res.status(status).json({ error: message });
+      if (/not found/i.test(message)) {
+        return res.status(404).json({ error: message });
+      }
+      console.warn(
+        `[RelatedBooks] GET Gemini fallback triggered for ${novelId}:`,
+        message,
+      );
+      try {
+        const allNovels = await loadMergedCatalogNovelsForRelated();
+        const fallback = buildFallbackRelatedBooks(novelId, allNovels);
+        let imported = fallback.imported;
+        if (!canAccessAdaptations(req) && Array.isArray(imported) && imported.length > 0) {
+          const adaptationIds = await getAdaptationNovelIdsSet(adaptationDeps);
+          imported = imported.filter((item) => !adaptationIds.has(item.novelId));
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Vary", "Authorization");
+        return res.json({
+          novelId: fallback.novelId,
+          generatedAt: fallback.generatedAt,
+          cached: false,
+          fallback: true,
+          imported,
+          unimported: fallback.unimported,
+        });
+      } catch (fallbackErr: any) {
+        const fbMsg = fallbackErr?.message || message;
+        if (/not found/i.test(fbMsg)) {
+          return res.status(404).json({ error: fbMsg });
+        }
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Vary", "Authorization");
+        return res.json({
+          novelId,
+          generatedAt: new Date().toISOString(),
+          cached: false,
+          fallback: true,
+          imported: [],
+          unimported: [],
+        });
+      }
     }
   });
 
