@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { isNativeApp } from '../lib/platform';
+import {
+  getOfflineModeSnapshot,
+  subscribeOfflineMode,
+} from '../services/offlineModeService';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -116,22 +120,10 @@ export function usePWAInstall() {
 }
 
 export function useOnlineStatus(): boolean {
-  const [isOnline, setIsOnline] = useState(
-    typeof navigator !== 'undefined' ? navigator.onLine : true
+  const snapshot = useSyncExternalStore(
+    subscribeOfflineMode,
+    getOfflineModeSnapshot,
+    getOfflineModeSnapshot,
   );
-
-  useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, []);
-
-  return isOnline;
+  return !snapshot.isOffline;
 }

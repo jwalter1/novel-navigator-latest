@@ -36,6 +36,16 @@ import {
   sha256CacheHash,
   writePersistentJsonCache,
 } from "./s3AssetCache.ts";
+import {
+  analyzeChapterBackgroundTransitions,
+  craftPlotFocusedBeatPrompt,
+  type ActiveVisualState,
+  type BackgroundPacingMode,
+  type BackgroundVisualKind,
+  type CharacterVisualGuide,
+  type KnownLocationState,
+  type StoryPageInput,
+} from "./backgroundTransitionDirector.ts";
 
 export interface ReaderAiRoutesDeps {
   getGenAI: () => GoogleGenAI | null;
@@ -292,6 +302,299 @@ ${safeStylePrompt || "Atmospheric painterly realism, evocative lighting."}`;
       const formatted = formatGeminiRouteError(
         error,
         "Failed to distill visual prompt",
+      );
+      res.status(formatted.statusCode).json({
+        error: formatted.error,
+        message: formatted.message,
+      });
+    }
+  });
+
+  // Analyze sequential story pages to detect setting, time/weather, and dramatic action transitions
+  app.post("/api/analyze-background-transitions", async (req, res) => {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, any>;
+    const rawPages = Array.isArray(body.pages) ? body.pages : [];
+    if (rawPages.length === 0) {
+      return res.status(400).json({ error: "Missing pages array" });
+    }
+    if (rawPages.length > 250) {
+      return res.status(400).json({
+        error: "Too many pages in a single analysis request (max 250 per chapter call)",
+      });
+    }
+
+    const rawPacing = String(body.pacing || "balanced").trim().toLowerCase();
+    const pacing: BackgroundPacingMode =
+      rawPacing === "focused" || rawPacing === "cinematic" || rawPacing === "per_page"
+        ? rawPacing
+        : "balanced";
+    const allowLocationReuse = pacing === "per_page" ? false : body.allowLocationReuse !== false;
+    const illustrateActionScenes = body.illustrateActionScenes !== false;
+
+    const characterVisualGuides: CharacterVisualGuide[] = Array.isArray(
+      body.characterVisualGuides,
+    )
+      ? body.characterVisualGuides
+          .filter(
+            (c: any) =>
+              c &&
+              typeof c.name === "string" &&
+              c.name.trim() &&
+              typeof c.description === "string" &&
+              c.description.trim(),
+          )
+          .slice(0, 24)
+          .map((c: any, idx: number) => ({
+            id: String(c.id || `char-${idx}`).slice(0, 80),
+            name: String(c.name).trim().slice(0, 80),
+            description: String(c.description).trim().slice(0, 240),
+          }))
+      : [];
+
+    const sanitizedPages: StoryPageInput[] = rawPages.map((p: any, idx: number) => ({
+      index: Number.isInteger(Number(p?.index)) ? Number(p.index) : idx,
+      chapterIndex: Number.isInteger(Number(p?.chapterIndex)) ? Number(p.chapterIndex) : 0,
+      sceneIndex: Number.isInteger(Number(p?.sceneIndex)) ? Number(p.sceneIndex) : 0,
+      pageIndex: Number.isInteger(Number(p?.pageIndex)) ? Number(p.pageIndex) : 0,
+      sceneId: String(p?.sceneId || `scene-${idx}`).slice(0, 120),
+      sceneTitle: String(p?.sceneTitle || "").slice(0, 160),
+      backgroundDescription:
+        typeof p?.backgroundDescription === "string"
+          ? p.backgroundDescription.slice(0, 500)
+          : undefined,
+      speaker: typeof p?.speaker === "string" ? p.speaker.slice(0, 80) : undefined,
+      text: String(p?.text || "").slice(0, 1200),
+      isIntroScene: Boolean(p?.isIntroScene),
+    }));
+
+    const initialActiveState: ActiveVisualState | null =
+      body.initialActiveState && typeof body.initialActiveState === "object"
+        ? {
+            settingKey: String(body.initialActiveState.settingKey || "").slice(0, 80),
+            locationName: String(body.initialActiveState.locationName || "").slice(0, 120),
+            visualKind:
+              body.initialActiveState.visualKind === "action_illustration"
+                ? "action_illustration"
+                : "environment",
+            indoorOutdoor:
+              body.initialActiveState.indoorOutdoor === "indoor" ||
+              body.initialActiveState.indoorOutdoor === "outdoor"
+                ? body.initialActiveState.indoorOutdoor
+                : "mixed",
+            timeOfDay: String(body.initialActiveState.timeOfDay || "unspecified").slice(0, 60),
+            visualSummary: String(body.initialActiveState.visualSummary || "").slice(0, 240),
+            anchorPageKey:
+              typeof body.initialActiveState.anchorPageKey === "string"
+                ? body.initialActiveState.anchorPageKey.slice(0, 120)
+                : undefined,
+            activeLayers: Array.isArray(body.initialActiveState.activeLayers)
+              ? body.initialActiveState.activeLayers
+                  .filter((l: any) => l && typeof l.id === "string" && l.id.trim())
+                  .slice(0, 8)
+                  .map((l: any) => ({
+                    id: String(l.id).trim().slice(0, 40),
+                    kind:
+                      l.kind === "background" ||
+                      l.kind === "foreground" ||
+                      l.kind === "object" ||
+                      l.kind === "text"
+                        ? l.kind
+                        : "object",
+                    label: String(l.label || l.id).trim().slice(0, 80),
+                  }))
+              : undefined,
+          }
+        : null;
+
+    const progressiveLayering = Boolean(body.progressiveLayering);
+    const recyclePreGeneratedAssets = Boolean(body.recyclePreGeneratedAssets);
+    const rewindDirection =
+      typeof body.rewindDirection === "string" ? body.rewindDirection.trim().slice(0, 500) : undefined;
+
+    const knownLocations: KnownLocationState[] = Array.isArray(body.knownLocations)
+      ? body.knownLocations
+          .filter((loc: any) => loc && typeof loc.settingKey === "string" && loc.settingKey.trim())
+          .slice(-40)
+          .map((loc: any) => ({
+            settingKey: String(loc.settingKey).slice(0, 80),
+            locationName: String(loc.locationName || "").slice(0, 120),
+            visualKind:
+              loc.visualKind === "action_illustration"
+                ? "action_illustration"
+                : "environment",
+            indoorOutdoor:
+              loc.indoorOutdoor === "indoor" || loc.indoorOutdoor === "outdoor"
+                ? loc.indoorOutdoor
+                : "mixed",
+            timeOfDay: String(loc.timeOfDay || "unspecified").slice(0, 60),
+            visualSummary: String(loc.visualSummary || "").slice(0, 240),
+            anchorPageKey:
+              typeof loc.anchorPageKey === "string" ? loc.anchorPageKey.slice(0, 120) : undefined,
+            ...(loc.preGenerated ? { preGenerated: true } : {}),
+            ...(loc.hasLayers ? { hasLayers: true } : {}),
+          }))
+      : [];
+
+    const abortController = new AbortController();
+    const handleClientClose = () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    };
+    res.on("close", handleClientClose);
+
+    try {
+      const gAI = getGenAI();
+      if (!gAI) {
+        return res.status(500).json({
+          error: "Gemini client not initialized. GEMINI_API_KEY may be missing.",
+        });
+      }
+
+      const result = await analyzeChapterBackgroundTransitions({
+        gAI,
+        novelTitle: String(body.novelTitle || "Novel").slice(0, 200),
+        author: typeof body.author === "string" ? body.author.slice(0, 120) : undefined,
+        chapterTitle:
+          typeof body.chapterTitle === "string" ? body.chapterTitle.slice(0, 200) : undefined,
+        stylePrompt:
+          typeof body.stylePrompt === "string" ? body.stylePrompt.slice(0, 600) : undefined,
+        pacing,
+        allowLocationReuse,
+        illustrateActionScenes,
+        progressiveLayering,
+        recyclePreGeneratedAssets,
+        rewindDirection,
+        characterVisualGuides,
+        pages: sanitizedPages,
+        initialActiveState: initialActiveState?.settingKey ? initialActiveState : null,
+        knownLocations,
+        withGeminiRetry,
+        signal: abortController.signal,
+      });
+
+      if (abortController.signal.aborted || res.writableEnded) {
+        return;
+      }
+
+      res.json({
+        success: true,
+        ...result,
+      });
+    } catch (error: any) {
+      if (abortController.signal.aborted || error?.name === "AbortError" || res.writableEnded) {
+        return;
+      }
+      console.error("[Server BackgroundDirector] Analysis failed:", error?.message || error);
+      const formatted = formatGeminiRouteError(
+        error,
+        "Failed to analyze story background transitions",
+      );
+      res.status(formatted.statusCode).json({
+        error: formatted.error,
+        message: formatted.message,
+      });
+    } finally {
+      res.off("close", handleClientClose);
+    }
+  });
+
+  // Craft a bespoke, plot-point-focused custom prompt for a specific storyboard beat
+  app.post("/api/craft-beat-visual-prompt", async (req, res) => {
+    const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, any>;
+    const rawPages = Array.isArray(body.coveredPages) ? body.coveredPages : [];
+    if (rawPages.length === 0) {
+      return res.status(400).json({ error: "Missing coveredPages array" });
+    }
+
+    const visualKind: BackgroundVisualKind =
+      String(body.visualKind || "").trim().toLowerCase() === "action_illustration"
+        ? "action_illustration"
+        : "environment";
+
+    const indoorOutdoor =
+      body.indoorOutdoor === "indoor" || body.indoorOutdoor === "outdoor"
+        ? body.indoorOutdoor
+        : "mixed";
+
+    const characterVisualGuides: CharacterVisualGuide[] = Array.isArray(
+      body.characterVisualGuides,
+    )
+      ? body.characterVisualGuides
+          .filter(
+            (c: any) =>
+              c &&
+              typeof c.name === "string" &&
+              c.name.trim() &&
+              typeof c.description === "string" &&
+              c.description.trim(),
+          )
+          .slice(0, 24)
+          .map((c: any, idx: number) => ({
+            id: String(c.id || `char-${idx}`).slice(0, 80),
+            name: String(c.name).trim().slice(0, 80),
+            description: String(c.description).trim().slice(0, 240),
+          }))
+      : [];
+
+    const coveredPages = rawPages.slice(0, 20).map((p: any, idx: number) => ({
+      label: typeof p?.label === "string" ? p.label.slice(0, 80) : `Page ${idx + 1}`,
+      sceneTitle: typeof p?.sceneTitle === "string" ? p.sceneTitle.slice(0, 160) : undefined,
+      backgroundDescription:
+        typeof p?.backgroundDescription === "string"
+          ? p.backgroundDescription.slice(0, 500)
+          : undefined,
+      speaker: typeof p?.speaker === "string" ? p.speaker.slice(0, 80) : undefined,
+      text: String(p?.text || "").slice(0, 1200),
+    }));
+
+    try {
+      const gAI = getGenAI();
+      if (!gAI) {
+        return res.status(500).json({
+          error: "Gemini client not initialized. GEMINI_API_KEY may be missing.",
+        });
+      }
+
+      const crafted = await craftPlotFocusedBeatPrompt({
+        gAI,
+        novelTitle: String(body.novelTitle || "Novel").slice(0, 200),
+        author: typeof body.author === "string" ? body.author.slice(0, 120) : undefined,
+        chapterTitle:
+          typeof body.chapterTitle === "string" ? body.chapterTitle.slice(0, 200) : undefined,
+        stylePrompt:
+          typeof body.stylePrompt === "string" ? body.stylePrompt.slice(0, 600) : undefined,
+        locationName: String(body.locationName || "Story Setting").slice(0, 120),
+        indoorOutdoor,
+        timeOfDay:
+          typeof body.timeOfDay === "string" ? body.timeOfDay.slice(0, 60) : "unspecified",
+        visualKind,
+        currentPlotPoint:
+          typeof body.currentPlotPoint === "string"
+            ? body.currentPlotPoint.slice(0, 240)
+            : undefined,
+        customDirection:
+          typeof body.customDirection === "string"
+            ? body.customDirection.slice(0, 400)
+            : undefined,
+        precedingSummary:
+          typeof body.precedingSummary === "string"
+            ? body.precedingSummary.slice(0, 400)
+            : undefined,
+        characterVisualGuides,
+        coveredPages,
+        withGeminiRetry,
+      });
+
+      res.json({
+        success: true,
+        ...crafted,
+      });
+    } catch (error: any) {
+      console.error("[Server BackgroundDirector] Beat prompt craft failed:", error?.message || error);
+      const formatted = formatGeminiRouteError(
+        error,
+        "Failed to craft plot-focused stage image prompt",
       );
       res.status(formatted.statusCode).json({
         error: formatted.error,

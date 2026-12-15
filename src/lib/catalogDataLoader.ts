@@ -1,4 +1,6 @@
 import { resolveBackendUrl } from "./platform";
+import { auth } from "../firebase";
+import { isAdminUser } from "../services/adminUsersService";
 import {
   hydrateCoreCatalogTables,
   hydrateThematicBackgroundsTable,
@@ -18,6 +20,22 @@ type CatalogKind = "core" | "themes" | "auxiliary";
 
 const inFlightRequests = new Map<CatalogKind, Promise<void>>();
 const networkRevalidated = new Set<CatalogKind>();
+
+function getCatalogCacheKey(kind: CatalogKind, endpoint: string): string {
+  if (kind === "auxiliary") return endpoint;
+  const scope = isAdminUser(auth.currentUser) ? "admin" : "public";
+  return `${endpoint}?_scope=${scope}`;
+}
+
+export async function clearCatalogBrowserCache(): Promise<void> {
+  networkRevalidated.clear();
+  if (typeof caches === "undefined") return;
+  try {
+    await caches.delete(CATALOG_CACHE_NAME);
+  } catch {
+    // Ignore CacheStorage errors
+  }
+}
 
 async function hydrateAuxiliaryCatalogTables(
   payload: AuxiliaryCatalogPayload,
@@ -157,7 +175,7 @@ async function fetchBundleWithRetry(
     try {
       const response = await fetch(url, {
         headers: { Accept: "application/json" },
-        ...(forceRefresh ? { cache: "no-store" as RequestCache } : {}),
+        cache: forceRefresh ? "no-store" : "no-cache",
       });
       if (!response.ok) {
         if (response.status >= 500 || response.status === 429 || response.status === 408) {
@@ -202,11 +220,12 @@ async function loadCatalogBundle(
 
   const endpoint = resolveBackendUrl(`/api/catalog/${kind}`);
   const fetchUrl = forceRefresh ? `${endpoint}?refresh=1&_t=${Date.now()}` : endpoint;
+  const initialCacheKey = getCatalogCacheKey(kind, endpoint);
 
   const task = (async () => {
     let hydratedFromCache = false;
     if (!forceRefresh && !isKindHydrated(kind)) {
-      const cached = await readBrowserCacheJson<unknown>(endpoint);
+      const cached = await readBrowserCacheJson<unknown>(initialCacheKey);
       if (cached) {
         await applyBundlePayload(kind, cached);
         hydratedFromCache = true;
@@ -217,8 +236,44 @@ async function loadCatalogBundle(
       const fresh = await fetchBundleWithRetry(fetchUrl, forceRefresh);
       await applyBundlePayload(kind, fresh);
       networkRevalidated.add(kind);
-      void writeBrowserCacheJson(endpoint, fresh);
+      void writeBrowserCacheJson(getCatalogCacheKey(kind, endpoint), fresh);
     };
+
+    const { isAppOffline } = await import("../services/offlineModeService");
+    if (isAppOffline()) {
+      if (hydratedFromCache || isKindHydrated(kind)) {
+        return;
+      }
+      // If core catalog isn't cached yet while offline, synthesize metadata from saved offline books
+      if (kind === "core") {
+        const { listOfflineBooks } = await import("../services/offlineBooksService");
+        const offlineRecords = listOfflineBooks();
+        if (offlineRecords.length > 0) {
+          const seen = new Set<string>();
+          const fallbackMeta = offlineRecords
+            .filter((rec) => {
+              if (seen.has(rec.novelId)) return false;
+              seen.add(rec.novelId);
+              return true;
+            })
+            .map((rec) => ({
+              id: rec.novelId,
+              title: rec.title,
+              author: rec.author,
+              year: "",
+              description: "Saved locally for offline reading.",
+              coverImage: rec.coverImage || "",
+              accentColor: rec.accentColor || "#c8a97e",
+              available: true,
+            }));
+          hydrateCoreCatalogTables({
+            novelsMetadata: fallbackMeta,
+          } as CoreCatalogPayload);
+          return;
+        }
+      }
+      return;
+    }
 
     if (hydratedFromCache) {
       // Stale-while-revalidate: resolve immediately from local cache and refresh in background

@@ -1,9 +1,11 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Share2, Check, Copy, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp, Archive } from 'lucide-react';
+import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Share2, Check, Copy, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp, Archive, WifiOff, HardDriveDownload, HelpCircle } from 'lucide-react';
+import { useOfflineBooks, useOfflineMode } from '../hooks/useOfflineMode';
 import { Novel, NovelMetadata, BookVersion } from '../types';
 import type { AdminTab } from './AdminPanel';
 import { User } from '../firebase';
+import { isAdminUser } from '../services/adminUsersService';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -77,12 +79,14 @@ import {
 } from '../lib/novelLandingHelpers';
 import {
   LOADED_LANDING_COVER_URLS,
+  prewarmLandingCoverThumbnail,
   LandingCoverImage,
   CatalogNovelCard,
   CatalogNovelListItem,
   type CatalogCardHandlers,
   type CatalogNovelCardProps,
 } from './CatalogNovelCards';
+import { CatalogNovelCoverFlipCard } from './CatalogNovelCoverFlipCard';
 
 import { lazyWithRetry } from '../lib/lazyWithRetry';
 
@@ -101,6 +105,9 @@ const TodayReadingTimeline = lazyWithRetry(() =>
 import { CurrentlyReadingShelf } from './landing/CurrentlyReadingShelf';
 import { LandingActivityPopovers } from './landing/LandingActivityPopovers';
 import { BookContextMenu } from './landing/BookContextMenu';
+import { LanguageSelector } from './LanguageSelector';
+import { useLanguage } from '../contexts/LanguageContext';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 import { MiniAccumulationSparkline } from './MiniAccumulationSparkline';
 import {
   useReadingAccumulationData,
@@ -170,6 +177,7 @@ interface NovelLandingProps {
   onOpenSessionLog?: () => void;
   onOpenReadingHistory?: (anchorEl?: HTMLElement | null) => void;
   onOpenLibrarySearch?: (initialQuery?: string) => void;
+  onOpenOfflineLibrary?: () => void;
   onJumpToPassage?: (target: LibraryPassageJumpTarget) => void;
   onSelectSession?: (session: ReadingSessionRecord) => void;
   onSelectCharacterFromSearch?: (novelId: string, characterId: string) => void;
@@ -236,6 +244,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onOpenSessionLog,
   onOpenReadingHistory,
   onOpenLibrarySearch,
+  onOpenOfflineLibrary,
   onJumpToPassage,
   onSelectSession,
   onSelectCharacterFromSearch,
@@ -367,12 +376,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     novelLastOpened,
     novelActiveEdition,
   } = landingSummary;
-  const INITIAL_VISIBLE_CARDS = 36;
-  const VISIBLE_CARDS_BATCH = 36;
-  const INITIAL_VISIBLE_GROUPS = 18;
-  const VISIBLE_GROUPS_BATCH = 18;
+  const INITIAL_VISIBLE_CARDS = 48;
+  const VISIBLE_CARDS_BATCH = 48;
+  const INITIAL_VISIBLE_GROUPS = 24;
+  const VISIBLE_GROUPS_BATCH = 24;
   const GROUP_GRID_PREVIEW_COUNT = 3;
   const GROUP_LIST_PREVIEW_COUNT = 6;
+  const GROUP_COVERS_PREVIEW_COUNT = 8;
   const [visibleCardLimit, setVisibleCardLimit] = React.useState(INITIAL_VISIBLE_CARDS);
   const [visibleGroupLimit, setVisibleGroupLimit] = React.useState(INITIAL_VISIBLE_GROUPS);
   const [expandedGroupIds, setExpandedGroupIds] = React.useState<Record<string, boolean>>({});
@@ -1129,13 +1139,29 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     }
   };
 
-  // Reset the progressive window whenever filters, search, sort, or grouping change
+  // Reset the progressive window whenever filters, search, sort, grouping, or offline state change
   // so every filter/search transition only reconciles the top viewport batch.
+  const { t, formatDate } = useLanguage();
+  const { isOffline, manualOfflineMode, reason: offlineReason, setManualOffline } = useOfflineMode();
+  const offlineBooks = useOfflineBooks();
+  const offlineNovelIdSet = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const rec of offlineBooks) {
+      ids.add(rec.novelId);
+    }
+    return ids;
+  }, [offlineBooks]);
+
+  const catalogNovels = React.useMemo(
+    () => (isOffline ? novels.filter((n) => offlineNovelIdSet.has(n.id)) : novels),
+    [isOffline, novels, offlineNovelIdSet],
+  );
+
   React.useEffect(() => {
     setVisibleCardLimit(INITIAL_VISIBLE_CARDS);
     setVisibleGroupLimit(INITIAL_VISIBLE_GROUPS);
     setExpandedGroupIds({});
-  }, [deferredSearchQuery, selectedGenre, selectedAuthor, selectedSourcesKey, statusFilter, sortBy, groupBy, selectedGroupFilter?.id]);
+  }, [deferredSearchQuery, selectedGenre, selectedAuthor, selectedSourcesKey, statusFilter, sortBy, groupBy, selectedGroupFilter?.id, isOffline]);
 
   React.useEffect(() => {
     if (!isActive) return;
@@ -1372,24 +1398,24 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   }, [isActive, novels.length]);
 
   const genres = React.useMemo(() => {
-    const allGenres = novels.flatMap(n => {
+    const allGenres = catalogNovels.flatMap(n => {
       if (Array.isArray(n.genre)) return n.genre;
       if (n.genre) return [n.genre];
       return [];
     });
     return Array.from(new Set(allGenres)).sort();
-  }, [novels]);
+  }, [catalogNovels]);
 
   const authors = React.useMemo(() => {
     const uniqueAuthors = new Set<string>();
-    for (const n of novels) {
+    for (const n of catalogNovels) {
       const trimmed = n.author?.trim();
       if (trimmed) uniqueAuthors.add(trimmed);
     }
     return Array.from(uniqueAuthors).sort((a, b) =>
       a.localeCompare(b, undefined, { sensitivity: 'base' }),
     );
-  }, [novels]);
+  }, [catalogNovels]);
 
   // Pre-normalize searchable strings & genre sets once per catalog change so typing in
   // search performs zero repeated .toLowerCase() / Set allocations per book.
@@ -1404,7 +1430,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         sourceKey: NovelSourceKey;
       }
     >();
-    for (const n of novels) {
+    for (const n of catalogNovels) {
       const rawGenres = Array.isArray(n.genre)
         ? n.genre
         : n.genre
@@ -1422,7 +1448,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       });
     }
     return index;
-  }, [novels]);
+  }, [catalogNovels]);
 
   const catalogGenreTotals = React.useMemo(() => {
     const totals = new Map<string, number>();
@@ -1459,6 +1485,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       'in-progress': 0,
       'not-completed': 0,
       completed: 0,
+      'offline-ready': 0,
     };
     const byGenre: Record<string, number> = {};
     let genreAll = 0;
@@ -1483,7 +1510,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       ? deferredSearchQuery.toLowerCase()
       : '';
 
-    for (const n of novels) {
+    for (const n of catalogNovels) {
       const entry = novelSearchIndex.get(n.id);
       if (normalizedQuery) {
         if (!entry || !entry.haystack.includes(normalizedQuery)) continue;
@@ -1497,11 +1524,15 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       const matchesAuthor = !selectedAuthor || entry?.authorTrimmed === selectedAuthor;
       const matchesSource = !selectedSourceSet || selectedSourceSet.has(sourceKey);
 
+      const isOfflineReady = offlineNovelIdSet.has(n.id);
+
       let matchesStatus = true;
       if (statusFilter === 'currently-reading') {
         matchesStatus = isCurrentlyReading;
       } else if (statusFilter === 'not-completed') {
         matchesStatus = st !== 'completed';
+      } else if (statusFilter === 'offline-ready') {
+        matchesStatus = isOfflineReady;
       } else if (statusFilter !== 'all') {
         matchesStatus = st === statusFilter;
       }
@@ -1513,6 +1544,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         }
         if (st !== 'completed') {
           nextStatusCounts['not-completed'] += 1;
+        }
+        if (isOfflineReady) {
+          nextStatusCounts['offline-ready'] += 1;
         }
         if (st in nextStatusCounts) {
           nextStatusCounts[st] += 1;
@@ -1562,7 +1596,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       filteredNovels: nextFiltered,
     };
   }, [
-    novels,
+    catalogNovels,
     novelSearchIndex,
     deferredSearchQuery,
     selectedGenre,
@@ -1571,6 +1605,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     statusFilter,
     novelStatuses,
     currentlyReadingIdSet,
+    offlineNovelIdSet,
   ]);
 
   const importOrderIndex = React.useMemo(() => {
@@ -1937,17 +1972,17 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       );
 
       const dateGroups = sortedDateEntries.map(([dayKey, { sortDate, items }]) => {
-        const formattedDate = sortDate.toLocaleDateString('en-US', {
+        const formattedDate = formatDate(sortDate, {
           month: 'short',
           day: 'numeric',
           year: 'numeric',
         });
-        const weekday = sortDate.toLocaleDateString('en-US', { weekday: 'long' });
+        const weekday = formatDate(sortDate, { weekday: 'long' });
         const label =
           dayKey === todayKey
-            ? 'Today'
+            ? t('today')
             : dayKey === yesterdayKey
-              ? 'Yesterday'
+              ? t('yesterday')
               : formattedDate;
         const subtitle =
           dayKey === todayKey || dayKey === yesterdayKey ? formattedDate : weekday;
@@ -1976,8 +2011,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           ? [
               {
                 id: 'import-date-core',
-                label: 'Original Core Collection',
-                subtitle: 'Pre-loaded classics' as string | undefined,
+                label: t('originalCoreCollection'),
+                subtitle: t('preloadedClassics') as string | undefined,
                 isPinnedGroup: false,
                 novels: coreItems,
               },
@@ -2018,7 +2053,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       }));
 
     return [...pinnedGroup, ...genreGroups];
-  }, [groupBy, sortedNovels, pinnedNovelIds, sortBy, selectedGenre, novelStatuses, currentlyReadingIdSet, novelSearchIndex]);
+  }, [groupBy, sortedNovels, pinnedNovelIds, sortBy, selectedGenre, novelStatuses, currentlyReadingIdSet, novelSearchIndex, formatDate, t]);
 
   const activeFilteredGroup = React.useMemo(() => {
     if (!groupedNovels || !selectedGroupFilter) return null;
@@ -2093,13 +2128,24 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
   const baseCurrentlyReadingNovels = React.useMemo(() => {
     return currentlyReadingNovelIds
-      .map((id) => novels.find((n) => n.id === id))
+      .map((id) => catalogNovels.find((n) => n.id === id))
       .filter((n): n is NovelMetadata => Boolean(n && n.available !== false));
-  }, [currentlyReadingNovelIds, novels]);
+  }, [currentlyReadingNovelIds, catalogNovels]);
+
+  const hiddenOfflineCurrentlyReadingCount = React.useMemo(() => {
+    if (!isOffline) return 0;
+    let count = 0;
+    for (const id of currentlyReadingNovelIds) {
+      if (offlineNovelIdSet.has(id)) continue;
+      const match = novels.find((n) => n.id === id);
+      if (match && match.available !== false) count += 1;
+    }
+    return count;
+  }, [isOffline, currentlyReadingNovelIds, offlineNovelIdSet, novels]);
 
   const mostRecentReadings = React.useMemo(() => {
     const availableById = new Map<string, NovelMetadata>();
-    for (const n of novels) {
+    for (const n of catalogNovels) {
       if (n.available !== false) {
         availableById.set(n.id, n);
       }
@@ -2181,7 +2227,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           locationText,
         };
       });
-  }, [novels, novelLastOpened, latestHistoryByNovel, novelActiveEdition, novelPageProgress, novelCompletions]);
+  }, [catalogNovels, novelLastOpened, latestHistoryByNovel, novelActiveEdition, novelPageProgress, novelCompletions]);
 
   const [selectedCrNovelId, setSelectedCrNovelId] = React.useState<string | null>(null);
   const [confirmClearCurrentlyReading, setConfirmClearCurrentlyReading] = React.useState(false);
@@ -2192,13 +2238,84 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       return false;
     }
   });
-  const [catalogViewMode, setCatalogViewMode] = React.useState<'cards' | 'list'>(() => {
+  const [catalogViewMode, setCatalogViewMode] = React.useState<'cards' | 'list' | 'covers'>(() => {
     try {
-      return localStorage.getItem('novelNavigator.catalogViewMode') === 'list' ? 'list' : 'cards';
+      const saved = localStorage.getItem('novelNavigator.catalogViewMode');
+      if (saved === 'list' || saved === 'covers' || saved === 'cards') {
+        return saved;
+      }
+      return 'covers';
     } catch {
-      return 'cards';
+      return 'covers';
     }
   });
+
+  // Proactively prewarm upcoming cover thumbnails ahead of scrolling so covers render on frame 0
+  React.useEffect(() => {
+    if (!isActive || catalogViewMode === 'list' || isOffline) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    const sourceList = isFilteringByGroup
+      ? activeFilteredGroup?.novels || []
+      : sortedNovels;
+    if (sourceList.length === 0) return;
+
+    // Prewarm upcoming covers after visible above-the-fold covers finish so we never starve initial paint
+    const prewarmStart = Math.min(sourceList.length, 16);
+    const prewarmEnd = Math.min(sourceList.length, visibleCardLimit + 36);
+    const candidates = sourceList
+      .slice(prewarmStart, prewarmEnd)
+      .map((n) => n.coverImage)
+      .filter((src): src is string => Boolean(src));
+
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    let cursor = 0;
+    const CONCURRENCY = 3;
+
+    const runWorker = async () => {
+      while (!cancelled && cursor < candidates.length) {
+        const src = candidates[cursor++];
+        await prewarmLandingCoverThumbnail(src, coverRefreshVersion);
+      }
+    };
+
+    const startWorkers = () => {
+      if (cancelled) return;
+      for (let i = 0; i < Math.min(CONCURRENCY, candidates.length); i++) {
+        void runWorker();
+      }
+    };
+
+    let idleHandle: number | null = null;
+    let fallbackTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      idleHandle = window.requestIdleCallback(startWorkers, { timeout: 1200 });
+    } else {
+      fallbackTimer = globalThis.setTimeout(startWorkers, 700);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+      }
+      if (fallbackTimer !== null) {
+        globalThis.clearTimeout(fallbackTimer);
+      }
+    };
+  }, [
+    isActive,
+    isOffline,
+    catalogViewMode,
+    isFilteringByGroup,
+    activeFilteredGroup,
+    sortedNovels,
+    visibleCardLimit,
+    coverRefreshVersion,
+  ]);
+
   const [draggingCrId, setDraggingCrId] = React.useState<string | null>(null);
   const [crDragPreviewIds, setCrDragPreviewIds] = React.useState<string[] | null>(null);
   const [crDragOverlayMetrics, setCrDragOverlayMetrics] = React.useState<{
@@ -2260,15 +2377,43 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isActive, selectedCrNovelId, confirmClearCurrentlyReading, draggingCrId]);
 
+  const mergeReorderedCurrentlyReadingIds = React.useCallback(
+    (reorderedVisibleIds: string[]) => {
+      if (!isOffline || hiddenOfflineCurrentlyReadingCount === 0) {
+        return reorderedVisibleIds;
+      }
+      const visibleSet = new Set(reorderedVisibleIds);
+      let cursor = 0;
+      const merged = currentlyReadingNovelIds.map((id) =>
+        visibleSet.has(id) && cursor < reorderedVisibleIds.length
+          ? reorderedVisibleIds[cursor++]
+          : id,
+      );
+      while (cursor < reorderedVisibleIds.length) {
+        merged.push(reorderedVisibleIds[cursor++]);
+      }
+      return merged;
+    },
+    [isOffline, hiddenOfflineCurrentlyReadingCount, currentlyReadingNovelIds],
+  );
+
   const handleClearCurrentlyReading = React.useCallback(() => {
-    if (onClearCurrentlyReading) {
+    if (isOffline && hiddenOfflineCurrentlyReadingCount > 0 && onRemoveCurrentlyReading) {
+      baseCurrentlyReadingNovels.forEach((n) => onRemoveCurrentlyReading(n.id));
+    } else if (onClearCurrentlyReading) {
       onClearCurrentlyReading();
     } else if (onRemoveCurrentlyReading) {
       baseCurrentlyReadingNovels.forEach((n) => onRemoveCurrentlyReading(n.id));
     }
     setSelectedCrNovelId(null);
     setConfirmClearCurrentlyReading(false);
-  }, [onClearCurrentlyReading, onRemoveCurrentlyReading, baseCurrentlyReadingNovels]);
+  }, [
+    isOffline,
+    hiddenOfflineCurrentlyReadingCount,
+    onClearCurrentlyReading,
+    onRemoveCurrentlyReading,
+    baseCurrentlyReadingNovels,
+  ]);
 
   const crGridRef = React.useRef<HTMLDivElement | null>(null);
   const crFloatingOverlayRef = React.useRef<HTMLDivElement | null>(null);
@@ -2325,6 +2470,50 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     onReorderCurrentlyReading && baseCurrentlyReadingNovels.length > 1
   );
 
+  const visibleCatalogTranslationTexts = React.useMemo(() => {
+    if (!isActive || isOffline) return [] as string[];
+    const list: string[] = [];
+    const pushNovel = (n: NovelMetadata, includeBlurb: boolean) => {
+      if (n.title) list.push(n.title);
+      const genre = Array.isArray(n.genre) ? n.genre[0] : n.genre;
+      if (genre) list.push(genre);
+      if (includeBlurb) {
+        const quick = getQuickBookOverview(n.id, n.description, importQueueNotesByNovelId[n.id]);
+        if (quick) list.push(quick);
+      }
+    };
+    for (const cr of baseCurrentlyReadingNovels) {
+      pushNovel(cr, false);
+      const activeEd = novelActiveEdition[cr.id];
+      if (activeEd?.chapterTitle) list.push(activeEd.chapterTitle);
+      if (activeEd?.sceneTitle) list.push(activeEd.sceneTitle);
+    }
+    const sourceList = isFilteringByGroup
+      ? activeFilteredGroup?.novels || []
+      : sortedNovels;
+    const cap = Math.min(sourceList.length, Math.max(visibleCardLimit, 36));
+    const includeBlurb = catalogViewMode === 'list';
+    for (let i = 0; i < cap; i++) {
+      pushNovel(sourceList[i], includeBlurb);
+    }
+    return list;
+  }, [
+    isActive,
+    isOffline,
+    baseCurrentlyReadingNovels,
+    novelActiveEdition,
+    isFilteringByGroup,
+    activeFilteredGroup,
+    sortedNovels,
+    visibleCardLimit,
+    catalogViewMode,
+    importQueueNotesByNovelId,
+  ]);
+
+  useTranslatedTexts(visibleCatalogTranslationTexts, {
+    enabled: isActive && !isOffline,
+  });
+
   const draggingCrPreviewIndex = React.useMemo(() => {
     if (!draggingCrId) return -1;
     return currentlyReadingNovels.findIndex((n) => n.id === draggingCrId);
@@ -2356,9 +2545,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     const finalIds = crDragPreviewIdsRef.current;
     clearCrDragState();
     if (finalIds && onReorderCurrentlyReading) {
-      onReorderCurrentlyReading(finalIds);
+      onReorderCurrentlyReading(mergeReorderedCurrentlyReadingIds(finalIds));
     }
-  }, [clearCrDragState, onReorderCurrentlyReading]);
+  }, [clearCrDragState, onReorderCurrentlyReading, mergeReorderedCurrentlyReadingIds]);
 
   const cancelCrDrag = React.useCallback(() => {
     clearCrDragState();
@@ -2649,9 +2838,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       const next = [...ids];
       next.splice(idx, 1);
       next.splice(targetIdx, 0, id);
-      onReorderCurrentlyReading(next);
+      onReorderCurrentlyReading(mergeReorderedCurrentlyReadingIds(next));
     },
-    [baseCurrentlyReadingNovels, onReorderCurrentlyReading]
+    [baseCurrentlyReadingNovels, onReorderCurrentlyReading, mergeReorderedCurrentlyReadingIds]
   );
 
   return (
@@ -2694,7 +2883,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 isDarkMode ? "text-amber-300/80" : "text-[#6d3e0f]"
               )}
             >
-              Classic Literature and More
+              {t('brandSubtitle')}
             </p>
           </div>
 
@@ -2840,7 +3029,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           setIsHeaderSearchOpen(false);
                           headerSearchInputRef.current?.blur();
                         }}
-                        novels={novels}
+                        novels={catalogNovels}
                         isDarkMode={isDarkMode}
                         controlledQuery={headerSearchQuery}
                         onControlledQueryChange={setHeaderSearchQuery}
@@ -2955,8 +3144,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               <button
                 type="button"
                 onClick={onToggleDarkMode}
-                aria-label={isDarkMode ? "Switch to light mode" : "Switch to dark mode"}
-                title={isDarkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+                aria-label={isDarkMode ? t('switchToLightMode') : t('switchToDarkMode')}
+                title={isDarkMode ? t('switchToLightMode') : t('switchToDarkMode')}
                 className={cn(
                   "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
                   isDarkMode
@@ -2968,6 +3157,61 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <Sun className="w-4 h-4 text-amber-400" />
                 ) : (
                   <Moon className="w-4 h-4" />
+                )}
+              </button>
+            )}
+
+            <LanguageSelector isDarkMode={isDarkMode} variant="header" />
+
+            <a
+              href="/features"
+              aria-label="Features & Reader Guide"
+              title="Features & Reader Guide"
+              className={cn(
+                "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                isDarkMode
+                  ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                  : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
+              )}
+            >
+              <HelpCircle className="w-4 h-4" />
+            </a>
+
+            {onOpenOfflineLibrary && (
+              <button
+                type="button"
+                onClick={onOpenOfflineLibrary}
+                aria-label={
+                  isOffline
+                    ? `${t('offlineActive')} (${t('offlineReadyCount', { count: offlineNovelIdSet.size })})`
+                    : `${t('offlineLibrary')} (${t('offlineReadyCount', { count: offlineNovelIdSet.size })})`
+                }
+                title={
+                  isOffline
+                    ? `${t('offlineActive')} · ${t('offlineReadyCount', { count: offlineNovelIdSet.size })}`
+                    : `${t('offlineLibrary')} (${t('offlineReadyCount', { count: offlineNovelIdSet.size })})`
+                }
+                className={cn(
+                  "relative h-8 sm:h-9 rounded-md inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                  isOffline
+                    ? "px-2.5 bg-amber-600/20 border border-amber-500/50 text-amber-400 hover:bg-amber-600/30"
+                    : cn(
+                        "w-8 sm:w-9",
+                        isDarkMode
+                          ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                          : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
+                      )
+                )}
+              >
+                {isOffline ? (
+                  <>
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                    <span className="text-[11px] font-sans font-semibold hidden md:inline">
+                      {t('offline')}
+                    </span>
+                  </>
+                ) : (
+                  <HardDriveDownload className="w-4 h-4" />
                 )}
               </button>
             )}
@@ -3070,7 +3314,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       : "text-[#3d2817] hover:text-[#241910]"
                   )}
                 >
-                  Sign out
+                  {t('signOut')}
                 </button>
               </div>
             ) : (
@@ -3088,7 +3332,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 )}
               >
                 <LogIn className="w-3.5 h-3.5 mr-1.5" />
-                <span>Sign in</span>
+                <span>{t('signIn')}</span>
               </Button>
             )}
           </div>
@@ -3183,7 +3427,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     >
                       {formatPageCount(totalWordPages)}
                     </strong>{' '}
-                    {totalWordPages === 1 ? 'page' : 'pages'}
+                    {totalWordPages === 1 ? t('page') : t('pages')}
                   </span>
                 );
               })()}
@@ -3232,7 +3476,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       >
                         {hrs.toLocaleString()}h {mins}m
                       </strong>{' '}
-                      read
+                      {t('readTimeSuffix')}
                     </>
                   ) : (
                     <>
@@ -3244,7 +3488,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       >
                         {mins}m
                       </strong>{' '}
-                      read
+                      {t('readTimeSuffix')}
                     </>
                   );
                 })()}
@@ -3330,7 +3574,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 >
                   {goalSummary.currentStreak}d
                 </strong>{' '}
-                streak
+                {t('streak')}
               </span>
               <span className="opacity-40" aria-hidden="true">·</span>
               <span
@@ -3349,7 +3593,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     : undefined
                 )}
               >
-                <strong className="font-semibold">{goalSummary.goalPercent}%</strong> daily goal
+                <strong className="font-semibold">{goalSummary.goalPercent}%</strong> {t('dailyGoal')}
               </span>
               <ChevronRight className="w-3.5 h-3.5 opacity-60 shrink-0" aria-hidden="true" />
               </button>
@@ -3391,7 +3635,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         : "text-[#332112] hover:text-[#241910]"
                   )}
                 >
-                  Highlights
+                  {t('highlights')}
                   {highlightsCount + bookmarksCount > 0
                     ? ` (${highlightsCount + bookmarksCount})`
                     : ''}
@@ -3415,7 +3659,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   }}
                   aria-haspopup="dialog"
                   aria-expanded={isReadingHistoryOpen}
-                  aria-label="View your reading history"
+                  aria-label={t('history')}
                   className={cn(
                     "hidden md:inline-flex items-center whitespace-nowrap font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-sm px-1 -mx-1 py-0.5",
                     isReadingHistoryOpen || historyTooltipAnchor
@@ -3427,7 +3671,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         : "text-[#332112] hover:text-[#241910]"
                   )}
                 >
-                  History
+                  {t('history')}
                   {readingHistoryCount > 0 ? ` (${readingHistoryCount})` : ''}
                 </button>
               )}
@@ -3445,7 +3689,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 }}
                 aria-haspopup="dialog"
                 aria-expanded={isImportQueueOpen}
-                title="Open import queue for upcoming books"
+                title={t('queue')}
                 className={cn(
                   "whitespace-nowrap font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-sm",
                   isImportQueueOpen
@@ -3457,7 +3701,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       : "text-[#332112] hover:text-[#241910]"
                 )}
               >
-                Queue{queuedBooksCount > 0 ? ` (${queuedBooksCount})` : ''}
+                {t('queue')}{queuedBooksCount > 0 ? ` (${queuedBooksCount})` : ''}
               </button>
             </nav>
 
@@ -3474,7 +3718,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   isDarkMode ? "text-slate-500" : "text-[#382413] font-medium"
                 )}
               >
-                {novels.length.toLocaleString()} {novels.length === 1 ? 'work' : 'works'}
+                {catalogNovels.length.toLocaleString()}{' '}
+                {isOffline ? `${t('offline')} ` : ''}
+                {catalogNovels.length === 1 ? t('work') : t('works')}
               </span>
             </div>
             </div>
@@ -3520,6 +3766,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           isCurrentlyReadingCollapsed={isCurrentlyReadingCollapsed}
           toggleCurrentlyReadingCollapsed={toggleCurrentlyReadingCollapsed}
           currentlyReadingNovels={currentlyReadingNovels}
+          isOffline={isOffline}
+          hiddenOfflineCount={hiddenOfflineCurrentlyReadingCount}
           canReorderCurrentlyReading={canReorderCurrentlyReading}
           draggingCrId={draggingCrId}
           draggingCrPreviewIndex={draggingCrPreviewIndex}
@@ -3566,11 +3814,15 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             <h2 className={cn(
               "text-base md:text-lg font-serif font-bold",
               isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
-            )}>Available Novels</h2>
+            )}>{t('availableNovels')}</h2>
             <p className={cn(
               "text-[11px] font-sans mt-0.5",
               isDarkMode ? "text-[#9c9284]" : "text-[#362312] font-medium"
-            )}>Select a masterpiece to begin your journey</p>
+            )}>
+              {isOffline
+                ? t('offlineBooksAvailable', { count: catalogNovels.length })
+                : t('availableBooksCount', { count: filteredNovels.length })}
+            </p>
           </div>
           
           <div className="flex flex-wrap items-center lg:justify-end gap-2 w-full lg:w-auto">
@@ -3583,9 +3835,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 ref={searchInputRef}
                 type="search"
                 enterKeyHint="search"
-                placeholder="Filter catalog..." 
-                title="Filter visible catalog grid"
-                aria-label="Filter catalog grid"
+                placeholder={t('searchCatalogPlaceholder')}
+                title={t('searchCatalogPlaceholder')}
+                aria-label={t('searchCatalogPlaceholder')}
                 className={cn(
                   "pl-8 pr-8 h-8 rounded-lg font-sans text-xs focus-visible:ring-primary focus-visible:ring-1 [&::-webkit-search-cancel-button]:hidden border transition-all",
                   isDarkMode
@@ -3638,21 +3890,23 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   : "light-vellum-btn"
               )}>
                   <SelectValue>
-                    {statusFilter === 'all' ? `All Statuses (${statusCounts.all})` : 
-                     statusFilter === 'currently-reading' ? `Currently Reading (${statusCounts['currently-reading']})` :
-                     statusFilter === 'not-started' ? `Not Started (${statusCounts['not-started']})` : 
-                     statusFilter === 'in-progress' ? `In Progress (${statusCounts['in-progress']})` : 
-                     statusFilter === 'not-completed' ? `Not Completed (${statusCounts['not-completed']})` :
-                     statusFilter === 'completed' ? `Completed (${statusCounts.completed})` : `All (${statusCounts.all})`}
+                    {statusFilter === 'all' ? `${t('allStatuses')} (${statusCounts.all})` : 
+                     statusFilter === 'currently-reading' ? `${t('statusCurrentlyReading')} (${statusCounts['currently-reading']})` :
+                     statusFilter === 'not-started' ? `${t('statusNotStarted')} (${statusCounts['not-started']})` : 
+                     statusFilter === 'in-progress' ? `${t('statusInProgress')} (${statusCounts['in-progress']})` : 
+                     statusFilter === 'not-completed' ? `${t('statusInProgress')} (${statusCounts['not-completed']})` :
+                     statusFilter === 'completed' ? `${t('statusCompleted')} (${statusCounts.completed})` :
+                     statusFilter === 'offline-ready' ? `${t('savedOffline')} (${statusCounts['offline-ready']})` : `${t('allStatuses')} (${statusCounts.all})`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[184px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
-                  <SelectItem value="all">All Statuses ({statusCounts.all})</SelectItem>
-                  <SelectItem value="currently-reading">Currently Reading ({statusCounts['currently-reading']})</SelectItem>
-                  <SelectItem value="not-started">Not Started ({statusCounts['not-started']})</SelectItem>
-                  <SelectItem value="in-progress">In Progress ({statusCounts['in-progress']})</SelectItem>
-                  <SelectItem value="not-completed">Not Completed ({statusCounts['not-completed']})</SelectItem>
-                  <SelectItem value="completed">Completed ({statusCounts.completed})</SelectItem>
+                  <SelectItem value="all">{t('allStatuses')} ({statusCounts.all})</SelectItem>
+                  <SelectItem value="currently-reading">{t('statusCurrentlyReading')} ({statusCounts['currently-reading']})</SelectItem>
+                  <SelectItem value="not-started">{t('statusNotStarted')} ({statusCounts['not-started']})</SelectItem>
+                  <SelectItem value="in-progress">{t('statusInProgress')} ({statusCounts['in-progress']})</SelectItem>
+                  <SelectItem value="not-completed">{t('statusNotStarted')} / {t('statusInProgress')} ({statusCounts['not-completed']})</SelectItem>
+                  <SelectItem value="completed">{t('statusCompleted')} ({statusCounts.completed})</SelectItem>
+                  <SelectItem value="offline-ready">{t('savedOffline')} ({statusCounts['offline-ready']})</SelectItem>
                 </SelectContent>
               </Select>
 
@@ -3666,14 +3920,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] shadow-xs"
                     : "light-vellum-btn"
                 )}>
-                  <SelectValue placeholder={`All Genres (${genreCounts.all})`}>
+                  <SelectValue placeholder={`${t('allGenres')} (${genreCounts.all})`}>
                     {selectedGenre
                       ? `${selectedGenre} (${genreCounts.byGenre[selectedGenre] || 0})`
-                      : `All Genres (${genreCounts.all})`}
+                      : `${t('allGenres')} (${genreCounts.all})`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[185px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
-                  <SelectItem value="All Genres">All Genres ({genreCounts.all})</SelectItem>
+                  <SelectItem value="All Genres">{t('allGenres')} ({genreCounts.all})</SelectItem>
                   {genres
                     .filter((genre) => (genreCounts.byGenre[genre] || 0) > 0)
                     .map((genre) => (
@@ -3697,6 +3951,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 onChangeSources={setSelectedSources}
                 sourceCounts={sourceCounts}
                 catalogSourceTotals={catalogSourceTotals}
+                allowAdaptations={isAdminUser(user)}
                 isDarkMode={isDarkMode}
               />
 
@@ -3720,25 +3975,25 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <span className="flex items-center gap-1.5 whitespace-nowrap">
                     <Layers className="w-3 h-3 opacity-70 shrink-0" />
                     <SelectValue>
-                      {groupBy === 'publication-date' ? 'Group: Publication Date' :
-                       groupBy === 'import-date' ? 'Group: Import Date' :
-                       groupBy === 'source' ? 'Group: Source' :
-                       groupBy === 'genre' ? 'Group: Genre' :
-                       groupBy === 'author' ? 'Group: Author' :
-                       groupBy === 'status' ? 'Group: Status' :
-                       groupBy === 'greatest-books' ? 'Group: Greatest Books' : 'Group: None'}
+                      {groupBy === 'publication-date' ? t('groupLabel', { value: t('groupPublicationDate') }) :
+                       groupBy === 'import-date' ? t('groupLabel', { value: t('groupImportDate') }) :
+                       groupBy === 'source' ? t('groupLabel', { value: t('source') }) :
+                       groupBy === 'genre' ? t('groupLabel', { value: t('genre') }) :
+                       groupBy === 'author' ? t('groupLabel', { value: t('author') }) :
+                       groupBy === 'status' ? t('groupLabel', { value: t('status') }) :
+                       groupBy === 'greatest-books' ? t('groupLabel', { value: t('groupGreatestBooks') }) : t('groupLabel', { value: t('groupNone') })}
                     </SelectValue>
                   </span>
                 </SelectTrigger>
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[215px] text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
-                  <SelectItem value="none">Group: None (All Together)</SelectItem>
-                  <SelectItem value="status">Group: Status</SelectItem>
-                  <SelectItem value="greatest-books">Group: Greatest Books Score</SelectItem>
-                  <SelectItem value="source">Group: Source</SelectItem>
-                  <SelectItem value="import-date">Group: Import Date</SelectItem>
-                  <SelectItem value="publication-date">Group: Publication Date</SelectItem>
-                  <SelectItem value="genre">Group: Genre</SelectItem>
-                  <SelectItem value="author">Group: Author</SelectItem>
+                  <SelectItem value="none">{t('groupLabel', { value: t('groupNoneAll') })}</SelectItem>
+                  <SelectItem value="status">{t('groupLabel', { value: t('status') })}</SelectItem>
+                  <SelectItem value="greatest-books">{t('groupLabel', { value: t('groupGreatestBooksScore') })}</SelectItem>
+                  <SelectItem value="source">{t('groupLabel', { value: t('source') })}</SelectItem>
+                  <SelectItem value="import-date">{t('groupLabel', { value: t('groupImportDate') })}</SelectItem>
+                  <SelectItem value="publication-date">{t('groupLabel', { value: t('groupPublicationDate') })}</SelectItem>
+                  <SelectItem value="genre">{t('groupLabel', { value: t('genre') })}</SelectItem>
+                  <SelectItem value="author">{t('groupLabel', { value: t('author') })}</SelectItem>
                 </SelectContent>
               </Select>
 
@@ -3747,7 +4002,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 onValueChange={(value) => setSortBy(value as NovelSortOption)}
               >
                 <SelectTrigger
-                  aria-label="Order novels by"
+                  aria-label={t('sortBy')}
                   className={cn(
                     "w-full sm:w-[196px] h-8 rounded-lg font-sans text-xs focus:ring-primary border transition-all",
                     isDarkMode
@@ -3758,29 +4013,29 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <span className="flex items-center gap-1.5 truncate">
                     <ArrowUpDown className="w-3 h-3 opacity-60 shrink-0" />
                     <SelectValue>
-                      {sortBy === 'greatest-books' ? 'Greatest Books Score' :
-                       sortBy === 'progress-desc' ? 'Progress (Most Read)' :
-                       sortBy === 'progress-asc' ? 'Progress (Least Read)' :
-                       sortBy === 'pub-newest' ? 'Published (Newest)' :
-                       sortBy === 'pub-oldest' ? 'Published (Oldest)' :
-                       sortBy === 'genre' ? 'Genre (A–Z)' :
-                       sortBy === 'import-newest' ? 'Import Date (Newest)' :
-                       sortBy === 'import-oldest' ? 'Import Date (Oldest)' :
-                       sortBy === 'title' ? 'Title (A–Z)' : 'Order: Recent'}
+                      {sortBy === 'greatest-books' ? t('sortGreatestBooks') :
+                       sortBy === 'progress-desc' ? t('sortProgressMost') :
+                       sortBy === 'progress-asc' ? t('sortProgressLeast') :
+                       sortBy === 'pub-newest' ? t('sortPubNewest') :
+                       sortBy === 'pub-oldest' ? t('sortPubOldest') :
+                       sortBy === 'genre' ? t('sortGenreAsc') :
+                       sortBy === 'import-newest' ? t('sortImportDateNewest') :
+                       sortBy === 'import-oldest' ? t('sortImportDateOldest') :
+                       sortBy === 'title' ? t('sortTitleAsc') : t('sortRecent')}
                     </SelectValue>
                   </span>
                 </SelectTrigger>
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[215px] text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
-                  <SelectItem value="default">Order: Recent &amp; Pinned</SelectItem>
-                  <SelectItem value="greatest-books">Greatest Books of All Time</SelectItem>
-                  <SelectItem value="progress-desc">Progress (Most Read)</SelectItem>
-                  <SelectItem value="progress-asc">Progress (Least Read)</SelectItem>
-                  <SelectItem value="pub-newest">Publication Date (Newest)</SelectItem>
-                  <SelectItem value="pub-oldest">Publication Date (Oldest)</SelectItem>
-                  <SelectItem value="genre">Genre (A–Z)</SelectItem>
-                  <SelectItem value="title">Title (A–Z)</SelectItem>
-                  <SelectItem value="import-newest">Import Date (Newest)</SelectItem>
-                  <SelectItem value="import-oldest">Import Date (Oldest)</SelectItem>
+                  <SelectItem value="default">{t('sortRecentPinned')}</SelectItem>
+                  <SelectItem value="greatest-books">{t('sortGreatestBooksFull')}</SelectItem>
+                  <SelectItem value="progress-desc">{t('sortProgressMost')}</SelectItem>
+                  <SelectItem value="progress-asc">{t('sortProgressLeast')}</SelectItem>
+                  <SelectItem value="pub-newest">{t('sortPubDateNewest')}</SelectItem>
+                  <SelectItem value="pub-oldest">{t('sortPubDateOldest')}</SelectItem>
+                  <SelectItem value="genre">{t('sortGenreAsc')}</SelectItem>
+                  <SelectItem value="title">{t('sortTitleAsc')}</SelectItem>
+                  <SelectItem value="import-newest">{t('sortImportDateNewest')}</SelectItem>
+                  <SelectItem value="import-oldest">{t('sortImportDateOldest')}</SelectItem>
                 </SelectContent>
               </Select>
 
@@ -3805,11 +4060,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 >
                   <X className="w-3.5 h-3.5 shrink-0" />
-                  <span>Clear all</span>
+                  <span>{t('clearFilters')}</span>
                 </button>
               )}
 
-              {/* View Mode Switcher: Cards vs Queue-style List */}
+              {/* View Mode Switcher: Cards vs List vs Covers */}
               <div
                 role="group"
                 aria-label="Available novels view style"
@@ -3824,7 +4079,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   type="button"
                   onClick={() => setCatalogViewMode('cards')}
                   aria-pressed={catalogViewMode === 'cards'}
-                  title="Card grid view"
+                  title={t('viewCards')}
                   className={cn(
                     "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
                     catalogViewMode === 'cards'
@@ -3837,13 +4092,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 >
                   <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                  <span>Cards</span>
+                  <span>{t('viewCards')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setCatalogViewMode('list')}
                   aria-pressed={catalogViewMode === 'list'}
-                  title="Editorial list view (Import Queue style)"
+                  title={t('viewList')}
                   className={cn(
                     "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
                     catalogViewMode === 'list'
@@ -3856,7 +4111,26 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 >
                   <List className="w-3.5 h-3.5 shrink-0" />
-                  <span>List</span>
+                  <span>{t('viewList')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCatalogViewMode('covers')}
+                  aria-pressed={catalogViewMode === 'covers'}
+                  title={t('viewCovers')}
+                  className={cn(
+                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                    catalogViewMode === 'covers'
+                      ? isDarkMode
+                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                      : isDarkMode
+                        ? "text-[#9c9284] hover:text-[#ece6dd]"
+                        : "text-[#3d2817] hover:text-[#1b1109]"
+                  )}
+                >
+                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('viewCovers')}</span>
                 </button>
               </div>
           </div>
@@ -3877,8 +4151,61 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   isDarkMode ? "text-muted-foreground" : "text-[#362312]",
                 )}
               >
-                Loading library catalog…
+                {t('loadingCatalog')}
               </p>
+            </div>
+          ) : isOffline && catalogNovels.length === 0 ? (
+            <div
+              className={cn(
+                "py-12 text-center animate-in fade-in slide-in-from-bottom-4 duration-500",
+                !isDarkMode && "light-vellum-card rounded-xl border max-w-md mx-auto my-6 px-6",
+              )}
+            >
+              <WifiOff className="w-10 h-10 mx-auto mb-3 opacity-35 text-amber-500" />
+              <h3 className={cn("text-base font-bold mb-1", !isDarkMode && "text-[#140b04]")}>
+                {t('noBooksOfflineTitle')}
+              </h3>
+              <p
+                className={cn(
+                  "text-xs font-sans max-w-sm mx-auto",
+                  isDarkMode ? "text-muted-foreground" : "text-[#3a2614]",
+                )}
+              >
+                {t('noBooksOfflineDescription')}
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
+                {manualOfflineMode && offlineReason === 'manual' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setManualOffline(false)}
+                    className={cn(
+                      "h-8 px-4 text-xs font-sans font-semibold cursor-pointer",
+                      isDarkMode
+                        ? "bg-amber-600 hover:bg-amber-500 text-white"
+                        : "bg-[#7a4107] hover:bg-[#5e3105] text-white",
+                    )}
+                  >
+                    {t('goBackOnline')}
+                  </Button>
+                )}
+                {onOpenOfflineLibrary && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onOpenOfflineLibrary}
+                    className={cn(
+                      "h-8 px-3.5 text-xs font-sans font-medium cursor-pointer",
+                      isDarkMode
+                        ? "bg-[#1b1714] border-[#322b24] text-[#ece6dd] hover:bg-[#241f1b]"
+                        : "light-vellum-btn",
+                    )}
+                  >
+                    Offline Library
+                  </Button>
+                )}
+              </div>
             </div>
           ) : (
             <div
@@ -3889,7 +4216,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             >
               <SearchIcon className="w-10 h-10 mx-auto mb-3 opacity-25" />
               <h3 className={cn("text-base font-bold mb-0.5", !isDarkMode && "text-[#140b04]")}>
-                No novels found
+                {isOffline ? 'No offline books found' : 'No novels found'}
               </h3>
               <p
                 className={cn(
@@ -3897,7 +4224,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   isDarkMode ? "text-muted-foreground" : "text-[#3a2614]",
                 )}
               >
-                Try adjusting your search query or saved filters
+                {isOffline
+                  ? 'No offline-available books match your current search or filters'
+                  : 'Try adjusting your search query or saved filters'}
               </p>
               <Button
                 variant="link"
@@ -3950,8 +4279,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             const bookmarkCount = novelBookmarkCounts?.[novel.id] || 0;
             const highlightCount = novelHighlightCounts?.[novel.id] || 0;
             const greatestBooksScore =
-              catalogViewMode === 'cards' &&
-              (sortBy === 'greatest-books' || groupBy === 'greatest-books')
+              catalogViewMode === 'covers' ||
+              (catalogViewMode === 'cards' &&
+                (sortBy === 'greatest-books' || groupBy === 'greatest-books'))
                 ? getGreatestBooksScore(novel.id)
                 : null;
 
@@ -3984,12 +4314,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
             return catalogViewMode === 'list' ? (
               <CatalogNovelListItem key={novel.id} {...sharedProps} />
+            ) : catalogViewMode === 'covers' ? (
+              <CatalogNovelCoverFlipCard key={novel.id} {...sharedProps} />
             ) : (
               <CatalogNovelCard key={novel.id} {...sharedProps} />
             );
           };
 
-          const renderNovelsCollection = (itemsToRender: NovelMetadata[]) =>
+          const renderNovelsCollection = (itemsToRender: NovelMetadata[], indexOffset = 0) =>
             catalogViewMode === 'list' ? (
               <div
                 className={cn(
@@ -4000,12 +4332,16 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 )}
               >
                 <ul className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 -mr-px -mb-px">
-                  {itemsToRender.map((novel, index) => renderNovelCard(novel, index))}
+                  {itemsToRender.map((novel, index) => renderNovelCard(novel, indexOffset + index))}
                 </ul>
+              </div>
+            ) : catalogViewMode === 'covers' ? (
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-6 xl:grid-cols-8 gap-2 sm:gap-2.5">
+                {itemsToRender.map((novel, index) => renderNovelCard(novel, indexOffset + index))}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {itemsToRender.map((novel, index) => renderNovelCard(novel, index))}
+                {itemsToRender.map((novel, index) => renderNovelCard(novel, indexOffset + index))}
               </div>
             );
 
@@ -4311,7 +4647,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             }
 
             const previewLimit =
-              catalogViewMode === 'list' ? GROUP_LIST_PREVIEW_COUNT : GROUP_GRID_PREVIEW_COUNT;
+              catalogViewMode === 'list'
+                ? GROUP_LIST_PREVIEW_COUNT
+                : catalogViewMode === 'covers'
+                  ? GROUP_COVERS_PREVIEW_COUNT
+                  : GROUP_GRID_PREVIEW_COUNT;
             const visibleGroups = hasMoreCatalogGroups
               ? groupedNovels.slice(0, visibleGroupLimit)
               : groupedNovels;
@@ -4322,7 +4662,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             return (
               <>
                 <div className="space-y-7">
-                  {visibleGroups.map((group) => {
+                  {visibleGroups.map((group, groupIndex) => {
                     const totalGroupCount = group.novels.length;
                     const isExpanded = Boolean(expandedGroupIds[group.id]);
                     const isExpandable = totalGroupCount > previewLimit;
@@ -4409,7 +4749,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                             </button>
                           )}
                         </div>
-                        {renderNovelsCollection(displayedNovels)}
+                        {renderNovelsCollection(displayedNovels, groupIndex * previewLimit)}
                         {isExpandable && isExpanded && totalGroupCount > previewLimit + 6 && (
                           <div className="mt-2.5 flex justify-end">
                             <button

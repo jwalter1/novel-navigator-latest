@@ -156,7 +156,7 @@ export function ImageGenerator({
       <div className="flex items-center justify-between mb-6 pr-10">
         <div className="flex items-center gap-3">
           <ImageIcon className={isDarkMode ? 'w-6 h-6 text-amber-400' : 'w-6 h-6 text-primary'} />
-          <h2 className="text-2xl font-bold font-serif">Background Image Generator</h2>
+          <h2 className="text-2xl font-bold font-serif">Stage Image Generator</h2>
         </div>
         <div className="flex gap-2">
           <Button
@@ -169,7 +169,7 @@ export function ImageGenerator({
             }
           >
             {isProcessing ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-            Generate {Object.keys(categories).length} New Backgrounds
+            Generate {Object.keys(categories).length} New Stage Images
           </Button>
         </div>
       </div>

@@ -11,14 +11,57 @@ import {
 import type { BookVersion, NovelMetadata } from '../types';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { getQuickBookOverview } from '../data/novelShortOverviews';
+import { extractFirstSentence, getQuickBookOverview } from '../data/novelShortOverviews';
 import { resolveBackendUrl, resolveDirectMediaUrl } from '../lib/platform';
 import { applyCoverCacheVersion, resolveCoverThumbnail } from '../lib/resolutionUtils';
 import { buildCoverPremiseTooltip } from '../lib/novelLandingHelpers';
+import { TruncatedBlurbTooltip, textEndsWithEllipsis } from './TruncatedBlurbTooltip';
+import { useLanguage } from '../contexts/LanguageContext';
+import { useCachedTranslation } from '../hooks/useTranslatedTexts';
 
 // Tracks landing cover URLs already decoded in this session so remounts (back from book,
-// filter/sort changes, drag overlays) render at full opacity on frame 0 with zero flicker.
+// filter/sort changes, drag overlays, fast scrolling) render at full opacity on frame 0 with zero flicker.
 export const LOADED_LANDING_COVER_URLS = new Set<string>();
+const INFLIGHT_COVER_PREWARM_URLS = new Set<string>();
+
+/**
+ * Resolves the exact thumbnail URL used by LandingCoverImage and warms the browser's
+ * HTTP + decoded bitmap cache ahead of scroll so covers render instantaneously on frame 0.
+ */
+export function prewarmLandingCoverThumbnail(
+  rawSrc: string,
+  coverRefreshVersion?: number,
+): Promise<void> {
+  if (typeof Image === 'undefined' || !rawSrc) return Promise.resolve();
+  const versionedRawSrc = applyCoverCacheVersion(rawSrc, coverRefreshVersion);
+  const fullSrc = resolveDirectMediaUrl(versionedRawSrc);
+  const thumbSrc = resolveDirectMediaUrl(resolveCoverThumbnail(versionedRawSrc));
+  const targetSrc = thumbSrc || fullSrc;
+  if (!targetSrc || LOADED_LANDING_COVER_URLS.has(targetSrc) || INFLIGHT_COVER_PREWARM_URLS.has(targetSrc)) {
+    return Promise.resolve();
+  }
+  INFLIGHT_COVER_PREWARM_URLS.add(targetSrc);
+
+  return new Promise<void>((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    const done = (loaded: boolean) => {
+      INFLIGHT_COVER_PREWARM_URLS.delete(targetSrc);
+      if (loaded) LOADED_LANDING_COVER_URLS.add(targetSrc);
+      resolve();
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().then(() => done(true)).catch(() => done(true));
+      } else {
+        done(true);
+      }
+    };
+    img.onerror = () => done(false);
+    img.src = targetSrc;
+  });
+}
 
 export interface LandingCoverImageProps {
   src: string;
@@ -109,7 +152,7 @@ export const LandingCoverImage: React.FC<LandingCoverImageProps> = React.memo(
         width={128}
         height={192}
         loading={priority ? 'eager' : 'lazy'}
-        fetchPriority={priority ? 'high' : 'auto'}
+        fetchPriority={priority ? 'high' : 'low'}
         decoding="async"
         referrerPolicy="no-referrer"
         onLoad={handleLoad}
@@ -117,7 +160,7 @@ export const LandingCoverImage: React.FC<LandingCoverImageProps> = React.memo(
         className={cn(
           className,
           isReady ? 'opacity-100' : 'opacity-0',
-          'transition-[opacity,transform] duration-150 ease-out',
+          'transition-opacity duration-75 ease-out',
         )}
       />
     );
@@ -194,16 +237,20 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
     coverRefreshVersion,
     handlersRef,
   }) => {
+    const { t } = useLanguage();
+    const tr = useCachedTranslation();
+    const displayTitle = tr(novel.title);
+    const displayGenre = primaryGenre ? tr(primaryGenre) : '';
     const handleCoverError = React.useCallback(() => {
       handlersRef.current.onCoverError(novel.id);
     }, [handlersRef, novel.id]);
     const coverTooltip = React.useMemo(
-      () => buildCoverPremiseTooltip(novel, importQueueNote, isAvailable),
-      [novel, importQueueNote, isAvailable],
+      () => tr(buildCoverPremiseTooltip(novel, importQueueNote, isAvailable)),
+      [novel, importQueueNote, isAvailable, tr],
     );
 
     return (
-      <div className="h-full [content-visibility:auto] [contain-intrinsic-size:auto_116px]">
+      <div className="h-full">
         <div
           tabIndex={isAvailable ? 0 : -1}
           onClick={(e) => {
@@ -340,13 +387,13 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                 {novel.author}
               </span>
               <span className="mt-0.5 text-[8.5px] font-serif font-bold text-white leading-tight line-clamp-3">
-                {novel.title}
+                {displayTitle}
               </span>
             </div>
             {showCoverImage && (
               <LandingCoverImage
                 src={novel.coverImage}
-                alt={novel.title}
+                alt={displayTitle}
                 priority={cardIndex < 12}
                 coverRefreshVersion={coverRefreshVersion}
                 className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 pointer-events-none select-none"
@@ -361,11 +408,11 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
             <div className="min-w-0">
               <div className="pr-14 flex items-center gap-1.5 min-w-0">
                 <h3 className="font-serif font-bold text-sm leading-tight truncate">
-                  {novel.title}
+                  {displayTitle}
                 </h3>
               </div>
               <p
-                title={[novel.author, novel.year, primaryGenre].filter(Boolean).join(' · ')}
+                title={[novel.author, novel.year, displayGenre].filter(Boolean).join(' · ')}
                 className={cn(
                   "text-[11px] font-sans truncate mt-0.5",
                   isDarkMode ? "text-slate-400" : "text-[#422f1d]"
@@ -377,15 +424,15 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       "font-medium tabular-nums",
                       isDarkMode ? "text-amber-300/90" : "text-amber-900"
                     )}
-                    title="Greatest Books of All Time score (out of 100)"
+                    title={t('sortGreatestBooksFull')}
                   >
                     {greatestBooksScore}/100 ·{' '}
                   </span>
                 )}
                 {novel.author}
                 {novel.year ? ` · ${novel.year}` : ''}
-                {primaryGenre ? ` · ${primaryGenre}` : ''}
-                {!isAvailable ? ' · Coming Soon' : isCompleted ? ' · Completed' : ''}
+                {displayGenre ? ` · ${displayGenre}` : ''}
+                {!isAvailable ? ` · ${t('statusComingSoon')}` : isCompleted ? ` · ${t('statusCompleted')}` : ''}
               </p>
             </div>
 
@@ -413,7 +460,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                     )}
                   >
                     {readPages.toLocaleString()}/{totalPages.toLocaleString()}{' '}
-                    {totalPages === 1 ? 'page' : 'pages'} ·{' '}
+                    {totalPages === 1 ? t('page') : t('pages')} ·{' '}
                     <strong
                       className={cn(
                         "font-semibold",
@@ -448,7 +495,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                   >
                     <Play className="w-2.5 h-2.5 fill-current shrink-0" />
                     <span>
-                      {isCompleted ? 'Read Again' : readPages > 0 ? 'Continue' : 'Read'}
+                      {isCompleted ? t('readAgain') : readPages > 0 ? t('continueReading') : t('read')}
                     </span>
                   </Button>
                   {canOpenProgress && (readPages > 0 || isCompleted) && (
@@ -460,7 +507,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         e.stopPropagation();
                         handlersRef.current.onOpenProgress?.(novel.id);
                       }}
-                      title={`View reading progress for ${novel.title}`}
+                      title={`${t('progress')} · ${displayTitle}`}
                       className={cn(
                         "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer whitespace-nowrap transition-all",
                         isDarkMode
@@ -469,7 +516,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                       )}
                     >
                       <BarChart3 className="w-3 h-3 text-[#8c5319] dark:text-amber-500 shrink-0" />
-                      <span>Progress</span>
+                      <span>{t('progress')}</span>
                     </Button>
                   )}
                   <Button
@@ -487,7 +534,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         : "light-vellum-btn"
                     )}
                   >
-                    Details
+                    {t('details')}
                   </Button>
                   {canOpenBookmarks && bookmarkCount > 0 && (
                     <Button
@@ -498,8 +545,8 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         e.stopPropagation();
                         handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'bookmarks');
                       }}
-                      aria-label={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
-                      title={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
+                      aria-label={`${bookmarkCount} ${t('bookmarks')} · ${displayTitle}`}
+                      title={`${bookmarkCount} ${t('bookmarks')} · ${displayTitle}`}
                       className={cn(
                         "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer transition-all",
                         isDarkMode
@@ -520,8 +567,8 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                         e.stopPropagation();
                         handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'highlights');
                       }}
-                      aria-label={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
-                      title={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
+                      aria-label={`${highlightCount} ${t('highlights')} · ${displayTitle}`}
+                      title={`${highlightCount} ${t('highlights')} · ${displayTitle}`}
                       className={cn(
                         "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 tabular-nums cursor-pointer transition-all",
                         isDarkMode
@@ -542,7 +589,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                   isDarkMode ? "text-slate-500" : "text-[#4a331f]"
                 )}
               >
-                Coming soon to the library
+                {t('comingSoonToLibrary')}
               </p>
             )}
           </div>
@@ -576,20 +623,43 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
     importQueueNote,
     handlersRef,
   }) => {
+    const { t } = useLanguage();
+    const tr = useCachedTranslation();
+    const displayTitle = tr(novel.title);
+    const displayGenre = primaryGenre ? tr(primaryGenre) : '';
     const mutedText = isDarkMode ? 'text-[#9c9284]' : 'text-[#422f1d]';
-    const oneSentenceDescription = React.useMemo(
-      () => getQuickBookOverview(novel.id, novel.description, importQueueNote),
-      [novel.id, novel.description, importQueueNote],
+    const cleanedFullDescription = React.useMemo(
+      () =>
+        String(novel.description || '')
+          .replace(
+            /\s*\((?:not verbatim copyrighted text|Copyrighted work:[^)]*|Project Gutenberg[^)]*|public domain[^)]*)\)\.?/gi,
+            '',
+          )
+          .replace(/\s+/g, ' ')
+          .trim(),
+      [novel.description],
     );
+    const oneSentenceDescription = React.useMemo(() => {
+      const quick = getQuickBookOverview(novel.id, novel.description, importQueueNote);
+      if (textEndsWithEllipsis(quick) && cleanedFullDescription.length > quick.length) {
+        return extractFirstSentence(cleanedFullDescription) || cleanedFullDescription;
+      }
+      return quick;
+    }, [novel.id, novel.description, importQueueNote, cleanedFullDescription]);
+    const fullDescriptionForTooltip = React.useMemo(() => {
+      return cleanedFullDescription.length > oneSentenceDescription.length
+        ? cleanedFullDescription
+        : oneSentenceDescription;
+    }, [cleanedFullDescription, oneSentenceDescription]);
     const statusLabel = !isAvailable
-      ? 'Coming Soon'
+      ? t('statusComingSoon')
       : isCompleted
-        ? 'Completed'
+        ? t('statusCompleted')
         : isCurrentlyReading
-          ? 'Currently Reading'
+          ? t('statusCurrentlyReading')
           : readPages > 0
-            ? 'In Progress'
-            : 'Not Started';
+            ? t('statusInProgress')
+            : t('statusNotStarted');
 
     const statusColorClass = !isAvailable
       ? mutedText
@@ -650,13 +720,13 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-2 flex-nowrap min-w-0">
             <h3
-              title={novel.title}
+              title={displayTitle}
               className={cn(
                 'font-serif font-bold text-[15px] leading-snug truncate whitespace-nowrap min-w-0 flex-1',
                 isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
               )}
             >
-              {novel.title}
+              {displayTitle}
             </h3>
 
             {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
@@ -727,7 +797,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
           </div>
 
           <p
-            title={[novel.author, novel.year, primaryGenre].filter(Boolean).join(' · ')}
+            title={[novel.author, novel.year, displayGenre].filter(Boolean).join(' · ')}
             className={cn(
               'text-xs font-sans font-normal truncate mt-0.5 leading-snug tabular-nums',
               mutedText,
@@ -735,18 +805,21 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
           >
             {novel.author}
             {novel.year ? ` · ${novel.year}` : ''}
-            {primaryGenre ? ` · ${primaryGenre}` : ''}
+            {displayGenre ? ` · ${displayGenre}` : ''}
           </p>
 
           {oneSentenceDescription && (
-            <p
+            <TruncatedBlurbTooltip
+              fullText={tr(fullDescriptionForTooltip)}
+              isDarkMode={isDarkMode}
+              as="p"
               className={cn(
                 'text-xs font-sans mt-1.5 leading-relaxed',
                 isDarkMode ? 'text-[#b5aba0]' : 'text-[#362415]',
               )}
             >
-              {oneSentenceDescription}
-            </p>
+              {tr(oneSentenceDescription)}
+            </TruncatedBlurbTooltip>
           )}
         </div>
 
@@ -768,7 +841,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
               >
                 <Play className="w-2.5 h-2.5 fill-current shrink-0" />
                 <span>
-                  {isCompleted ? 'Read Again' : readPages > 0 ? 'Continue' : 'Read'}
+                  {isCompleted ? t('readAgain') : readPages > 0 ? t('continueReading') : t('read')}
                 </span>
               </Button>
 
@@ -787,7 +860,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
                 )}
               >
-                Details
+                {t('details')}
               </Button>
 
               {canOpenProgress && (readPages > 0 || isCompleted) && (
@@ -799,7 +872,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     e.stopPropagation();
                     handlersRef.current.onOpenProgress?.(novel.id);
                   }}
-                  title={`View reading progress for ${novel.title}`}
+                  title={`${t('progress')} · ${displayTitle}`}
                   className={cn(
                     'h-7 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer whitespace-nowrap',
                     isDarkMode
@@ -808,7 +881,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                   )}
                 >
                   <BarChart3 className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
-                  <span>Progress</span>
+                  <span>{t('progress')}</span>
                 </Button>
               )}
 
@@ -821,8 +894,8 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     e.stopPropagation();
                     handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'bookmarks');
                   }}
-                  aria-label={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
-                  title={`View ${bookmarkCount} ${bookmarkCount === 1 ? 'bookmark' : 'bookmarks'} in ${novel.title}`}
+                  aria-label={`${bookmarkCount} ${t('bookmarks')} · ${displayTitle}`}
+                  title={`${bookmarkCount} ${t('bookmarks')} · ${displayTitle}`}
                   className={cn(
                     'h-7 px-2 text-[11px] font-medium rounded-lg gap-1 tabular-nums cursor-pointer',
                     isDarkMode
@@ -844,8 +917,8 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     e.stopPropagation();
                     handlersRef.current.onOpenBookmarksForNovel?.(novel.id, 'highlights');
                   }}
-                  aria-label={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
-                  title={`View ${highlightCount} ${highlightCount === 1 ? 'highlight' : 'highlights'} in ${novel.title}`}
+                  aria-label={`${highlightCount} ${t('highlights')} · ${displayTitle}`}
+                  title={`${highlightCount} ${t('highlights')} · ${displayTitle}`}
                   className={cn(
                     'h-7 px-2 text-[11px] font-medium rounded-lg gap-1 tabular-nums cursor-pointer',
                     isDarkMode
@@ -882,8 +955,8 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
             {isAvailable && (
               <span className={cn('text-[10.5px] mt-0.5', mutedText)}>
                 {readPages > 0 || isCompleted
-                  ? `${readPages.toLocaleString()} / ${totalPages.toLocaleString()} ${totalPages === 1 ? 'page' : 'pages'}`
-                  : `${totalPages.toLocaleString()} ${totalPages === 1 ? 'page' : 'pages'}`}
+                  ? `${readPages.toLocaleString()} / ${totalPages.toLocaleString()} ${totalPages === 1 ? t('page') : t('pages')}`
+                  : `${totalPages.toLocaleString()} ${totalPages === 1 ? t('page') : t('pages')}`}
               </span>
             )}
           </div>
@@ -893,3 +966,99 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
   },
 );
 CatalogNovelListItem.displayName = 'CatalogNovelListItem';
+
+export const CatalogNovelCoverItem: React.FC<CatalogNovelCardProps> = React.memo(
+  ({
+    novel,
+    cardIndex,
+    isDarkMode,
+    isAvailable,
+    isPinned,
+    isContextMenuOpen,
+    editionVersion,
+    showCoverImage,
+    coverRefreshVersion,
+    importQueueNote,
+    handlersRef,
+  }) => {
+    const tr = useCachedTranslation();
+    const displayTitle = tr(novel.title);
+    const handleCoverError = React.useCallback(() => {
+      handlersRef.current.onCoverError(novel.id);
+    }, [handlersRef, novel.id]);
+    const coverTooltip = React.useMemo(
+      () => tr(buildCoverPremiseTooltip(novel, importQueueNote, isAvailable)),
+      [novel, importQueueNote, isAvailable, tr],
+    );
+
+    return (
+      <div>
+        <button
+          type="button"
+          disabled={!isAvailable}
+          onClick={() => handlersRef.current.onCardClick(novel.id, isAvailable)}
+          onMouseEnter={() => {
+            if (isAvailable) handlersRef.current.schedulePrefetch(novel.id, editionVersion);
+          }}
+          onMouseLeave={() => handlersRef.current.cancelScheduledPrefetch()}
+          onPointerDown={() => {
+            if (isAvailable) handlersRef.current.triggerImmediatePrefetch(novel.id, editionVersion);
+          }}
+          onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+          style={{ backgroundColor: novel.accentColor }}
+          aria-label={
+            isAvailable
+              ? `${displayTitle} · ${novel.author}`
+              : `${displayTitle} · ${novel.author}`
+          }
+          title={coverTooltip}
+          className={cn(
+            "group relative block w-full aspect-[2/3] rounded-lg overflow-hidden text-left shadow-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2",
+            isDarkMode
+              ? "ring-1 ring-white/10 focus-visible:ring-offset-[#0f0d0b]"
+              : "ring-1 ring-black/15 focus-visible:ring-offset-[#d0ba97]",
+            !isAvailable
+              ? "opacity-60 grayscale cursor-not-allowed"
+              : cn(
+                  "cursor-pointer hover:-translate-y-0.5 hover:shadow-lg",
+                  isDarkMode
+                    ? "hover:ring-amber-400/50"
+                    : "hover:ring-[#8a5718]/75",
+                  isPinned &&
+                    (isDarkMode
+                      ? "ring-2 ring-amber-500/70"
+                      : "ring-2 ring-[#9c641d]/85"),
+                ),
+            isContextMenuOpen &&
+              cn(
+                "ring-2 ring-amber-700/80 ring-offset-2",
+                isDarkMode ? "ring-offset-[#0f0d0b]" : "ring-offset-[#d0ba97]",
+              ),
+          )}
+        >
+          <div className="w-full h-full flex flex-col items-center justify-center p-2.5 text-center">
+            <span className="text-[8px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+              {novel.author}
+            </span>
+            <span className="mt-1 text-[11px] font-serif font-bold text-white leading-snug line-clamp-4">
+              {displayTitle}
+            </span>
+          </div>
+          {showCoverImage && (
+            <LandingCoverImage
+              src={novel.coverImage}
+              alt={displayTitle}
+              priority={cardIndex < 16}
+              coverRefreshVersion={coverRefreshVersion}
+              className="absolute inset-0 w-full h-full object-cover group-hover:scale-[1.03] pointer-events-none select-none"
+              onError={handleCoverError}
+            />
+          )}
+          <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+        </button>
+      </div>
+    );
+  },
+);
+CatalogNovelCoverItem.displayName = 'CatalogNovelCoverItem';
+

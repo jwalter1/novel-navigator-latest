@@ -53,7 +53,7 @@ export function isMeaningfulImportQueueNote(note?: string | null): boolean {
 const ABBREVIATION_BEFORE_PERIOD_RE =
   /(?:^|[\s(])(?:Mr|Mrs|Ms|Dr|St|Prof|Rev|Sr|Jr|Gen|Col|Lt|Sgt|Capt|Hon|Vol|No|Ch|Fig|Eq|vs|etc|ca|c|p|pp|e\.g|i\.e|U\.S|U\.K|B\.C|A\.D|B\.C\.E|C\.E|[A-Z])$/i;
 
-function extractFirstSentence(text: string): string {
+export function extractFirstSentence(text: string): string {
   const cleaned = text.trim().replace(/\s+/g, ' ');
   if (!cleaned) return '';
 

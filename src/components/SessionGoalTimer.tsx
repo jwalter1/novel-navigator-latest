@@ -35,6 +35,7 @@ import {
   formatCountdownClock,
   formatGoalDurationLabel,
 } from "../services/sessionGoalTimerService";
+import { useLanguage } from "../contexts/LanguageContext";
 
 const DURATION_PRESETS = [5, 10, 15, 20, 30, 45, 60] as const;
 
@@ -58,6 +59,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
   variant = "toolbar",
   className,
 }) => {
+  const { t } = useLanguage();
   const timer = useSessionGoalTimer();
   const [isOpen, setIsOpen] = useState(false);
   const [draftMinutes, setDraftMinutes] = useState<number>(() =>
@@ -279,7 +281,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
           </span>
         ) : isCompleted ? (
           <span className="font-sans font-semibold tracking-tight">
-            Goal Done
+            {t("goalDone")}
           </span>
         ) : (
           <span
@@ -287,7 +289,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
               variant === "stage" ? "uppercase tracking-widest" : "font-sans",
             )}
           >
-            {variant === "menu" ? "Set Session Goal" : "Goal"}
+            {variant === "menu" ? t("setSessionGoal") : t("goal")}
           </span>
         )}
 
@@ -346,12 +348,12 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                   aria-hidden="true"
                 />
                 <span className="text-xs font-semibold uppercase tracking-[0.14em] truncate">
-                  Session Goal
+                  {t("sessionGoal")}
                 </span>
               </div>
               <button
                 type="button"
-                aria-label="Close session goal panel"
+                aria-label={t("close")}
                 onClick={() => setIsOpen(false)}
                 className={cn(
                   "p-1 cursor-pointer transition-colors",
@@ -373,7 +375,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                     darkSurface ? "text-[#a89b8b]" : "text-[#6e6050]",
                   )}
                 >
-                  Set a one-time countdown timer to pace this reading session.
+                  {t("sessionGoalDesc")}
                 </p>
 
                 {/* Quick Presets */}
@@ -384,7 +386,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       darkSurface ? "text-[#9c9080]" : "text-[#786b5c]",
                     )}
                   >
-                    Quick Presets
+                    {t("quickPresets")}
                   </div>
                   <div className="grid grid-cols-4 gap-1.5">
                     {DURATION_PRESETS.map((mins) => {
@@ -428,7 +430,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         draftMinutes as (typeof DURATION_PRESETS)[number],
                       )
                         ? `${draftMinutes}m`
-                        : "Custom"}
+                        : t("custom")}
                     </div>
                   </div>
                 </div>
@@ -442,7 +444,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       darkSurface ? "text-[#cfc5b7]" : "text-[#3d3328]",
                     )}
                   >
-                    Custom Minutes
+                    {t("customMinutes")}
                   </label>
                   <div className="flex items-center gap-1">
                     <button
@@ -508,7 +510,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       darkSurface ? "text-[#9c9080]" : "text-[#786b5c]",
                     )}
                   >
-                    Goal Note (Optional)
+                    {t("goalNoteOptional")}
                   </label>
                   <input
                     id="session-goal-note"
@@ -545,7 +547,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       ) : (
                         <BellOff className="w-3 h-3 opacity-60" />
                       )}
-                      Gentle completion chime
+                      {t("gentleChime")}
                     </span>
                     <input
                       type="checkbox"
@@ -567,7 +569,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       )}
                     >
                       <VolumeX className="w-3 h-3 opacity-75" />
-                      Pause narration at 00:00
+                      {t("pauseNarrationAtZero")}
                     </span>
                     <input
                       type="checkbox"
@@ -592,7 +594,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                   )}
                 >
                   <Play className="w-3.5 h-3.5" />
-                  <span>Start {draftMinutes}-Min Goal</span>
+                  <span>{t("startMinGoal", { minutes: draftMinutes })}</span>
                 </button>
               </form>
             ) : (
@@ -659,12 +661,12 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         )}
                       >
                         {isCompleted
-                          ? "Complete"
+                          ? t("complete")
                           : isPaused
                             ? timer.pausedByReading
-                              ? "Reading Paused"
-                              : "Paused"
-                            : `of ${formatGoalDurationLabel(timer.targetSeconds)}`}
+                              ? t("readingPaused")
+                              : t("paused")
+                            : `${t("of")} ${formatGoalDurationLabel(timer.targetSeconds)}`}
                       </span>
                     </div>
                   </div>
@@ -711,7 +713,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                           : "bg-[#1c1917] text-[#fbf9f5] hover:bg-[#332c25]",
                       )}
                     >
-                      New Goal
+                      {t("newGoal")}
                     </button>
                   </div>
                 ) : (
@@ -732,12 +734,12 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         {isRunning ? (
                           <>
                             <Pause className="w-3.5 h-3.5" />
-                            <span>Pause</span>
+                            <span>{t("pause")}</span>
                           </>
                         ) : (
                           <>
                             <Play className="w-3.5 h-3.5" />
-                            <span>Resume</span>
+                            <span>{t("resume")}</span>
                           </>
                         )}
                       </button>
@@ -769,7 +771,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                         )}
                       >
                         <RotateCcw className="w-3 h-3" />
-                        <span>Restart</span>
+                        <span>{t("restart")}</span>
                       </button>
 
                       <button
@@ -785,7 +787,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                             : "text-red-700/80 hover:text-red-800",
                         )}
                       >
-                        Cancel Goal
+                        {t("cancelGoal")}
                       </button>
                     </div>
                   </div>
@@ -810,7 +812,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       className="accent-[#b07a30] cursor-pointer"
                     />
                     <span className={darkSurface ? "text-[#b8afa2]" : "text-[#3d2817]"}>
-                      Chime
+                      {t("chime")}
                     </span>
                   </label>
 
@@ -826,7 +828,7 @@ export const SessionGoalTimerButton: React.FC<SessionGoalTimerButtonProps> = ({
                       className="accent-[#b07a30] cursor-pointer"
                     />
                     <span className={darkSurface ? "text-[#b8afa2]" : "text-[#3d2817]"}>
-                      Pause audio at 00:00
+                      {t("pauseAudioAtZero")}
                     </span>
                   </label>
                 </div>
@@ -846,6 +848,7 @@ export interface SessionGoalCompletionBannerProps {
 export const SessionGoalCompletionBanner: React.FC<
   SessionGoalCompletionBannerProps
 > = ({ isDarkMode = true }) => {
+  const { t } = useLanguage();
   const timer = useSessionGoalTimer();
   const prefersReducedMotion = useReducedMotion();
 
@@ -883,7 +886,7 @@ export const SessionGoalCompletionBanner: React.FC<
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-serif font-semibold tracking-tight">
-                  Session Goal Complete
+                  {t("sessionGoalComplete")}
                 </p>
                 <p
                   className={cn(
@@ -911,7 +914,7 @@ export const SessionGoalCompletionBanner: React.FC<
                         : "bg-[#1c1917] text-[#fbf9f5] hover:bg-[#332c25]",
                     )}
                   >
-                    Keep Reading
+                    {t("keepReading")}
                   </button>
                   <button
                     type="button"

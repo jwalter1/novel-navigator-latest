@@ -1,3 +1,10 @@
+export interface LocalizedVoiceAssignment {
+  voiceId: string;
+  voiceName?: string;
+  voiceProvider?: string;
+  languageCode?: string;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -13,6 +20,8 @@ export interface Character {
   voiceId?: string;
   voiceName?: string;
   voiceProvider?: string;
+  /** Additional language-specific voice castings keyed by ISO language code (e.g. "fr", "ru", "es", "he") */
+  voicesByLanguage?: Record<string, LocalizedVoiceAssignment>;
   tone?: string;
   isMain?: boolean;
 }
@@ -21,6 +30,7 @@ export interface DialogueLine {
   characterId?: string; // If missing, it's narrative text
   text: string;
   modernText?: string; // Parallel modern-style English rendering (e.g., for Shakespeare plays)
+  originalLanguageText?: string; // Verbatim originally authored language text from an authoritative source
   style?: string;
   emotion?: string;
   audioTag?: string;
@@ -70,6 +80,12 @@ export interface NovelMetadata {
   allowedVersions?: BookVersion[];
   hideChapterNumbering?: boolean;
   hasModernEnglish?: boolean;
+  originalLanguage?: string;
+  originalLanguageCode?: string;
+  originalLanguageSourceUrl?: string;
+  originalLanguageSourceLabel?: string;
+  hasOriginalLanguageText?: boolean;
+  hasOriginalLanguageVoices?: boolean;
   sourceType?: 'public-domain' | 'adaptation';
   importedAt?: string;
   videoIntro?: string;

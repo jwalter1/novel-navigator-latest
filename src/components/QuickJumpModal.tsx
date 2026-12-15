@@ -21,6 +21,8 @@ import {
 } from "../lib/quickJumpSearch";
 import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { useLanguage } from "../contexts/LanguageContext";
+import { useNovelOutlineTranslation } from "../hooks/useTranslatedTexts";
 
 function countSceneWords(dialogue?: Array<{ text?: string }>): number {
   if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
@@ -95,9 +97,21 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
   onJumpTo,
   onToggleBookmark,
 }) => {
+  const { t } = useLanguage();
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [query, setQuery] = useState(initialQuery);
   const deferredQuery = useDeferredValue(query);
+  const outlineMeta = useMemo(
+    () => (novelTitle ? { id: "", title: novelTitle, author: "" } : null),
+    [novelTitle],
+  );
+  const tr = useNovelOutlineTranslation({
+    metadata: outlineMeta,
+    chapters,
+    currentChapterIndex,
+    enabled: isOpen,
+    includeAllChapters: true,
+  });
   const [filter, setFilter] = useState<"all" | "chapters" | "scenes" | "text">("all");
   const [textResultLimit, setTextResultLimit] = useState(120);
   const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
@@ -603,7 +617,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                     ·
                   </span>
                   <span className="hidden sm:inline truncate opacity-75">
-                    {item.sceneTitle}
+                    {tr(item.sceneTitle)}
                   </span>
                 </>
               )}
@@ -616,7 +630,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                       isDarkMode ? "text-amber-300" : "text-amber-700",
                     )}
                   >
-                    Current
+                    {t("currentBadge")}
                   </span>
                 </>
               )}
@@ -666,8 +680,11 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
       );
     }
 
+    const translatedChapterTitle = tr(item.chapterTitle);
     const primaryTitle =
-      item.kind === "chapter" ? item.chapterTitle : item.sceneTitle || "";
+      item.kind === "chapter"
+        ? translatedChapterTitle
+        : tr(item.sceneTitle || "");
 
     const sceneCount = entry?.scenes.length ?? item.sceneCount;
     const pageCount =
@@ -683,8 +700,8 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
 
     const metaLabel =
       item.kind === "chapter"
-        ? `${sceneCount} ${sceneCount === 1 ? "scene" : "scenes"} · ${pageCount.toLocaleString()} ${pageCount === 1 ? "page" : "pages"}`
-        : `${pageCount.toLocaleString()} ${pageCount === 1 ? "page" : "pages"}`;
+        ? `${sceneCount} ${sceneCount === 1 ? t("scene") : t("scenes")} · ${pageCount.toLocaleString()} ${pageCount === 1 ? t("page") : t("pages")}`
+        : `${pageCount.toLocaleString()} ${pageCount === 1 ? t("page") : t("pages")}`;
 
     return (
       <div
@@ -715,19 +732,19 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
               )}
             >
               <span className="shrink-0 font-medium">
-                Chapter {item.chapterNumber}
+                {t("chapter")} {item.chapterNumber}
               </span>
               {item.kind === "scene" && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="shrink-0 font-medium">
-                    Scene {sceneDisplayNum}
+                    {t("scene")} {sceneDisplayNum}
                   </span>
                   <span aria-hidden="true" className="hidden sm:inline">
                     ·
                   </span>
                   <span className="hidden sm:inline truncate opacity-80">
-                    {renderHighlighted(item.chapterTitle)}
+                    {renderHighlighted(translatedChapterTitle)}
                   </span>
                 </>
               )}
@@ -740,7 +757,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                       isDarkMode ? "text-amber-300" : "text-amber-700",
                     )}
                   >
-                    Current
+                    {t("currentBadge")}
                   </span>
                 </>
               )}
@@ -885,7 +902,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                     </Button>
                     <div className="min-w-0">
                       <h2 className="font-serif text-lg sm:text-xl font-bold leading-tight truncate">
-                        Quick Jump
+                        {t("quickJump")}
                       </h2>
                       {novelTitle && (
                         <p
@@ -894,7 +911,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                             isDarkMode ? "text-[#a99b89]" : "text-[#6e604f]",
                           )}
                         >
-                          {novelTitle}
+                          {tr(novelTitle)}
                         </p>
                       )}
                     </div>
@@ -1243,7 +1260,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                             : "text-[#3d3225]",
                                       )}
                                     >
-                                      Chapter {entry.chapterNumber}
+                                      {t("chapter")} {entry.chapterNumber}
                                     </span>
                                     {isSelectedChapter && (
                                       <span
@@ -1254,7 +1271,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                             : "bg-amber-100 text-amber-800",
                                         )}
                                       >
-                                        Current
+                                        {t("currentBadge")}
                                       </span>
                                     )}
                                   </div>
@@ -1268,10 +1285,10 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                   >
                                     {entry.scenes.length}{" "}
                                     {entry.scenes.length === 1
-                                      ? "scene"
-                                      : "scenes"}{" "}
+                                      ? t("scene")
+                                      : t("scenes")}{" "}
                                     · {entry.totalPages.toLocaleString()}{" "}
-                                    {entry.totalPages === 1 ? "page" : "pages"}
+                                    {entry.totalPages === 1 ? t("page") : t("pages")}
                                     {!isExpanded &&
                                       entry.bookmarkedSceneCount > 0 && (
                                         <span
@@ -1282,7 +1299,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                               : "text-amber-700",
                                           )}
                                         >
-                                          · {entry.bookmarkedSceneCount} saved
+                                          · {entry.bookmarkedSceneCount} {t("saved")}
                                         </span>
                                       )}
                                   </span>
@@ -1298,7 +1315,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                       : "text-[#21150c]",
                                   )}
                                 >
-                                  {entry.chapter.title}
+                                  {tr(entry.chapter.title)}
                                 </span>
                               </button>
 
@@ -1433,7 +1450,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                                       : "text-[#7a6b58]",
                                                 )}
                                               >
-                                                Scene {scene.displaySceneNumber}
+                                                {t("scene")} {scene.displaySceneNumber}
                                               </span>
                                               <span
                                                 className={cn(
@@ -1442,7 +1459,7 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                                     "font-semibold",
                                                 )}
                                               >
-                                                {scene.title}
+                                                {tr(scene.title)}
                                               </span>
                                             </div>
 
@@ -1456,8 +1473,8 @@ export const QuickJumpModal: React.FC<QuickJumpModalProps> = ({
                                             >
                                               {scene.pageCount.toLocaleString()}{" "}
                                               {scene.pageCount === 1
-                                                ? "page"
-                                                : "pages"}
+                                                ? t("page")
+                                                : t("pages")}
                                             </span>
                                           </button>
 

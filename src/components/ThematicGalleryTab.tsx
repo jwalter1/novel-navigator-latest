@@ -198,7 +198,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
         `/api/s3/list?prefix=${encodeURIComponent("backgrounds/fallbacks/")}`,
       );
       if (!res.ok) {
-        throw new Error(`Unable to list thematic backgrounds (HTTP ${res.status})`);
+        throw new Error(`Unable to list thematic stage images (HTTP ${res.status})`);
       }
       const data = (await res.json()) as { items?: S3ListEntry[] };
       const parsed: ThematicBackgroundEntry[] = [];
@@ -241,7 +241,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
       setVisibleCount(PAGE_SIZE);
     } catch (err: any) {
       setError(
-        err?.message || "Failed to load thematic backgrounds from storage.",
+        err?.message || "Failed to load thematic stage images from storage.",
       );
     } finally {
       setIsLoading(false);
@@ -347,7 +347,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Filter by book title or theme name..."
-            aria-label="Filter thematic backgrounds"
+            aria-label="Filter thematic stage images"
             className="w-full h-10 bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] rounded pl-9 pr-8 text-sm text-[#21150c] dark:text-[#f5efe6] placeholder:text-[#9b8b76] dark:placeholder:text-[#7a6d5e] focus:outline-none focus:border-[#8b7355] dark:focus:border-[#a88b67]"
           />
           {searchQuery && (
@@ -395,8 +395,8 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
             type="button"
             onClick={() => void fetchThematicBackgrounds()}
             disabled={isLoading}
-            title="Refresh thematic backgrounds"
-            aria-label="Refresh thematic backgrounds"
+            title="Refresh thematic stage images"
+            aria-label="Refresh thematic stage images"
             className="h-10 w-10 sm:h-9 sm:w-9 flex items-center justify-center rounded border border-[#96784e] dark:border-[#352c23] bg-[#decaa9] dark:bg-[#191613] text-[#5c4d3c] dark:text-[#d4b88c] hover:border-[#8b7355] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={cn("w-4 h-4", isLoading && "animate-spin")} />
@@ -409,8 +409,8 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
         <div className="flex items-center gap-2">
           <span>
             {isLoading
-              ? "Loading thematic backgrounds..."
-              : `Showing ${visibleItems.length.toLocaleString()} of ${filteredItems.length.toLocaleString()} backgrounds`}
+              ? "Loading thematic stage images..."
+              : `Showing ${visibleItems.length.toLocaleString()} of ${filteredItems.length.toLocaleString()} stage images`}
           </span>
           {!isLoading && scopeFilter === "current" && (
             <>
@@ -458,7 +458,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
         <div className="border border-[#e3d9c8] dark:border-[#2e261f] bg-[#decaa9] dark:bg-[#1e1a16] rounded-lg py-12 px-6 text-center space-y-2">
           <ImageIcon className="w-8 h-8 text-[#a89b8b] mx-auto opacity-60" />
           <p className="text-sm font-serif text-[#21150c] dark:text-[#f5efe6]">
-            No thematic backgrounds match this filter.
+            No thematic stage images match this filter.
           </p>
           {(searchQuery || scopeFilter === "current") && (
             <button
@@ -509,7 +509,7 @@ export const ThematicGalleryTab: React.FC<ThematicGalleryTabProps> = ({
             ) : (
               <span className="text-xs text-[#8c7b67] dark:text-[#8c7f70] tabular-nums">
                 End of gallery · {filteredItems.length.toLocaleString()} thematic{" "}
-                {filteredItems.length === 1 ? "background" : "backgrounds"}
+                {filteredItems.length === 1 ? "stage image" : "stage images"}
               </span>
             )}
           </div>

@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -10,6 +10,10 @@ import {
 } from "lucide-react";
 import { CachedAsset } from "../CachedAsset";
 import { appendCacheBuster } from "./adminAssetUtils";
+import {
+  AdminSearchableSelect,
+  type SearchableSelectOption,
+} from "./AdminSearchableSelect";
 import type { Novel, Scene } from "../../types";
 
 export interface AdminPromptsTabProps {
@@ -47,6 +51,25 @@ export function AdminPromptsTab({
   isSavingPrompt,
   handleSavePrompt,
 }: AdminPromptsTabProps) {
+  const sceneOptions = useMemo<SearchableSelectOption[]>(() => {
+    if (!novelData) return [];
+    const opts: SearchableSelectOption[] = [];
+    novelData.chapters.forEach((ch, chIdx) => {
+      const groupLabel = ch.title
+        ? `Chapter ${chIdx + 1}: ${ch.title}`
+        : `Chapter ${chIdx + 1}`;
+      ch.scenes.forEach((s, sIdx) => {
+        opts.push({
+          value: s.id,
+          label: s.title,
+          group: groupLabel,
+          searchText: `ch ${chIdx + 1} chapter ${chIdx + 1} ${ch.title || ""} ${ch.id} scene ${sIdx + 1} ${s.title} ${s.id}`,
+        });
+      });
+    });
+    return opts;
+  }, [novelData]);
+
   return (
     <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
       {/* Prompt Scope Switch */}
@@ -83,29 +106,19 @@ export function AdminPromptsTab({
               : "Scene Prompt Override"}
           </h3>
           {promptScope === "scene" && novelData && (
-            <select
+            <AdminSearchableSelect
               value={selectedSceneId}
-              onChange={(e) => setSelectedSceneId(e.target.value)}
-              className="w-full sm:w-auto p-2 sm:p-1.5 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 sm:max-w-[200px]"
-            >
-              {novelData.chapters.map((ch) => (
-                <optgroup
-                  key={ch.id}
-                  label={ch.title}
-                  className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]"
-                >
-                  {ch.scenes.map((s) => (
-                    <option
-                      key={s.id}
-                      value={s.id}
-                      className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]"
-                    >
-                      {s.title}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
+              options={sceneOptions}
+              onChange={setSelectedSceneId}
+              placeholder="Select a scene..."
+              searchPlaceholder="Search scenes or chapters..."
+              ariaLabel="Select scene for prompt override"
+              emptyText="No matching scenes."
+              className="w-full sm:w-64"
+              triggerClassName="px-2.5 py-2 sm:py-1.5 border border-[#96784e] dark:border-[#352c23] rounded bg-[#f6efe2] dark:bg-[#191613]"
+              menuMinWidth={280}
+              align="right"
+            />
           )}
         </div>
 
@@ -131,7 +144,7 @@ export function AdminPromptsTab({
                   <CachedAsset
                     key={`${selectedSceneData.id}-${promptBackgroundUrl}-${assetVersion}`}
                     src={appendCacheBuster(promptBackgroundUrl, assetVersion)}
-                    alt="Current Background"
+                    alt="Current Stage Image"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     refreshKey={assetVersion}
                     store="backgrounds"
@@ -145,7 +158,7 @@ export function AdminPromptsTab({
                   <Plus className="w-8 h-8 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
                 </div>
                 <div className="absolute top-2 left-2 px-2 py-1 bg-black/60 text-white text-[10px] font-bold uppercase tracking-widest">
-                  Current Background
+                  Current Stage Image
                 </div>
               </div>
 

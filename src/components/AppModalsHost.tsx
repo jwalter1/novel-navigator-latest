@@ -162,6 +162,11 @@ const VocabularyBuilderModal = lazyWithRetry(() =>
 const QuoteShareModal = lazyWithRetry(() =>
   import("./QuoteShareModal").then((m) => ({ default: m.QuoteShareModal })),
 );
+const OfflineLibraryModal = lazyWithRetry(() =>
+  import("./OfflineLibraryModal").then((m) => ({
+    default: m.OfflineLibraryModal,
+  })),
+);
 
 const EMPTY_TAGS: string[] = [];
 
@@ -625,6 +630,8 @@ export function AppModalsHost({
     setIsPreviewAllVoicesOpen,
     isSettingsOpen,
     setIsSettingsOpen,
+    isOfflineLibraryModalOpen,
+    setIsOfflineLibraryModalOpen,
     isRegenerateModalOpen,
     setIsRegenerateModalOpen,
     spritePromptAddition,
@@ -1699,6 +1706,7 @@ export function AppModalsHost({
         onOpenBackgroundSelector={() => setIsBackgroundSelectorOpen(true)}
         onManageAccount={() => handleManageAccount("account")}
         onLogin={handleLogin}
+        onOpenOfflineLibrary={() => setIsOfflineLibraryModalOpen(true)}
       />
 
       {/* Error Message Toast */}
@@ -1816,27 +1824,54 @@ export function AppModalsHost({
             <div
               className={cn(
                 "mx-auto relative transition-[max-width] duration-200",
-                adminActiveTab === "costs" ? "max-w-6xl" : "max-w-4xl",
-                maximizedInlineModals.admin && "max-w-none w-full min-h-full",
+                maximizedInlineModals.admin
+                  ? "w-full max-w-none min-h-full m-0 flex flex-col"
+                  : adminActiveTab === "costs" || adminActiveTab === "errors"
+                    ? "max-w-6xl"
+                    : "max-w-4xl",
               )}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="sticky top-0 z-20 flex items-center justify-end gap-2 py-1.5 sm:py-1 px-2 sm:px-1 bg-black/75 sm:bg-transparent backdrop-blur-sm sm:backdrop-blur-none">
-                <ModalMaximizeButton
-                  isMaximized={Boolean(maximizedInlineModals.admin)}
-                  onToggle={() => toggleInlineModalMaximize("admin")}
-                  className="text-white hover:bg-white/20 rounded-full min-h-[44px] min-w-[44px]"
-                  iconClassName="w-5 h-5"
-                />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Close asset manager"
-                  className="text-white bg-white/15 sm:bg-transparent hover:bg-white/25 rounded-full min-h-[44px] min-w-[44px]"
-                  onClick={() => setIsAdminOpen(false)}
-                >
-                  <X className="w-6 h-6" />
-                </Button>
+              <div
+                className={cn(
+                  "sticky top-0 z-20 flex items-center gap-2",
+                  maximizedInlineModals.admin
+                    ? "justify-between px-3 sm:px-4 py-1.5 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23]"
+                    : "justify-end py-1.5 sm:py-1 px-2 sm:px-1 bg-black/75 sm:bg-transparent backdrop-blur-sm sm:backdrop-blur-none",
+                )}
+              >
+                {maximizedInlineModals.admin && (
+                  <span className="text-xs font-serif font-bold uppercase tracking-widest text-[#21150c] dark:text-[#f5efe6] pl-1">
+                    Asset Manager
+                  </span>
+                )}
+                <div className="flex items-center gap-1.5">
+                  <ModalMaximizeButton
+                    isMaximized={Boolean(maximizedInlineModals.admin)}
+                    onToggle={() => toggleInlineModalMaximize("admin")}
+                    className={cn(
+                      "rounded-full min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px]",
+                      maximizedInlineModals.admin
+                        ? "text-[#21150c] hover:bg-black/10 dark:text-[#f5efe6] dark:hover:bg-white/15"
+                        : "text-white hover:bg-white/20",
+                    )}
+                    iconClassName="w-5 h-5"
+                  />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Close asset manager"
+                    className={cn(
+                      "rounded-full min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px]",
+                      maximizedInlineModals.admin
+                        ? "text-[#21150c] hover:bg-black/10 dark:text-[#f5efe6] dark:hover:bg-white/15"
+                        : "text-white bg-white/15 sm:bg-transparent hover:bg-white/25",
+                    )}
+                    onClick={() => setIsAdminOpen(false)}
+                  >
+                    <X className="w-6 h-6" />
+                  </Button>
+                </div>
               </div>
               {(() => {
                 const isAdminManagingActiveReaderNovel = Boolean(
@@ -1855,6 +1890,7 @@ export function AppModalsHost({
                       onMetadataUpdated={handleMetadataUpdated}
                       activeTab={adminActiveTab}
                       onActiveTabChange={setAdminActiveTab}
+                      isMaximized={Boolean(maximizedInlineModals.admin)}
                       globalPageImageOverrides={
                         isAdminManagingActiveReaderNovel
                           ? globalPageImageOverrides
@@ -2418,7 +2454,41 @@ export function AppModalsHost({
         </Suspense>
       )}
 
-      <OfflineIndicator />
+      {isOfflineLibraryModalOpen && (
+        <Suspense fallback={<ModalLoadingFallback isDarkMode={isDarkMode} />}>
+          <OfflineLibraryModal
+            isOpen={isOfflineLibraryModalOpen}
+            onClose={() => setIsOfflineLibraryModalOpen(false)}
+            isDarkMode={isDarkMode}
+            novels={visibleLibraryMetadata}
+            activeUserId={user?.uid ?? null}
+            selectedNovelId={selectedNovelId}
+            onSelectBook={(id) => {
+              if (!selectedNovelId) {
+                landingScrollYRef.current = window.scrollY;
+              }
+              setIsOfflineLibraryModalOpen(false);
+              if (id === selectedNovelId) return;
+              handleStopAudio();
+              pendingJumpRef.current = null;
+              pendingAutoStartRef.current = null;
+              skipProgressRestoreNovelRef.current = null;
+              setLandingModalNovel(null);
+              setLandingModalSprites({});
+              setNovel(null);
+              setSelectedNovelId(id);
+              setIsMenuOpen(true);
+            }}
+            onSyncNow={handleSyncAllCloudData}
+          />
+        </Suspense>
+      )}
+
+      <OfflineIndicator
+        isDarkMode={isDarkMode}
+        activeUserId={user?.uid ?? null}
+        onOpenOfflineLibrary={() => setIsOfflineLibraryModalOpen(true)}
+      />
     </>
   );
 }

@@ -35,6 +35,7 @@ import {
 import { lookupGreatestAuthorEntry } from "../data/greatestAuthorsScores";
 import { resolveCoverImage, resolveCoverThumbnail } from "../lib/resolutionUtils";
 import { resolveDirectMediaUrl } from "../lib/platform";
+import { useOfflineBooks, useOfflineMode } from "../hooks/useOfflineMode";
 
 interface AuthorBibliographySectionProps {
   currentMetadata: NovelMetadata;
@@ -96,6 +97,21 @@ export const AuthorBibliographySection: React.FC<
   onSelectNovel,
   onOpenImportQueue,
 }) => {
+  const { isOffline } = useOfflineMode();
+  const offlineBooks = useOfflineBooks();
+  const offlineNovelIdSet = useMemo(() => {
+    const ids = new Set<string>();
+    for (const rec of offlineBooks) {
+      ids.add(rec.novelId);
+    }
+    return ids;
+  }, [offlineBooks]);
+
+  const effectiveAllNovels = useMemo(
+    () => (isOffline ? allNovels.filter((n) => offlineNovelIdSet.has(n.id)) : allNovels),
+    [isOffline, allNovels, offlineNovelIdSet],
+  );
+
   const authorCandidates = useMemo(
     () => extractNamedAuthors(currentMetadata.author),
     [currentMetadata.author],
@@ -179,6 +195,12 @@ export const AuthorBibliographySection: React.FC<
       return;
     }
 
+    if (isOffline) {
+      setBibliography(null);
+      setIsLoading(false);
+      return;
+    }
+
     setBibliography(null);
     setIsLoading(true);
     let cancelled = false;
@@ -208,7 +230,7 @@ export const AuthorBibliographySection: React.FC<
     return () => {
       cancelled = true;
     };
-  }, [activeAuthor, currentMetadata.id]);
+  }, [activeAuthor, currentMetadata.id, isOffline]);
 
   const handleRefresh = useCallback(async () => {
     if (!activeAuthor || isRefreshing || isLoading) return;
@@ -257,19 +279,32 @@ export const AuthorBibliographySection: React.FC<
         all: [] as UnifiedAuthorWork[],
       };
     }
-    return buildUnifiedAuthorWorks({
+    const built = buildUnifiedAuthorWorks({
       authorName: activeAuthor,
-      novels: allNovels,
-      queueItems,
-      fetchedWorks: bibliography?.works ?? [],
+      novels: effectiveAllNovels,
+      queueItems: isOffline ? [] : queueItems,
+      fetchedWorks: isOffline ? [] : (bibliography?.works ?? []),
     });
+    if (isOffline) {
+      const offlineOnly = built.imported.filter(
+        (w) => Boolean(w.matchedNovel && offlineNovelIdSet.has(w.matchedNovel.id)),
+      );
+      return {
+        notImported: [] as UnifiedAuthorWork[],
+        queued: [] as UnifiedAuthorWork[],
+        imported: offlineOnly,
+        all: offlineOnly,
+      };
+    }
+    return built;
     // catalogVersion re-merges Greatest Books & curated unimported catalogs on hydration
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeAuthor, allNovels, queueItems, bibliography, catalogVersion]);
+  }, [activeAuthor, effectiveAllNovels, isOffline, offlineNovelIdSet, queueItems, bibliography, catalogVersion]);
 
   const filteredAndSortedWorks = useMemo(() => {
-    const source =
-      statusFilter === "imported"
+    const source = isOffline
+      ? unified.imported
+      : statusFilter === "imported"
         ? unified.imported
         : statusFilter === "queued"
           ? unified.queued
@@ -472,6 +507,10 @@ export const AuthorBibliographySection: React.FC<
   };
 
   if (authorCandidates.length === 0) {
+    return null;
+  }
+
+  if (isOffline && unified.imported.length === 0) {
     return null;
   }
 

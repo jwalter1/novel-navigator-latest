@@ -4,6 +4,10 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ChevronUp,
   Clock,
   ExternalLink,
@@ -172,6 +176,38 @@ function getStableJobKey(job: UnifiedImportJobDto): string {
   return job.id;
 }
 
+function buildPaginationItems(
+  currentPage: number,
+  totalPages: number,
+): Array<number | "ellipsis"> {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, i) => i + 1);
+  }
+  const pages = new Set<number>([1, totalPages, currentPage]);
+  if (currentPage - 1 >= 1) pages.add(currentPage - 1);
+  if (currentPage + 1 <= totalPages) pages.add(currentPage + 1);
+  if (currentPage <= 3) {
+    pages.add(2);
+    pages.add(3);
+    pages.add(4);
+  } else if (currentPage >= totalPages - 2) {
+    pages.add(totalPages - 1);
+    pages.add(totalPages - 2);
+    pages.add(totalPages - 3);
+  }
+  const sorted = Array.from(pages)
+    .filter((p) => p >= 1 && p <= totalPages)
+    .sort((a, b) => a - b);
+  const items: Array<number | "ellipsis"> = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    if (i > 0 && sorted[i] - sorted[i - 1] > 1) {
+      items.push("ellipsis");
+    }
+    items.push(sorted[i]);
+  }
+  return items;
+}
+
 const JOB_STATUS_GROUP_RANK: Record<UnifiedImportJobStatus, number> = {
   running: 0,
   awaiting_review: 1,
@@ -277,8 +313,14 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
   const [isBatchNoticeExpanded, setIsBatchNoticeExpanded] = useState(false);
   const [showInstanceBreakdown, setShowInstanceBreakdown] = useState(false);
+  const [jobsPage, setJobsPage] = useState(1);
+  const [jobsPageSize, setJobsPageSize] = useState(25);
+  const [batchesPage, setBatchesPage] = useState(1);
+  const [batchesPageSize, setBatchesPageSize] = useState(10);
+  const [batchItemsPageById, setBatchItemsPageById] = useState<Record<string, number>>({});
 
   const mountedRef = useRef(true);
+  const listTopRef = useRef<HTMLDivElement | null>(null);
   const syncedJobIdsRef = useRef<Set<string>>(new Set());
   const syncingJobIdsRef = useRef<Set<string>>(new Set());
   const stableOrderRef = useRef<Map<string, { status: UnifiedImportJobStatus; index: number }>>(
@@ -718,11 +760,192 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
     );
   }, [overview?.batchHistory, searchQuery]);
 
+  // Reset pagination to page 1 when filters or search change
+  useEffect(() => {
+    setJobsPage(1);
+    setBatchesPage(1);
+  }, [statusFilter, originFilter, searchQuery]);
+
+  const totalJobsPages = Math.max(1, Math.ceil(filteredJobs.length / jobsPageSize));
+  const safeJobsPage = Math.min(jobsPage, totalJobsPages);
+  const paginatedJobs = useMemo(() => {
+    const start = (safeJobsPage - 1) * jobsPageSize;
+    return filteredJobs.slice(start, start + jobsPageSize);
+  }, [filteredJobs, safeJobsPage, jobsPageSize]);
+
+  const totalBatchesPages = Math.max(1, Math.ceil(filteredBatches.length / batchesPageSize));
+  const safeBatchesPage = Math.min(batchesPage, totalBatchesPages);
+  const paginatedBatches = useMemo(() => {
+    const start = (safeBatchesPage - 1) * batchesPageSize;
+    return filteredBatches.slice(start, start + batchesPageSize);
+  }, [filteredBatches, safeBatchesPage, batchesPageSize]);
+
+  useEffect(() => {
+    if (jobsPage > totalJobsPages) setJobsPage(totalJobsPages);
+  }, [jobsPage, totalJobsPages]);
+
+  useEffect(() => {
+    if (batchesPage > totalBatchesPages) setBatchesPage(totalBatchesPages);
+  }, [batchesPage, totalBatchesPages]);
+
+  const scrollToListTop = useCallback(() => {
+    listTopRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, []);
+
   const borderTone = isDarkMode ? "border-[#2a241e]" : "border-[#e6e0d5]";
   const surfaceBg = isDarkMode ? "bg-[#1a1612]" : "bg-[#decaa9]";
   const mutedText = isDarkMode ? "text-[#9c9284]" : "text-[#665e53]";
   const subtleBg = isDarkMode ? "bg-[#211c17]" : "bg-[#f5f1ea]";
   const divideTone = isDarkMode ? "divide-[#2a241e]" : "divide-[#ebe5da]";
+  const paginationBtnClass = isDarkMode
+    ? "bg-[#221d18] border-[#352e27] text-[#ece6dd] hover:bg-[#2b251f]"
+    : "bg-[#efe7d8] border-[#d4c8b5] text-[#26211b] hover:bg-[#e6d7be]";
+
+  const renderPaginationFooter = (opts: {
+    totalItems: number;
+    currentPage: number;
+    totalPages: number;
+    pageSize: number;
+    pageSizeOptions: number[];
+    itemLabel: string;
+    onPageChange: (nextPage: number) => void;
+    onPageSizeChange: (nextSize: number) => void;
+  }) => {
+    const startRow = opts.totalItems === 0 ? 0 : (opts.currentPage - 1) * opts.pageSize + 1;
+    const endRow = Math.min(opts.totalItems, opts.currentPage * opts.pageSize);
+    const pageItems = buildPaginationItems(opts.currentPage, opts.totalPages);
+    const goTo = (nextPage: number) => {
+      const clamped = Math.max(1, Math.min(opts.totalPages, nextPage));
+      if (clamped !== opts.currentPage) {
+        opts.onPageChange(clamped);
+        scrollToListTop();
+      }
+    };
+
+    return (
+      <div
+        className={cn(
+          "px-4 py-3 border-t flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs",
+          borderTone,
+        )}
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <span className={cn("font-mono tabular-nums", mutedText)}>
+            Showing {startRow.toLocaleString()}–{endRow.toLocaleString()} of{" "}
+            {opts.totalItems.toLocaleString()} {opts.itemLabel}
+          </span>
+          <label className="inline-flex items-center gap-1.5">
+            <span className={mutedText}>Rows:</span>
+            <select
+              aria-label={`Rows per page for ${opts.itemLabel}`}
+              value={opts.pageSize}
+              onChange={(e) => {
+                opts.onPageSizeChange(Number(e.target.value));
+                opts.onPageChange(1);
+                scrollToListTop();
+              }}
+              className={cn(
+                "h-7 px-2 rounded-md border text-xs font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-amber-500/60 cursor-pointer",
+                isDarkMode
+                  ? "bg-[#221d18] border-[#352e27] text-[#ece6dd]"
+                  : "bg-[#efe7d8] border-[#d4c8b5] text-[#1b1109]",
+              )}
+            >
+              {opts.pageSizeOptions.map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        {opts.totalPages > 1 && (
+          <div className="flex items-center gap-1 flex-wrap">
+            <button
+              type="button"
+              onClick={() => goTo(1)}
+              disabled={opts.currentPage <= 1}
+              aria-label="First page"
+              className={cn(
+                "h-7 w-7 inline-flex items-center justify-center rounded-md border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                paginationBtnClass,
+              )}
+            >
+              <ChevronsLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => goTo(opts.currentPage - 1)}
+              disabled={opts.currentPage <= 1}
+              aria-label="Previous page"
+              className={cn(
+                "h-7 px-2 inline-flex items-center gap-1 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                paginationBtnClass,
+              )}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Prev</span>
+            </button>
+
+            {pageItems.map((item, idx) =>
+              item === "ellipsis" ? (
+                <span
+                  key={`ellipsis-${idx}`}
+                  className={cn("px-1.5 font-mono select-none", mutedText)}
+                >
+                  …
+                </span>
+              ) : (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => goTo(item)}
+                  aria-current={item === opts.currentPage ? "page" : undefined}
+                  className={cn(
+                    "h-7 min-w-[28px] px-2 inline-flex items-center justify-center rounded-md border text-xs font-mono tabular-nums transition-colors cursor-pointer",
+                    item === opts.currentPage
+                      ? isDarkMode
+                        ? "bg-amber-600 border-amber-500 text-white font-semibold"
+                        : "bg-[#8b7355] border-[#735e44] text-white font-semibold"
+                      : paginationBtnClass,
+                  )}
+                >
+                  {item}
+                </button>
+              ),
+            )}
+
+            <button
+              type="button"
+              onClick={() => goTo(opts.currentPage + 1)}
+              disabled={opts.currentPage >= opts.totalPages}
+              aria-label="Next page"
+              className={cn(
+                "h-7 px-2 inline-flex items-center gap-1 rounded-md border text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                paginationBtnClass,
+              )}
+            >
+              <span className="hidden sm:inline">Next</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => goTo(opts.totalPages)}
+              disabled={opts.currentPage >= opts.totalPages}
+              aria-label="Last page"
+              className={cn(
+                "h-7 w-7 inline-flex items-center justify-center rounded-md border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                paginationBtnClass,
+              )}
+            >
+              <ChevronsRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const currentBatch = overview?.headlessBatch?.state;
   const hasCurrentBatch = Boolean(currentBatch?.batchId && currentBatch.items.length > 0);
@@ -1112,6 +1335,10 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
             <WorkerInstanceBreakdownStrip
               status={overview?.headlessBatch}
               isDarkMode={isDarkMode}
+              onWorkersRefreshed={(fresh) => {
+                setOverview((prev) => (prev ? { ...prev, headlessBatch: fresh } : prev));
+                onHeadlessStatusSync?.(fresh);
+              }}
             />
           )}
 
@@ -1202,6 +1429,10 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
               <WorkerInstanceBreakdownStrip
                 status={overview.headlessBatch}
                 isDarkMode={isDarkMode}
+                onWorkersRefreshed={(fresh) => {
+                  setOverview((prev) => (prev ? { ...prev, headlessBatch: fresh } : prev));
+                  onHeadlessStatusSync?.(fresh);
+                }}
               />
             )}
           </div>
@@ -1456,6 +1687,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       </div>
 
       {/* Main List Viewport */}
+      <div ref={listTopRef} className="scroll-mt-4" />
       {isLoading ? (
         <div className={cn("rounded-xl border divide-y", borderTone, surfaceBg, divideTone)}>
           {[0, 1, 2, 3, 4].map((row) => (
@@ -1494,8 +1726,9 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
             </p>
           </div>
         ) : (
-          <div className={cn("rounded-xl border divide-y", borderTone, surfaceBg, divideTone)}>
-            {filteredBatches.map((batch: HeadlessBatchHistoryEntryDto) => {
+          <div className={cn("rounded-xl border overflow-hidden", borderTone, surfaceBg)}>
+            <div className={cn("divide-y", divideTone)}>
+            {paginatedBatches.map((batch: HeadlessBatchHistoryEntryDto) => {
               const isExpanded = expandedBatchIds.has(batch.batchId);
               const isCurrent = batch.batchId === currentBatch?.batchId;
               return (
@@ -1582,60 +1815,135 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                     </div>
                   </div>
 
-                  {isExpanded && (
-                    <div
-                      className={cn(
-                        "mt-3 pt-2.5 border-t divide-y text-xs",
-                        borderTone,
-                        divideTone,
-                      )}
-                    >
-                      {batch.items.map((it) => (
-                        <div
-                          key={`${batch.batchId}-${it.itemId}`}
-                          className="py-2 flex items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="font-medium truncate">
-                              {it.title}{" "}
-                              <span className={cn("font-normal", mutedText)}>— {it.author}</span>
+                  {isExpanded && (() => {
+                    const BATCH_ITEMS_PAGE_SIZE = 20;
+                    const totalItemPages = Math.max(
+                      1,
+                      Math.ceil(batch.items.length / BATCH_ITEMS_PAGE_SIZE),
+                    );
+                    const currentItemPage = Math.min(
+                      totalItemPages,
+                      Math.max(1, batchItemsPageById[batch.batchId] || 1),
+                    );
+                    const startItemIdx = (currentItemPage - 1) * BATCH_ITEMS_PAGE_SIZE;
+                    const visibleBatchItems = batch.items.slice(
+                      startItemIdx,
+                      startItemIdx + BATCH_ITEMS_PAGE_SIZE,
+                    );
+                    return (
+                      <div
+                        className={cn(
+                          "mt-3 pt-2.5 border-t divide-y text-xs",
+                          borderTone,
+                          divideTone,
+                        )}
+                      >
+                        {visibleBatchItems.map((it) => (
+                          <div
+                            key={`${batch.batchId}-${it.itemId}`}
+                            className="py-2 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">
+                                {it.title}{" "}
+                                <span className={cn("font-normal", mutedText)}>— {it.author}</span>
+                              </div>
+                              <div className={cn("text-[11px] mt-0.5 truncate", mutedText)}>
+                                {it.error ? it.error : it.statusMessage}
+                              </div>
                             </div>
-                            <div className={cn("text-[11px] mt-0.5 truncate", mutedText)}>
-                              {it.error ? it.error : it.statusMessage}
+                            <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                              <span className={cn("capitalize text-[11px]", mutedText)}>
+                                {it.status.replace("_", " ")}
+                              </span>
+                              <span className={cn("font-mono text-[11px]", mutedText)}>
+                                {formatUsd(it.actualCostUsd)}
+                              </span>
+                              {it.jobId && onOpenInSingleImporter && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenInSingleImporter({ jobId: it.jobId })}
+                                  className="text-[11px] font-medium text-amber-500 hover:underline cursor-pointer whitespace-nowrap"
+                                >
+                                  Inspect
+                                </button>
+                              )}
+                              {it.publishedNovelId && onOpenBook && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenBook(it.publishedNovelId!)}
+                                  className="text-[11px] font-medium text-emerald-500 hover:underline cursor-pointer whitespace-nowrap"
+                                >
+                                  Open
+                                </button>
+                              )}
                             </div>
                           </div>
-                          <div className="flex items-center gap-3 shrink-0 tabular-nums">
-                            <span className={cn("capitalize text-[11px]", mutedText)}>
-                              {it.status.replace("_", " ")}
+                        ))}
+                        {totalItemPages > 1 && (
+                          <div className="pt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                            <span className={cn("font-mono tabular-nums", mutedText)}>
+                              Showing {startItemIdx + 1}–
+                              {Math.min(batch.items.length, startItemIdx + BATCH_ITEMS_PAGE_SIZE)}{" "}
+                              of {batch.items.length} books
                             </span>
-                            <span className={cn("font-mono text-[11px]", mutedText)}>
-                              {formatUsd(it.actualCostUsd)}
-                            </span>
-                            {it.jobId && onOpenInSingleImporter && (
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => onOpenInSingleImporter({ jobId: it.jobId })}
-                                className="text-[11px] font-medium text-amber-500 hover:underline cursor-pointer whitespace-nowrap"
+                                disabled={currentItemPage <= 1}
+                                onClick={() =>
+                                  setBatchItemsPageById((prev) => ({
+                                    ...prev,
+                                    [batch.batchId]: Math.max(1, currentItemPage - 1),
+                                  }))
+                                }
+                                className={cn(
+                                  "h-6 px-2 inline-flex items-center gap-1 rounded border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                                  paginationBtnClass,
+                                )}
                               >
-                                Inspect
+                                <ChevronLeft className="w-3 h-3" />
+                                <span>Prev</span>
                               </button>
-                            )}
-                            {it.publishedNovelId && onOpenBook && (
+                              <span className={cn("px-1.5 font-mono tabular-nums", mutedText)}>
+                                {currentItemPage}/{totalItemPages}
+                              </span>
                               <button
                                 type="button"
-                                onClick={() => onOpenBook(it.publishedNovelId!)}
-                                className="text-[11px] font-medium text-emerald-500 hover:underline cursor-pointer whitespace-nowrap"
+                                disabled={currentItemPage >= totalItemPages}
+                                onClick={() =>
+                                  setBatchItemsPageById((prev) => ({
+                                    ...prev,
+                                    [batch.batchId]: Math.min(totalItemPages, currentItemPage + 1),
+                                  }))
+                                }
+                                className={cn(
+                                  "h-6 px-2 inline-flex items-center gap-1 rounded border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                                  paginationBtnClass,
+                                )}
                               >
-                                Open
+                                <span>Next</span>
+                                <ChevronRight className="w-3 h-3" />
                               </button>
-                            )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               );
+            })}
+            </div>
+            {renderPaginationFooter({
+              totalItems: filteredBatches.length,
+              currentPage: safeBatchesPage,
+              totalPages: totalBatchesPages,
+              pageSize: batchesPageSize,
+              pageSizeOptions: [10, 20, 50],
+              itemLabel: filteredBatches.length === 1 ? "batch run" : "batch runs",
+              onPageChange: setBatchesPage,
+              onPageSizeChange: setBatchesPageSize,
             })}
           </div>
         )
@@ -1668,8 +1976,9 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
         </div>
       ) : (
         /* Unified Job Rows */
-        <div className={cn("rounded-xl border divide-y", borderTone, surfaceBg, divideTone)}>
-          {filteredJobs.map((job) => {
+        <div className={cn("rounded-xl border overflow-hidden", borderTone, surfaceBg)}>
+          <div className={cn("divide-y", divideTone)}>
+          {paginatedJobs.map((job) => {
             const stableKey = getStableJobKey(job);
             const isExpanded = expandedIds.has(stableKey);
             const isBusy = busyJobIds.has(stableKey);
@@ -2071,6 +2380,17 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                 )}
               </div>
             );
+          })}
+          </div>
+          {renderPaginationFooter({
+            totalItems: filteredJobs.length,
+            currentPage: safeJobsPage,
+            totalPages: totalJobsPages,
+            pageSize: jobsPageSize,
+            pageSizeOptions: [15, 25, 50, 100],
+            itemLabel: filteredJobs.length === 1 ? "job" : "jobs",
+            onPageChange: setJobsPage,
+            onPageSizeChange: setJobsPageSize,
           })}
         </div>
       )}

@@ -39,6 +39,10 @@ import {
   generateGeminiImageWithFallback,
 } from "./geminiImageHelper.ts";
 import {
+  generateCloudflareWorkersAiImage,
+  isCloudflareWorkersAiConfigured,
+} from "./cloudflareImageHelper.ts";
+import {
   ImportQuotaHaltError,
   assertImportQuotaNotHalted,
   combineWithImportAbortSignal,
@@ -142,6 +146,7 @@ export type HarnessPipelineStage =
   | "characters"
   | "unabridged"
   | "abridged"
+  | "original_language"
   | "validate"
   | "cover"
   | "sprites"
@@ -159,6 +164,7 @@ export const SHARED_HARNESS_STAGE_ORDER: readonly HarnessPipelineStage[] = [
   "characters",
   "unabridged",
   "abridged",
+  "original_language",
   "validate",
   "cover",
   "sprites",
@@ -206,10 +212,17 @@ export function resolveNextHarnessStage(
   for (let i = startIdx + 1; i < SHARED_HARNESS_STAGE_ORDER.length; i++) {
     const candidate = SHARED_HARNESS_STAGE_ORDER[i];
     if (candidate === "abridged" && !options.includeAbridged) continue;
+    if (candidate === "original_language" && !options.importOriginalLanguageText) continue;
     if (candidate === "validate" && !options.runValidationHarness) continue;
     if (candidate === "cover" && !options.generateCover) continue;
     if (candidate === "sprites" && !options.generateSprites) continue;
-    if (candidate === "voices" && !options.autoAssignVoices) continue;
+    if (
+      candidate === "voices" &&
+      !options.autoAssignVoices &&
+      !(options.importOriginalLanguageText && options.castOriginalLanguageVoices !== false)
+    ) {
+      continue;
+    }
     if (candidate === "review" && !options.pauseForReview) continue;
     return candidate;
   }
@@ -1364,6 +1377,7 @@ export function buildCharacterSpritePrompt(
 export async function optimizeSpriteWithImageMagick(
   rawBuffer: Buffer,
   fallbackMimeType = "image/jpeg",
+  options?: { cropToPortrait?: boolean },
 ): Promise<{
   buffer: Buffer;
   contentType: string;
@@ -1374,14 +1388,17 @@ export async function optimizeSpriteWithImageMagick(
   const tmpIn = path.join(tmpDir, `book-sprite-in-${token}.img`);
   const tmpOut = path.join(tmpDir, `book-sprite-out-${token}.jpg`);
 
+  const resizeArgs = options?.cropToPortrait
+    ? ["-gravity", "north", "-resize", "600x800^", "-extent", "600x800"]
+    : ["-resize", "600x800>"];
+
   try {
     await fs.writeFile(tmpIn, rawBuffer);
     await execFileAsync(
       "convert",
       [
         tmpIn,
-        "-resize",
-        "600x800>",
+        ...resizeArgs,
         "-strip",
         "-sampling-factor",
         "4:2:0",
@@ -1425,6 +1442,8 @@ export async function generateCharacterSpriteWithGemini(params: {
   contentType: string;
   prompt: string;
   optimizedByImageMagick: boolean;
+  provider?: "cloudflare" | "gemini";
+  model?: string;
 }> {
   const prompt = buildCharacterSpritePrompt(
     params.character,
@@ -1432,6 +1451,48 @@ export async function generateCharacterSpriteWithGemini(params: {
     params.stylePrompt,
     params.customPromptNote,
   );
+  const logPrefix = `[Import Sprite:${params.novelId || "unknown"}:${params.character.id}]`;
+
+  if (isCloudflareWorkersAiConfigured()) {
+    try {
+      const cfGenerated = await withApiCostContext(
+        {
+          provider: "cloudflare",
+          module: "Import Harness",
+          purpose: "Generate Character Sprite",
+          callType: "image",
+          novelId: params.novelId,
+        },
+        () =>
+          generateCloudflareWorkersAiImage({
+            prompt,
+            aspectRatio: "3:4",
+            skipAspectCrop: true,
+            logPrefix,
+          }),
+      );
+      const rawBuffer = Buffer.from(cfGenerated.base64, "base64");
+      const optimized = await optimizeSpriteWithImageMagick(
+        rawBuffer,
+        cfGenerated.mimeType,
+        { cropToPortrait: true },
+      );
+      return {
+        buffer: optimized.buffer,
+        contentType: optimized.contentType,
+        prompt: cfGenerated.usedPrompt,
+        optimizedByImageMagick: optimized.optimizedByImageMagick,
+        provider: "cloudflare",
+        model: cfGenerated.model,
+      };
+    } catch (cfErr: any) {
+      console.warn(
+        `${logPrefix} Cloudflare Workers AI sprite generation failed; falling back to Gemini:`,
+        cfErr?.message || cfErr,
+      );
+    }
+  }
+
   const cleanStyle = (
     params.stylePrompt ||
     "Classic literary book illustration style, rich painterly detail, atmospheric lighting."
@@ -1446,10 +1507,11 @@ export async function generateCharacterSpriteWithGemini(params: {
     prompt,
     aspectRatio: "3:4",
     model: DEFAULT_GEMINI_IMAGE_MODEL,
-    logPrefix: `[Import Sprite:${params.novelId || "unknown"}:${params.character.id}]`,
+    logPrefix,
     runImageCall: (fn) =>
       withApiCostContext(
         {
+          provider: "gemini",
           module: "Import Harness",
           purpose: "Generate Character Sprite",
           callType: "image",
@@ -1460,6 +1522,7 @@ export async function generateCharacterSpriteWithGemini(params: {
     runRewriteCall: (fn) =>
       withApiCostContext(
         {
+          provider: "gemini",
           module: "Import Harness",
           purpose: "Rewrite Character Sprite Prompt Fallback",
           callType: "text",
@@ -1489,6 +1552,8 @@ export async function generateCharacterSpriteWithGemini(params: {
     contentType: optimized.contentType,
     prompt: generated.usedPrompt,
     optimizedByImageMagick: optimized.optimizedByImageMagick,
+    provider: "gemini",
+    model: DEFAULT_GEMINI_IMAGE_MODEL,
   };
 }
 
@@ -1884,6 +1949,626 @@ ${JSON.stringify(unusedCandidates)}`,
   return { assignedCount, auditSummary, usageMetadata };
 }
 
+const ELEVENLABS_LANGUAGE_QUERY_MAP: Record<string, string[]> = {
+  fr: ["fr"],
+  es: ["es"],
+  de: ["de"],
+  it: ["it"],
+  pt: ["pt"],
+  ru: ["ru"],
+  ja: ["ja"],
+  zh: ["zh"],
+  ko: ["ko"],
+  ar: ["ar"],
+  he: ["he", "ar"],
+  arc: ["he", "ar"],
+  pi: ["hi"],
+  sa: ["hi"],
+  hi: ["hi"],
+  grc: ["el"],
+  el: ["el"],
+  la: ["it", "es"],
+  fa: ["ar"],
+  pl: ["pl"],
+  nl: ["nl"],
+  sv: ["sv"],
+  no: ["no", "sv"],
+  da: ["da", "sv"],
+  cs: ["cs"],
+  hu: ["hu"],
+  tr: ["tr"],
+  fi: ["fi"],
+  uk: ["uk", "ru"],
+  ro: ["ro"],
+  bg: ["bg"],
+  hr: ["hr"],
+  sk: ["sk"],
+  id: ["id"],
+  vi: ["vi"],
+};
+
+function resolveElevenLabsLanguageQueries(languageCode: string): string[] {
+  const clean = languageCode.trim().toLowerCase().split(/[-_]/)[0];
+  if (!clean || clean === "en" || clean === "und") return [];
+  if (ELEVENLABS_LANGUAGE_QUERY_MAP[clean]) {
+    return ELEVENLABS_LANGUAGE_QUERY_MAP[clean];
+  }
+  return /^[a-z]{2}$/.test(clean) ? [clean] : [];
+}
+
+/**
+ * Casts an additional dedicated ElevenLabs voice ensemble in the book's originally
+ * authored language (e.g. French, Russian, Spanish, Hebrew, Japanese, etc.) and stores
+ * the result on `character.voicesByLanguage[languageCode]`.
+ *
+ * Shared by both the New Book Import Harness and the Asset-Preserving Reimport Harness.
+ */
+export async function matchAndAuditOriginalLanguageVoices(
+  gAI: GoogleGenAI | null,
+  characters: Record<string, Character>,
+  context: {
+    novelId?: string;
+    title: string;
+    author: string;
+    languageCode: string;
+    languageName: string;
+    preserveExisting?: boolean;
+    s3Client?: S3Client | null;
+    bucket?: string;
+  },
+): Promise<{
+  assignedCount: number;
+  preservedCount: number;
+  languageCode: string;
+  languageName: string;
+  auditSummary: string;
+  usageMetadata?: any;
+}> {
+  const langCode = String(context.languageCode || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z-]/g, "")
+    .slice(0, 12);
+  const langName = String(context.languageName || langCode || "Original Language").trim();
+
+  if (!langCode || langCode === "en" || langCode === "und") {
+    return {
+      assignedCount: 0,
+      preservedCount: 0,
+      languageCode: langCode || "en",
+      languageName: langName,
+      auditSummary: "Skipped original-language voice casting (originally authored in English).",
+    };
+  }
+
+  const apiKey = (process.env.ELEVENLABS_API_KEY || "").trim();
+  if (!apiKey) {
+    return {
+      assignedCount: 0,
+      preservedCount: 0,
+      languageCode: langCode,
+      languageName: langName,
+      auditSummary: `ElevenLabs API key not configured; skipped ${langName} voice casting.`,
+    };
+  }
+
+  const elLangCodes = resolveElevenLabsLanguageQueries(langCode);
+  const primaryElLang = elLangCodes[0] || "";
+  const poolMap = new Map<string, ElevenLabsLibraryVoice>();
+  const primaryLangSet = new Set(elLangCodes);
+
+  assertImportQuotaNotHalted();
+
+  const fetchSharedSlice = async (query: {
+    language?: string;
+    gender: "male" | "female";
+    age?: "young" | "middle_aged" | "old";
+    search?: string;
+    pageSize?: number;
+  }): Promise<ElevenLabsLibraryVoice[]> => {
+    assertImportQuotaNotHalted();
+    try {
+      const params = new URLSearchParams({
+        page_size: String(query.pageSize || 40),
+        gender: query.gender,
+      });
+      if (query.language) params.set("language", query.language);
+      if (query.age) params.set("age", query.age);
+      if (query.search) params.set("search", query.search);
+      const res = await fetch(`https://api.elevenlabs.io/v1/shared-voices?${params.toString()}`, {
+        signal: combineWithImportAbortSignal(AbortSignal.timeout(10_000)),
+        headers: { "xi-api-key": apiKey },
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        if (isCreditOrQuotaError({ status: res.status, message: errText })) {
+          const evt = tripImportQuotaHalt({
+            provider: "ElevenLabs",
+            reason: errText || `ElevenLabs HTTP ${res.status}`,
+          });
+          throw new ImportQuotaHaltError(evt);
+        }
+        return [];
+      }
+      const data = (await res.json()) as { voices?: any[] };
+      return (Array.isArray(data?.voices) ? data.voices : [])
+        .filter(
+          (v) =>
+            typeof v?.voice_id === "string" &&
+            VALID_ELEVENLABS_VOICE_ID_RE.test(v.voice_id),
+        )
+        .filter((v) => !NOVELTY_VOICE_BLOCKLIST.test(`${v.name || ""} ${v.description || ""}`));
+    } catch (sliceErr: any) {
+      if (isImportQuotaHaltError(sliceErr) || isCreditOrQuotaError(sliceErr)) {
+        const evt = isImportQuotaHaltError(sliceErr)
+          ? sliceErr.event
+          : tripImportQuotaHalt({ provider: "ElevenLabs", err: sliceErr });
+        throw new ImportQuotaHaltError(evt);
+      }
+      return [];
+    }
+  };
+
+  // 1. Harvest native-language Voice Library slices across genders & ages
+  const slices: Array<{
+    language?: string;
+    gender: "male" | "female";
+    age?: "young" | "middle_aged" | "old";
+    search?: string;
+  }> = [];
+
+  if (primaryElLang) {
+    slices.push(
+      { language: primaryElLang, gender: "male", age: "young" },
+      { language: primaryElLang, gender: "male", age: "middle_aged" },
+      { language: primaryElLang, gender: "male", age: "old" },
+      { language: primaryElLang, gender: "female", age: "young" },
+      { language: primaryElLang, gender: "female", age: "middle_aged" },
+      { language: primaryElLang, gender: "female", age: "old" },
+      { language: primaryElLang, gender: "male", search: "narrator audiobook" },
+      { language: primaryElLang, gender: "female", search: "narrator audiobook" },
+    );
+  }
+  if (elLangCodes.length > 1) {
+    const fallbackElLang = elLangCodes[1];
+    slices.push(
+      { language: fallbackElLang, gender: "male" },
+      { language: fallbackElLang, gender: "female" },
+    );
+  }
+
+  for (let i = 0; i < slices.length; i += 4) {
+    const batchResults = await Promise.all(slices.slice(i, i + 4).map((s) => fetchSharedSlice(s)));
+    for (const list of batchResults) {
+      for (const v of list) {
+        if (v.voice_id && !poolMap.has(v.voice_id)) {
+          poolMap.set(v.voice_id, v);
+        }
+      }
+    }
+  }
+
+  // If sparse (e.g. classical/ancient languages like Aramaic, Pali, Hebrew), broaden with keyword & multilingual narrator search
+  if (poolMap.size < Math.max(8, Object.keys(characters).length)) {
+    const extraSlices = [
+      { gender: "male" as const, search: `${langName} narrator` },
+      { gender: "female" as const, search: `${langName} narrator` },
+      { gender: "male" as const, search: `${langName}` },
+      { gender: "female" as const, search: `${langName}` },
+    ];
+    const extraResults = await Promise.all(extraSlices.map((s) => fetchSharedSlice(s)));
+    for (const list of extraResults) {
+      for (const v of list) {
+        if (v.voice_id && !poolMap.has(v.voice_id)) {
+          poolMap.set(v.voice_id, v);
+        }
+      }
+    }
+  }
+
+  // Also include account voices (useful when native language voices are pre-cloned or multilingual v4 voices exist)
+  if (poolMap.size < Object.keys(characters).length + 4) {
+    try {
+      const accRes = await fetch("https://api.elevenlabs.io/v1/voices", {
+        signal: combineWithImportAbortSignal(AbortSignal.timeout(8000)),
+        headers: { "xi-api-key": apiKey },
+      });
+      if (accRes.ok) {
+        const accData = (await accRes.json()) as { voices?: ElevenLabsLibraryVoice[] };
+        for (const v of accData.voices || []) {
+          if (
+            v?.voice_id &&
+            VALID_ELEVENLABS_VOICE_ID_RE.test(v.voice_id) &&
+            !NOVELTY_VOICE_BLOCKLIST.test(`${v.name || ""} ${v.description || ""}`) &&
+            !poolMap.has(v.voice_id)
+          ) {
+            poolMap.set(v.voice_id, v);
+          }
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  const libraryVoices = Array.from(poolMap.values());
+  if (libraryVoices.length === 0) {
+    return {
+      assignedCount: 0,
+      preservedCount: 0,
+      languageCode: langCode,
+      languageName: langName,
+      auditSummary: `ElevenLabs Voice Library returned no eligible ${langName} voices.`,
+    };
+  }
+
+  // 2. Load existing per-language assignments (from characters + S3 registry) & cross-novel usage counts
+  const existingLangAssignments: Record<string, { voiceId: string; voiceName?: string }> = {};
+  const globalLangUsage = new Map<string, number>();
+
+  if (context.preserveExisting !== false) {
+    for (const [cid, charObj] of Object.entries(characters)) {
+      const existing = charObj?.voicesByLanguage?.[langCode];
+      if (existing?.voiceId && VALID_ELEVENLABS_VOICE_ID_RE.test(existing.voiceId)) {
+        existingLangAssignments[cid] = {
+          voiceId: existing.voiceId,
+          voiceName: existing.voiceName,
+        };
+      }
+    }
+  }
+
+  if (context.s3Client && context.bucket) {
+    try {
+      const resp = await context.s3Client.send(
+        new GetObjectCommand({ Bucket: context.bucket, Key: VOICE_REGISTRY_S3_KEY }),
+      );
+      if (resp.Body) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of resp.Body as AsyncIterable<Uint8Array | string>) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+        }
+        const registry = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+          string,
+          Record<string, any>
+        >;
+        if (registry && typeof registry === "object" && !Array.isArray(registry)) {
+          for (const [otherId, bookMap] of Object.entries(registry)) {
+            if (!bookMap || typeof bookMap !== "object") continue;
+            for (const [cid, entry] of Object.entries(bookMap)) {
+              const langEntry = entry?.voicesByLanguage?.[langCode];
+              const vid = typeof langEntry === "string" ? langEntry : langEntry?.voiceId;
+              if (typeof vid === "string" && VALID_ELEVENLABS_VOICE_ID_RE.test(vid)) {
+                if (context.novelId && otherId === context.novelId) {
+                  if (context.preserveExisting !== false && !existingLangAssignments[cid]) {
+                    existingLangAssignments[cid] = {
+                      voiceId: vid,
+                      voiceName: langEntry?.voiceName,
+                    };
+                  }
+                } else {
+                  globalLangUsage.set(vid, (globalLangUsage.get(vid) || 0) + 1);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      // Non-fatal if registry hasn't been initialized yet
+    }
+  }
+
+  // 3. Deterministic native-language scoring & unique assignment (including a native-language narrator!)
+  const voiceById = new Map<string, ElevenLabsLibraryVoice>(
+    libraryVoices.map((v) => [v.voice_id, v]),
+  );
+  const inferAge = (char: Character): "young" | "middle_aged" | "old" => {
+    const desc = `${char.name || ""} ${(char.description || "").split(/(?<=[.!?])\s+/)[0] || ""}`.toLowerCase();
+    if (/\b(elder|elderly|old|aged|grandfather|grandmother|patriarch|matriarch|senior|veteran|sage|ancient)\b/.test(desc)) {
+      return "old";
+    }
+    if (/\b(young|youth|boy|girl|teen|student|maiden|adolescent|child|twenties)\b/.test(desc)) {
+      return "young";
+    }
+    return "middle_aged";
+  };
+
+  const seenInBook = new Set<string>();
+  let preservedCount = 0;
+
+  // Sort narrator first, then main characters, then supporting characters
+  const orderedChars = Object.values(characters).sort((a, b) => {
+    if (a.id === "narrator") return -1;
+    if (b.id === "narrator") return 1;
+    const am = a.isMain ? 1 : 0;
+    const bm = b.isMain ? 1 : 0;
+    if (am !== bm) return bm - am;
+    return a.id.localeCompare(b.id);
+  });
+
+  // First pass: preserve valid existing native-language assignments
+  const toAssign: Character[] = [];
+  for (const char of orderedChars) {
+    const preserved = existingLangAssignments[char.id];
+    if (preserved?.voiceId) {
+      const vObj = voiceById.get(preserved.voiceId);
+      char.voicesByLanguage = {
+        ...(char.voicesByLanguage || {}),
+        [langCode]: {
+          voiceId: preserved.voiceId,
+          voiceName: vObj?.name || preserved.voiceName || `${langName} Voice`,
+          voiceProvider: "ElevenLabs",
+          languageCode: langCode,
+        },
+      };
+      seenInBook.add(preserved.voiceId);
+      preservedCount += 1;
+    } else {
+      toAssign.push(char);
+    }
+  }
+
+  for (const char of toAssign) {
+    const wantedGender = char.gender === "female" ? "female" : "male";
+    const wantedAge = inferAge(char);
+    const englishVoiceId = char.voiceId || "";
+
+    let bestVoice: ElevenLabsLibraryVoice | null = null;
+    let bestScore = -Infinity;
+
+    for (const v of libraryVoices) {
+      let score = 0;
+      const vLang = String(v.language || v.labels?.language || "").toLowerCase().split(/[-_]/)[0];
+      const vGender = String(v.gender || v.labels?.gender || "").toLowerCase();
+      const vAge = String(v.age || v.labels?.age || "middle_aged").toLowerCase();
+      const vUseCase = String(v.use_case || v.labels?.use_case || "").toLowerCase();
+      const vDesc = `${v.name || ""} ${v.description || ""} ${vUseCase}`.toLowerCase();
+
+      // Native language match (strongest signal)
+      if (vLang && primaryLangSet.has(vLang)) {
+        score += vLang === primaryElLang ? 180 : 120;
+      } else if (vDesc.includes(langName.toLowerCase())) {
+        score += 95;
+      } else if (vLang && vLang !== "en") {
+        score -= 40;
+      }
+
+      // Strict gender match
+      if (vGender === wantedGender) score += 130;
+      else if (!vGender || vGender === "neutral") score += 15;
+      else score -= 900;
+
+      // Age alignment
+      if (vAge === wantedAge) score += 28;
+      else if (
+        (wantedAge === "young" && vAge === "old") ||
+        (wantedAge === "old" && vAge === "young")
+      ) {
+        score -= 40;
+      }
+
+      // Literary / audiobook narration quality bonus
+      if (vUseCase === "narrative_story" || vUseCase === "audiobook" || /\b(narrat|audiobook|storytell|literary|fiction)\b/.test(vDesc)) {
+        score += char.id === "narrator" ? 55 : 22;
+      }
+      if (v.category === "professional" || v.category === "high_quality") score += 12;
+      if (v.featured) score += 6;
+      if (v.cloned_by_count && v.cloned_by_count > 0) {
+        score += Math.min(8, Math.log10(v.cloned_by_count + 1) * 2.2);
+      }
+      if (/\b(social_media|advertisement|promo|tiktok|shorts|commercial|ivr|customer support)\b/.test(vDesc)) {
+        score -= 40;
+      }
+
+      // Prefer a distinct native voice rather than reusing the English voiceId
+      if (englishVoiceId && v.voice_id === englishVoiceId) {
+        score -= 35;
+      }
+
+      // Strong intra-novel uniqueness
+      if (seenInBook.has(v.voice_id)) {
+        score -= 220;
+      }
+
+      // Cross-novel diversity for this language
+      const gUsage = globalLangUsage.get(v.voice_id) || 0;
+      if (gUsage > 0) {
+        score -= Math.min(48, gUsage * 14);
+      }
+
+      // Deterministic tie-breaker
+      let hash = 0;
+      const seed = `${context.novelId || "book"}:${langCode}:${char.id}:${v.voice_id}`;
+      for (let i = 0; i < seed.length; i++) {
+        hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0;
+      }
+      score += (Math.abs(hash) % 100) * 0.04;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestVoice = v;
+      }
+    }
+
+    if (bestVoice) {
+      char.voicesByLanguage = {
+        ...(char.voicesByLanguage || {}),
+        [langCode]: {
+          voiceId: bestVoice.voice_id,
+          voiceName: bestVoice.name,
+          voiceProvider: "ElevenLabs",
+          languageCode: langCode,
+        },
+      };
+      seenInBook.add(bestVoice.voice_id);
+      globalLangUsage.set(bestVoice.voice_id, (globalLangUsage.get(bestVoice.voice_id) || 0) + 1);
+    }
+  }
+
+  let usageMetadata: any;
+  let auditSummary = `Cast ${seenInBook.size} native ${langName} ElevenLabs voices (${libraryVoices.length} candidates, ${preservedCount} preserved).`;
+
+  // 4. Optional Gemini Cast Quality Audit pass for the original-language ensemble
+  if (gAI && toAssign.length > 0) {
+    try {
+      const usedVoiceIds = new Set(
+        Object.values(characters)
+          .map((c) => c.voicesByLanguage?.[langCode]?.voiceId)
+          .filter((id): id is string => Boolean(id)),
+      );
+      const currentCast = Object.values(characters).map((c) => ({
+        id: c.id,
+        name: c.name,
+        gender: c.gender || "male",
+        isMain: Boolean(c.isMain),
+        description: (c.description || "").slice(0, 150),
+        assignedVoiceId: c.voicesByLanguage?.[langCode]?.voiceId || "",
+        assignedVoiceName: c.voicesByLanguage?.[langCode]?.voiceName || "",
+      }));
+
+      const unusedCandidates = libraryVoices
+        .filter((v) => !usedVoiceIds.has(v.voice_id))
+        .slice(0, 48)
+        .map((v) => ({
+          voiceId: v.voice_id,
+          name: v.name,
+          language: String(v.language || v.labels?.language || "").toLowerCase(),
+          gender: String(v.gender || v.labels?.gender || "").toLowerCase(),
+          age: String(v.age || v.labels?.age || "middle_aged").toLowerCase(),
+          description: String(v.description || "").trim().slice(0, 120),
+        }));
+
+      if (unusedCandidates.length > 0) {
+        const resp = await withApiCostContext(
+          {
+            module: "Import Harness",
+            purpose: `Audit ${langName} Voice Cast`,
+            callType: "text",
+            novelId: context.novelId,
+          },
+          () =>
+            gAI.models.generateContent({
+              model: "gemini-4-hydrogen",
+              contents: `Audit the assigned ${langName} (${langCode}) ElevenLabs voice cast for "${context.title}" by ${context.author}.
+Keep strong native-language literary assignments. ONLY propose a replacement in "replacements" if an assigned voice has a novelty/gimmick name, wrong gender, clear age mismatch, or is clearly non-native when a better ${langName} voice exists in "Available Replacement Voices". Every replacement voiceId MUST come from "Available Replacement Voices" and MUST be unique across the ${langName} cast.
+
+Current ${langName} Cast Assignments:
+${JSON.stringify(currentCast)}
+
+Available Replacement Voices:
+${JSON.stringify(unusedCandidates)}`,
+              config: {
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: "application/json",
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    replacements: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          characterId: { type: Type.STRING },
+                          voiceId: { type: Type.STRING },
+                        },
+                        required: ["characterId", "voiceId"],
+                      },
+                    },
+                    auditNote: { type: Type.STRING },
+                  },
+                  required: ["replacements", "auditNote"],
+                },
+              },
+            }),
+        );
+
+        usageMetadata = resp.usageMetadata;
+        const parsed = JSON.parse(resp.text || "{}");
+        let replacedCount = 0;
+        if (Array.isArray(parsed.replacements)) {
+          for (const item of parsed.replacements) {
+            const cid = String(item?.characterId || "").trim();
+            const vid = String(item?.voiceId || "").trim();
+            const candidate = voiceById.get(vid);
+            if (
+              characters[cid] &&
+              candidate &&
+              !usedVoiceIds.has(vid) &&
+              !NOVELTY_VOICE_BLOCKLIST.test(`${candidate.name} ${candidate.description || ""}`)
+            ) {
+              const prevId = characters[cid].voicesByLanguage?.[langCode]?.voiceId;
+              if (prevId) usedVoiceIds.delete(prevId);
+              characters[cid].voicesByLanguage = {
+                ...(characters[cid].voicesByLanguage || {}),
+                [langCode]: {
+                  voiceId: candidate.voice_id,
+                  voiceName: candidate.name,
+                  voiceProvider: "ElevenLabs",
+                  languageCode: langCode,
+                },
+              };
+              usedVoiceIds.add(candidate.voice_id);
+              replacedCount += 1;
+            }
+          }
+        }
+        if (typeof parsed.auditNote === "string" && parsed.auditNote.trim()) {
+          auditSummary = `${langName} cast: ${parsed.auditNote.trim().slice(0, 200)}${replacedCount > 0 ? ` (${replacedCount} audited replacement${replacedCount === 1 ? "" : "s"}).` : ""}`;
+        }
+      }
+    } catch (auditErr: any) {
+      if (isImportQuotaHaltError(auditErr) || isCreditOrQuotaError(auditErr)) {
+        const evt = isImportQuotaHaltError(auditErr)
+          ? auditErr.event
+          : tripImportQuotaHalt({ provider: "Gemini", err: auditErr });
+        throw new ImportQuotaHaltError(evt);
+      }
+      // Keep deterministic native-language assignments cleanly
+    }
+  }
+
+  // 5. Final deduplication guarantee for this language
+  const finalSeen = new Set<string>();
+  let assignedCount = 0;
+  for (const char of Object.values(characters)) {
+    const entry = char.voicesByLanguage?.[langCode];
+    if (entry?.voiceId && finalSeen.has(entry.voiceId)) {
+      const genderWanted = char.gender === "female" ? "female" : "male";
+      const fresh = libraryVoices.find(
+        (v) =>
+          !finalSeen.has(v.voice_id) &&
+          String(v.gender || v.labels?.gender || "").toLowerCase() === genderWanted,
+      );
+      if (fresh) {
+        char.voicesByLanguage = {
+          ...(char.voicesByLanguage || {}),
+          [langCode]: {
+            voiceId: fresh.voice_id,
+            voiceName: fresh.name,
+            voiceProvider: "ElevenLabs",
+            languageCode: langCode,
+          },
+        };
+      }
+    }
+    const finalId = char.voicesByLanguage?.[langCode]?.voiceId;
+    if (finalId) {
+      finalSeen.add(finalId);
+      assignedCount += 1;
+    }
+  }
+
+  return {
+    assignedCount,
+    preservedCount,
+    languageCode: langCode,
+    languageName: langName,
+    auditSummary,
+    usageMetadata,
+  };
+}
+
 export async function syncVoiceAssignmentsToS3Registry(
   s3Client: S3Client,
   bucket: string,
@@ -1894,25 +2579,17 @@ export async function syncVoiceAssignmentsToS3Registry(
     throw new Error("Invalid novelId for voice registry sync.");
   }
 
-  const bookEntries: Record<
-    string,
-    { voiceId: string; voiceName: string; updatedAt: string }
-  > = {};
-  const nowIso = new Date().toISOString();
-  for (const char of Object.values(characters)) {
-    if (char.voiceId && char.voiceId.trim().length >= 8) {
-      bookEntries[char.id] = {
-        voiceId: char.voiceId.trim(),
-        voiceName: (char.voiceName || char.name || "Voice").trim(),
-        updatedAt: nowIso,
-      };
-    }
-  }
+  type RegistryVoiceEntry = {
+    voiceId: string;
+    voiceName: string;
+    updatedAt: string;
+    voicesByLanguage?: Record<
+      string,
+      { voiceId: string; voiceName: string; voiceProvider?: string; updatedAt: string }
+    >;
+  };
 
-  const count = Object.keys(bookEntries).length;
-  if (count === 0) return 0;
-
-  let registry: Record<string, Record<string, { voiceId: string; voiceName: string; updatedAt: string }>> = {};
+  let registry: Record<string, Record<string, RegistryVoiceEntry>> = {};
   try {
     const resp = await s3Client.send(
       new GetObjectCommand({ Bucket: bucket, Key: VOICE_REGISTRY_S3_KEY }),
@@ -1932,6 +2609,63 @@ export async function syncVoiceAssignmentsToS3Registry(
       console.warn("[VoiceRegistry] Could not load existing S3 voice registry:", err?.message || err);
     }
   }
+
+  const existingBookMap = registry[novelId] || {};
+  const bookEntries: Record<string, RegistryVoiceEntry> = {};
+  const nowIso = new Date().toISOString();
+
+  for (const char of Object.values(characters)) {
+    const existingEntry = existingBookMap[char.id];
+    const mergedLangVoices: Record<
+      string,
+      { voiceId: string; voiceName: string; voiceProvider?: string; updatedAt: string }
+    > = {};
+
+    if (existingEntry?.voicesByLanguage && typeof existingEntry.voicesByLanguage === "object") {
+      for (const [code, lv] of Object.entries(existingEntry.voicesByLanguage)) {
+        if (lv?.voiceId && lv.voiceId.trim().length >= 8) {
+          mergedLangVoices[code] = {
+            voiceId: lv.voiceId.trim(),
+            voiceName: (lv.voiceName || char.name || "Voice").trim(),
+            voiceProvider: lv.voiceProvider || "ElevenLabs",
+            updatedAt: lv.updatedAt || nowIso,
+          };
+        }
+      }
+    }
+
+    if (char.voicesByLanguage && typeof char.voicesByLanguage === "object") {
+      for (const [code, lv] of Object.entries(char.voicesByLanguage)) {
+        const cleanCode = code.trim().toLowerCase().replace(/[^a-z-]/g, "").slice(0, 12);
+        if (cleanCode && lv?.voiceId && lv.voiceId.trim().length >= 8) {
+          mergedLangVoices[cleanCode] = {
+            voiceId: lv.voiceId.trim(),
+            voiceName: (lv.voiceName || char.name || "Voice").trim(),
+            voiceProvider: lv.voiceProvider || "ElevenLabs",
+            updatedAt: nowIso,
+          };
+        }
+      }
+    }
+
+    const hasLangVoices = Object.keys(mergedLangVoices).length > 0;
+    const primaryVoiceId =
+      char.voiceId && char.voiceId.trim().length >= 8
+        ? char.voiceId.trim()
+        : existingEntry?.voiceId?.trim() || "";
+
+    if (primaryVoiceId || hasLangVoices) {
+      bookEntries[char.id] = {
+        voiceId: primaryVoiceId,
+        voiceName: (char.voiceName || existingEntry?.voiceName || char.name || "Voice").trim(),
+        updatedAt: nowIso,
+        ...(hasLangVoices ? { voicesByLanguage: mergedLangVoices } : {}),
+      };
+    }
+  }
+
+  const count = Object.keys(bookEntries).length;
+  if (count === 0) return 0;
 
   registry[novelId] = bookEntries;
 

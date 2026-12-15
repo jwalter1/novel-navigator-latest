@@ -16,6 +16,8 @@ import {
   Archive,
   Check,
   FilePenLine,
+  Download,
+  Trash2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AdminTab } from '../AdminPanel';
@@ -23,6 +25,13 @@ import type { BookVersion, NovelMetadata } from '../../types';
 import type { User } from '../../firebase';
 import { getNovelBookPageCount } from '../../data/novelPageCounts';
 import { getNovelGenres } from '../../lib/novelLandingHelpers';
+import { getNovelData } from '../../data/bookData';
+import {
+  removeOfflineBook,
+  saveBookForOffline,
+} from '../../services/offlineBooksService';
+import { useOfflineBooks, useOfflineMode } from '../../hooks/useOfflineMode';
+import { useLanguage } from '../../contexts/LanguageContext';
 
 export interface BookContextMenuState {
   novel: NovelMetadata;
@@ -121,9 +130,15 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   isArchivingBook,
   handleContextArchiveBook,
 }) => {
+  const { t } = useLanguage();
+  const { isOffline } = useOfflineMode();
+  const offlineBooks = useOfflineBooks();
+  const [isSavingOffline, setIsSavingOffline] = React.useState(false);
+
   if (!contextMenu) return null;
 
   const targetNovel = contextMenu.novel;
+  const offlineRecord = offlineBooks.find((b) => b.novelId === targetNovel.id) ?? null;
   const isAvailable = targetNovel.available !== false;
   const isCompleted = completedNovelIds.includes(targetNovel.id);
   const pageInfo = novelPageProgress[targetNovel.id];
@@ -211,8 +226,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 <Tag className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span className="truncate">
                   {selectedGenre === primaryGenre
-                    ? `Clear "${primaryGenre}" Filter`
-                    : `Filter by ${primaryGenre}`}
+                    ? t('clearFilterFor', { name: primaryGenre })
+                    : t('filterBy', { name: primaryGenre })}
                 </span>
               </button>
             )}
@@ -239,8 +254,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 <UserRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                 <span className="truncate">
                   {selectedAuthor === targetNovel.author.trim()
-                    ? `Clear "${targetNovel.author}" Filter`
-                    : `Filter by ${targetNovel.author}`}
+                    ? t('clearFilterFor', { name: targetNovel.author })
+                    : t('filterBy', { name: targetNovel.author })}
                 </span>
               </button>
             )}
@@ -303,7 +318,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
               "px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-widest",
               isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
             )}>
-              Read &amp; Explore
+              {t('readAndExplore')}
             </div>
 
             {/* Split Begin Reading: Unabridged & Abridged (Level 1 -> Reader Type Submenu) */}
@@ -314,7 +329,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                     versionOption === 'abridged' ? supportsAbridged : supportsUnabridged;
                   const isSubmenuOpen = beginReadingSubmenu?.version === versionOption;
                   const isTouchExpanded = expandedTouchVersion === versionOption;
-                  const editionLabel = versionOption === 'abridged' ? 'Abridged' : 'Unabridged';
+                  const editionLabel =
+                    versionOption === 'abridged' ? t('abridged') : t('unabridged');
 
                   return (
                     <div key={versionOption}>
@@ -377,7 +393,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
                           <Play className="w-3.5 h-3.5 text-amber-500 fill-amber-500/20 shrink-0" />
-                          <span className="truncate">Begin Reading ({editionLabel})</span>
+                          <span className="truncate">{t('beginReading')} ({editionLabel})</span>
                         </span>
                         {supported ? (
                           <ChevronRight
@@ -413,7 +429,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                             )}
                           >
                             <ImageIcon className="w-3 h-3 text-amber-500 shrink-0" />
-                            <span>Visual Stage</span>
+                            <span>{t('visualMode')}</span>
                           </button>
                           <button
                             type="button"
@@ -429,7 +445,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                             )}
                           >
                             <List className="w-3 h-3 text-amber-500 shrink-0" />
-                            <span>Stacked List</span>
+                            <span>{t('stackedView')}</span>
                           </button>
                         </div>
                       )}
@@ -458,7 +474,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 )}
               >
                 <BarChart3 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span>Progress</span>
+                <span>{t('progress')}</span>
               </button>
             )}
 
@@ -481,7 +497,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 )}
               >
                 <Users className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                <span>Dramatis Personae</span>
+                <span>{t('dramatisPersonae')}</span>
               </button>
             )}
 
@@ -504,7 +520,80 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 )}
               >
                 <Network className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>Relationship Map</span>
+                <span>{t('relationshipMap')}</span>
+              </button>
+            )}
+
+            {/* Save / Remove Offline Copy */}
+            {offlineRecord && offlineRecord.source === 'explicit' ? (
+              <button
+                type="button"
+                role="menuitem"
+                onMouseEnter={closeBeginReadingMenus}
+                onClick={async () => {
+                  await removeOfflineBook(targetNovel.id);
+                  setContextMenu(null);
+                }}
+                className={cn(
+                  "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors cursor-pointer",
+                  isDarkMode
+                    ? "hover:bg-[#2a231c] text-emerald-300"
+                    : "hover:bg-[#b99d73] text-emerald-900"
+                )}
+              >
+                <Trash2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="truncate">{t('removeOfflineCopy')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={isOffline || isSavingOffline}
+                onMouseEnter={closeBeginReadingMenus}
+                onClick={async () => {
+                  if (isOffline || isSavingOffline) return;
+                  setIsSavingOffline(true);
+                  try {
+                    const preferredVersion: BookVersion =
+                      targetNovel.allowedVersions &&
+                      targetNovel.allowedVersions.length > 0
+                        ? targetNovel.allowedVersions.includes('unabridged')
+                          ? 'unabridged'
+                          : targetNovel.allowedVersions[0]
+                        : 'unabridged';
+                    const loaded = await getNovelData(targetNovel.id, preferredVersion);
+                    if (loaded) {
+                      await saveBookForOffline(loaded, { includeArtwork: true });
+                    }
+                    setContextMenu(null);
+                  } catch (err) {
+                    console.warn('Failed to save book for offline:', err);
+                  } finally {
+                    setIsSavingOffline(false);
+                  }
+                }}
+                className={cn(
+                  "w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left font-medium transition-colors",
+                  isOffline || isSavingOffline
+                    ? "opacity-50 cursor-not-allowed"
+                    : cn(
+                        "cursor-pointer",
+                        isDarkMode
+                          ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                          : "hover:bg-[#b99d73] text-[#1b1109]"
+                      )
+                )}
+              >
+                {isSavingOffline ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+                <span className="truncate">
+                  {isSavingOffline
+                    ? t('savingOffline')
+                    : t('saveForOffline')}
+                </span>
               </button>
             )}
           </div>
@@ -549,10 +638,10 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 )}
                 <span>
                   {isMarkingComplete
-                    ? 'Marking Completed...'
+                    ? `${t('loading')}…`
                     : isConfirmingMarkComplete
-                      ? 'Confirm Mark Completed'
-                      : 'Mark as Completed'}
+                      ? t('confirmMarkComplete')
+                      : t('markAsComplete')}
                 </span>
               </button>
             )}
@@ -580,7 +669,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 )}
               >
                 <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                <span>{isConfirmingReset ? 'Confirm Reset Progress' : 'Reset Progress'}</span>
+                <span>{isConfirmingReset ? t('confirmResetProgress') : t('resetProgress')}</span>
               </button>
             )}
 
@@ -659,9 +748,9 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
             "px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-widest flex items-center justify-between gap-2",
             isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
           )}>
-            <span>Reader Type</span>
+            <span>{t('readerType')}</span>
             <span className="opacity-80">
-              {beginReadingSubmenu.version === 'abridged' ? 'Abridged' : 'Unabridged'}
+              {beginReadingSubmenu.version === 'abridged' ? t('abridged') : t('unabridged')}
             </span>
           </div>
 
@@ -684,12 +773,12 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
             <span className="flex items-start gap-2.5 min-w-0">
               <ImageIcon className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
               <span className="min-w-0">
-                <span className="block font-medium leading-tight">Visual Stage</span>
+                <span className="block font-medium leading-tight">{t('visualMode')}</span>
                 <span className={cn(
                   "block text-[10px] leading-tight mt-0.5",
                   isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
                 )}>
-                  Illustrated scene canvas
+                  {t('illustratedSceneCanvas')}
                 </span>
               </span>
             </span>
@@ -717,12 +806,12 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
             <span className="flex items-start gap-2.5 min-w-0">
               <List className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
               <span className="min-w-0">
-                <span className="block font-medium leading-tight">Stacked List</span>
+                <span className="block font-medium leading-tight">{t('stackedView')}</span>
                 <span className={cn(
                   "block text-[10px] leading-tight mt-0.5",
                   isDarkMode ? "text-[#9c9284]" : "text-[#6b6257]"
                 )}>
-                  Continuous scrolled passages
+                  {t('continuousScrolledPassages')}
                 </span>
               </span>
             </span>

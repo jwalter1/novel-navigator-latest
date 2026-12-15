@@ -17,6 +17,8 @@ import {
 } from "../lib/quickJumpSearch";
 import { countWords, WORDS_PER_PAGE } from "../services/readingStatsService";
 import { ModalCloseButton, ModalMaximizeButton, useModalMaximize } from "./ModalMaximizeButton";
+import { useLanguage } from "../contexts/LanguageContext";
+import { useNovelOutlineTranslation } from "../hooks/useTranslatedTexts";
 
 function countSceneWords(dialogue?: Array<{ text?: string }>): number {
   if (!Array.isArray(dialogue) || dialogue.length === 0) return 0;
@@ -76,12 +78,25 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
   onJumpTo,
   onToggleBookmark,
 }) => {
+  const { t } = useLanguage();
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [query, setQuery] = useState("");
   const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
   const [expandedChapters, setExpandedChapters] = useState<Set<number>>(
     () => new Set([currentChapterIndex]),
   );
+
+  const outlineMeta = useMemo(
+    () => (novelTitle ? { id: "", title: novelTitle, author: "" } : null),
+    [novelTitle],
+  );
+  const tr = useNovelOutlineTranslation({
+    metadata: outlineMeta,
+    chapters,
+    currentChapterIndex,
+    enabled: isOpen,
+    includeAllChapters: true,
+  });
 
   // Reset search/filter and auto-expand the active chapter whenever the modal opens
   useEffect(() => {
@@ -304,7 +319,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                 </Button>
                 <div className="min-w-0">
                   <h2 className="text-xl sm:text-2xl font-bold font-serif leading-tight truncate">
-                    Select Chapter
+                    {t("selectChapter")}
                   </h2>
                   {novelTitle && (
                     <p
@@ -313,7 +328,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                         isDarkMode ? "text-[#9c8e7e]" : "text-gray-500",
                       )}
                     >
-                      {novelTitle}
+                      {tr(novelTitle)}
                     </p>
                   )}
                 </div>
@@ -325,11 +340,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                     type="button"
                     onClick={() => setShowBookmarkedOnly((prev) => !prev)}
                     aria-pressed={showBookmarkedOnly}
-                    title={
-                      showBookmarkedOnly
-                        ? "Show all chapters and scenes"
-                        : "Show bookmarked chapters and scenes only"
-                    }
+                    title={t("bookmarkedCount", { count: totalBookmarkedCount })}
                     className={cn(
                       "inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-sans border transition-colors cursor-pointer shrink-0 whitespace-nowrap",
                       showBookmarkedOnly
@@ -348,7 +359,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                       )}
                     />
                     <span className="tabular-nums hidden sm:inline">
-                      Bookmarked ({totalBookmarkedCount})
+                      {t("bookmarkedCount", { count: totalBookmarkedCount })}
                     </span>
                     <span className="tabular-nums sm:hidden">
                       {totalBookmarkedCount}
@@ -404,8 +415,8 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                     }
                   }
                 }}
-                placeholder="Quick Jump: Search chapter or scene title..."
-                aria-label="Search chapters or scenes"
+                placeholder={t("quickJumpMenuPlaceholder")}
+                aria-label={t("quickJumpMenuPlaceholder")}
                 className={cn(
                   "w-full h-10 pl-9 pr-8 text-sm font-sans border outline-none transition-colors",
                   isDarkMode
@@ -417,7 +428,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setQuery("")}
-                  aria-label="Clear search"
+                  aria-label={t("clearFilter")}
                   className={cn(
                     "absolute right-2.5 p-1 cursor-pointer",
                     isDarkMode
@@ -441,8 +452,8 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
             >
               <span className="tabular-nums truncate">
                 {query.trim()
-                  ? `${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`
-                  : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? "chapter" : "chapters"} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? "scene" : "scenes"} · ${bookTotals.pages.toLocaleString()} ${bookTotals.pages === 1 ? "page" : "pages"}`}
+                  ? `${searchMatches.length}`
+                  : `${bookTotals.chapters} ${bookTotals.chapters === 1 ? t("chapter") : t("chapters")} · ${bookTotals.scenes} ${bookTotals.scenes === 1 ? t("scene") : t("scenes")} · ${bookTotals.pages.toLocaleString()} ${bookTotals.pages === 1 ? t("page") : t("pages")}`}
               </span>
               {!query.trim() && expandableChapterIndices.length > 0 && (
                 <button
@@ -455,7 +466,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                       : "text-[#3d2817] hover:text-[#241910]",
                   )}
                 >
-                  {allExpanded ? "Collapse all" : "Expand all"}
+                  {allExpanded ? t("collapseAll") : t("expandAll")}
                 </button>
               )}
             </div>
@@ -470,17 +481,17 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
               {query.trim() ? (
                 searchMatches.length === 0 ? (
                   <div className="py-12 text-center text-sm font-sans opacity-65">
-                    No {showBookmarkedOnly ? "bookmarked " : ""}
-                    chapters or scenes match &ldquo;{query}&rdquo;
+                    {t("noMatchingChaptersScenes")}
                   </div>
                 ) : (
                   <div className="space-y-1.5">
                     {searchMatches.map((item) => {
                       const entry = chapterEntries[item.chapterIndex];
+                      const translatedChapterTitle = tr(item.chapterTitle);
                       const title =
                         item.kind === "chapter"
-                          ? item.chapterTitle
-                          : item.sceneTitle || "";
+                          ? translatedChapterTitle
+                          : tr(item.sceneTitle || "");
                       const isItemBookmarked = bookmarkedChapterSceneKeys.has(
                         `${item.chapterIndex}:${item.sceneIndex}`,
                       );
@@ -502,8 +513,8 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                           : entry?.totalPages ?? 0;
                       const metaLabel =
                         item.kind === "chapter"
-                          ? `${entry?.scenes.length ?? item.sceneCount} ${(entry?.scenes.length ?? item.sceneCount) === 1 ? "scene" : "scenes"} · ${matchedScenePageCount.toLocaleString()} ${matchedScenePageCount === 1 ? "page" : "pages"}`
-                          : `${matchedScenePageCount.toLocaleString()} ${matchedScenePageCount === 1 ? "page" : "pages"}`;
+                          ? `${entry?.scenes.length ?? item.sceneCount} ${(entry?.scenes.length ?? item.sceneCount) === 1 ? t("scene") : t("scenes")} · ${matchedScenePageCount.toLocaleString()} ${matchedScenePageCount === 1 ? t("page") : t("pages")}`
+                          : `${matchedScenePageCount.toLocaleString()} ${matchedScenePageCount === 1 ? t("page") : t("pages")}`;
 
                       return (
                         <div
@@ -532,8 +543,8 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                 )}
                               >
                                 {item.kind === "chapter"
-                                  ? `Chapter ${item.chapterNumber}`
-                                  : `Chapter ${item.chapterNumber} · Scene ${sceneDisplayNum} · ${item.chapterTitle}`}
+                                  ? `${t("chapter")} ${item.chapterNumber}`
+                                  : `${t("chapter")} ${item.chapterNumber} · ${t("scene")} ${sceneDisplayNum} · ${translatedChapterTitle}`}
                               </span>
                               <span className="text-sm font-serif font-medium truncate">
                                 {renderHighlighted(title)}
@@ -700,7 +711,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                         : "text-[#3d3225]",
                                   )}
                                 >
-                                  Chapter {entry.chapterNumber}
+                                  {t("chapter")} {entry.chapterNumber}
                                 </span>
                                 {isSelectedChapter && (
                                   <span
@@ -711,7 +722,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                         : "bg-amber-100 text-amber-800",
                                     )}
                                   >
-                                    Current
+                                    {t("currentBadge")}
                                   </span>
                                 )}
                               </div>
@@ -724,9 +735,9 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                 )}
                               >
                                 {entry.scenes.length}{" "}
-                                {entry.scenes.length === 1 ? "scene" : "scenes"}{" "}
+                                {entry.scenes.length === 1 ? t("scene") : t("scenes")}{" "}
                                 · {entry.totalPages.toLocaleString()}{" "}
-                                {entry.totalPages === 1 ? "page" : "pages"}
+                                {entry.totalPages === 1 ? t("page") : t("pages")}
                                 {!isExpanded &&
                                   entry.bookmarkedSceneCount > 0 && (
                                     <span
@@ -737,7 +748,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                           : "text-amber-700",
                                       )}
                                     >
-                                      · {entry.bookmarkedSceneCount} saved
+                                      · {entry.bookmarkedSceneCount} {t("saved")}
                                     </span>
                                   )}
                               </span>
@@ -753,7 +764,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                   : "text-[#21150c]",
                               )}
                             >
-                              {entry.chapter.title}
+                              {tr(entry.chapter.title)}
                             </span>
                           </button>
 
@@ -862,7 +873,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                                   : "text-[#7a6b58]",
                                             )}
                                           >
-                                            Scene {scene.displaySceneNumber}
+                                            {t("scene")} {scene.displaySceneNumber}
                                           </span>
                                           <span
                                             className={cn(
@@ -870,7 +881,7 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                               isCurrentScene && "font-semibold",
                                             )}
                                           >
-                                            {scene.title}
+                                            {tr(scene.title)}
                                           </span>
                                         </div>
 
@@ -884,8 +895,8 @@ export const ChapterTreeModal: React.FC<ChapterTreeModalProps> = ({
                                         >
                                           {scene.pageCount.toLocaleString()}{" "}
                                           {scene.pageCount === 1
-                                            ? "page"
-                                            : "pages"}
+                                            ? t("page")
+                                            : t("pages")}
                                         </span>
                                       </button>
 

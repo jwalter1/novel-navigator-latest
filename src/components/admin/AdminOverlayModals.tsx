@@ -198,7 +198,7 @@ export function AdminOverlayModals({
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-lg sm:text-xl font-serif font-bold text-[#21150c] dark:text-[#f5efe6] truncate">
-                      Assign Background Asset
+                      Assign Stage Image
                     </h2>
                     <p className="text-[10px] text-gray-500 dark:text-[#a89b8b] uppercase tracking-widest font-bold truncate">
                       Target:{" "}
@@ -235,7 +235,7 @@ export function AdminOverlayModals({
                     <ImageIcon className="w-16 h-16 mb-4 opacity-20" />
                     <p className="italic text-sm">
                       No custom assets found. Upload or generate some in the
-                      "Backgrounds" tab first.
+                      "Stage Images" tab first.
                     </p>
                   </div>
                 ) : (

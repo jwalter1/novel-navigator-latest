@@ -8,7 +8,17 @@ import {
   parseAppRoute,
 } from "../src/lib/appRouter.ts";
 import { resolveJumpCoordinates } from "../src/lib/readerJumpResolver.ts";
-import { useUIStore } from "../src/stores/useUIStore.ts";
+import {
+  ADMIN_ACTIVE_TAB_STORAGE_KEY,
+  ADMIN_PANEL_OPEN_STORAGE_KEY,
+  ADMIN_SELECTED_NOVEL_STORAGE_KEY,
+  DEFAULT_ADMIN_ACTIVE_TAB,
+  DEFAULT_ADMIN_NOVEL_ID,
+  readInitialAdminActiveTab,
+  readInitialAdminNovelId,
+  readStoredAdminPanelOpen,
+  useUIStore,
+} from "../src/stores/useUIStore.ts";
 import { useReaderStore } from "../src/stores/useReaderStore.ts";
 import type { Novel } from "../src/types.ts";
 
@@ -305,6 +315,72 @@ describe("Zustand useUIStore and useReaderStore actions", () => {
     expect(state.currentChapterIndex).toBe(2);
     expect(state.pinnedNovelIds).toEqual(["moby-dick"]);
     expect(state.readingSpeed).toBe(1.25);
+  });
+
+  it("persists and reloads Asset Admin selected book, tab, and open state via localStorage", () => {
+    const store = new Map<string, string>();
+    const mockStorage = {
+      getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+      setItem: (key: string, value: string) => {
+        store.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: (index: number) => Array.from(store.keys())[index] ?? null,
+      get length() {
+        return store.size;
+      },
+    } as Storage;
+
+    const originalStorageDescriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "localStorage",
+    );
+    Object.defineProperty(globalThis, "localStorage", {
+      value: mockStorage,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      expect(readInitialAdminNovelId()).toBe(DEFAULT_ADMIN_NOVEL_ID);
+      expect(readInitialAdminActiveTab()).toBe(DEFAULT_ADMIN_ACTIVE_TAB);
+      expect(readStoredAdminPanelOpen()).toBe(false);
+
+      useUIStore.getState().setAdminNovelId("moby-dick");
+      useUIStore.getState().setAdminActiveTab("voices");
+      useUIStore.getState().setIsAdminOpen(true);
+
+      expect(mockStorage.getItem(ADMIN_SELECTED_NOVEL_STORAGE_KEY)).toBe("moby-dick");
+      expect(mockStorage.getItem(ADMIN_ACTIVE_TAB_STORAGE_KEY)).toBe("voices");
+      expect(mockStorage.getItem(ADMIN_PANEL_OPEN_STORAGE_KEY)).toBe("true");
+
+      expect(readInitialAdminNovelId()).toBe("moby-dick");
+      expect(readInitialAdminActiveTab()).toBe("voices");
+      expect(readStoredAdminPanelOpen()).toBe(true);
+
+      // Closing Asset Admin clears open flag while keeping remembered book and tab
+      useUIStore.getState().setIsAdminOpen(false);
+      expect(readStoredAdminPanelOpen()).toBe(false);
+      expect(readInitialAdminNovelId()).toBe("moby-dick");
+      expect(readInitialAdminActiveTab()).toBe("voices");
+
+      // Invalid stored values fall back cleanly to safe defaults
+      mockStorage.setItem(ADMIN_ACTIVE_TAB_STORAGE_KEY, "nonexistent-tab");
+      mockStorage.setItem(ADMIN_SELECTED_NOVEL_STORAGE_KEY, "   ");
+      expect(readInitialAdminActiveTab()).toBe(DEFAULT_ADMIN_ACTIVE_TAB);
+      expect(readInitialAdminNovelId()).toBe(DEFAULT_ADMIN_NOVEL_ID);
+    } finally {
+      if (originalStorageDescriptor) {
+        Object.defineProperty(globalThis, "localStorage", originalStorageDescriptor);
+      } else {
+        delete (globalThis as { localStorage?: Storage }).localStorage;
+      }
+    }
   });
 });
 

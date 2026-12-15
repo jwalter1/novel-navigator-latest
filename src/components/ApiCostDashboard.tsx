@@ -46,7 +46,7 @@ type SortField = "totalCostUsd" | "totalTokens" | "calls" | "avgCostPerCallUsd" 
 
 interface ModelPricingEntry {
   model: string;
-  provider: "gemini" | "elevenlabs";
+  provider: "gemini" | "elevenlabs" | "cloudflare" | "meta" | "openai";
   tierLabel: string;
   inputPer1M: number;
   cachedInputPer1M: number;
@@ -60,7 +60,7 @@ interface ModelPricingEntry {
 interface ApiCostEvent {
   id: string;
   timestamp: string;
-  provider: "gemini" | "elevenlabs";
+  provider: "gemini" | "elevenlabs" | "cloudflare" | "meta" | "openai";
   module: string;
   purpose: string;
   callType: string;
@@ -94,7 +94,7 @@ interface CostBreakdownRow {
   key: string;
   label: string;
   sublabel?: string;
-  provider?: "gemini" | "elevenlabs";
+  provider?: "gemini" | "elevenlabs" | "cloudflare" | "meta" | "openai";
   callType?: string;
   calls: number;
   errorCalls: number;
@@ -1720,7 +1720,15 @@ export function ApiCostDashboard({
                     <option value="all">All Providers</option>
                     {summary.facets.providers.map((p) => (
                       <option key={p} value={p}>
-                        {p === "gemini" ? "Gemini" : "ElevenLabs"}
+                        {p === "gemini"
+                          ? "Gemini"
+                          : p === "cloudflare"
+                            ? "Cloudflare"
+                            : p === "meta"
+                              ? "Meta Muse"
+                              : p === "openai"
+                                ? "OpenAI"
+                                : "ElevenLabs"}
                       </option>
                     ))}
                   </select>

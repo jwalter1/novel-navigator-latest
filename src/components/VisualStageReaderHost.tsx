@@ -19,6 +19,8 @@ import { lazyWithRetry } from "../lib/lazyWithRetry";
 import { useUIStore } from "../stores/useUIStore";
 import { useReaderStore } from "../stores/useReaderStore";
 import { useAppDomain } from "../contexts/AppDomainContext";
+import { useLanguage } from "../contexts/LanguageContext";
+import { useSceneTranslation } from "../hooks/useSceneTranslation";
 import { StageTextureOverlay } from "./StageTextureOverlay";
 import { VisualStageHeader } from "./VisualStageHeader";
 import { CachedAsset } from "./CachedAsset";
@@ -262,6 +264,12 @@ export function VisualStageReaderHost({
   } = useUIStore();
 
   const {
+    languageMeta,
+    bilingualTranslation,
+    t,
+  } = useLanguage();
+
+  const {
     novel,
     selectedNovelId,
     bookVersions,
@@ -293,7 +301,21 @@ export function VisualStageReaderHost({
   } = useReaderStore();
 
   const {
+    isTranslationActive,
+    translatedByIndex,
+  } = useSceneTranslation({
+    dialogue: currentScene?.dialogue,
+    novelTitle: novel?.metadata?.title,
+    originalLanguageCode: novel?.metadata?.originalLanguageCode,
+    focusIndex: currentDialogueIndex,
+  });
+  const activeTranslatedText = isTranslationActive
+    ? translatedByIndex[currentDialogueIndex] ?? null
+    : null;
+
+  const {
     user,
+    isAdmin,
     bookmarks,
     highlights,
     bookChats,
@@ -353,7 +375,7 @@ export function VisualStageReaderHost({
         <div
           className={cn(
             "absolute inset-x-0 top-0 overflow-hidden",
-            isDialogueHidden ? "bottom-0" : "bottom-[155px] md:bottom-[175px]",
+            isDialogueHidden ? "bottom-0" : "bottom-[52px] md:bottom-[60px]",
           )}
         >
           <AnimatePresence mode="sync" initial={false}>
@@ -385,7 +407,7 @@ export function VisualStageReaderHost({
               >
                 <img
                   src={displayedStageBg.url}
-                  alt="Background"
+                  alt="Stage Image"
                   className="object-cover select-none"
                   style={{
                     aspectRatio: `${stageBgAspectRatio}`,
@@ -395,10 +417,10 @@ export function VisualStageReaderHost({
                     opacity: stageTexture !== "none" ? 0.94 : 1,
                     WebkitMaskImage: isDialogueHidden
                       ? "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 4%, black 10%, black 90%, rgba(0,0,0,0.45) 96%, transparent 100%), linear-gradient(to bottom, transparent 0%, black 6%, black 92%, transparent 100%)"
-                      : "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 4%, black 11%, black 89%, rgba(0,0,0,0.45) 96%, transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.6) 3%, black 9%, black 75%, rgba(0,0,0,0.42) 90%, transparent 100%)",
+                      : "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 4%, black 11%, black 89%, rgba(0,0,0,0.45) 96%, transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.65) 3%, black 8%, black 84%, rgba(0,0,0,0.52) 94%, transparent 100%)",
                     maskImage: isDialogueHidden
                       ? "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 4%, black 10%, black 90%, rgba(0,0,0,0.45) 96%, transparent 100%), linear-gradient(to bottom, transparent 0%, black 6%, black 92%, transparent 100%)"
-                      : "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 4%, black 11%, black 89%, rgba(0,0,0,0.45) 96%, transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.6) 3%, black 9%, black 75%, rgba(0,0,0,0.42) 90%, transparent 100%)",
+                      : "linear-gradient(to right, transparent 0%, rgba(0,0,0,0.45) 4%, black 11%, black 89%, rgba(0,0,0,0.45) 96%, transparent 100%), linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.65) 3%, black 8%, black 84%, rgba(0,0,0,0.52) 94%, transparent 100%)",
                     WebkitMaskComposite: "source-in",
                     maskComposite: "intersect",
                   }}
@@ -654,20 +676,20 @@ export function VisualStageReaderHost({
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 30 }}
                 transition={{ duration: 0.5, ease: "easeOut" }}
-                className="relative flex-1 min-h-0 w-full px-4 pt-2 pb-3 md:px-8 md:pt-6 md:pb-5 z-50 flex flex-col justify-end pointer-events-none"
+                className="relative flex-1 min-h-0 w-full px-3 pt-2 pb-1 sm:px-4 md:px-6 md:pt-4 md:pb-1.5 z-50 flex flex-col justify-end pointer-events-none"
               >
                 <div className="max-w-6xl mx-auto w-full flex-1 min-h-0 relative flex flex-col justify-end">
-                  <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col justify-end md:flex-row md:items-end gap-4 md:gap-0">
+                  <div className="flex-1 min-h-0 min-w-0 w-full flex flex-col justify-end md:flex-row md:items-end gap-3 md:gap-0">
                     {/* Character Portrait — smooth width/opacity transition avoids violent card width snaps between narrator & speaker */}
                     <div
                       className={cn(
-                        "hidden md:flex shrink-0 z-20 md:mb-4 items-end justify-center relative transition-[width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                        "hidden md:flex shrink-0 z-20 md:mb-0.5 items-end justify-center relative transition-[width,margin,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
                         shouldShowSprite
-                          ? "md:w-[220px] xl:w-[240px] md:mr-8 opacity-100 overflow-visible"
+                          ? "md:w-[175px] xl:w-[195px] md:mr-6 opacity-100 overflow-visible"
                           : "md:w-0 md:mr-0 opacity-0 overflow-hidden pointer-events-none",
                       )}
                     >
-                      <div className="relative w-[220px] xl:w-[240px] aspect-[3/4] shrink-0">
+                      <div className="relative w-[175px] xl:w-[195px] aspect-[3/4] shrink-0">
                         <AnimatePresence mode="sync" initial={false}>
                           {shouldShowSprite && currentCharacter && (
                             <motion.div
@@ -1022,7 +1044,7 @@ export function VisualStageReaderHost({
 
                     <div className="relative flex-1 min-h-0 min-w-0 w-full md:h-full flex flex-col justify-end z-10">
                       <div
-                        className="mb-1.5 flex items-center gap-1.5 sm:gap-2 w-full min-w-0 shrink-0 pointer-events-auto"
+                        className="mb-1 flex items-center gap-1.5 sm:gap-2 w-full min-w-0 shrink-0 pointer-events-auto"
                         onPointerDown={(e) => e.stopPropagation()}
                         onPointerUp={(e) => e.stopPropagation()}
                         onTouchStart={(e) => e.stopPropagation()}
@@ -1032,9 +1054,8 @@ export function VisualStageReaderHost({
                         {currentCharacter ? (
                           <>
                             <div
-                              className="px-3 sm:px-6 py-1 text-xs sm:text-sm font-bold uppercase tracking-[0.14em] sm:tracking-[0.2em] text-white border-l-4 cursor-pointer group transition-colors duration-250 truncate min-w-0 overflow-hidden"
+                              className="px-3 sm:px-5 py-1 text-xs sm:text-sm font-bold uppercase tracking-[0.14em] sm:tracking-[0.2em] text-white border-l-4 bg-[#1a140f]/82 backdrop-blur-md cursor-pointer group transition-colors duration-250 truncate min-w-0 overflow-hidden"
                               style={{
-                                backgroundColor: "#1a140f",
                                 borderLeftColor:
                                   currentCharacter.color || "#8b7355",
                               }}
@@ -1173,34 +1194,38 @@ export function VisualStageReaderHost({
                                 <Pause className="w-4 h-4" />
                               )}
                             </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onPointerUp={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setIsRegenerateModalOpen(true);
-                              }}
-                              title="Regenerate AI Portrait"
-                            >
-                              <Sparkles className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onPointerUp={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setIsSpriteHistoryOpen(true);
-                              }}
-                              title="Portrait History"
-                            >
-                              <History className="w-4 h-4" />
-                            </Button>
+                            {isAdmin && (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onPointerUp={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setIsRegenerateModalOpen(true);
+                                  }}
+                                  title="Regenerate AI Portrait"
+                                >
+                                  <Sparkles className="w-4 h-4" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-[#96784e]/25 text-[#d4c5b0]/85 hover:text-[#f5efe6] hover:bg-[#2a2119] hover:border-[#bfa580]/50 dark:hover:text-[#f5efe6] dark:hover:bg-[#2a2119] transition-colors rounded-none"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onPointerUp={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setIsSpriteHistoryOpen(true);
+                                  }}
+                                  title="Portrait History"
+                                >
+                                  <History className="w-4 h-4" />
+                                </Button>
+                              </>
+                            )}
                             {isAudioEnabled && (
                               <Button
                                 variant="ghost"
@@ -1228,9 +1253,8 @@ export function VisualStageReaderHost({
                         ) : (
                           <>
                             <div
-                              className="px-3 sm:px-6 py-1 text-xs sm:text-sm font-bold uppercase tracking-[0.14em] sm:tracking-[0.2em] text-white border-l-4 shrink-0"
+                              className="px-3 sm:px-5 py-1 text-xs sm:text-sm font-bold uppercase tracking-[0.14em] sm:tracking-[0.2em] text-white border-l-4 bg-[#1a140f]/82 backdrop-blur-md shrink-0"
                               style={{
-                                backgroundColor: "#1a140f",
                                 borderLeftColor: "#8b7355",
                               }}
                               onClick={(e) => e.stopPropagation()}
@@ -1376,14 +1400,14 @@ export function VisualStageReaderHost({
                           e.stopPropagation();
                         }}
                         className={cn(
-                          "pointer-events-auto cursor-pointer w-full shrink backdrop-blur-xl p-5 sm:p-6 md:p-12 flex flex-col group shadow-[0_20px_50px_rgba(0,0,0,0.3)] relative overflow-hidden transition-colors duration-300 no-touch-callout min-h-[144px] sm:min-h-[176px] md:min-h-[224px] max-h-[42dvh] md:max-h-[66vh] lg:max-h-[min(calc(100%-2.375rem),640px)] border",
+                          "pointer-events-auto cursor-pointer w-full shrink backdrop-blur-md px-4 py-3.5 sm:px-6 sm:py-4 md:px-8 md:py-5 flex flex-col group relative overflow-hidden transition-colors duration-300 no-touch-callout min-h-[96px] sm:min-h-[112px] md:min-h-[128px] max-h-[30dvh] sm:max-h-[32dvh] md:max-h-[34dvh] lg:max-h-[36dvh] border",
                           isDarkMode
-                            ? "bg-[#141210]/94 border-[#3d342b] text-[#ece6dd] shadow-[0_20px_50px_rgba(0,0,0,0.75)]"
-                            : "bg-[#decaa9]/92 border-[#96784e] text-[#21150c]",
+                            ? "bg-[#141210]/74 border-[#4d4135]/70 text-[#f5efe6] shadow-[0_12px_36px_rgba(0,0,0,0.6)]"
+                            : "bg-[#e6d5b8]/76 border-[#8b6f47]/70 text-[#1d120a] shadow-[0_12px_36px_rgba(24,14,4,0.28)]",
                           !shouldShowSprite &&
                             (isDarkMode
-                              ? "italic text-[#d8cfc2] text-center"
-                              : "italic text-gray-700 text-center"),
+                              ? "italic text-[#e8dfd2] text-center"
+                              : "italic text-[#2b1c10] text-center"),
                         )}
                       >
                         {/* Read-Along Progress Hairline */}
@@ -1456,7 +1480,7 @@ export function VisualStageReaderHost({
                                 e.stopPropagation();
                               }}
                               className={cn(
-                                "reader-dialogue-text pb-4 transition-colors duration-300",
+                                "reader-dialogue-text pb-1 transition-colors duration-300",
                                 readerTypography === "sans"
                                   ? "font-reader-sans leading-[1.68]"
                                   : "font-reader-serif leading-relaxed",
@@ -1475,6 +1499,89 @@ export function VisualStageReaderHost({
                               )}
                             >
                               {currentDialogue?.text ? (
+                                activeTranslatedText ? (
+                                  <span dir={languageMeta.dir} className="block">
+                                    <VisualImmersiveDialogueText
+                                      rawText={activeTranslatedText}
+                                      alignedOriginalText={currentDialogue.text}
+                                      isTranslatedText
+                                      chapterIndex={currentChapterIndex}
+                                      sceneIndex={currentSceneIndex}
+                                      dialogueIndex={currentDialogueIndex}
+                                      currentDialogueHighlights={
+                                        currentDialogueHighlights
+                                      }
+                                      touchSelectionRange={null}
+                                      recentlyAppliedHighlight={null}
+                                      readerVocabLookup={readerVocabLookup}
+                                      isDarkMode={isDarkMode}
+                                      isImmersiveReaderEnabled={
+                                        isImmersiveReaderEnabled
+                                      }
+                                      isVisualReadAlongActive={
+                                        isVisualReadAlongActive
+                                      }
+                                      progressSource={visualProgressSource}
+                                    />
+                                  </span>
+                                ) : (
+                                  <VisualImmersiveDialogueText
+                                    rawText={currentDialogue.text}
+                                    chapterIndex={currentChapterIndex}
+                                    sceneIndex={currentSceneIndex}
+                                    dialogueIndex={currentDialogueIndex}
+                                    currentDialogueHighlights={
+                                      currentDialogueHighlights
+                                    }
+                                    touchSelectionRange={touchSelectionRange}
+                                    recentlyAppliedHighlight={
+                                      recentlyAppliedHighlight
+                                    }
+                                    readerVocabLookup={readerVocabLookup}
+                                    isDarkMode={isDarkMode}
+                                    isImmersiveReaderEnabled={
+                                      isImmersiveReaderEnabled
+                                    }
+                                    isVisualReadAlongActive={
+                                      isVisualReadAlongActive
+                                    }
+                                    progressSource={visualProgressSource}
+                                  />
+                                )
+                              ) : null}
+                            </p>
+                            {currentDialogue?.text && activeTranslatedText && bilingualTranslation && (
+                              <div
+                                dir="ltr"
+                                data-reader-selectable="true"
+                                data-chapter-index={currentChapterIndex}
+                                data-scene-index={currentSceneIndex}
+                                data-dialogue-index={currentDialogueIndex}
+                                className={cn(
+                                  "mt-2 pt-2 border-t text-sm md:text-base leading-relaxed select-text cursor-text",
+                                  readerTypography === "sans"
+                                    ? "font-reader-sans"
+                                    : "font-reader-serif",
+                                  isDarkMode
+                                    ? "border-[#383027] text-amber-200/85"
+                                    : "border-[#c4a87e] text-[#4a2f12]",
+                                )}
+                              >
+                                <div className="flex items-center justify-between gap-2 mb-0.5">
+                                  <span className="text-[10px] font-sans uppercase tracking-[0.16em] opacity-75">
+                                    {t("inlineOriginal")}
+                                  </span>
+                                  {isVisualReadAlongActive && isImmersiveReaderEnabled && (
+                                    <span
+                                      className={cn(
+                                        "text-[10px] font-sans uppercase tracking-[0.14em] font-semibold",
+                                        isDarkMode ? "text-amber-300" : "text-[#78350f]",
+                                      )}
+                                    >
+                                      {t("synced")}
+                                    </span>
+                                  )}
+                                </div>
                                 <VisualImmersiveDialogueText
                                   rawText={currentDialogue.text}
                                   chapterIndex={currentChapterIndex}
@@ -1497,8 +1604,8 @@ export function VisualStageReaderHost({
                                   }
                                   progressSource={visualProgressSource}
                                 />
-                              ) : null}
-                            </p>
+                              </div>
+                            )}
                           </div>
                         </DialoguePageTurnContainer>
                       </Card>

@@ -8,6 +8,10 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import type { GoogleGenAI } from "@google/genai";
+import {
+  appendAdaptationMediaSigToUrl,
+  blockIfUnauthorizedAdaptation,
+} from "./adaptationAccess.ts";
 
 export const VALID_COVER_NOVEL_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -199,7 +203,18 @@ export function registerCoverAnimationRoutes(
         .json({ error: "INVALID_NOVEL_ID", message: "Invalid novel identifier." });
     }
 
+    const { blocked, isAdaptation } = await blockIfUnauthorizedAdaptation(
+      req,
+      res,
+      novelId,
+      { getS3Client, getS3Bucket },
+    );
+    if (blocked) return;
+
     res.setHeader("Cache-Control", "no-store");
+    if (isAdaptation) {
+      res.setHeader("Vary", "Authorization");
+    }
 
     const client = getS3Client();
     const bucket = getS3Bucket();
@@ -215,10 +230,11 @@ export function registerCoverAnimationRoutes(
       const versionTs = head.LastModified
         ? head.LastModified.getTime()
         : Date.now();
+      const rawUrl = `/api/s3/get?key=${encodeURIComponent(s3Key)}&v=${versionTs}`;
       return res.json({
         exists: true,
         key: s3Key,
-        url: `/api/s3/get?key=${encodeURIComponent(s3Key)}&v=${versionTs}`,
+        url: isAdaptation ? appendAdaptationMediaSigToUrl(rawUrl) : rawUrl,
         updatedAt: head.LastModified ? head.LastModified.toISOString() : null,
         contentLength: head.ContentLength ?? null,
       });

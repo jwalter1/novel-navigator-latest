@@ -34,6 +34,10 @@ export interface ImmersiveHighlightRenderOptions {
 }
 
 const WORD_OR_SPACE_RE = /(\S+|\s+)/g;
+const CJK_OR_KANA_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const KANA_RE = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const OPENING_PUNCT_RE =
+  /^[(\[{\u2018\u201C\u00AB\u300C\u300E\u3010\uFF08\u3008\u300A\u2039]+$/;
 const MAX_TOKEN_CACHE_ENTRIES = MEMORY_BUDGET.maxImmersiveTokenEntries;
 const IMMERSIVE_TOKEN_CACHE = new Map<string, ImmersiveToken[]>();
 
@@ -46,17 +50,65 @@ interface CachedSegmentAlignment {
 const MAX_ALIGNMENT_CACHE_ENTRIES = MEMORY_BUDGET.maxModernAlignmentEntries;
 const MODERN_ALIGNMENT_CACHE = new Map<string, CachedSegmentAlignment | null>();
 
+type IntlSegmenterCtor = new (
+  locale?: string,
+  options?: { granularity: "grapheme" | "word" | "sentence" },
+) => {
+  segment: (input: string) => Iterable<{
+    segment: string;
+    index: number;
+    isWordLike?: boolean;
+  }>;
+};
+
+let jaWordSegmenter: InstanceType<IntlSegmenterCtor> | null | undefined;
+let zhWordSegmenter: InstanceType<IntlSegmenterCtor> | null | undefined;
+
+function getCjkWordSegmenter(
+  text: string,
+): InstanceType<IntlSegmenterCtor> | null {
+  const Segmenter = (Intl as unknown as { Segmenter?: IntlSegmenterCtor })
+    ?.Segmenter;
+  if (typeof Segmenter !== "function") return null;
+
+  const isJapanese = KANA_RE.test(text);
+  if (isJapanese) {
+    if (jaWordSegmenter === undefined) {
+      try {
+        jaWordSegmenter = new Segmenter("ja", { granularity: "word" });
+      } catch {
+        jaWordSegmenter = null;
+      }
+    }
+    return jaWordSegmenter;
+  }
+
+  if (zhWordSegmenter === undefined) {
+    try {
+      zhWordSegmenter = new Segmenter("zh", { granularity: "word" });
+    } catch {
+      zhWordSegmenter = null;
+    }
+  }
+  return zhWordSegmenter;
+}
+
 function estimateTokenWeight(wordText: string, trailingSegment: string): number {
   const cleanWord = wordText.replace(/[^\p{L}\p{N}'’-]/gu, "");
-  const charLen = Math.max(1, cleanWord.length);
-  const baseWeight = 1.35 + Math.sqrt(charLen) * 1.15 + charLen * 0.24;
+  const isCjkToken = CJK_OR_KANA_RE.test(cleanWord);
+  const rawLen = Math.max(1, cleanWord.length);
+  const effectiveLen = isCjkToken ? rawLen * 1.85 : rawLen;
+  const baseWeight = 1.35 + Math.sqrt(effectiveLen) * 1.15 + effectiveLen * 0.24;
 
   let pauseWeight = 0;
-  if (/[.!?…]["'”’)\]]*$/.test(wordText)) {
+  if (/[.!?…。！？؟׃।]["'”’)\]」』）】》〉»]*$/.test(wordText)) {
     pauseWeight += 2.6;
-  } else if (/[;:—–]["'”’)\]]*$/.test(wordText) || wordText.includes("--")) {
+  } else if (
+    /[;:—–؛：；]["'”’)\]」』）】》〉»]*$/.test(wordText) ||
+    wordText.includes("--")
+  ) {
     pauseWeight += 1.6;
-  } else if (/[,]["'”’)\]]*$/.test(wordText)) {
+  } else if (/[,،、，]["'”’)\]」』）】》〉»]*$/.test(wordText)) {
     pauseWeight += 1.05;
   }
 
@@ -67,20 +119,105 @@ function estimateTokenWeight(wordText: string, trailingSegment: string): number 
   return baseWeight + pauseWeight;
 }
 
-/**
- * Splits text into character-exact word and whitespace segments with weighted
- * cumulative progress ranges in [0, 1] reflecting natural speech cadence.
- * Results are LRU-cached so playback progress updates never re-run regexes.
- */
-export function tokenizeImmersiveText(text: string): ImmersiveToken[] {
-  if (!text) return [];
+function splitRawPartsMultilingual(
+  text: string,
+): Array<{ text: string; startChar: number; endChar: number; isWord: boolean }> {
+  const rawParts: Array<{
+    text: string;
+    startChar: number;
+    endChar: number;
+    isWord: boolean;
+  }> = [];
 
-  const cached = IMMERSIVE_TOKEN_CACHE.get(text);
-  if (cached) {
-    return cached;
+  if (CJK_OR_KANA_RE.test(text)) {
+    const segmenter = getCjkWordSegmenter(text);
+    if (segmenter) {
+      let pendingPrefix: { text: string; startChar: number; endChar: number } | null =
+        null;
+
+      const flushPendingAsStandalone = () => {
+        if (!pendingPrefix) return;
+        rawParts.push({
+          text: pendingPrefix.text,
+          startChar: pendingPrefix.startChar,
+          endChar: pendingPrefix.endChar,
+          isWord: true,
+        });
+        pendingPrefix = null;
+      };
+
+      for (const seg of segmenter.segment(text)) {
+        const part = seg.segment;
+        if (!part) continue;
+        const startChar = seg.index;
+        const endChar = startChar + part.length;
+
+        if (/^\s+$/.test(part)) {
+          flushPendingAsStandalone();
+          rawParts.push({ text: part, startChar, endChar, isWord: false });
+          continue;
+        }
+
+        if (seg.isWordLike) {
+          if (pendingPrefix) {
+            rawParts.push({
+              text: pendingPrefix.text + part,
+              startChar: pendingPrefix.startChar,
+              endChar,
+              isWord: true,
+            });
+            pendingPrefix = null;
+          } else {
+            rawParts.push({ text: part, startChar, endChar, isWord: true });
+          }
+          continue;
+        }
+
+        // Punctuation / symbols
+        if (OPENING_PUNCT_RE.test(part)) {
+          if (pendingPrefix) {
+            pendingPrefix.text += part;
+            pendingPrefix.endChar = endChar;
+          } else {
+            pendingPrefix = { text: part, startChar, endChar };
+          }
+        } else if (
+          !pendingPrefix &&
+          rawParts.length > 0 &&
+          rawParts[rawParts.length - 1].isWord
+        ) {
+          const prev = rawParts[rawParts.length - 1];
+          prev.text += part;
+          prev.endChar = endChar;
+        } else if (pendingPrefix) {
+          rawParts.push({
+            text: pendingPrefix.text + part,
+            startChar: pendingPrefix.startChar,
+            endChar,
+            isWord: true,
+          });
+          pendingPrefix = null;
+        } else {
+          rawParts.push({ text: part, startChar, endChar, isWord: true });
+        }
+      }
+
+      if (pendingPrefix) {
+        if (rawParts.length > 0 && rawParts[rawParts.length - 1].isWord) {
+          const prev = rawParts[rawParts.length - 1];
+          prev.text += pendingPrefix.text;
+          prev.endChar = pendingPrefix.endChar;
+        } else {
+          flushPendingAsStandalone();
+        }
+      }
+
+      if (rawParts.length > 0) {
+        return rawParts;
+      }
+    }
   }
 
-  const rawParts: Array<{ text: string; startChar: number; endChar: number; isWord: boolean }> = [];
   let match: RegExpExecArray | null;
   WORD_OR_SPACE_RE.lastIndex = 0;
 
@@ -93,6 +230,26 @@ export function tokenizeImmersiveText(text: string): ImmersiveToken[] {
       isWord: !/^\s+$/.test(part),
     });
   }
+
+  return rawParts;
+}
+
+/**
+ * Splits text into character-exact word and whitespace segments with weighted
+ * cumulative progress ranges in [0, 1] reflecting natural speech cadence.
+ * Supports Latin/diacritics (incl. Pāli), RTL (Arabic, Hebrew, Aramaic), Korean,
+ * and CJK (Japanese/Chinese via Intl.Segmenter).
+ * Results are LRU-cached so playback progress updates never re-run regexes.
+ */
+export function tokenizeImmersiveText(text: string): ImmersiveToken[] {
+  if (!text) return [];
+
+  const cached = IMMERSIVE_TOKEN_CACHE.get(text);
+  if (cached) {
+    return cached;
+  }
+
+  const rawParts = splitRawPartsMultilingual(text);
 
   const wordIndices: number[] = [];
   const wordWeights: number[] = [];
@@ -244,9 +401,9 @@ function getLineWeights(lines: string[]): number[] {
   return lines.map((line) => {
     const trimmed = line.trim();
     if (!trimmed) return 1;
-    const words = trimmed.split(/\s+/);
-    if (words.length === 0) return 1;
-    return words.reduce((acc, w) => acc + estimateTokenWeight(w, ""), 0);
+    const parts = splitRawPartsMultilingual(trimmed).filter((p) => p.isWord);
+    if (parts.length === 0) return 1;
+    return parts.reduce((acc, p) => acc + estimateTokenWeight(p.text, ""), 0);
   });
 }
 
@@ -302,11 +459,11 @@ function getCachedModernAlignment(
   let alignment = buildSegmentAlignment(origLines, modLines);
   if (!alignment) {
     const origSentences = originalText
-      .split(/(?<=[.!?])\s+/)
+      .split(/(?<=[.!?…。！？؟׃।])(?:\s+|$)/)
       .map((s) => s.trim())
       .filter(Boolean);
     const modSentences = modernText
-      .split(/(?<=[.!?])\s+/)
+      .split(/(?<=[.!?…。！？؟׃।])(?:\s*|(?=\S))/)
       .map((s) => s.trim())
       .filter(Boolean);
     alignment = buildSegmentAlignment(origSentences, modSentences);
@@ -366,17 +523,20 @@ export function computeSilentReadingDurationMs(
     emotion?: string;
   },
 ): number {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  const punctuationMatches = text.match(/[.!?;:,—–\n]/g)?.length || 0;
+  const wordCount = splitRawPartsMultilingual(text.trim()).filter(
+    (p) => p.isWord,
+  ).length;
+  const punctuationMatches =
+    text.match(/[.!?;:,—–。！？、，；：؛؟׃।\n]/g)?.length || 0;
   const safeSpeed = Math.max(0.4, readingSpeed || 1);
   if (options?.variablePacing === false) {
-    const staticWords = words.length + punctuationMatches * 0.2;
+    const staticWords = wordCount + punctuationMatches * 0.2;
     return Math.max(
       2000,
       Math.min(24000, (staticWords / (205 * safeSpeed)) * 60000),
     );
   }
-  const effectiveWords = words.length + punctuationMatches * 0.35;
+  const effectiveWords = wordCount + punctuationMatches * 0.35;
   return Math.max(
     2200,
     Math.min(24000, (effectiveWords / (205 * safeSpeed)) * 60000),

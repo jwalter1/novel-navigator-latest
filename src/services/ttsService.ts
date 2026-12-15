@@ -319,7 +319,7 @@ export async function generateSpeechDetailed(
   assetFilter: string = 'abridged',
   targetSpeed: number = 1.0,
   audioTag?: string,
-  options?: { cacheOnly?: boolean }
+  options?: { cacheOnly?: boolean; languageCode?: string }
 ): Promise<GeneratedSpeechResult> {
   const safeTargetSpeed =
     Number.isFinite(targetSpeed) && targetSpeed > 0 ? targetSpeed : 1.0;
@@ -338,6 +338,7 @@ export async function generateSpeechDetailed(
     const charId = characterId || "narrator";
     const defaultAssignment = charId === "narrator" ? DEFAULT_NARRATOR_VOICE : undefined;
     const voiceName: VoiceName = "ElevenLabs";
+    const requestedLangCode = options?.languageCode?.trim().toLowerCase() || "";
     
     let actualVoiceId = customVoiceId || "";
     
@@ -363,7 +364,14 @@ export async function generateSpeechDetailed(
           }
           await pendingConfig;
         }
-        actualVoiceId = VOICE_CONFIG_CACHE[configCacheKey]?.[charId]?.voiceId;
+        const cachedCharConfig = VOICE_CONFIG_CACHE[configCacheKey]?.[charId];
+        if (requestedLangCode && requestedLangCode !== "en") {
+          actualVoiceId =
+            cachedCharConfig?.voicesByLanguage?.[requestedLangCode]?.voiceId || "";
+        }
+        if (!actualVoiceId) {
+          actualVoiceId = cachedCharConfig?.voiceId;
+        }
       }
       if (!actualVoiceId) {
         actualVoiceId = defaultAssignment?.voiceId || "";

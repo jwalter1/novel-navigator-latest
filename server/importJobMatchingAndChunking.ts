@@ -47,6 +47,7 @@ export type ScratchPipelineStage =
   | "characters"
   | "unabridged"
   | "abridged"
+  | "original_language"
   | "validate"
   | "cover"
   | "sprites"

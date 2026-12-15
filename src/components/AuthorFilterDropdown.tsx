@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search, UserRound, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { shouldAutoFocusDropdownInput } from '../lib/platform';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface AuthorFilterDropdownProps {
   authors: string[];
@@ -31,6 +32,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
   isDarkMode,
   className,
 }) => {
+  const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -161,7 +163,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
 
   const triggerLabel = selectedAuthor
     ? `${selectedAuthor} (${selectedCount})`
-    : `All Authors (${authorCounts.all})`;
+    : `${t('allAuthors')} (${authorCounts.all})`;
 
   return (
     <div
@@ -257,7 +259,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                   setHighlightedIndex(0);
                 }}
                 onKeyDown={handleInputKeyDown}
-                placeholder="Filter authors…"
+                placeholder={t('filterAuthorsPlaceholder')}
                 aria-label="Filter authors list"
                 className={cn(
                   'w-full h-7.5 pl-7 pr-6 rounded-md border text-xs focus:outline-none focus:ring-1 focus:ring-amber-600',
@@ -301,13 +303,13 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                   isDarkMode ? 'text-[#9c9284]' : 'text-[#4a331f]',
                 )}
               >
-                No authors matching “{query.trim()}”
+                {t('noAuthorsMatching', { query: query.trim() })}
               </div>
             ) : (
               options.map((option, idx) => {
                 const isSelected = option === selectedAuthor;
                 const isHighlighted = idx === highlightedIndex;
-                const label = option ?? 'All Authors';
+                const label = option ?? t('allAuthors');
                 const count =
                   option === null
                     ? authorCounts.all

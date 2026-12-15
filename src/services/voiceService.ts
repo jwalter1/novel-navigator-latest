@@ -5,6 +5,15 @@ export interface VoiceAssignment {
   voiceId?: string; // ElevenLabs Voice ID
   voiceName?: string; // Human-readable ElevenLabs voice name (especially for Voice Library voices)
   voiceProvider?: string; // ElevenLabs
+  voicesByLanguage?: Record<
+    string,
+    {
+      voiceId: string;
+      voiceName?: string;
+      voiceProvider?: string;
+      updatedAt?: string;
+    }
+  >;
   tone?: string;
   updatedAt?: string;
 }

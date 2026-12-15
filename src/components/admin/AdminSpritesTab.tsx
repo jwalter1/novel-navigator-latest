@@ -1,8 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   CheckCircle,
+  ChevronDown,
+  ChevronUp,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -65,6 +67,8 @@ export function AdminSpritesTab({
   handleViewMetadata,
   handleDeleteAsset,
 }: AdminSpritesTabProps) {
+  const [isSpriteLogCollapsed, setIsSpriteLogCollapsed] = useState(false);
+
   return (
     <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -171,43 +175,64 @@ export function AdminSpritesTab({
       </div>
 
       {spriteResults.length > 0 && (
-        <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23]">
-          <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-            Sprite Generation Logs
-          </div>
-          <div className="p-4 space-y-1 max-h-[200px] overflow-y-auto font-mono text-[10px]">
-            {spriteResults.map((res) => (
-              <div
-                key={res.key}
-                className="flex items-center justify-between py-0.5 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
-              >
-                <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
-                  {res.key}
-                </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  {res.status === "pending" && (
-                    <span className="text-blue-500 animate-pulse">
-                      GENERATING...
-                    </span>
-                  )}
-                  {res.status === "success" && (
-                    <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
-                      <CheckCircle className="w-3 h-3" />{" "}
-                      {res.message || "SUCCESS"}
-                    </span>
-                  )}
-                  {res.status === "skipped" && (
-                    <span className="text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 opacity-60">
-                      EXISTS
-                    </span>
-                  )}
-                  {res.status === "error" && (
-                    <span className="text-red-500 dark:text-red-400">ERROR</span>
-                  )}
+        <div className="bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsSpriteLogCollapsed((prev) => !prev)}
+            aria-expanded={!isSpriteLogCollapsed}
+            className={cn(
+              "w-full px-4 py-2 bg-[#c8af89] dark:bg-[#141210] flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#bfa37b] dark:hover:bg-[#1b1714] transition-colors",
+              !isSpriteLogCollapsed &&
+                "border-b border-[#96784e] dark:border-[#352c23]",
+            )}
+          >
+            <span className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-[#3a2714] dark:text-[#e6cfb0]">
+              {isSpriteLogCollapsed ? (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              )}
+              Sprite Generation Logs ({spriteResults.length})
+            </span>
+            <span className="text-[10px] font-mono text-[#4a3928] dark:text-[#b5a795]">
+              {isSpriteLogCollapsed ? "Show" : "Hide"}
+            </span>
+          </button>
+          {!isSpriteLogCollapsed && (
+            <div className="p-4 space-y-1 max-h-[200px] overflow-y-auto font-mono text-[10px]">
+              {spriteResults.map((res) => (
+                <div
+                  key={res.key}
+                  className="flex items-center justify-between py-0.5 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
+                >
+                  <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
+                    {res.key}
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {res.status === "pending" && (
+                      <span className="text-blue-500 animate-pulse">
+                        GENERATING...
+                      </span>
+                    )}
+                    {res.status === "success" && (
+                      <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
+                        <CheckCircle className="w-3 h-3" />{" "}
+                        {res.message || "SUCCESS"}
+                      </span>
+                    )}
+                    {res.status === "skipped" && (
+                      <span className="text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 opacity-60">
+                        EXISTS
+                      </span>
+                    )}
+                    {res.status === "error" && (
+                      <span className="text-red-500 dark:text-red-400">ERROR</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

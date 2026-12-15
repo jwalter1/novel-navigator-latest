@@ -59,6 +59,7 @@ import {
   lookupOriginalPageLengthWithGrounding,
   lookupOriginalPageLengthsBatchWithGrounding,
   matchAndAuditElevenLabsVoices,
+  matchAndAuditOriginalLanguageVoices,
   normalizeOriginalPageLength,
   optimizeCoverWithImageMagick,
   optimizeSpriteWithImageMagick,
@@ -118,6 +119,7 @@ export {
   lookupOriginalPageLengthWithGrounding,
   lookupOriginalPageLengthsBatchWithGrounding,
   matchAndAuditElevenLabsVoices,
+  matchAndAuditOriginalLanguageVoices,
   normalizeOriginalPageLength,
   optimizeCoverWithImageMagick,
   optimizeSpriteWithImageMagick,
@@ -154,6 +156,13 @@ export interface ReimportPreservationOptions {
   cleanStaleAudio: boolean;
   cleanStaleSceneBackgrounds: boolean;
   useAdaptiveSourceParser: boolean;
+  /**
+   * When true, skips all English source analysis and book reworking. Loads the existing
+   * published chapters, characters, and metadata directly from S3, attaches verbatim
+   * original-language text (and optional native-language voices), and preserves every
+   * other part of the book untouched.
+   */
+  nativeLanguageOnly?: boolean;
 }
 
 export const DEFAULT_REIMPORT_PRESERVATION_OPTIONS: ReimportPreservationOptions = {
@@ -165,6 +174,7 @@ export const DEFAULT_REIMPORT_PRESERVATION_OPTIONS: ReimportPreservationOptions 
   cleanStaleAudio: true,
   cleanStaleSceneBackgrounds: true,
   useAdaptiveSourceParser: true,
+  nativeLanguageOnly: false,
 };
 
 export function normalizeReimportPreservationOptions(
@@ -172,6 +182,20 @@ export function normalizeReimportPreservationOptions(
 ): ReimportPreservationOptions {
   if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS };
+  }
+  const nativeLanguageOnly = Boolean(raw.nativeLanguageOnly);
+  if (nativeLanguageOnly) {
+    return {
+      preserveCover: true,
+      preserveThematicBackgrounds: true,
+      preserveSpritesAndCharacterIds: true,
+      preserveVoices: true,
+      preserveMetadata: true,
+      cleanStaleAudio: false,
+      cleanStaleSceneBackgrounds: false,
+      useAdaptiveSourceParser: false,
+      nativeLanguageOnly: true,
+    };
   }
   return {
     preserveCover: raw.preserveCover !== false,
@@ -182,6 +206,7 @@ export function normalizeReimportPreservationOptions(
     cleanStaleAudio: raw.cleanStaleAudio !== false,
     cleanStaleSceneBackgrounds: raw.cleanStaleSceneBackgrounds !== false,
     useAdaptiveSourceParser: raw.useAdaptiveSourceParser !== false,
+    nativeLanguageOnly: false,
   };
 }
 
@@ -204,6 +229,10 @@ export interface ReimportSnapshot {
     hasWikipediaUrl: boolean;
     hasTranslatedBy: boolean;
     hasOriginalPageLength: boolean;
+    hasOriginalLanguageText: boolean;
+    originalLanguage?: string | null;
+    originalLanguageCode?: string | null;
+    originalLanguageSourceUrl?: string | null;
     canPreserveDirectly: boolean;
   };
   cover: {
@@ -225,6 +254,7 @@ export interface ReimportSnapshot {
     principalCharacterIds: string[];
     validVoiceCharacterIds: string[];
     invalidOrMissingVoiceIds: string[];
+    originalLanguageVoiceCount?: number;
     sparseProfileIds: string[];
     spriteCharacterIds: string[];
     principalSpriteCharacterIds: string[];
@@ -495,11 +525,20 @@ export async function captureReimportSnapshot(params: {
   const validVoiceCharacterIds: string[] = [];
   const invalidOrMissingVoiceIds: string[] = [];
   const sparseProfileIds: string[] = [];
+  let originalLanguageVoiceCount = 0;
+  const snapOrigLangCode = metadata?.originalLanguageCode?.trim().toLowerCase() || "";
   for (const [cid, c] of Object.entries(characters)) {
     if (isValidElevenLabsVoiceId(c?.voiceId) && c?.voiceProvider === "ElevenLabs") {
       validVoiceCharacterIds.push(cid);
     } else {
       invalidOrMissingVoiceIds.push(cid);
+    }
+    if (
+      snapOrigLangCode &&
+      c?.voicesByLanguage?.[snapOrigLangCode]?.voiceId &&
+      isValidElevenLabsVoiceId(c.voicesByLanguage[snapOrigLangCode].voiceId)
+    ) {
+      originalLanguageVoiceCount += 1;
     }
     if (
       cid !== "narrator" &&
@@ -541,6 +580,10 @@ export async function captureReimportSnapshot(params: {
       hasTranslatedBy: Boolean(metadata?.translatedBy),
       hasOriginalPageLength:
         typeof metadata?.originalPageLength === "number" && metadata.originalPageLength > 0,
+      hasOriginalLanguageText: Boolean(metadata?.hasOriginalLanguageText),
+      originalLanguage: metadata?.originalLanguage || null,
+      originalLanguageCode: metadata?.originalLanguageCode || null,
+      originalLanguageSourceUrl: metadata?.originalLanguageSourceUrl || null,
       canPreserveDirectly,
     },
     cover: {
@@ -562,6 +605,7 @@ export async function captureReimportSnapshot(params: {
       principalCharacterIds,
       validVoiceCharacterIds,
       invalidOrMissingVoiceIds,
+      originalLanguageVoiceCount,
       sparseProfileIds,
       spriteCharacterIds: Array.from(spriteCharIds),
       principalSpriteCharacterIds,

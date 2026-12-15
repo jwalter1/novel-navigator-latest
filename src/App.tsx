@@ -53,6 +53,7 @@ import {
   Music,
   Film,
   Share2,
+  Languages,
 } from "lucide-react";
 import type { QuoteSharePayload } from "./lib/quoteImageGenerator";
 
@@ -60,6 +61,8 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useModalMaximizeMap } from "./components/ModalMaximizeButton";
 import { cn } from "@/lib/utils";
+import { useLanguage } from "./contexts/LanguageContext";
+import { useNovelOutlineTranslation } from "./hooks/useTranslatedTexts";
 import {
   TextOffsetRange,
   SelectionHandleCoords,
@@ -204,7 +207,9 @@ import {
   getNovelData,
   isWindowUnloading,
   NOVELS_METADATA,
+  OfflineBookUnavailableError,
 } from "./data/bookData";
+import { isAppOffline } from "./services/offlineModeService";
 import {
   matchQuoteToChapters,
   normalizeHighlightKey,
@@ -221,7 +226,11 @@ import {
   AppDomainProvider,
   type AppDomainContextValue,
 } from "./contexts/AppDomainContext";
-import { useUIStore } from "./stores/useUIStore";
+import {
+  useUIStore,
+  readStoredAdminPanelOpen,
+  DEFAULT_ADMIN_NOVEL_ID,
+} from "./stores/useUIStore";
 import { useReaderStore } from "./stores/useReaderStore";
 import { resolveJumpCoordinates } from "./lib/readerJumpResolver";
 import {
@@ -489,6 +498,7 @@ export default function App() {
     setAdminActiveTab,
     adminNovelId,
     setAdminNovelId,
+    setIsOfflineLibraryModalOpen,
   } = useUIStore();
 
   const {
@@ -874,6 +884,7 @@ export default function App() {
     allMetadata,
     setAllMetadata,
     isCatalogLoading,
+    hasLoadedFullCatalog,
     archivedNovelIds,
     visibleLibraryMetadata,
     availableNovelsFilters,
@@ -940,6 +951,33 @@ export default function App() {
     ambientSoundscape,
     ambientVolume,
   });
+
+  const shouldRestoreAdminPanelRef = useRef<boolean>(readStoredAdminPanelOpen());
+  const hasRestoredAdminPanelRef = useRef<boolean>(false);
+  const wasAdminRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (isAdmin) {
+      wasAdminRef.current = true;
+      if (
+        shouldRestoreAdminPanelRef.current &&
+        !hasRestoredAdminPanelRef.current
+      ) {
+        hasRestoredAdminPanelRef.current = true;
+        setIsAdminOpen(true);
+      }
+    } else if (wasAdminRef.current) {
+      wasAdminRef.current = false;
+      setIsAdminOpen(false);
+    }
+  }, [isAdmin, setIsAdminOpen]);
+
+  useEffect(() => {
+    if (!hasLoadedFullCatalog || allMetadata.length === 0) return;
+    if (!allMetadata.some((m) => m.id === adminNovelId)) {
+      setAdminNovelId(allMetadata[0].id);
+    }
+  }, [hasLoadedFullCatalog, allMetadata, adminNovelId, setAdminNovelId]);
 
   const {
     isReadingPaused,
@@ -1133,6 +1171,14 @@ export default function App() {
   );
 
   const chapters = useMemo(() => novel?.chapters || EMPTY_ARRAY, [novel]);
+  const { t, language, translateBookText } = useLanguage();
+  const trNovel = useNovelOutlineTranslation({
+    metadata: activeTitleMetadata,
+    chapters: isActiveNovelLoaded ? chapters : undefined,
+    currentChapterIndex,
+    enabled: Boolean(selectedNovelId),
+    includeAllChapters: false,
+  });
   const { totalBookDialogues, currentAbsoluteDialogueIndex } = useMemo(() => {
     if (!chapters || chapters.length === 0)
       return { totalBookDialogues: 0, currentAbsoluteDialogueIndex: 0 };
@@ -1500,15 +1546,19 @@ export default function App() {
           if (isCancelled || isWindowUnloading()) {
             return;
           }
-          const isTransientNetworkError =
-            error instanceof TypeError ||
-            (error instanceof Error && /Failed to fetch|Load failed|NetworkError/i.test(error.message));
-          if (isTransientNetworkError) {
-            console.warn("Temporary network interruption while loading novel:", error);
-            setNovelLoadError("Connection interrupted while loading this book. Please try again.");
+          if (error instanceof OfflineBookUnavailableError) {
+            setNovelLoadError(error.message);
           } else {
-            console.error("Failed to load novel:", error);
-            setNovelLoadError("Unable to load this book right now. Please try again.");
+            const isTransientNetworkError =
+              error instanceof TypeError ||
+              (error instanceof Error && /Failed to fetch|Load failed|NetworkError/i.test(error.message));
+            if (isTransientNetworkError) {
+              console.warn("Temporary network interruption while loading novel:", error);
+              setNovelLoadError("Connection interrupted while loading this book. Please try again.");
+            } else {
+              console.error("Failed to load novel:", error);
+              setNovelLoadError("Unable to load this book right now. Please try again.");
+            }
           }
         } finally {
           if (!isCancelled) {
@@ -2498,7 +2548,7 @@ Keep the response concise and formatted with markdown.`;
               if (assignments.sprites) {
                 const validSprites: Record<string, string> = {};
                 Object.entries(assignments.sprites).forEach(([k, v]) => {
-                  if (typeof v === "string" && !v.includes("_hist_")) {
+                  if (typeof v === "string" && !v.includes("_hist_") && !v.toLowerCase().includes("/_archive/")) {
                     validSprites[k] = v;
                   }
                 });
@@ -2551,7 +2601,10 @@ Keep the response concise and formatted with markdown.`;
               if (!filename) continue;
 
               if (filename.toLowerCase().endsWith(".jpg")) {
-                if (!filename.includes("_hist_")) {
+                if (
+                  !filename.includes("_hist_") &&
+                  !String(item.key || "").toLowerCase().includes("/_archive/")
+                ) {
                   const charId = filename.replace(/\.jpg$/i, "");
                   if (charId && charId !== "narrator") {
                     s3Sprites[charId] = item.url;
@@ -5853,10 +5906,15 @@ Keep the response concise and formatted with markdown.`;
         }
         data.updatedAt = new Date().toISOString();
 
-        await uploadMetadata(assignmentsKey, data);
-        console.log(
-          `[AssetManager] Persisted sprite assignment for ${charId} to assignments.json`,
-        );
+        if (
+          (isAdmin || isAdminUser(userRef.current || auth.currentUser)) &&
+          !isAppOffline()
+        ) {
+          await uploadMetadata(assignmentsKey, data);
+          console.log(
+            `[AssetManager] Persisted sprite assignment for ${charId} to assignments.json`,
+          );
+        }
       } catch (err) {
         console.warn("Failed to persist sprite assignment:", err);
       }
@@ -5864,7 +5922,7 @@ Keep the response concise and formatted with markdown.`;
       // Bump version to force global UI refresh
       setAssetVersion(Date.now());
     },
-    [selectedNovelId, assetFilter],
+    [selectedNovelId, assetFilter, isAdmin],
   );
 
   const generateSprite = async (
@@ -5872,6 +5930,15 @@ Keep the response concise and formatted with markdown.`;
     force = false,
     additionalPrompt = "",
   ) => {
+    if (
+      !isAdmin &&
+      !isAdminUser(userRef.current || auth.currentUser)
+    ) {
+      return;
+    }
+    if (isAppOffline()) {
+      return;
+    }
     if (
       !novel ||
       !charId ||
@@ -6031,8 +6098,8 @@ Keep the response concise and formatted with markdown.`;
     const loadHistory = async () => {
       let history = await getSpriteHistory(charId);
 
-      // If local history is empty, try S3
-      if (history.length === 0) {
+      // If local history is empty, try S3 when online
+      if (history.length === 0 && !isAppOffline()) {
         try {
           console.log(
             `Checking S3 history for ${charId} in novel ${effectNovelId}`,
@@ -6108,45 +6175,52 @@ Keep the response concise and formatted with markdown.`;
           return;
         }
 
-        // 3. Check S3 (shared/persistent)
-        try {
-          console.log(
-            `Checking S3 for sprite: ${charId} (Novel: ${effectNovelId})`,
-          );
-          const response = await fetch(
-            `/api/s3/exists?key=novels/${effectNovelId}/sprites/${charId}.jpg`,
-          );
-          if (cancelled || selectedNovelIdRef.current !== effectNovelId) return;
+        // 3. Check S3 (shared/persistent) when online
+        if (!isAppOffline()) {
+          try {
+            console.log(
+              `Checking S3 for sprite: ${charId} (Novel: ${effectNovelId})`,
+            );
+            const response = await fetch(
+              `/api/s3/exists?key=novels/${effectNovelId}/sprites/${charId}.jpg`,
+            );
+            if (cancelled || selectedNovelIdRef.current !== effectNovelId) return;
 
-          const data =
-            response.ok &&
-            (response.headers.get("content-type") || "").includes("json")
-              ? await response.json().catch(() => null)
-              : null;
-          if (data?.exists && data.url) {
-            console.log(`Found sprite for ${charId} in S3: ${data.url}`);
-            setGeneratedSprites((prev) => ({ ...prev, [charId]: data.url }));
-            // Also save to local cache for next time
-            await saveToCache("sprites", charId, data.url);
+            const data =
+              response.ok &&
+              (response.headers.get("content-type") || "").includes("json")
+                ? await response.json().catch(() => null)
+                : null;
+            if (data?.exists && data.url) {
+              console.log(`Found sprite for ${charId} in S3: ${data.url}`);
+              setGeneratedSprites((prev) => ({ ...prev, [charId]: data.url }));
+              // Also save to local cache for next time
+              await saveToCache("sprites", charId, data.url);
 
-            // Ensure it's in history
-            setSpriteHistory((prev) => {
-              const current = prev[charId] || [];
-              if (current.includes(data.url)) return prev;
-              const newHistory = [data.url, ...current].slice(0, 10);
-              saveSpriteHistory(charId, newHistory);
-              return { ...prev, [charId]: newHistory };
-            });
-            return;
+              // Ensure it's in history
+              setSpriteHistory((prev) => {
+                const current = prev[charId] || [];
+                if (current.includes(data.url)) return prev;
+                const newHistory = [data.url, ...current].slice(0, 10);
+                saveSpriteHistory(charId, newHistory);
+                return { ...prev, [charId]: newHistory };
+              });
+              return;
+            }
+          } catch (e) {
+            console.error("Error checking S3 for sprite:", e);
           }
-        } catch (e) {
-          console.error("Error checking S3 for sprite:", e);
         }
 
         if (cancelled || selectedNovelIdRef.current !== effectNovelId) return;
 
-        // 4. Generate if not found anywhere
-        if (!generatedSpritesRef.current[charId] && !isGeneratingRef.current[charId]) {
+        // 4. Auto-generate missing sprites only for the authenticated site admin while online
+        if (
+          isAdmin &&
+          !isAppOffline() &&
+          !generatedSpritesRef.current[charId] &&
+          !isGeneratingRef.current[charId]
+        ) {
           console.log(
             `Sprite for ${charId} not found in cache or S3, generating new one...`,
           );
@@ -6163,7 +6237,7 @@ Keep the response concise and formatted with markdown.`;
     return () => {
       cancelled = true;
     };
-  }, [currentCharacter?.id, selectedNovelId]);
+  }, [currentCharacter?.id, selectedNovelId, isAdmin]);
 
   // Background-load and warm all character sprites for the active novel without blocking view load or audio
   const bgPreloadedSpriteKeysRef = useRef<Set<string>>(new Set());
@@ -6486,16 +6560,38 @@ Keep the response concise and formatted with markdown.`;
     setIsAudioPaused(false);
     setErrorMessage(null);
     try {
+      const activeOrigLangCode =
+        language !== "en" &&
+        translateBookText &&
+        activeTitleMetadata?.originalLanguageCode &&
+        activeTitleMetadata.originalLanguageCode.toLowerCase() === language.toLowerCase()
+          ? activeTitleMetadata.originalLanguageCode.toLowerCase()
+          : "";
+      const spokenText =
+        activeOrigLangCode && currentDialogue.originalLanguageText?.trim()
+          ? currentDialogue.originalLanguageText.trim()
+          : currentDialogue.text;
+      const targetVoiceChar = currentCharacter || (characters as any)?.narrator;
+      const localizedVoiceId = activeOrigLangCode
+        ? targetVoiceChar?.voicesByLanguage?.[activeOrigLangCode]?.voiceId
+        : undefined;
       const voiceOverride = currentCharacter?.id
         ? voiceOverrides[currentCharacter.id]
         : voiceOverrides["narrator"];
-      const customVoiceId = currentCharacter?.id
-        ? voiceIdOverrides[currentCharacter.id] || currentCharacter.voiceId
-        : voiceIdOverrides["narrator"];
+      const customVoiceId = activeOrigLangCode
+        ? localizedVoiceId ||
+          (activeTitleMetadata?.hasOriginalLanguageVoices
+            ? undefined
+            : currentCharacter?.id
+              ? voiceIdOverrides[currentCharacter.id] || currentCharacter.voiceId
+              : voiceIdOverrides["narrator"])
+        : currentCharacter?.id
+          ? voiceIdOverrides[currentCharacter.id] || currentCharacter.voiceId
+          : voiceIdOverrides["narrator"];
       const nextDialogueInScene =
         currentScene?.dialogue?.[currentDialogueIndex + 1];
       const passageCadenceInput = {
-        text: currentDialogue.text,
+        text: spokenText,
         characterId: currentDialogue.characterId,
         nextCharacterId: nextDialogueInScene?.characterId,
         emotion: currentDialogue.emotion,
@@ -6512,7 +6608,7 @@ Keep the response concise and formatted with markdown.`;
         character: currentCharacter,
       });
       const speechResult = await generateSpeechDetailed(
-        currentDialogue.text,
+        spokenText,
         currentDialogue.characterId,
         voiceOverride,
         force,
@@ -6530,6 +6626,7 @@ Keep the response concise and formatted with markdown.`;
         assetFilter,
         effectiveSpeed,
         dialogueAudioTag,
+        activeOrigLangCode ? { languageCode: activeOrigLangCode } : undefined,
       );
       clearLoadingTimer();
 
@@ -6963,11 +7060,31 @@ Keep the response concise and formatted with markdown.`;
         const charObj = dialogue.characterId
           ? (characters as any)[dialogue.characterId]
           : undefined;
+        const activeOrigLangCode =
+          language !== "en" &&
+          translateBookText &&
+          activeTitleMetadata?.originalLanguageCode &&
+          activeTitleMetadata.originalLanguageCode.toLowerCase() === language.toLowerCase()
+            ? activeTitleMetadata.originalLanguageCode.toLowerCase()
+            : "";
+        const spokenText =
+          activeOrigLangCode && dialogue.originalLanguageText?.trim()
+            ? dialogue.originalLanguageText.trim()
+            : dialogue.text;
         const voiceKey = charObj?.id || "narrator";
+        const targetVoiceChar = charObj || (characters as any)?.narrator;
+        const localizedVoiceId = activeOrigLangCode
+          ? targetVoiceChar?.voicesByLanguage?.[activeOrigLangCode]?.voiceId
+          : undefined;
         const voiceOverride = voiceOverrides[voiceKey];
-        const customVoiceId = voiceIdOverrides[voiceKey] || charObj?.voiceId;
+        const customVoiceId = activeOrigLangCode
+          ? localizedVoiceId ||
+            (activeTitleMetadata?.hasOriginalLanguageVoices
+              ? undefined
+              : voiceIdOverrides[voiceKey] || charObj?.voiceId)
+          : voiceIdOverrides[voiceKey] || charObj?.voiceId;
         const effectiveSpeed = computeEffectiveNarrationSpeed({
-          text: dialogue.text,
+          text: spokenText,
           characterId: dialogue.characterId,
           nextCharacterId: scene?.dialogue?.[dialogueIdx + 1]?.characterId,
           emotion: dialogue.emotion,
@@ -6982,7 +7099,7 @@ Keep the response concise and formatted with markdown.`;
         });
 
         return await generateSpeechDetailed(
-          dialogue.text,
+          spokenText,
           dialogue.characterId,
           voiceOverride,
           false,
@@ -6993,7 +7110,9 @@ Keep the response concise and formatted with markdown.`;
           assetFilter,
           effectiveSpeed,
           dialogueAudioTag,
-          options,
+          activeOrigLangCode
+            ? { ...options, languageCode: activeOrigLangCode }
+            : options,
         );
       } catch {
         // Silent fail for audio preloading
@@ -7010,6 +7129,10 @@ Keep the response concise and formatted with markdown.`;
       assetFilter,
       readingSpeed,
       isVariableNarrationPacing,
+      language,
+      translateBookText,
+      activeTitleMetadata?.originalLanguageCode,
+      activeTitleMetadata?.hasOriginalLanguageVoices,
     ],
   );
 
@@ -8696,7 +8819,7 @@ Keep the response concise and formatted with markdown.`;
               startGame();
             }}
           >
-            Skip Intro
+            {t("skipIntro")}
           </Button>
         </div>
       );
@@ -8774,7 +8897,7 @@ Keep the response concise and formatted with markdown.`;
               }}
             >
               <ChevronLeft className="w-4 h-4 shrink-0" />
-              <span>Back to Library</span>
+              <span>{t("backToLibraryFull")}</span>
             </Button>
 
             {selectedNovelId && (
@@ -8795,8 +8918,8 @@ Keep the response concise and formatted with markdown.`;
                 )}
                 title={
                   currentlyReadingNovelIds.includes(selectedNovelId)
-                    ? "Remove from Currently Reading shelf"
-                    : "Add to Currently Reading shelf"
+                    ? t("removeFromCurrentlyReading")
+                    : t("addToCurrentlyReading")
                 }
               >
                 {currentlyReadingNovelIds.includes(selectedNovelId) ? (
@@ -8806,8 +8929,8 @@ Keep the response concise and formatted with markdown.`;
                 )}
                 <span>
                   {currentlyReadingNovelIds.includes(selectedNovelId)
-                    ? "Currently Reading"
-                    : "Mark Currently Reading"}
+                    ? t("currentlyReading")
+                    : t("markCurrentlyReading")}
                 </span>
               </Button>
             )}
@@ -8821,7 +8944,7 @@ Keep the response concise and formatted with markdown.`;
                   isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                 )}
               >
-                Loading Novel Data...
+                {t("loadingNovelData")}
               </p>
             </div>
           ) : !activeTitleMetadata ? (
@@ -8834,14 +8957,24 @@ Keep the response concise and formatted with markdown.`;
               >
                 {novelLoadError || "Unable to load this book right now. Please try again."}
               </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setNovelReloadNonce((n) => n + 1)}
-                className="rounded-none uppercase tracking-widest text-xs cursor-pointer"
-              >
-                Retry Loading Book
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setNovelReloadNonce((n) => n + 1)}
+                  className="rounded-none uppercase tracking-widest text-xs cursor-pointer"
+                >
+                  {t("retryLoadingBook")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsOfflineLibraryModalOpen(true)}
+                  className="rounded-none uppercase tracking-widest text-xs cursor-pointer"
+                >
+                  {t("offlineLibrary")}
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="flex flex-col md:flex-row items-center md:items-start gap-8 md:gap-10">
@@ -8861,10 +8994,12 @@ Keep the response concise and formatted with markdown.`;
                     onMouseEnter={handleTitleCoverHoverStart}
                     onMouseLeave={handleTitleCoverHoverEnd}
                     title={wrapTooltipTwoLines(
-                      getQuickBookOverview(
-                        activeTitleMetadata.id,
-                        activeTitleMetadata.description,
-                      ) || activeTitleMetadata.title,
+                      trNovel(
+                        getQuickBookOverview(
+                          activeTitleMetadata.id,
+                          activeTitleMetadata.description,
+                        ) || activeTitleMetadata.title,
+                      ),
                     )}
                     className="relative w-48 sm:w-56 md:w-64 aspect-[2/3] rounded-lg overflow-hidden shadow-2xl shadow-black/40 ring-1 ring-black/10 dark:ring-white/10 bg-black/10 dark:bg-black/40 flex items-center justify-center"
                   >
@@ -8888,7 +9023,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
                         <img
                           src={resolveDirectMediaUrl(titleCoverUrl)}
-                          alt={activeTitleMetadata.title}
+                          alt={trNovel(activeTitleMetadata.title)}
                           fetchPriority="high"
                           decoding="async"
                           referrerPolicy="no-referrer"
@@ -8916,8 +9051,8 @@ Keep the response concise and formatted with markdown.`;
                       </>
                     ) : (
                       <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-[#2c251f] to-[#141210] text-[#f5efe6]">
-                        <span className="text-[10px] uppercase tracking-widest opacity-60">Visual Novel</span>
-                        <p className="mt-2 text-base font-bold line-clamp-3">{activeTitleMetadata.title}</p>
+                        <span className="text-[10px] uppercase tracking-widest opacity-60">{t("visualMode")}</span>
+                        <p className="mt-2 text-base font-bold line-clamp-3">{trNovel(activeTitleMetadata.title)}</p>
                         <p className="mt-1 text-xs italic opacity-80">{activeTitleMetadata.author}</p>
                       </div>
                     )}
@@ -8983,9 +9118,9 @@ Keep the response concise and formatted with markdown.`;
                     >
                       {titleCoverVideoUrl && !titleCoverVideoFailed
                         ? isHoveringTitleCover
-                          ? "Animated Cover"
-                          : "Hover to Animate"
-                        : "Cover Illustration"}
+                          ? t("animatedCover")
+                          : t("hoverToAnimate")
+                        : t("coverIllustration")}
                     </span>
                   </div>
 
@@ -9048,7 +9183,7 @@ Keep the response concise and formatted with markdown.`;
                       isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]",
                     )}
                   >
-                    {activeTitleMetadata.title}
+                    {trNovel(activeTitleMetadata.title)}
                   </h1>
                   <p
                     className={cn(
@@ -9057,7 +9192,7 @@ Keep the response concise and formatted with markdown.`;
                       isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                     )}
                   >
-                    By {activeTitleMetadata.author}
+                    {t("byAuthor", { author: activeTitleMetadata.author })}
                     {activeTitleMetadata.translatedBy && (
                       <span
                         className={cn(
@@ -9065,14 +9200,14 @@ Keep the response concise and formatted with markdown.`;
                           isDarkMode ? "text-[#a89b8b]" : "text-[#6e6254]",
                         )}
                       >
-                        · Translated by {activeTitleMetadata.translatedBy}
+                        · {t("translatedBy", { translator: activeTitleMetadata.translatedBy })}
                       </span>
                     )}
                   </p>
 
                   {activeTitleGenres.length > 0 && (
                     <div
-                      aria-label={activeTitleGenres.length > 1 ? "Genres" : "Genre"}
+                      aria-label={activeTitleGenres.length > 1 ? t("genresLabel") : t("genreLabel")}
                       className={cn(
                         "mb-3.5 pb-3 border-b flex flex-wrap items-baseline justify-center md:justify-start gap-x-2 gap-y-1 max-w-xl",
                         isDarkMode ? "border-white/10" : "border-[#8c5a2b]/20",
@@ -9084,7 +9219,7 @@ Keep the response concise and formatted with markdown.`;
                           isDarkMode ? "text-[#9c9081]" : "text-[#6b4d32]",
                         )}
                       >
-                        {activeTitleGenres.length > 1 ? "Genres:" : "Genre:"}
+                        {activeTitleGenres.length > 1 ? t("genresLabel") : t("genreLabel")}
                       </span>
                       {activeTitleGenres.map((genre, idx) => (
                         <span
@@ -9097,7 +9232,7 @@ Keep the response concise and formatted with markdown.`;
                               isDarkMode ? "text-amber-200/95" : "text-[#4a2e16]",
                             )}
                           >
-                            {genre}
+                            {trNovel(genre)}
                           </span>
                           {idx < activeTitleGenres.length - 1 && (
                             <span
@@ -9122,7 +9257,7 @@ Keep the response concise and formatted with markdown.`;
                         isDarkMode ? "text-[#cfc7bc]/90" : "text-[#332112]",
                       )}
                     >
-                      {activeTitleMetadata.description}
+                      {trNovel(activeTitleMetadata.description)}
                     </p>
                   )}
 
@@ -9148,11 +9283,54 @@ Keep the response concise and formatted with markdown.`;
                             )}
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <span>Read Original Source Reference</span>
+                            <span>{t("readOriginalSource")}</span>
                             <ExternalLink className="w-3.5 h-3.5 opacity-80" />
                           </a>
                         );
                       })()}
+                      {activeTitleMetadata.hasOriginalLanguageText &&
+                        activeTitleMetadata.originalLanguage &&
+                        (() => {
+                          const rawOrigUrl = activeTitleMetadata.originalLanguageSourceUrl?.trim() || "";
+                          const safeOrigUrl = /^https?:\/\//i.test(rawOrigUrl) ? rawOrigUrl : null;
+                          const label = `${trNovel(activeTitleMetadata.originalLanguage)}${
+                            activeTitleMetadata.originalLanguageSourceLabel
+                              ? ` · ${activeTitleMetadata.originalLanguageSourceLabel}`
+                              : ""
+                          }${
+                            activeTitleMetadata.hasOriginalLanguageVoices
+                              ? " · Native Voices"
+                              : ""
+                          }`;
+                          return safeOrigUrl ? (
+                            <a
+                              href={safeOrigUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={cn(
+                                "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
+                                isDarkMode
+                                  ? "text-emerald-300/90 hover:text-emerald-200"
+                                  : "text-emerald-800 hover:text-emerald-950",
+                              )}
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <Languages className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                              <span>{label}</span>
+                              <ExternalLink className="w-3 h-3 opacity-80" />
+                            </a>
+                          ) : (
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1.5 text-xs font-sans font-medium whitespace-nowrap",
+                                isDarkMode ? "text-emerald-300/90" : "text-emerald-800",
+                              )}
+                            >
+                              <Languages className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                              <span>{label}</span>
+                            </span>
+                          );
+                        })()}
                       {activeTitleMetadata.goodreadsRating !== undefined && (
                         <a
                           href={
@@ -9186,7 +9364,7 @@ Keep the response concise and formatted with markdown.`;
                             )}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title={`Search YouTube for "${activeTitleMetadata.title}"`}
+                            title={`${t("searchOnYouTube")}: "${trNovel(activeTitleMetadata.title)}"`}
                             className={cn(
                               "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
                               isDarkMode
@@ -9203,7 +9381,7 @@ Keep the response concise and formatted with markdown.`;
                             >
                               <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
                             </svg>
-                            <span>Search on YouTube</span>
+                            <span>{t("searchOnYouTube")}</span>
                             <ExternalLink className="w-3 h-3 opacity-80" />
                           </a>
                           <a
@@ -9267,7 +9445,7 @@ Keep the response concise and formatted with markdown.`;
                                 : "text-[#4a331f] hover:text-[#1b1109]",
                           )}
                         >
-                          Unabridged
+                          {t("unabridged")}
                         </button>
                       )}
                       {(!activeTitleMetadata.allowedVersions ||
@@ -9291,7 +9469,7 @@ Keep the response concise and formatted with markdown.`;
                                 : "text-[#4a331f] hover:text-[#1b1109]",
                           )}
                         >
-                          Abridged
+                          {t("abridged")}
                         </button>
                       )}
                     </div>
@@ -9307,7 +9485,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
                       >
                         <BookOpen className="w-3.5 h-3.5 text-[#8c5319] dark:text-amber-500 shrink-0" />
-                        <span>Total Pages:</span>
+                        <span>{t("totalPagesLabel")}</span>
                         <span
                           className={cn(
                             "font-bold tabular-nums",
@@ -9315,7 +9493,7 @@ Keep the response concise and formatted with markdown.`;
                           )}
                         >
                           {novelTotalPages.toLocaleString()}{" "}
-                          {novelTotalPages === 1 ? "page" : "pages"}
+                          {novelTotalPages === 1 ? t("page") : t("pages")}
                         </span>
                       </div>
 
@@ -9327,9 +9505,9 @@ Keep the response concise and formatted with markdown.`;
                               "flex items-center gap-1.5 tabular-nums",
                               isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                             )}
-                            title="Published print page count of the original book"
+                            title={t("originalBookLabel")}
                           >
-                            <span>Original Book:</span>
+                            <span>{t("originalBookLabel")}</span>
                             <span
                               className={cn(
                                 "font-bold",
@@ -9337,7 +9515,7 @@ Keep the response concise and formatted with markdown.`;
                               )}
                             >
                               {activeTitleMetadata.originalPageLength.toLocaleString()}{" "}
-                              {activeTitleMetadata.originalPageLength === 1 ? "page" : "pages"}
+                              {activeTitleMetadata.originalPageLength === 1 ? t("page") : t("pages")}
                             </span>
                           </div>
                         )}
@@ -9350,13 +9528,15 @@ Keep the response concise and formatted with markdown.`;
                         )}
                       >
                         <Clock className="w-3.5 h-3.5 text-[#8c5319] dark:text-amber-500 shrink-0" />
-                        <span>Est. Reading Time:</span>
+                        <span>{t("estReadingTimeLabel")}</span>
                         <span
                           className={isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]"}
                         >
-                          {activeBookVersion === "abridged"
-                            ? activeTitleMetadata.abridgedEstimate
-                            : activeTitleMetadata.unabridgedEstimate}
+                          {trNovel(
+                            activeBookVersion === "abridged"
+                              ? activeTitleMetadata.abridgedEstimate
+                              : activeTitleMetadata.unabridgedEstimate,
+                          )}
                         </span>
                       </div>
                     </div>
@@ -9375,7 +9555,7 @@ Keep the response concise and formatted with markdown.`;
                           )}
                           metaLabel={
                             novelTotalPages > 0
-                              ? `${readPages.toLocaleString()}/${novelTotalPages.toLocaleString()} ${novelTotalPages === 1 ? "page" : "pages"}`
+                              ? `${readPages.toLocaleString()}/${novelTotalPages.toLocaleString()} ${novelTotalPages === 1 ? t("page") : t("pages")}`
                               : undefined
                           }
                           isDarkMode={isDarkMode}
@@ -9410,7 +9590,7 @@ Keep the response concise and formatted with markdown.`;
                         isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                       )}
                     >
-                      Reader View
+                      {t("readerView")}
                     </span>
                     <div
                       className={cn(
@@ -9438,7 +9618,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
                       >
                         <List className="w-3 h-3" />
-                        <span>Stacked List</span>
+                        <span>{t("stackedView")}</span>
                       </button>
                       <button
                         type="button"
@@ -9455,7 +9635,7 @@ Keep the response concise and formatted with markdown.`;
                         )}
                       >
                         <ImageIcon className="w-3 h-3" />
-                        <span>Visual Stage</span>
+                        <span>{t("visualMode")}</span>
                       </button>
                     </div>
                   </div>
@@ -9468,7 +9648,7 @@ Keep the response concise and formatted with markdown.`;
                         isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
                       )}
                     >
-                      Session Goal
+                      {t("sessionGoal")}
                     </span>
                     <SessionGoalTimerButton
                       isDarkMode={isDarkMode}
@@ -9487,15 +9667,26 @@ Keep the response concise and formatted with markdown.`;
                       )}
                     >
                       <span>{novelLoadError}</span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setNovelReloadNonce((n) => n + 1)}
-                        className="h-7 px-2.5 text-[11px] rounded-none shrink-0 cursor-pointer"
-                      >
-                        Retry
-                      </Button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setIsOfflineLibraryModalOpen(true)}
+                          className="h-7 px-2.5 text-[11px] rounded-none shrink-0 cursor-pointer"
+                        >
+                          {t("offlineLibrary")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setNovelReloadNonce((n) => n + 1)}
+                          className="h-7 px-2.5 text-[11px] rounded-none shrink-0 cursor-pointer"
+                        >
+                          {t("retry")}
+                        </Button>
+                      </div>
                     </div>
                   )}
 
@@ -9518,22 +9709,22 @@ Keep the response concise and formatted with markdown.`;
                     {isVideoPreloading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        {`Preloading Video (${videoPreloadPercent}%)...`}
+                        {`${t("loading")} (${videoPreloadPercent}%)…`}
                       </>
                     ) : !isActiveNovelLoaded && novelLoadError ? (
-                      "Retry Loading Book"
+                      t("retryLoadingBook")
                     ) : !isActiveNovelLoaded ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Preparing Book...</span>
+                        <span>{t("preparingBook")}</span>
                       </>
                     ) : readerViewMode === "stacked" ? (
                       <>
                         <List className="w-4 h-4" />
-                        <span>Begin Reading (Stacked View)</span>
+                        <span>{t("beginReadingStacked")}</span>
                       </>
                     ) : (
-                      "Begin Reading"
+                      t("beginReading")
                     )}
                   </Button>
                   <MenuQuickJumpBar
@@ -9561,7 +9752,7 @@ Keep the response concise and formatted with markdown.`;
                         setIsChapterMenuOpen(true);
                       }}
                     >
-                      <span className="truncate">Chapters</span>
+                      <span className="truncate">{t("chapters")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9576,7 +9767,7 @@ Keep the response concise and formatted with markdown.`;
                         setIsBookmarksOpen(true);
                       }}
                     >
-                      <span className="truncate">Highlights & Bookmarks</span>
+                      <span className="truncate">{t("highlightsAndBookmarks")}</span>
                       <span className="shrink-0 tabular-nums">
                         ({currentNovelHighlightsAndBookmarksCount})
                       </span>
@@ -9592,7 +9783,7 @@ Keep the response concise and formatted with markdown.`;
                       )}
                       onClick={() => setIsProgressOpen(true)}
                     >
-                      <span className="truncate">Progress</span>
+                      <span className="truncate">{t("progress")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9605,7 +9796,7 @@ Keep the response concise and formatted with markdown.`;
                       onClick={() => handleStartReading(true)}
                       disabled={isVideoPreloading || !isActiveNovelLoaded}
                     >
-                      <span className="truncate">Start From Beginning</span>
+                      <span className="truncate">{t("startFromBeginning")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9622,7 +9813,7 @@ Keep the response concise and formatted with markdown.`;
                       }}
                     >
                       <Users className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
-                      <span className="truncate">Dramatis Personae</span>
+                      <span className="truncate">{t("dramatisPersonae")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9639,7 +9830,7 @@ Keep the response concise and formatted with markdown.`;
                       }}
                     >
                       <Network className="w-4 h-4 shrink-0 text-emerald-700 dark:text-emerald-500" />
-                      <span className="truncate">Relationship Map</span>
+                      <span className="truncate">{t("relationshipMap")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9655,7 +9846,7 @@ Keep the response concise and formatted with markdown.`;
                       }}
                     >
                       <Clock className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
-                      <span className="truncate">Reading History</span>
+                      <span className="truncate">{t("readingHistory")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9668,7 +9859,7 @@ Keep the response concise and formatted with markdown.`;
                       onClick={() => setIsSessionLogOpen(true)}
                     >
                       <History className="w-4 h-4 shrink-0 text-[#8b7355] dark:text-[#c4a77d]" />
-                      <span className="truncate">Session Log</span>
+                      <span className="truncate">{t("sessionLog")}</span>
                     </Button>
                     <Button
                       variant="outline"
@@ -9681,7 +9872,7 @@ Keep the response concise and formatted with markdown.`;
                       onClick={() => setIsVocabularyOpen(true)}
                     >
                       <BookA className="w-4 h-4 shrink-0 text-amber-700 dark:text-amber-400" />
-                      <span className="truncate">Vocabulary</span>
+                      <span className="truncate">{t("vocabulary")}</span>
                       {vocabSummary && vocabSummary.total > 0 && (
                         <span
                           className={cn(
@@ -9703,7 +9894,7 @@ Keep the response concise and formatted with markdown.`;
                       )}
                       onClick={() => setIsSettingsOpen(true)}
                     >
-                      <span className="truncate">Settings</span>
+                      <span className="truncate">{t("settings")}</span>
                     </Button>
                   </div>
                 </div>
@@ -10025,6 +10216,7 @@ Keep the response concise and formatted with markdown.`;
               setAdminActiveTab("costs");
               setIsAdminOpen(true);
             }}
+            onOpenOfflineLibrary={() => setIsOfflineLibraryModalOpen(true)}
             onBookImported={async () => {
               await handleRefreshLibrary({ forceRefresh: true });
             }}
@@ -10036,6 +10228,12 @@ Keep the response concise and formatted with markdown.`;
               if (selectedNovelId === deletedId) {
                 setSelectedNovelId(null);
                 setNovel(null);
+              }
+              if (adminNovelId === deletedId) {
+                const fallbackNovel = allMetadata.find(
+                  (m) => m.id !== deletedId,
+                );
+                setAdminNovelId(fallbackNovel?.id || DEFAULT_ADMIN_NOVEL_ID);
               }
               await handleRefreshLibrary({ forceRefresh: true });
             }}

@@ -8,6 +8,7 @@ import type { NextFunction, Request, Response } from "express";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { isSqlConfigured, queryWithRetry } from "../src/db/index.ts";
+import { recordCentralError } from "./centralErrorRepository.ts";
 import {
   ImportQuotaHaltError,
   assertImportQuotaNotHalted,
@@ -19,7 +20,12 @@ import {
   tripImportQuotaHalt,
 } from "./importQuotaGuard.ts";
 
-export type ApiCostProvider = "gemini" | "elevenlabs";
+export type ApiCostProvider =
+  | "gemini"
+  | "elevenlabs"
+  | "cloudflare"
+  | "meta"
+  | "openai";
 
 export type ApiCostCallType =
   | "text"
@@ -285,14 +291,14 @@ export const MODEL_PRICING_CATALOG: ModelPricingEntry[] = [
   {
     model: "gemini-3.1-flash-lite-image",
     provider: "gemini",
-    tierLabel: "Gemini Flash Image",
+    tierLabel: "Nano Banana 2 (Flash Lite Image)",
     inputPer1M: 0.25,
     cachedInputPer1M: 0.025,
     outputPer1M: 1.5,
     perImage: 0.039,
     perVideoSecond: 0,
     per1KChars: 0,
-    notes: "Scene backgrounds, character sprites, and book covers (~$0.039 per generated image).",
+    notes: "Nano Banana 2 / Gemini Flash Image — scene backgrounds, character sprites, and book covers (~$0.039 per generated image).",
   },
   {
     model: "gemini-nano-banana-3",
@@ -378,12 +384,57 @@ export const MODEL_PRICING_CATALOG: ModelPricingEntry[] = [
     per1KChars: 0.24,
     notes: "Custom voice design & preview generation.",
   },
+  {
+    model: "@cf/black-forest-labs/flux-1-schnell",
+    provider: "cloudflare",
+    tierLabel: "Cloudflare Workers AI (FLUX.1 Schnell)",
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+    perImage: 0.0006,
+    perVideoSecond: 0,
+    per1KChars: 0,
+    notes: "Ultra-low-cost character sprites & scene backgrounds (~$0.0006/image after 10,000 free daily neurons).",
+  },
+  {
+    model: "muse-image",
+    provider: "meta",
+    tierLabel: "Meta Muse Image",
+    inputPer1M: 0,
+    cachedInputPer1M: 0,
+    outputPer1M: 0,
+    perImage: 0.01,
+    perVideoSecond: 0,
+    per1KChars: 0,
+    notes: "Multi-reference storyboard consistency ($0.01 flat per generated or edited image).",
+  },
+  {
+    model: "gpt-image-2.5-flare",
+    provider: "openai",
+    tierLabel: "GPT Image 2.5 Flare",
+    inputPer1M: 5.0,
+    cachedInputPer1M: 1.25,
+    outputPer1M: 30.0,
+    perImage: 0.045,
+    perVideoSecond: 0,
+    per1KChars: 0,
+    notes: "Complex instruction following & conversational multi-turn refinement (~$0.045/image at high quality).",
+  },
 ];
 
 const DEFAULT_GEMINI_PRICING: ModelPricingEntry = MODEL_PRICING_CATALOG[0];
 
 const DEFAULT_ELEVENLABS_PRICING: ModelPricingEntry =
   MODEL_PRICING_CATALOG.find((m) => m.model === "eleven_v4")!;
+
+const DEFAULT_CLOUDFLARE_IMAGE_PRICING: ModelPricingEntry =
+  MODEL_PRICING_CATALOG.find((m) => m.model === "@cf/black-forest-labs/flux-1-schnell")!;
+
+const DEFAULT_META_IMAGE_PRICING: ModelPricingEntry =
+  MODEL_PRICING_CATALOG.find((m) => m.model === "muse-image")!;
+
+const DEFAULT_OPENAI_IMAGE_PRICING: ModelPricingEntry =
+  MODEL_PRICING_CATALOG.find((m) => m.model === "gpt-image-2.5-flare")!;
 
 export function normalizeModelName(rawModel: string | undefined | null): string {
   const cleaned = String(rawModel || "").trim().replace(/^models\//i, "");
@@ -405,6 +456,18 @@ export function resolveModelPricing(
     normalized.startsWith(entry.model.toLowerCase()),
   );
   if (prefixMatch) return prefixMatch;
+
+  if (provider === "cloudflare" || normalized.startsWith("@cf/")) {
+    return DEFAULT_CLOUDFLARE_IMAGE_PRICING;
+  }
+
+  if (provider === "meta" || normalized.includes("muse-image")) {
+    return DEFAULT_META_IMAGE_PRICING;
+  }
+
+  if (provider === "openai" || normalized.includes("gpt-image")) {
+    return DEFAULT_OPENAI_IMAGE_PRICING;
+  }
 
   if (provider === "elevenlabs" || normalized.startsWith("eleven")) {
     if (normalized.includes("design") || normalized.includes("preview")) {
@@ -584,6 +647,14 @@ export function inferContextFromRequest(req: Request): ApiCostCallContext {
     module = "Asset Generation";
     purpose = "Distill Visual Art Prompt";
     callType = "text";
+  } else if (routePath.startsWith("/api/analyze-background-transitions")) {
+    module = "Asset Generation";
+    purpose = "Analyze Background Setting & Action Transitions";
+    callType = "text";
+  } else if (routePath.startsWith("/api/craft-beat-visual-prompt")) {
+    module = "Asset Generation";
+    purpose = "Craft Plot-Focused Stage Image Prompt";
+    callType = "text";
   } else if (routePath.startsWith("/api/chat")) {
     module = "Reader Chat";
     purpose = "Reader Q&A Conversation";
@@ -703,6 +774,10 @@ export function apiCostContextMiddleware(
 const MAX_IN_MEMORY_EVENTS = 50_000;
 const S3_LEDGER_KEY = "_system/api-cost-ledger.json";
 
+function isVitestEnvironment(): boolean {
+  return process.env.VITEST === "true" || Boolean(process.env.VITEST_WORKER_ID);
+}
+
 function resolveLedgerFilePath(): string {
   const preferredDir = path.join(process.cwd(), ".runtime-data");
   try {
@@ -778,6 +853,7 @@ function addEventToMemory(rawEvent: ApiCostEvent): boolean {
 function hydrateFromLocalFileSync(): void {
   if (localHydrated) return;
   localHydrated = true;
+  if (isVitestEnvironment()) return;
   try {
     if (!fs.existsSync(LEDGER_FILE_PATH)) return;
     const raw = fs.readFileSync(LEDGER_FILE_PATH, "utf8");
@@ -801,6 +877,7 @@ function hydrateFromLocalFileSync(): void {
 }
 
 function appendEventToLocalFile(event: ApiCostEvent): void {
+  if (isVitestEnvironment()) return;
   try {
     fs.mkdirSync(path.dirname(LEDGER_FILE_PATH), { recursive: true });
     fs.appendFileSync(LEDGER_FILE_PATH, `${JSON.stringify(event)}\n`, "utf8");
@@ -863,7 +940,7 @@ async function ensureSqlCostTable(): Promise<boolean> {
 }
 
 async function persistEventToSql(event: ApiCostEvent): Promise<void> {
-  if (process.env.VITEST === "true") return;
+  if (isVitestEnvironment()) return;
   if (!isSqlConfigured()) return;
   try {
     const ready = await ensureSqlCostTable();
@@ -926,6 +1003,7 @@ async function persistEventToSql(event: ApiCostEvent): Promise<void> {
 }
 
 async function hydrateFromSqlOnce(): Promise<void> {
+  if (isVitestEnvironment()) return;
   if (!isSqlConfigured()) return;
   if (sqlHydrationPromise) return sqlHydrationPromise;
   sqlHydrationPromise = (async () => {
@@ -1019,6 +1097,7 @@ async function hydrateFromSqlOnce(): Promise<void> {
 }
 
 async function hydrateFromS3Once(): Promise<void> {
+  if (isVitestEnvironment()) return;
   if (isSqlConfigured() || !s3Config) return;
   const client = s3Config.getS3Client();
   const bucket = s3Config.getS3Bucket();
@@ -1051,7 +1130,7 @@ async function hydrateFromS3Once(): Promise<void> {
 }
 
 function scheduleS3Backup(): void {
-  if (process.env.VITEST === "true") return;
+  if (isVitestEnvironment()) return;
   if (isSqlConfigured() || !s3Config) return;
   const client = s3Config.getS3Client();
   const bucket = s3Config.getS3Bucket();
@@ -1209,6 +1288,36 @@ export function recordApiCostEvent(input: RecordApiCostInput): ApiCostEvent {
   void persistEventToSql(event);
   scheduleS3Backup();
 
+  if (status === "error") {
+    try {
+      recordCentralError({
+        source: "api-provider",
+        severity: "error",
+        module: event.module,
+        message:
+          event.errorMessage ||
+          `${event.provider} (${event.model}) ${event.purpose} failed`,
+        novelId: event.novelId,
+        userEmail: event.userEmail,
+        request: event.route
+          ? { route: event.route, durationMs: event.durationMs }
+          : undefined,
+        context: {
+          costEventId: event.id,
+          provider: event.provider,
+          model: event.model,
+          purpose: event.purpose,
+          callType: event.callType,
+          durationMs: event.durationMs,
+          inputTokens: event.inputTokens,
+          outputTokens: event.outputTokens,
+        },
+      });
+    } catch {
+      // Never block cost recording if error logging fails
+    }
+  }
+
   return event;
 }
 
@@ -1217,6 +1326,10 @@ export async function clearApiCostLedger(): Promise<{ cleared: number }> {
   const cleared = eventsInMemory.length;
   eventsInMemory.length = 0;
   seenEventIds.clear();
+
+  if (isVitestEnvironment()) {
+    return { cleared };
+  }
 
   try {
     if (fs.existsSync(LEDGER_FILE_PATH)) {

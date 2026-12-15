@@ -424,7 +424,7 @@ export function AdminExportTab({
 
           <div className="pt-4 border-t border-[#ece5d8] dark:border-[#2e261f] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500 dark:text-[#a89b8b]">
-              <span>Loaded background assets: {assetsCount}</span>
+              <span>Loaded stage images: {assetsCount}</span>
               <span>Character sprites: {spritesCount}</span>
             </div>
 

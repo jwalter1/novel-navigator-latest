@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { Chapter } from "../types";
 import { ReadingMilestoneProgressBar } from "./ReadingMilestoneProgressBar";
 import { ReadingSpeedControl } from "./ReadingSpeedControl";
+import { useLanguage } from "../contexts/LanguageContext";
 
 export interface ReaderBottomControlsProps {
   chapters: Chapter[];
@@ -71,6 +72,8 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
   stopPropagation = false,
   className,
 }) => {
+  const { t } = useLanguage();
+
   const sceneProgressPct =
     totalSceneDialogues > 0
       ? Math.round(((currentDialogueIndex + 1) / totalSceneDialogues) * 100)
@@ -130,14 +133,14 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
               isDarkMode ? "text-[#b8afa2]" : "text-[#3d2817]",
             )}
           >
-            <span className="hidden sm:inline">Passage </span>
+            <span className="hidden sm:inline">{t("passage")} </span>
             <strong className={isDarkMode ? "text-[#f5efe6]" : "text-[#1b1109]"}>
               {currentDialogueIndex + 1}
             </strong>
             <span className="sm:hidden"> / {totalSceneDialogues}</span>
             <span className="hidden sm:inline">
               {" "}
-              of {totalSceneDialogues} · {sceneProgressPct}%
+              {t("of")} {totalSceneDialogues} · {sceneProgressPct}%
             </span>
           </span>
 
@@ -152,7 +155,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
             size="sm"
             onClick={onPrevDialogue}
             disabled={isAtStart}
-            title="Previous Passage (←, ↑, or Backspace)"
+            title={t("previous")}
             className={cn(
               "hidden sm:inline-flex h-9 px-2.5 sm:px-3 rounded-none border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all",
               isDarkMode
@@ -161,7 +164,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
             )}
           >
             <ChevronLeft className="w-4 h-4 sm:mr-1" />
-            <span className="hidden sm:inline">Prev</span>
+            <span className="hidden sm:inline">{t("prevShort")}</span>
           </Button>
 
           <button
@@ -171,10 +174,10 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
             onClick={onPrimaryPlayPause}
             title={
               isActivelyReading
-                ? "Pause Reading (Space)"
+                ? t("pauseReading")
                 : isAudioPaused
-                  ? "Resume Reading (Space)"
-                  : "Read Passages One-by-One (Space)"
+                  ? t("resumeReading")
+                  : t("readOneByOne")
             }
             className={cn(
               "inline-flex items-center justify-center gap-1 h-8 sm:h-9 w-full sm:w-auto px-3 sm:px-5 rounded-none text-[11px] sm:text-xs font-semibold uppercase tracking-wider whitespace-nowrap shrink-0 cursor-pointer border outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50 touch-manipulation select-none transition-colors",
@@ -190,23 +193,23 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
             {isAudioLoading ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin shrink-0" />
-                <span className="sm:hidden">Loading</span>
-                <span className="hidden sm:inline">Loading...</span>
+                <span className="sm:hidden">{t("loading")}</span>
+                <span className="hidden sm:inline">{t("loading")}…</span>
               </>
             ) : isActivelyReading ? (
               <>
                 <Pause className="w-3.5 h-3.5 mr-1.5 shrink-0" />
-                <span className="sm:hidden">Pause</span>
-                <span className="hidden sm:inline">Pause Reading</span>
+                <span className="sm:hidden">{t("pause")}</span>
+                <span className="hidden sm:inline">{t("pauseReading")}</span>
               </>
             ) : (
               <>
                 <Play className="w-3.5 h-3.5 mr-1.5 shrink-0" />
                 <span className="sm:hidden">
-                  {isAudioPaused ? "Resume" : "Read"}
+                  {isAudioPaused ? t("resume") : t("read")}
                 </span>
                 <span className="hidden sm:inline">
-                  {isAudioPaused ? "Resume Reading" : "Read One-by-One"}
+                  {isAudioPaused ? t("resumeReading") : t("readOneByOne")}
                 </span>
               </>
             )}
@@ -218,7 +221,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
             size="sm"
             onClick={onNextDialogue}
             disabled={!hasNextPassage}
-            title="Next Passage (→, ↓, or Enter)"
+            title={t("next")}
             className={cn(
               "hidden sm:inline-flex h-9 px-2.5 sm:px-3 rounded-none border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition-all",
               isDarkMode
@@ -226,7 +229,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
                 : "light-vellum-btn",
             )}
           >
-            <span className="hidden sm:inline">Next</span>
+            <span className="hidden sm:inline">{t("next")}</span>
             <ChevronRight className="w-4 h-4 sm:ml-1" />
           </Button>
         </div>
@@ -236,11 +239,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
           <button
             type="button"
             onClick={onToggleAudioEnabled}
-            title={
-              isAudioEnabled
-                ? "Voice Narration On (Click for Silent Reading)"
-                : "Voice Muted (Click to Enable Character Voices)"
-            }
+            title={isAudioEnabled ? t("voiceOn") : t("muted")}
             className={cn(
               "h-8 w-8 px-0 sm:w-auto sm:px-2.5 border text-xs font-medium inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
               isAudioEnabled
@@ -258,7 +257,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
               <VolumeX className="w-3.5 h-3.5" />
             )}
             <span className="hidden md:inline">
-              {isAudioEnabled ? "Voice On" : "Muted"}
+              {isAudioEnabled ? t("voiceOn") : t("muted")}
             </span>
           </button>
 
@@ -266,7 +265,7 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
             <button
               type="button"
               onClick={() => onSetAutoAdvance(!isAutoAdvance)}
-              title="Automatically advance to the next dialogue when narration finishes"
+              title={t("autoAdvanceDesc")}
               className={cn(
                 "h-8 px-2.5 border text-xs font-medium hidden sm:inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors",
                 isAutoAdvance
@@ -278,7 +277,9 @@ export const ReaderBottomControls: React.FC<ReaderBottomControlsProps> = ({
                     : "border-[#a4875e] bg-[#decaa9] text-[#6e6050] hover:text-black",
               )}
             >
-              <span>Auto-Next: {isAutoAdvance ? "On" : "Off"}</span>
+              <span>
+                {t("autoNext")}: {isAutoAdvance ? t("on") : t("off")}
+              </span>
             </button>
           )}
 

@@ -29,9 +29,13 @@ import {
   Volume2,
   Search,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Pin,
   BarChart3,
   FilePenLine,
+  Bug,
 } from "lucide-react";
 import {
   generateImage,
@@ -64,6 +68,7 @@ import { assignBestElevenLabsVoicesForNovel } from "../lib/voiceMatcher";
 
 import { ThematicGalleryTab } from "./ThematicGalleryTab";
 import { ApiCostDashboard } from "./ApiCostDashboard";
+import { CentralErrorRepositoryDashboard } from "./CentralErrorRepositoryDashboard";
 import { useModalMaximizeMap } from "./ModalMaximizeButton";
 import { appendCacheBuster, cleanS3AssetUrl } from "./admin/adminAssetUtils";
 import { AdminVoicesTab } from "./admin/AdminVoicesTab";
@@ -71,6 +76,10 @@ import { AdminSpritesTab } from "./admin/AdminSpritesTab";
 import { AdminExportTab } from "./admin/AdminExportTab";
 import { AdminPromptsTab } from "./admin/AdminPromptsTab";
 import { AdminOverlayModals } from "./admin/AdminOverlayModals";
+import {
+  AdminSearchableSelect,
+  type SearchableSelectOption,
+} from "./admin/AdminSearchableSelect";
 import {
   AdminBookMetadataTab,
   type BookMetadataUpdatePayload,
@@ -97,6 +106,7 @@ import {
 } from "../lib/backgroundPromptUtils";
 import { sanitizeVisualPrompt } from "../lib/visualPromptSanitizer";
 import { CachedAsset, invalidateCachedImageUrl } from "./CachedAsset";
+import { SmartBackgroundHarnessPanel } from "./SmartBackgroundHarnessPanel";
 import { NOVEL_THEMES } from "../data/thematicBackgrounds";
 import { loadNovelThemes } from "../lib/thematicBackgroundsLoader";
 import { subscribeCatalogHydration } from "../lib/catalogDataLoader";
@@ -122,7 +132,8 @@ export type AdminTab =
   | "voices"
   | "thematic"
   | "export"
-  | "costs";
+  | "costs"
+  | "errors";
 
 type Tab = AdminTab;
 
@@ -164,6 +175,7 @@ interface AdminPanelProps {
   availableVoices?: any[];
   onRefreshVoices?: () => Promise<void>;
   isDarkMode?: boolean;
+  isMaximized?: boolean;
 }
 
 export function AdminPanel({
@@ -193,6 +205,7 @@ export function AdminPanel({
   availableVoices = [],
   onRefreshVoices,
   isDarkMode: controlledDarkMode,
+  isMaximized = false,
 }: AdminPanelProps) {
   const isDarkMode =
     controlledDarkMode ??
@@ -258,11 +271,14 @@ export function AdminPanel({
     }[]
   >([]);
 
-  // Pagination for stored assets
+  // Pagination for stored assets & collapsible panels
   const [assetsPage, setAssetsPage] = useState(1);
   const [chapterFilter, setChapterFilter] = useState<string>("all");
   const [generateChapterFilter, setGenerateChapterFilter] =
     useState<string>("all");
+  const [isGenerationLogCollapsed, setIsGenerationLogCollapsed] =
+    useState(false);
+  const [isStoredAssetsCollapsed, setIsStoredAssetsCollapsed] = useState(false);
   const assetFilter = bookVersions[novelId] || "abridged";
   const setAssetFilter = (v: "abridged" | "unabridged") =>
     onSetBookVersion(novelId, v);
@@ -406,6 +422,12 @@ export function AdminPanel({
     () => novels.find((n) => n.id === novelId) || sortedNovels[0],
     [novels, sortedNovels, novelId],
   );
+  const hasSelectedBookInCatalog = useMemo(
+    () => novels.some((n) => n.id === novelId),
+    [novels, novelId],
+  );
+  const loadedNovelDataKeyRef = useRef<string | null>(null);
+  const lastVoicesNovelHydratedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!isBookDropdownOpen) return;
@@ -473,6 +495,63 @@ export function AdminPanel({
   const [selectedChapterIdx, setSelectedChapterIdx] = useState(0);
   const [selectedSceneIdx, setSelectedSceneIdx] = useState(0);
   const [selectedPageIdx, setSelectedPageIdx] = useState(-1);
+
+  const generationLogSummary = useMemo(() => {
+    let pending = 0;
+    let success = 0;
+    let error = 0;
+    let skipped = 0;
+    for (const r of results) {
+      if (r.status === "pending") pending++;
+      else if (r.status === "success") success++;
+      else if (r.status === "error") error++;
+      else if (r.status === "skipped") skipped++;
+    }
+    return { pending, success, error, skipped };
+  }, [results]);
+
+  const storedAssetsChapterOptions = useMemo<SearchableSelectOption[]>(() => {
+    const chapters = novelData?.chapters || [];
+    return [
+      {
+        value: "all",
+        label: "All Chapters",
+        searchText: "all chapters full book entire novel",
+      },
+      ...chapters.map((ch, idx) => ({
+        value: String(idx + 1),
+        label: `Chapter ${idx + 1}${ch.title ? ` — ${ch.title}` : ""}`,
+        searchText: `ch ${idx + 1} chapter ${idx + 1} ${ch.title || ""} ${ch.id}`,
+      })),
+    ];
+  }, [novelData]);
+
+  const previewChapterOptions = useMemo<SearchableSelectOption[]>(() => {
+    const chapters = novelData?.chapters || [];
+    return chapters.map((ch, idx) => ({
+      value: String(idx),
+      label: `CH ${ch.id}: ${ch.title}`,
+      searchText: `ch ${ch.id} chapter ${idx + 1} ${ch.title || ""} ${ch.id}`,
+    }));
+  }, [novelData]);
+
+  const previewSceneOptions = useMemo<SearchableSelectOption[]>(() => {
+    const scenes = novelData?.chapters?.[selectedChapterIdx]?.scenes || [];
+    return [
+      {
+        value: "-1",
+        label: "Show all scenes in chapter",
+        searchText: "all scenes chapter overview",
+      },
+      ...scenes.map((s, idx) => ({
+        value: String(idx),
+        label: s.title,
+        group: "Specific Scene",
+        searchText: `scene ${idx + 1} ${s.title || ""} ${s.id}`,
+      })),
+    ];
+  }, [novelData, selectedChapterIdx]);
+
   const [assigningTo, setAssigningTo] = useState<{
     type: "page" | "chapter" | "scene" | "category";
     scene?: Scene;
@@ -532,7 +611,7 @@ export function AdminPanel({
 
     try {
       const base64 = await generateImage(prompt, {});
-      await uploadToS3(s3Path, base64);
+      await uploadToS3(s3Path, base64, "image/jpeg", { archiveReason: "admin-page-generate" });
 
       const assetUrl = `/api/s3/get?key=${encodeURIComponent(s3Path)}`;
       await deleteFromCache("backgrounds", assetUrl);
@@ -543,6 +622,7 @@ export function AdminPanel({
           metaKey,
           { prompt, generatedAt: new Date().toISOString(), novelId },
           s3Path,
+          { alreadyArchived: true },
         );
       } catch (e) {
         console.warn("Failed to save prompt metadata:", e);
@@ -571,7 +651,7 @@ export function AdminPanel({
       onUpdateAssetVersion(Date.now());
     } catch (e: any) {
       alert(
-        "Failed to regenerate background: " + (e?.message || "Unknown error"),
+        "Failed to regenerate stage image: " + (e?.message || "Unknown error"),
       );
     } finally {
       setIsGenerating(false);
@@ -762,6 +842,194 @@ export function AdminPanel({
     return { ...scene, chapterTitle: chapter.title };
   }, [novelData, selectedChapterIdx, selectedSceneIdx]);
 
+  type PreviewNavTarget = {
+    chapterIdx: number;
+    sceneIdx: number;
+    pageIdx: number;
+    sceneId: string;
+  };
+
+  const previewNavState = useMemo(() => {
+    const chapters = novelData?.chapters || [];
+    if (chapters.length === 0) {
+      return {
+        prevTarget: null as PreviewNavTarget | null,
+        nextTarget: null as PreviewNavTarget | null,
+        positionLabel: "",
+        modeUnit: "Page" as "Page" | "Scene" | "Chapter",
+      };
+    }
+
+    const curChIdx = Math.min(Math.max(selectedChapterIdx, 0), chapters.length - 1);
+    const curChapter = chapters[curChIdx];
+    const curScenes = curChapter?.scenes || [];
+
+    // Chapter overview mode (all scenes in chapter)
+    if (selectedSceneIdx === -1) {
+      const prevCh = curChIdx > 0 ? chapters[curChIdx - 1] : null;
+      const nextCh = curChIdx + 1 < chapters.length ? chapters[curChIdx + 1] : null;
+      return {
+        prevTarget: prevCh
+          ? {
+              chapterIdx: curChIdx - 1,
+              sceneIdx: -1,
+              pageIdx: -1,
+              sceneId: prevCh.scenes?.[0]?.id || "",
+            }
+          : null,
+        nextTarget: nextCh
+          ? {
+              chapterIdx: curChIdx + 1,
+              sceneIdx: -1,
+              pageIdx: -1,
+              sceneId: nextCh.scenes?.[0]?.id || "",
+            }
+          : null,
+        positionLabel: `Chapter ${curChIdx + 1} of ${chapters.length}`,
+        modeUnit: "Chapter" as const,
+      };
+    }
+
+    const curScIdx = Math.min(Math.max(selectedSceneIdx, 0), Math.max(0, curScenes.length - 1));
+    const curScene = curScenes[curScIdx];
+
+    const findAdjacentScene = (dir: -1 | 1): { chapterIdx: number; sceneIdx: number; scene: Scene } | null => {
+      let c = curChIdx;
+      let s = curScIdx + dir;
+      while (c >= 0 && c < chapters.length) {
+        const scenes = chapters[c]?.scenes || [];
+        if (s >= 0 && s < scenes.length) {
+          return { chapterIdx: c, sceneIdx: s, scene: scenes[s] };
+        }
+        c += dir;
+        if (c >= 0 && c < chapters.length) {
+          const nextScenes = chapters[c]?.scenes || [];
+          s = dir === 1 ? 0 : nextScenes.length - 1;
+        }
+      }
+      return null;
+    };
+
+    // Scene overview mode (all pages in scene)
+    if (selectedPageIdx === -1) {
+      const prevSceneInfo = findAdjacentScene(-1);
+      const nextSceneInfo = findAdjacentScene(1);
+      return {
+        prevTarget: prevSceneInfo
+          ? {
+              chapterIdx: prevSceneInfo.chapterIdx,
+              sceneIdx: prevSceneInfo.sceneIdx,
+              pageIdx: -1,
+              sceneId: prevSceneInfo.scene.id,
+            }
+          : null,
+        nextTarget: nextSceneInfo
+          ? {
+              chapterIdx: nextSceneInfo.chapterIdx,
+              sceneIdx: nextSceneInfo.sceneIdx,
+              pageIdx: -1,
+              sceneId: nextSceneInfo.scene.id,
+            }
+          : null,
+        positionLabel: `Ch ${curChIdx + 1} · Scene ${curScIdx + 1} of ${curScenes.length}`,
+        modeUnit: "Scene" as const,
+      };
+    }
+
+    // Single dialogue page mode
+    const dialogueLen = curScene?.dialogue?.length || 0;
+    const curPgIdx = Math.min(Math.max(selectedPageIdx, 0), Math.max(0, dialogueLen - 1));
+
+    let prevTarget: PreviewNavTarget | null = null;
+    if (curPgIdx > 0 && curScene) {
+      prevTarget = {
+        chapterIdx: curChIdx,
+        sceneIdx: curScIdx,
+        pageIdx: curPgIdx - 1,
+        sceneId: curScene.id,
+      };
+    } else {
+      const prevSceneInfo = findAdjacentScene(-1);
+      if (prevSceneInfo) {
+        prevTarget = {
+          chapterIdx: prevSceneInfo.chapterIdx,
+          sceneIdx: prevSceneInfo.sceneIdx,
+          pageIdx: Math.max(0, (prevSceneInfo.scene.dialogue?.length || 1) - 1),
+          sceneId: prevSceneInfo.scene.id,
+        };
+      }
+    }
+
+    let nextTarget: PreviewNavTarget | null = null;
+    if (curPgIdx + 1 < dialogueLen && curScene) {
+      nextTarget = {
+        chapterIdx: curChIdx,
+        sceneIdx: curScIdx,
+        pageIdx: curPgIdx + 1,
+        sceneId: curScene.id,
+      };
+    } else {
+      const nextSceneInfo = findAdjacentScene(1);
+      if (nextSceneInfo) {
+        nextTarget = {
+          chapterIdx: nextSceneInfo.chapterIdx,
+          sceneIdx: nextSceneInfo.sceneIdx,
+          pageIdx: 0,
+          sceneId: nextSceneInfo.scene.id,
+        };
+      }
+    }
+
+    return {
+      prevTarget,
+      nextTarget,
+      positionLabel: `Ch ${curChIdx + 1} · Sc ${curScIdx + 1}/${curScenes.length} · Page ${curPgIdx + 1} of ${Math.max(1, dialogueLen)}`,
+      modeUnit: "Page" as const,
+    };
+  }, [novelData, selectedChapterIdx, selectedSceneIdx, selectedPageIdx]);
+
+  const applyPreviewNavTarget = useCallback((target: PreviewNavTarget | null) => {
+    if (!target) return;
+    setSelectedChapterIdx(target.chapterIdx);
+    setSelectedSceneIdx(target.sceneIdx);
+    setSelectedPageIdx(target.pageIdx);
+    if (target.sceneId) {
+      setSelectedSceneId(target.sceneId);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "preview" || lightboxImage || assigningTo) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft" && previewNavState.prevTarget) {
+        e.preventDefault();
+        applyPreviewNavTarget(previewNavState.prevTarget);
+      } else if (e.key === "ArrowRight" && previewNavState.nextTarget) {
+        e.preventDefault();
+        applyPreviewNavTarget(previewNavState.nextTarget);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeTab,
+    lightboxImage,
+    assigningTo,
+    previewNavState.prevTarget,
+    previewNavState.nextTarget,
+    applyPreviewNavTarget,
+  ]);
+
   const getSceneActiveBackground = useCallback(
     (
       scene: Scene,
@@ -905,9 +1173,9 @@ export function AdminPanel({
 
   const displayedAssets = useMemo(() => {
     if (chapterFilter === "all") return assets;
-    // Match "cX" preceded by a boundary (start, dash, underscore) and followed by one (dash, dot, underscore).
-    // This allows c1.jpg, novel-c1.jpg, etc.
-    const regex = new RegExp(`(^|[-_])c${chapterFilter}([-._])`);
+    // Match "cX" preceded by a boundary (start, slash, dash, underscore) and followed by one (dash, dot, underscore).
+    // This allows c1.jpg, chapters/abridged/c1.jpg, novel-c1-s0-0.jpg, etc.
+    const regex = new RegExp(`(^|[-_/])c${chapterFilter}([-._])`);
     return assets.filter((asset) => regex.test(asset.key.toLowerCase()));
   }, [assets, chapterFilter]);
 
@@ -928,13 +1196,16 @@ export function AdminPanel({
       );
       const items = results.flat();
 
-      // Filter only JPEG images and exclude history JSONs and history backups
+      // Filter only JPEG images and exclude archive namespace, history backups, and internal layer cutouts
       const filteredItems = items.filter(
         (item) =>
           item.key.toLowerCase().endsWith(".jpg") &&
           (item.key.toLowerCase().includes("/sprites/") ||
             item.key.toLowerCase().includes("/sprite/") ||
             item.key.toLowerCase().includes("/characters/")) &&
+          !item.key.toLowerCase().includes("/_archive/") &&
+          !item.key.toLowerCase().startsWith("_archive/") &&
+          !item.key.includes("_layers/") &&
           !item.key.includes("_history") &&
           !item.key.includes("_hist_"),
       );
@@ -995,13 +1266,17 @@ export function AdminPanel({
     try {
       const allItems = await getAllNovelAssets();
 
-      // Filter out non-image assets, history backups, and exclude sprites (which have their own tab)
+      // Filter out non-image assets, archived versions, layer cutouts, and sprites (which have their own tab)
       const imageExtensions = [".jpg", ".jpeg"];
       let filteredItems = allItems.filter(
         (item) =>
           imageExtensions.some((ext) => item.key.toLowerCase().endsWith(ext)) &&
           !item.key.toLowerCase().includes("/sprites/") &&
           !item.key.toLowerCase().includes("/characters/") &&
+          !item.key.toLowerCase().includes("/_archive/") &&
+          !item.key.toLowerCase().startsWith("_archive/") &&
+          !item.key.includes("_layers/") &&
+          !item.key.includes("_history") &&
           !item.key.includes("_hist_"),
       );
 
@@ -1158,6 +1433,13 @@ export function AdminPanel({
   );
 
   useEffect(() => {
+    const requestKey = `${novelId}:${assetFilter}`;
+    if (
+      loadedNovelDataKeyRef.current === requestKey &&
+      hasSelectedBookInCatalog
+    ) {
+      return;
+    }
     let active = true;
     const loadData = async () => {
       setNovelData(null);
@@ -1166,6 +1448,11 @@ export function AdminPanel({
       const data = await getNovelData(novelId, assetFilter);
       if (!active) return;
       setNovelData(data);
+      if (data) {
+        loadedNovelDataKeyRef.current = requestKey;
+      } else {
+        loadedNovelDataKeyRef.current = null;
+      }
       if (data?.chapters?.[0]?.scenes?.[0]) {
         setSelectedSceneId(data.chapters[0].scenes[0].id);
         setSelectedChapterIdx(0);
@@ -1182,7 +1469,7 @@ export function AdminPanel({
     return () => {
       active = false;
     };
-  }, [novelId, assetFilter]);
+  }, [novelId, assetFilter, hasSelectedBookInCatalog]);
 
   const fetchPrompt = useCallback(async () => {
     setIsFetchingPrompt(true);
@@ -1274,6 +1561,14 @@ export function AdminPanel({
       setIsFetchingVoices(false);
     }
   }, [novelId, voiceMappings, setVoiceMappings, novelData]);
+
+  useEffect(() => {
+    if (activeTab !== "voices" || !novelData) return;
+    const hydratedKey = `${novelId}:${assetVersion}`;
+    if (lastVoicesNovelHydratedKeyRef.current === hydratedKey) return;
+    lastVoicesNovelHydratedKeyRef.current = hydratedKey;
+    void fetchVoices();
+  }, [activeTab, novelData, novelId, assetVersion, fetchVoices]);
 
   const handleRefreshTab = useCallback(async () => {
     switch (activeTab) {
@@ -1871,7 +2166,8 @@ export function AdminPanel({
               ? { charId: assetKey.split("/").pop()?.replace(/\.(jpg|jpeg)$/i, "") }
               : {}),
           },
-          assetKey, // backup the PREVIOUS image
+          assetKey,
+          { alreadyArchived: true }, // uploadToS3 already archived the overridden live image beforehand
         );
       } catch (e) {
         console.warn("Failed to save prompt metadata:", e);
@@ -2283,7 +2579,7 @@ export function AdminPanel({
 
         const s3Path = `novels/${novelId}/chapters/${assetFilter}/${key}.jpg`;
         const base64 = await generateImage(prompt, { signal });
-        await uploadToS3(s3Path, base64);
+        await uploadToS3(s3Path, base64, "image/jpeg", { archiveReason: "admin-chapter-generate" });
 
         const assetUrl = `/api/s3/get?key=${encodeURIComponent(s3Path)}`;
 
@@ -2293,6 +2589,7 @@ export function AdminPanel({
             metaKey,
             { prompt, generatedAt: new Date().toISOString(), novelId },
             s3Path,
+            { alreadyArchived: true },
           );
         } catch (e) {}
 
@@ -2491,7 +2788,7 @@ export function AdminPanel({
       while (retries > 0 && !success && !signal.aborted) {
         try {
           const base64 = await generateImage(prompt, { signal });
-          await uploadToS3(s3Path, base64);
+          await uploadToS3(s3Path, base64, "image/jpeg", { archiveReason: "admin-scene-generate" });
 
           // Clear cache
           const assetUrl = `/api/s3/get?key=${encodeURIComponent(s3Path)}`;
@@ -2509,6 +2806,7 @@ export function AdminPanel({
                 type: "scene",
               },
               s3Path,
+              { alreadyArchived: true },
             );
           } catch (e) {
             console.warn("Failed to save scene metadata:", e);
@@ -2775,7 +3073,7 @@ export function AdminPanel({
       while (retries > 0 && !success && !signal.aborted) {
         try {
           const base64 = await generateImage(prompt, { signal });
-          await uploadToS3(s3Path, base64);
+          await uploadToS3(s3Path, base64, "image/jpeg", { archiveReason: "admin-batch-page-generate" });
 
           // Clear cache
           const store = s3Path.includes("/sprites/")
@@ -2793,7 +3091,8 @@ export function AdminPanel({
                 generatedAt: new Date().toISOString(),
                 novelId,
               },
-              s3Path, // backup the PREVIOUS image if it exists
+              s3Path,
+              { alreadyArchived: true },
             );
           } catch (e) {
             console.warn("Failed to save prompt metadata:", e);
@@ -2984,7 +3283,7 @@ export function AdminPanel({
     } catch (error: any) {
       console.error("Failed to assign background:", error);
       alert(
-        `Failed to save background assignment: ${error?.message || "Unknown error"}`,
+        `Failed to save stage image assignment: ${error?.message || "Unknown error"}`,
       );
     }
   };
@@ -3041,7 +3340,7 @@ export function AdminPanel({
     } catch (error: any) {
       console.error("Failed to clear page assignment:", error);
       alert(
-        `Failed to clear background assignment: ${error?.message || "Unknown error"}`,
+        `Failed to clear stage image assignment: ${error?.message || "Unknown error"}`,
       );
     }
   };
@@ -3702,7 +4001,14 @@ export function AdminPanel({
 
   if (!isAdmin) {
     return (
-      <Card className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] border-[#96784e] dark:border-[#352c23] shadow-2xl max-w-4xl mx-auto my-2 sm:my-10 min-h-[320px] sm:min-h-[400px] flex flex-col items-center justify-center p-6 sm:p-12 text-center">
+      <Card
+        className={cn(
+          "bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] border-[#96784e] dark:border-[#352c23] flex flex-col items-center justify-center p-6 sm:p-12 text-center",
+          isMaximized
+            ? "w-full max-w-none mx-0 my-0 rounded-none border-0 shadow-none flex-1 min-h-0"
+            : "shadow-2xl max-w-4xl mx-auto my-2 sm:my-10 min-h-[320px] sm:min-h-[400px]",
+        )}
+      >
         <div className="w-16 h-16 bg-red-50 dark:bg-red-950/40 text-red-500 dark:text-red-400 rounded-full flex items-center justify-center mb-6">
           <AlertCircle className="w-8 h-8" />
         </div>
@@ -3728,8 +4034,13 @@ export function AdminPanel({
   return (
     <Card
       className={cn(
-        "bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] border-[#96784e] dark:border-[#352c23] shadow-2xl mx-auto my-1 sm:my-6 md:my-10 min-h-[calc(100dvh-5.5rem)] sm:min-h-[600px] flex flex-col overflow-hidden transition-[max-width] duration-200",
-        activeTab === "costs" ? "max-w-6xl" : "max-w-4xl",
+        "bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] border-[#96784e] dark:border-[#352c23] flex flex-col overflow-hidden transition-[max-width] duration-200",
+        isMaximized
+          ? "w-full max-w-none mx-0 my-0 rounded-none border-0 shadow-none flex-1 min-h-0"
+          : cn(
+              "shadow-2xl mx-auto my-1 sm:my-6 md:my-10 min-h-[calc(100dvh-5.5rem)] sm:min-h-[600px]",
+              activeTab === "costs" || activeTab === "errors" ? "max-w-6xl" : "max-w-4xl",
+            ),
       )}
     >
       {/* Tab Navigation */}
@@ -3737,7 +4048,7 @@ export function AdminPanel({
         {[
           { id: "generate", label: "Assets", icon: Sparkles },
           { id: "details", label: "Book Details", icon: FilePenLine },
-          { id: "browse", label: "Backgrounds", icon: ImageIcon },
+          { id: "browse", label: "Stage Images", icon: ImageIcon },
           { id: "preview", label: "Preview", icon: Eye },
           { id: "sprites", label: "Sprites", icon: Users },
           { id: "voices", label: "Voices", icon: Mic },
@@ -3745,6 +4056,7 @@ export function AdminPanel({
           { id: "export", label: "Export EPUB", icon: Download },
           { id: "prompts", label: "Prompts", icon: Terminal },
           { id: "costs", label: "API Costs", icon: BarChart3 },
+          { id: "errors", label: "Error Log", icon: Bug },
         ].map((item) => (
           <button
             key={item.id}
@@ -3785,6 +4097,8 @@ export function AdminPanel({
                 <Download className="w-6 h-6 text-[#8b7355] dark:text-[#d4b88c]" />
               ) : activeTab === "costs" ? (
                 <BarChart3 className="w-6 h-6 text-amber-600 dark:text-[#d4b88c]" />
+              ) : activeTab === "errors" ? (
+                <Bug className="w-6 h-6 text-rose-600 dark:text-rose-400" />
               ) : (
                 <Terminal className="w-6 h-6 text-purple-500" />
               )}
@@ -3793,7 +4107,7 @@ export function AdminPanel({
                 : activeTab === "details"
                   ? "Book Details"
                   : activeTab === "browse"
-                    ? "Background Assets"
+                    ? "Stage Images"
                     : activeTab === "preview"
                       ? "Story Preview"
                       : activeTab === "sprites"
@@ -3801,27 +4115,31 @@ export function AdminPanel({
                         : activeTab === "voices"
                           ? "Voice assignments"
                           : activeTab === "thematic"
-                            ? "Thematic Backgrounds"
+                            ? "Thematic Stage Images"
                             : activeTab === "export"
                               ? "Export EPUB Book"
                               : activeTab === "costs"
                                 ? "API Cost & Token Dashboard"
-                                : "AI Prompt Settings"}
+                                : activeTab === "errors"
+                                  ? "Central Error Repository"
+                                  : "AI Prompt Settings"}
             </h2>
             <p className="text-sm text-gray-500 dark:text-[#a89b8b] mt-1">
               {activeTab === "details"
                 ? "Edit title, author, publication date, description, and catalog premise"
                 : activeTab === "thematic"
-                  ? "Browse all thematic fallback backgrounds ordered by latest first"
+                  ? "Browse all thematic fallback stage images ordered by latest first"
                   : activeTab === "export"
                     ? "Package chapters, artwork, and character dossiers into an EPUB e-book"
                     : activeTab === "costs"
                       ? "Track token usage, model spend, and highest-cost modules across Gemini & ElevenLabs"
-                      : `Configuring assets for novel`}
+                      : activeTab === "errors"
+                        ? "Full-context server, AI provider, storyboard harness, and client error diagnostics for bugfixes"
+                        : `Configuring assets for novel`}
             </p>
           </div>
 
-          {activeTab !== "costs" && (
+          {activeTab !== "costs" && activeTab !== "errors" && (
           <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5 sm:gap-3">
             {activeTab !== "details" && (
               <div className="flex bg-[#e8dec9] dark:bg-[#141210] p-0.5 rounded-sm shrink-0">
@@ -4142,7 +4460,7 @@ export function AdminPanel({
                 Populate Fallback Assets
               </h3>
               <p className="text-sm text-gray-600 dark:text-[#cfc3b3] mb-6 leading-relaxed">
-                This process will generate AI-driven thematic background
+                This process will generate AI-driven thematic stage image
                 fallbacks for every scene key defined in the novel's theme.
                 Existing assets will be skipped to conserve quota.
               </p>
@@ -4176,268 +4494,312 @@ export function AdminPanel({
             </div>
 
             {results.length > 0 && (
-              <div className="flex-1 overflow-hidden flex flex-col bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-none">
-                <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                  Generation Status Log
-                </div>
-                <div className="p-4 space-y-2 max-h-[300px] overflow-y-auto custom-scrollbar font-mono text-[11px]">
-                  {results.map((res) => (
-                    <div
-                      key={res.key}
-                      className="flex items-center justify-between py-1 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
-                    >
-                      <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
-                        {res.key}
+              <div
+                className={cn(
+                  "overflow-hidden flex flex-col bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-none",
+                  isGenerationLogCollapsed ? "shrink-0" : "flex-1",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsGenerationLogCollapsed((prev) => !prev)}
+                  aria-expanded={!isGenerationLogCollapsed}
+                  className={cn(
+                    "w-full px-4 py-2.5 bg-[#c8af89] dark:bg-[#141210] flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#bfa37b] dark:hover:bg-[#1b1714] transition-colors",
+                    !isGenerationLogCollapsed &&
+                      "border-b border-[#96784e] dark:border-[#352c23]",
+                  )}
+                >
+                  <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-[#2a1c0e] dark:text-[#f5efe6]">
+                    {isGenerationLogCollapsed ? (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    Generation Status Log ({results.length})
+                  </span>
+                  <div className="flex items-center gap-2 text-[10px] font-mono">
+                    {generationLogSummary.pending > 0 && (
+                      <span className="text-blue-700 dark:text-blue-400 font-semibold animate-pulse">
+                        {generationLogSummary.pending} running
                       </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {res.status === "pending" && (
-                          <span className="text-blue-500 animate-pulse">
-                            GENERATING...
-                          </span>
-                        )}
-                        {res.status === "success" && (
-                          <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
-                            <CheckCircle className="w-3 h-3" /> UPLOADED
-                          </span>
-                        )}
-                        {res.status === "skipped" && (
-                          <span className="text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 opacity-60">
-                            <ImageIcon className="w-3 h-3" /> SKIPPED (EXISTS)
-                          </span>
-                        )}
-                        {res.status === "error" && (
-                          <span className="text-red-500 dark:text-red-400" title={res.message}>
-                            ERROR: {res.message?.substring(0, 20)}...
-                          </span>
-                        )}
+                    )}
+                    {generationLogSummary.success > 0 && (
+                      <span className="text-green-800 dark:text-emerald-400 font-semibold">
+                        {generationLogSummary.success} done
+                      </span>
+                    )}
+                    {generationLogSummary.skipped > 0 && (
+                      <span className="text-[#5c4327] dark:text-[#d4b88c]">
+                        {generationLogSummary.skipped} skipped
+                      </span>
+                    )}
+                    {generationLogSummary.error > 0 && (
+                      <span className="text-red-700 dark:text-red-400 font-semibold">
+                        {generationLogSummary.error} error
+                      </span>
+                    )}
+                    <span className="text-[#4a3928] dark:text-[#b5a795] uppercase tracking-wider font-sans font-bold">
+                      {isGenerationLogCollapsed ? "Expand" : "Collapse"}
+                    </span>
+                  </div>
+                </button>
+                {!isGenerationLogCollapsed && (
+                  <div className="p-4 space-y-2 max-h-[300px] overflow-y-auto custom-scrollbar font-mono text-[11px]">
+                    {results.map((res) => (
+                      <div
+                        key={res.key}
+                        className="flex items-center justify-between py-1 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
+                      >
+                        <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
+                          {res.key}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {res.status === "pending" && (
+                            <span className="text-blue-500 animate-pulse">
+                              GENERATING...
+                            </span>
+                          )}
+                          {res.status === "success" && (
+                            <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
+                              <CheckCircle className="w-3 h-3" /> UPLOADED
+                            </span>
+                          )}
+                          {res.status === "skipped" && (
+                            <span className="text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 opacity-60">
+                              <ImageIcon className="w-3 h-3" /> SKIPPED (EXISTS)
+                            </span>
+                          )}
+                          {res.status === "error" && (
+                            <span className="text-red-500 dark:text-red-400" title={res.message}>
+                              ERROR: {res.message?.substring(0, 20)}...
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         ) : activeTab === "browse" ? (
-          <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] p-4">
-              <div className="flex flex-col">
-                <span className="text-xs font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                  Manage Assets
-                </span>
-                <span className="text-sm text-gray-500 dark:text-[#a89b8b] italic">
-                  Generate or manually add backgrounds
-                </span>
-              </div>
-              <div className="flex flex-col items-stretch md:items-end gap-2 w-full md:w-auto shrink-0">
-                {isGenerating ? (
-                  <Button
-                    onClick={handleCancelGeneration}
-                    variant="destructive"
-                    className="w-full rounded-none cursor-pointer h-10 px-6 font-bold tracking-widest uppercase text-xs"
-                  >
-                    Halt Generation
-                  </Button>
-                ) : (
-                  <div className="flex flex-col gap-2 w-full md:min-w-[320px]">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="flex items-center gap-1 border border-[#8b7355]/30 px-3 h-10 bg-white/50 dark:bg-[#211c18]/70">
-                        <span className="text-[9px] font-bold uppercase text-[#8b7355] dark:text-[#d4b88c] opacity-60">
-                          Target:
+          <div className="flex-1 flex flex-col space-y-6 overflow-y-auto custom-scrollbar min-h-0">
+            <SmartBackgroundHarnessPanel
+              novelId={novelId}
+              novelMetadata={novels.find((n) => n.id === novelId)}
+              allNovels={novels}
+              novelData={novelData}
+              assetFilter={assetFilter}
+              generateChapterFilter={generateChapterFilter}
+              onChangeGenerateChapterFilter={(val) => {
+                setGenerateChapterFilter(val);
+                setChapterFilter(val);
+                setAssetsPage(1);
+                setConfirmBatchData(null);
+                if (!isGenerating) {
+                  setResults([]);
+                }
+              }}
+              overwriteBatchExisting={overwriteBatchExisting}
+              onChangeOverwriteBatchExisting={(val) => {
+                setOverwriteBatchExisting(val);
+                setConfirmBatchData(null);
+              }}
+              isParentGenerating={isGenerating}
+              onParentCancelGeneration={handleCancelGeneration}
+              getAllNovelAssets={getAllNovelAssets}
+              resolvedPageOverrides={resolvedPageOverrides}
+              onPersistPageBindings={async (bindings) => {
+                if (!bindings || Object.keys(bindings).length === 0) return;
+                setPanelAssignments((prev) =>
+                  prev.novelId === novelId && prev.assetFilter === assetFilter
+                    ? {
+                        ...prev,
+                        overrides: {
+                          ...prev.overrides,
+                          pages: {
+                            ...prev.overrides.pages,
+                            ...bindings,
+                          },
+                        },
+                      }
+                    : prev,
+                );
+                onSetPageImageOverrides((prev) => ({ ...prev, ...bindings }));
+                const filterKey =
+                  assetFilter === "unabridged"
+                    ? "pages_unabridged"
+                    : "pages_abridged";
+                await patchNovelAssignmentsJson((data) => {
+                  data.pages = { ...(data.pages || {}), ...bindings };
+                  data[filterKey] = { ...(data[filterKey] || {}), ...bindings };
+                });
+              }}
+              onCompleteGeneration={async () => {
+                onUpdateAssetVersion(Date.now());
+                await fetchAssets();
+                await loadPanelAssignments();
+              }}
+              confirmBatchData={confirmBatchData}
+              onGenerateAllChapters={handleGenerateAllChapters}
+              onGenerateAllScenes={handleGenerateAllScenes}
+              onGenerateAllPages={handleGenerateAllPages}
+            />
+
+            {results.length > 0 && (
+              <div
+                className={cn(
+                  "overflow-hidden flex flex-col bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-none shrink-0",
+                  !isGenerationLogCollapsed && "max-h-[300px]",
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsGenerationLogCollapsed((prev) => !prev)}
+                  aria-expanded={!isGenerationLogCollapsed}
+                  className={cn(
+                    "w-full px-4 py-2.5 bg-[#c8af89] dark:bg-[#141210] flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer hover:bg-[#bfa37b] dark:hover:bg-[#1b1714] transition-colors",
+                    !isGenerationLogCollapsed &&
+                      "border-b border-[#96784e] dark:border-[#352c23]",
+                  )}
+                >
+                  <span className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-widest text-[#2a1c0e] dark:text-[#f5efe6]">
+                    {isGenerationLogCollapsed ? (
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    Generation Status Log ({results.length})
+                  </span>
+                  <div className="flex items-center gap-2 text-[10px] font-mono">
+                    {generationLogSummary.pending > 0 && (
+                      <span className="text-blue-700 dark:text-blue-400 font-semibold animate-pulse">
+                        {generationLogSummary.pending} running
+                      </span>
+                    )}
+                    {generationLogSummary.success > 0 && (
+                      <span className="text-green-800 dark:text-emerald-400 font-semibold">
+                        {generationLogSummary.success} done
+                      </span>
+                    )}
+                    {generationLogSummary.skipped > 0 && (
+                      <span className="text-[#5c4327] dark:text-[#d4b88c]">
+                        {generationLogSummary.skipped} skipped
+                      </span>
+                    )}
+                    {generationLogSummary.error > 0 && (
+                      <span className="text-red-700 dark:text-red-400 font-semibold">
+                        {generationLogSummary.error} error
+                      </span>
+                    )}
+                    <span className="text-[#4a3928] dark:text-[#b5a795] uppercase tracking-wider font-sans font-bold">
+                      {isGenerationLogCollapsed ? "Expand" : "Collapse"}
+                    </span>
+                  </div>
+                </button>
+                {!isGenerationLogCollapsed && (
+                  <div className="p-4 space-y-2 max-h-[260px] overflow-y-auto custom-scrollbar font-mono text-[11px]">
+                    {results.map((res) => (
+                      <div
+                        key={res.key}
+                        className="flex items-center justify-between py-1 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
+                      >
+                        <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
+                          {res.key}
                         </span>
-                        <select
-                          value={generateChapterFilter}
-                          onChange={(e) =>
-                            setGenerateChapterFilter(e.target.value)
-                          }
-                          className="bg-transparent border-none text-[10px] font-bold text-[#8b7355] dark:text-[#d4b88c] [color-scheme:light] dark:[color-scheme:dark] focus:ring-0 cursor-pointer outline-none flex-1"
-                        >
-                          <option value="all" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">All</option>
-                          {novelData?.chapters.map((ch, idx) => (
-                            <option key={ch.id} value={idx + 1} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                              Ch {idx + 1}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {res.status === "pending" && (
+                            <span className="text-blue-500 animate-pulse">
+                              GENERATING...
+                            </span>
+                          )}
+                          {res.status === "success" && (
+                            <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
+                              <CheckCircle className="w-3 h-3" /> UPLOADED
+                            </span>
+                          )}
+                          {res.status === "skipped" && (
+                            <span className="text-[#8b7355] dark:text-[#d4b88c] flex items-center gap-1 opacity-60">
+                              <ImageIcon className="w-3 h-3" /> SKIPPED (EXISTS)
+                            </span>
+                          )}
+                          {res.status === "error" && (
+                            <span className="text-red-500 dark:text-red-400" title={res.message}>
+                              ERROR: {res.message?.substring(0, 20)}...
+                            </span>
+                          )}
+                        </div>
                       </div>
-
-                    <Button
-                      onClick={handleGenerateAllChapters}
-                      disabled={isGenerating || !novelData}
-                      variant={
-                        confirmBatchData?.active &&
-                        confirmBatchData.type === "chapters"
-                          ? "destructive"
-                          : "outline"
-                      }
-                      className={cn(
-                        "rounded-none cursor-pointer h-10 px-4 transition-colors justify-start",
-                        confirmBatchData?.active &&
-                          confirmBatchData.type === "chapters"
-                          ? "bg-red-600 text-white hover:bg-red-700 border-red-600"
-                          : "border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#8b7355] hover:text-white",
-                      )}
-                    >
-                      {isGenerating ? (
-                        <Loader2 className="w-3 h-3 animate-spin mr-2" />
-                      ) : (
-                        <BookOpen className="w-4 h-4 mr-2" />
-                      )}
-                      <span className="text-[10px] uppercase font-bold tracking-widest">
-                        {confirmBatchData?.active &&
-                        confirmBatchData.type === "chapters"
-                          ? `Confirm (${confirmBatchData.count})`
-                          : "All Chapters"}
-                      </span>
-                    </Button>
-
-                    <Button
-                      onClick={handleGenerateAllScenes}
-                      disabled={isGenerating || !novelData}
-                      variant={
-                        confirmBatchData?.active &&
-                        confirmBatchData.type === "scenes"
-                          ? "destructive"
-                          : "outline"
-                      }
-                      className={cn(
-                        "rounded-none cursor-pointer h-10 px-4 transition-colors justify-start",
-                        confirmBatchData?.active &&
-                          confirmBatchData.type === "scenes"
-                          ? "bg-red-600 text-white hover:bg-red-700 border-red-600"
-                          : "border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#8b7355] hover:text-white",
-                      )}
-                    >
-                      {isGenerating ? (
-                        <Loader2 className="w-3 h-3 animate-spin mr-2" />
-                      ) : (
-                        <Layers className="w-4 h-4 mr-2" />
-                      )}
-                      <span className="text-[10px] uppercase font-bold tracking-widest">
-                        {confirmBatchData?.active &&
-                        confirmBatchData.type === "scenes"
-                          ? `Confirm (${confirmBatchData.count})`
-                          : "All Scenes"}
-                      </span>
-                    </Button>
-
-                    <Button
-                      onClick={handleGenerateAllPages}
-                      disabled={isGenerating || !novelData}
-                      variant={
-                        confirmBatchData?.active &&
-                        confirmBatchData.type === "pages"
-                          ? "destructive"
-                          : "outline"
-                      }
-                      className={cn(
-                        "rounded-none cursor-pointer h-10 px-4 transition-colors justify-start",
-                        confirmBatchData?.active &&
-                          confirmBatchData.type === "pages"
-                          ? "bg-red-600 text-white hover:bg-red-700 border-red-600"
-                          : "border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] hover:bg-[#8b7355] hover:text-white",
-                      )}
-                    >
-                      {isGenerating ? (
-                        <Loader2 className="w-3 h-3 animate-spin mr-2" />
-                      ) : (
-                        <Sparkles className="w-4 h-4 mr-2" />
-                      )}
-                      <span className="text-[10px] uppercase font-bold tracking-widest">
-                        {confirmBatchData?.active &&
-                        confirmBatchData.type === "pages"
-                          ? `Confirm (${confirmBatchData.count})`
-                          : "All Pages"}
-                      </span>
-                    </Button>
-                    </div>
-                    <label className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-[#5c4d3c] dark:text-[#cfc3b3] cursor-pointer select-none px-1">
-                      <input
-                        type="checkbox"
-                        checked={overwriteBatchExisting}
-                        onChange={(e) => {
-                          setOverwriteBatchExisting(e.target.checked);
-                          setConfirmBatchData(null);
-                        }}
-                        className="accent-[#8b7355] cursor-pointer"
-                      />
-                      Overwrite existing generated backgrounds
-                    </label>
+                    ))}
                   </div>
                 )}
               </div>
-            </div>
-
-            {results.length > 0 && (
-              <div className="flex-1 overflow-hidden flex flex-col bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] rounded-none max-h-[300px]">
-                <div className="px-4 py-2 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                  Generation Status Log
-                </div>
-                <div className="p-4 space-y-2 max-h-[300px] overflow-y-auto custom-scrollbar font-mono text-[11px]">
-                  {results.map((res) => (
-                    <div
-                      key={res.key}
-                      className="flex items-center justify-between py-1 border-b border-[#b89d76] dark:border-[#26201a] last:border-0"
-                    >
-                      <span className="text-gray-600 dark:text-[#cfc3b3] truncate mr-4">
-                        {res.key}
-                      </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {res.status === "pending" && (
-                          <span className="text-blue-500 animate-pulse">
-                            GENERATING...
-                          </span>
-                        )}
-                        {res.status === "success" && (
-                          <span className="text-green-600 dark:text-emerald-400 flex items-center gap-1">
-                            <CheckCircle className="w-3 h-3" /> UPLOADED
-                          </span>
-                        )}
-                        {res.status === "error" && (
-                          <span className="text-red-500 dark:text-red-400" title={res.message}>
-                            ERROR: {res.message?.substring(0, 20)}...
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
             )}
 
-            <div className="flex-1 bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] overflow-hidden flex flex-col min-h-0">
-              <div className="px-3 sm:px-4 py-3 bg-[#c8af89] dark:bg-[#141210] border-b border-[#96784e] dark:border-[#352c23] flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
-                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c]">
-                    Stored Assets (
-                    {displayedAssets.length === assets.length
-                      ? assets.length
-                      : `${displayedAssets.length}/${assets.length}`}
-                    )
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <span className="text-[9px] font-bold uppercase text-[#8b7355] dark:text-[#d4b88c] opacity-60">
-                      Chapter:
+            <div
+              className={cn(
+                "bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] overflow-hidden flex flex-col",
+                isStoredAssetsCollapsed ? "shrink-0" : "flex-1 min-h-[280px]",
+              )}
+            >
+              <div
+                className={cn(
+                  "px-3 sm:px-4 py-3 bg-[#c8af89] dark:bg-[#141210] flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3",
+                  !isStoredAssetsCollapsed &&
+                    "border-b border-[#96784e] dark:border-[#352c23]",
+                )}
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsStoredAssetsCollapsed((prev) => !prev)}
+                    aria-expanded={!isStoredAssetsCollapsed}
+                    className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-[#2a1c0e] dark:text-[#f5efe6] hover:text-black dark:hover:text-white cursor-pointer transition-colors"
+                  >
+                    {isStoredAssetsCollapsed ? (
+                      <ChevronDown className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <ChevronUp className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      Stored Assets (
+                      {displayedAssets.length === assets.length
+                        ? assets.length
+                        : `${displayedAssets.length}/${assets.length}`}
+                      )
                     </span>
-                    <select
+                  </button>
+                  <div className="flex items-center gap-2 bg-[#f6efe2] dark:bg-[#241e19] border border-[#8b7355]/60 dark:border-[#524536] px-2.5 py-1">
+                    <label
+                      htmlFor="stored-assets-chapter-filter"
+                      className="text-[11px] font-bold uppercase tracking-wider text-[#3a2714] dark:text-[#f0dfc6] shrink-0"
+                    >
+                      Chapter:
+                    </label>
+                    <AdminSearchableSelect
+                      id="stored-assets-chapter-filter"
                       value={chapterFilter}
-                      onChange={(e) => {
-                        setChapterFilter(e.target.value);
+                      options={storedAssetsChapterOptions}
+                      onChange={(val) => {
+                        setChapterFilter(val);
+                        if (!isGenerating) {
+                          setGenerateChapterFilter(val);
+                          setConfirmBatchData(null);
+                        }
                         setAssetsPage(1);
                       }}
-                      className="bg-transparent border-none text-[10px] font-bold text-[#8b7355] dark:text-[#d4b88c] [color-scheme:light] dark:[color-scheme:dark] focus:ring-0 cursor-pointer outline-none"
-                    >
-                      <option value="all" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">All Chapters</option>
-                      {novelData?.chapters.map((ch, idx) => (
-                        <option key={ch.id} value={idx + 1} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                          Chapter {idx + 1}
-                        </option>
-                      ))}
-                    </select>
+                      searchPlaceholder="Search chapters..."
+                      ariaLabel="Filter stored assets by chapter"
+                      emptyText="No matching chapters."
+                      className="w-[180px] sm:w-[220px]"
+                      menuMinWidth={260}
+                    />
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex bg-[#e8dec9] dark:bg-[#141210] p-0.5 rounded-sm">
-                    <span className="px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[#8b7355] dark:text-[#d4b88c] opacity-60 self-center">
+                  <div className="flex bg-[#f6efe2] dark:bg-[#241e19] border border-[#8b7355]/50 dark:border-[#524536] px-2.5 py-1">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#3a2714] dark:text-[#f0dfc6] self-center">
                       Viewing:{" "}
                       {assetFilter === "abridged" ? "Abridged" : "Unabridged"}
                     </span>
@@ -4447,7 +4809,8 @@ export function AdminPanel({
                     disabled={isFetching}
                     variant="outline"
                     size="sm"
-                    className="border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] rounded-none h-8 w-8 p-0"
+                    aria-label="Refresh stored assets"
+                    className="bg-[#f6efe2] dark:bg-[#241e19] border-[#8b7355] dark:border-[#a88b67] text-[#3a2714] dark:text-[#f5efe6] hover:bg-[#8b7355] hover:text-white rounded-none h-8 w-8 p-0"
                   >
                     <RefreshCw
                       className={cn(
@@ -4456,25 +4819,45 @@ export function AdminPanel({
                       )}
                     />
                   </Button>
+                  <Button
+                    type="button"
+                    onClick={() => setIsStoredAssetsCollapsed((prev) => !prev)}
+                    variant="outline"
+                    size="sm"
+                    aria-label={
+                      isStoredAssetsCollapsed
+                        ? "Expand stored assets"
+                        : "Collapse stored assets"
+                    }
+                    className="bg-[#f6efe2] dark:bg-[#241e19] border-[#8b7355] dark:border-[#a88b67] text-[#3a2714] dark:text-[#f5efe6] hover:bg-[#8b7355] hover:text-white rounded-none h-8 px-2.5 text-[10px] font-bold uppercase tracking-wider"
+                  >
+                    {isStoredAssetsCollapsed ? "Expand" : "Collapse"}
+                  </Button>
                 </div>
               </div>
 
+              {!isStoredAssetsCollapsed && (
               <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
                 {isFetching ? (
-                  <div className="h-full flex flex-col items-center justify-center text-gray-400 dark:text-[#8c7f70] gap-2">
+                  <div className="h-full flex flex-col items-center justify-center text-[#4a3928] dark:text-[#b5a795] gap-2">
                     <Loader2 className="w-8 h-8 animate-spin" />
                     <p className="text-sm italic">Loading cloud assets...</p>
                   </div>
                 ) : displayedAssets.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-gray-400 dark:text-[#8c7f70] opacity-60">
-                    <ImageIcon className="w-12 h-12 mb-2" />
+                  <div className="h-full flex flex-col items-center justify-center text-[#4a3928] dark:text-[#b5a795]">
+                    <ImageIcon className="w-12 h-12 mb-2 opacity-75" />
                     <p className="text-sm italic">
                       No custom assets found for this criteria.
                     </p>
                   </div>
                 ) : (
                   <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4 mb-4">
+                    <div
+                      className={cn(
+                        "grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4 mb-4",
+                        isMaximized && "lg:grid-cols-4 xl:grid-cols-5",
+                      )}
+                    >
                       {displayedAssets
                         .slice(
                           (assetsPage - 1) * ASSETS_PER_PAGE,
@@ -4572,11 +4955,11 @@ export function AdminPanel({
                           disabled={assetsPage === 1}
                           variant="outline"
                           size="sm"
-                          className="border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] rounded-none disabled:opacity-50"
+                          className="bg-[#f6efe2] dark:bg-[#241e19] border-[#8b7355] dark:border-[#a88b67] text-[#3a2714] dark:text-[#f5efe6] hover:bg-[#8b7355] hover:text-white rounded-none disabled:opacity-50"
                         >
                           Previous
                         </Button>
-                        <span className="text-xs text-[#8b7355] dark:text-[#d4b88c] font-bold">
+                        <span className="text-xs text-[#3a2714] dark:text-[#f0dfc6] font-bold">
                           Page {assetsPage} of{" "}
                           {Math.ceil(displayedAssets.length / ASSETS_PER_PAGE)}
                         </span>
@@ -4597,7 +4980,7 @@ export function AdminPanel({
                           }
                           variant="outline"
                           size="sm"
-                          className="border-[#8b7355] dark:border-[#a88b67] text-[#8b7355] dark:text-[#d4b88c] rounded-none disabled:opacity-50"
+                          className="bg-[#f6efe2] dark:bg-[#241e19] border-[#8b7355] dark:border-[#a88b67] text-[#3a2714] dark:text-[#f5efe6] hover:bg-[#8b7355] hover:text-white rounded-none disabled:opacity-50"
                         >
                           Next
                         </Button>
@@ -4606,6 +4989,7 @@ export function AdminPanel({
                   </>
                 )}
               </div>
+              )}
             </div>
           </div>
         ) : activeTab === "preview" ? (
@@ -4630,34 +5014,35 @@ export function AdminPanel({
                       Set Chapter Default
                     </button>
                   </div>
-                  <select
-                    value={selectedChapterIdx}
-                    onChange={(e) => {
-                      const idx = parseInt(e.target.value);
+                  <AdminSearchableSelect
+                    value={String(selectedChapterIdx)}
+                    options={previewChapterOptions}
+                    onChange={(val) => {
+                      const idx = parseInt(val, 10);
                       setSelectedChapterIdx(idx);
                       setSelectedSceneIdx(0);
                       setSelectedPageIdx(0);
                       const firstScene = novelData?.chapters?.[idx]?.scenes?.[0];
                       setSelectedSceneId(firstScene?.id || "");
                     }}
-                    className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1"
-                  >
-                    {novelData?.chapters.map((ch, idx) => (
-                      <option key={ch.id} value={idx} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                        CH {ch.id}: {ch.title}
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Select chapter..."
+                    searchPlaceholder="Search chapters..."
+                    ariaLabel="Select preview chapter"
+                    emptyText="No matching chapters."
+                    triggerClassName="p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#f6efe2] dark:bg-[#191613]"
+                    menuMinWidth={260}
+                  />
                 </div>
 
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold uppercase tracking-widest text-[#8b7355] dark:text-[#d4b88c] block">
                     Scene
                   </label>
-                  <select
-                    value={selectedSceneIdx}
-                    onChange={(e) => {
-                      const idx = parseInt(e.target.value);
+                  <AdminSearchableSelect
+                    value={String(selectedSceneIdx)}
+                    options={previewSceneOptions}
+                    onChange={(val) => {
+                      const idx = parseInt(val, 10);
                       setSelectedSceneIdx(idx);
                       if (idx === -1) {
                         setSelectedPageIdx(-1);
@@ -4668,19 +5053,13 @@ export function AdminPanel({
                         if (scene) setSelectedSceneId(scene.id);
                       }
                     }}
-                    className="w-full p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-bold outline-none ring-[#8b7355] focus:ring-1 disabled:opacity-50"
-                  >
-                    <option value="-1" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">Show all scenes in chapter</option>
-                    <optgroup label="Specific Scene" className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                      {novelData?.chapters?.[selectedChapterIdx]?.scenes.map(
-                        (s, idx) => (
-                          <option key={s.id} value={idx} className="bg-[#decaa9] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]">
-                            {s.title}
-                          </option>
-                        ),
-                      )}
-                    </optgroup>
-                  </select>
+                    placeholder="Select scene..."
+                    searchPlaceholder="Search scenes..."
+                    ariaLabel="Select preview scene"
+                    emptyText="No matching scenes."
+                    triggerClassName="p-2 border border-[#96784e] dark:border-[#352c23] rounded bg-[#f6efe2] dark:bg-[#191613]"
+                    menuMinWidth={260}
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -4708,6 +5087,39 @@ export function AdminPanel({
                     </optgroup>
                   </select>
                 </div>
+              </div>
+
+              {/* Story Preview Back / Forward Navigation Bar */}
+              <div className="mt-3 pt-3 border-t border-[#96784e]/50 dark:border-[#352c23] flex items-center justify-between gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!previewNavState.prevTarget}
+                  onClick={() => applyPreviewNavTarget(previewNavState.prevTarget)}
+                  title={`Previous ${previewNavState.modeUnit} (Left Arrow)`}
+                  className="rounded-none cursor-pointer h-8 px-3 bg-[#f6efe2] dark:bg-[#191613] border-[#96784e] dark:border-[#524536] text-[#21150c] dark:text-[#f5efe6] hover:bg-[#8b7355] hover:text-white text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5 mr-1" />
+                  Back
+                </Button>
+
+                <div className="text-[11px] font-mono font-bold text-[#4a341c] dark:text-[#e6d7c3] text-center truncate">
+                  {previewNavState.positionLabel}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!previewNavState.nextTarget}
+                  onClick={() => applyPreviewNavTarget(previewNavState.nextTarget)}
+                  title={`Next ${previewNavState.modeUnit} (Right Arrow)`}
+                  className="rounded-none cursor-pointer h-8 px-3 bg-[#f6efe2] dark:bg-[#191613] border-[#96784e] dark:border-[#524536] text-[#21150c] dark:text-[#f5efe6] hover:bg-[#8b7355] hover:text-white text-[11px] font-bold uppercase tracking-wider disabled:opacity-40"
+                >
+                  Forward
+                  <ChevronRight className="w-3.5 h-3.5 ml-1" />
+                </Button>
               </div>
             </div>
 
@@ -4793,7 +5205,7 @@ export function AdminPanel({
                                           pageBgResult.url,
                                           assetVersion,
                                         )}
-                                        alt="Background"
+                                        alt="Stage Image"
                                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                         refreshKey={assetVersion}
                                         store="backgrounds"
@@ -5203,6 +5615,11 @@ export function AdminPanel({
           />
         ) : activeTab === "costs" ? (
           <ApiCostDashboard
+            isDarkMode={isDarkMode}
+            novelTitleMap={novelTitleMap}
+          />
+        ) : activeTab === "errors" ? (
+          <CentralErrorRepositoryDashboard
             isDarkMode={isDarkMode}
             novelTitleMap={novelTitleMap}
           />
