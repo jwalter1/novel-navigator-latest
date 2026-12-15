@@ -19,7 +19,12 @@ import {
 import { apiFetch } from "../../lib/apiAuthFetch";
 import type { Novel, Scene } from "../../types";
 
-type TextAiModelId = "gemini-4-hydrogen" | "gemini-3.5-flash-lite" | "gpt-6-luna";
+type TextAiModelId =
+  | "gemini-4-hydrogen"
+  | "gemini-3.5-flash-lite"
+  | "gpt-6-luna"
+  | "gpt-6.1-terra"
+  | "gpt-6.2-sol";
 type ImportPipelineTextModelId = "inherit" | TextAiModelId;
 
 interface TextAiModelOptionItem {
@@ -55,6 +60,22 @@ const FALLBACK_TEXT_AI_OPTIONS: TextAiModelOptionItem[] = [
     shortLabel: "GPT-6 Luna",
     priceLabel: "$0.10 in / $0.50 out",
     summary: "Ultra-low-cost OpenAI text model via OPENAI_API_KEY.",
+  },
+  {
+    id: "gpt-6.1-terra",
+    provider: "openai",
+    label: "OpenAI GPT-6.1 Terra ($1.00 / $5.00 per 1M)",
+    shortLabel: "GPT-6.1 Terra",
+    priceLabel: "$1.00 in / $5.00 out",
+    summary: "Mid-tier OpenAI reasoning & natural-writing model via OPENAI_API_KEY.",
+  },
+  {
+    id: "gpt-6.2-sol",
+    provider: "openai",
+    label: "OpenAI GPT-6.2 Sol ($2.00 / $10.00 per 1M)",
+    shortLabel: "GPT-6.2 Sol",
+    priceLabel: "$2.00 in / $10.00 out",
+    summary: "Flagship OpenAI text & reasoning model via OPENAI_API_KEY.",
   },
 ];
 
@@ -178,8 +199,11 @@ export function AdminPromptsTab({
     }
   };
 
+  const isOpenAiModel = (id: ImportPipelineTextModelId) =>
+    id !== "inherit" &&
+    modelOptions.some((opt) => opt.id === id && opt.provider === "openai");
   const usesOpenAi =
-    defaultTextModel === "gpt-6-luna" || importPipelineTextModel === "gpt-6-luna";
+    isOpenAiModel(defaultTextModel) || isOpenAiModel(importPipelineTextModel);
 
   const sceneOptions = useMemo<SearchableSelectOption[]>(() => {
     if (!novelData) return [];

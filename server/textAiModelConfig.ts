@@ -5,7 +5,9 @@ import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 export type TextAiModelId =
   | "gemini-4-hydrogen"
   | "gemini-3.5-flash-lite"
-  | "gpt-6-luna";
+  | "gpt-6-luna"
+  | "gpt-6.1-terra"
+  | "gpt-6.2-sol";
 
 export type ImportPipelineTextModelId = "inherit" | TextAiModelId;
 
@@ -61,12 +63,42 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
     summary:
       "Ultra-low-cost OpenAI text model via OPENAI_API_KEY. Ideal for high-volume book imports, translations, and avoiding Gemini 503 capacity spikes.",
   },
+  {
+    id: "gpt-6.1-terra",
+    provider: "openai",
+    label: "OpenAI GPT-6.1 Terra ($1.00 / $5.00 per 1M)",
+    shortLabel: "GPT-6.1 Terra",
+    priceLabel: "$1.00 in / $5.00 out",
+    inputPer1M: 1.0,
+    outputPer1M: 5.0,
+    summary:
+      "Mid-tier OpenAI reasoning & natural-writing model via OPENAI_API_KEY (1.1M context). Higher literary quality than Luna while staying under Hydrogen cost.",
+  },
+  {
+    id: "gpt-6.2-sol",
+    provider: "openai",
+    label: "OpenAI GPT-6.2 Sol ($2.00 / $10.00 per 1M)",
+    shortLabel: "GPT-6.2 Sol",
+    priceLabel: "$2.00 in / $10.00 out",
+    inputPer1M: 2.0,
+    outputPer1M: 10.0,
+    summary:
+      "Flagship OpenAI text & reasoning model via OPENAI_API_KEY. Top-tier literary nuance and complex adaptation quality.",
+  },
 ];
 
 const VALID_TEXT_MODELS = new Set<TextAiModelId>([
   "gemini-4-hydrogen",
   "gemini-3.5-flash-lite",
   "gpt-6-luna",
+  "gpt-6.1-terra",
+  "gpt-6.2-sol",
+]);
+
+const OPENAI_TEXT_MODELS = new Set<TextAiModelId>([
+  "gpt-6-luna",
+  "gpt-6.1-terra",
+  "gpt-6.2-sol",
 ]);
 
 const S3_SETTINGS_KEY = "_system/text-ai-model-settings.json";
@@ -211,11 +243,11 @@ export function resolveEffectiveTextModel(params: {
       ? currentSettings.importPipelineTextModel
       : currentSettings.defaultTextModel;
 
-  if (targetModel === "gpt-6-luna") {
+  if (OPENAI_TEXT_MODELS.has(targetModel)) {
     if (!hasOpenAiTextApiKey()) {
       return { provider: "gemini", model: requestedModel, overridden: false };
     }
-    return { provider: "openai", model: "gpt-6-luna", overridden: true };
+    return { provider: "openai", model: targetModel, overridden: true };
   }
 
   if (targetModel !== requestedModel) {
@@ -602,7 +634,8 @@ export function registerTextAiModelSettingsRoutes(
 
       if (nextDefault !== undefined && !VALID_TEXT_MODELS.has(nextDefault)) {
         return res.status(400).json({
-          error: "Invalid defaultTextModel. Must be gemini-4-hydrogen, gemini-3.5-flash-lite, or gpt-6-luna.",
+          error:
+            "Invalid defaultTextModel. Must be gemini-4-hydrogen, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
         });
       }
       if (
@@ -612,7 +645,7 @@ export function registerTextAiModelSettingsRoutes(
       ) {
         return res.status(400).json({
           error:
-            "Invalid importPipelineTextModel. Must be inherit, gemini-4-hydrogen, gemini-3.5-flash-lite, or gpt-6-luna.",
+            "Invalid importPipelineTextModel. Must be inherit, gemini-4-hydrogen, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
         });
       }
 

@@ -146,4 +146,48 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     expect(pricing.inputPer1M).toBe(0.1);
     expect(pricing.outputPer1M).toBe(0.5);
   });
+
+  it("routes standard text calls and import overrides to gpt-6.1-terra when OPENAI_API_KEY is set", () => {
+    process.env.OPENAI_API_KEY = "sk-test-key";
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gpt-6.1-terra",
+      importPipelineTextModel: "inherit",
+    });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: false,
+        searchGrounded: false,
+        imageCall: false,
+      }),
+    ).toEqual({ provider: "openai", model: "gpt-6.1-terra", overridden: true });
+
+    const pricing = resolveModelPricing("gpt-6.1-terra", "openai");
+    expect(pricing.model).toBe("gpt-6.1-terra");
+    expect(pricing.inputPer1M).toBe(1.0);
+    expect(pricing.outputPer1M).toBe(5.0);
+  });
+
+  it("routes standard text calls and pricing for gpt-6.2-sol when OPENAI_API_KEY is set", () => {
+    process.env.OPENAI_API_KEY = "sk-test-key";
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gpt-6.2-sol",
+      importPipelineTextModel: "inherit",
+    });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: false,
+        searchGrounded: false,
+        imageCall: false,
+      }),
+    ).toEqual({ provider: "openai", model: "gpt-6.2-sol", overridden: true });
+
+    const pricing = resolveModelPricing("gpt-6.2-sol", "openai");
+    expect(pricing.model).toBe("gpt-6.2-sol");
+    expect(pricing.inputPer1M).toBe(2.0);
+    expect(pricing.outputPer1M).toBe(10.0);
+  });
 });
