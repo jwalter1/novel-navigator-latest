@@ -27,7 +27,7 @@ import {
 } from '../data/introductionPageContent';
 
 function readInitialDarkMode(): boolean {
-  if (typeof window === 'undefined') return true;
+  if (typeof window === 'undefined') return false;
   try {
     const saved = localStorage.getItem('themePreference');
     if (saved === 'dark') return true;
@@ -35,7 +35,7 @@ function readInitialDarkMode(): boolean {
   } catch {
     // Ignore storage errors
   }
-  return document.documentElement.classList.contains('dark') || true;
+  return false;
 }
 
 function formatTime(sec: number): string {
@@ -133,7 +133,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
       <div
         role="tablist"
         aria-label="App video walkthrough chapters"
-        className="grid grid-cols-2 lg:grid-cols-4 border-b border-[#d9c8ad] dark:border-[#2b241e] bg-[#eadfce] dark:bg-[#14110e]"
+        className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 border-b border-[#d9c8ad] dark:border-[#2b241e] bg-[#eadfce] dark:bg-[#14110e]"
       >
         {walkthroughs.map((clip, idx) => {
           const selected = idx === activeIndex;
@@ -887,26 +887,30 @@ export const IntroductionPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="mt-3.5 grid grid-cols-3 gap-2.5">
+              <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {[
                   {
-                    src: '/images/intro/genesis-book-menu.jpg',
-                    label: 'Book of Genesis',
+                    src: '/images/intro/stacked-reading-view.jpg',
+                    label: 'Stacked View',
                   },
                   {
                     src: '/images/intro/hamlet-stage.jpg',
-                    label: 'Hamlet · Modern English',
+                    label: 'Hamlet Stage',
                   },
                   {
                     src: '/images/intro/pride-prejudice-stage.jpg',
                     label: 'Pride & Prejudice',
+                  },
+                  {
+                    src: '/images/intro/relationship-map.jpg',
+                    label: 'Character Map',
                   },
                 ].map((thumb) => (
                   <button
                     key={thumb.label}
                     type="button"
                     onClick={() => setLightboxImage({ src: thumb.src, alt: thumb.label })}
-                    className="group text-left rounded-lg overflow-hidden border border-[#d9c8ad] dark:border-[#2d2620] bg-[#120f0d] cursor-pointer"
+                    className="group text-left rounded-lg overflow-hidden border border-[#d9c8ad] dark:border-[#2d2620] bg-[#faf6ee] dark:bg-[#120f0d] cursor-pointer"
                   >
                     <div className="aspect-[16/10] overflow-hidden">
                       <img
@@ -915,7 +919,7 @@ export const IntroductionPage: React.FC = () => {
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                     </div>
-                    <div className="px-2 py-1.5 text-[11px] font-medium text-[#e8dfd2] truncate">
+                    <div className="px-2 py-1.5 text-[11px] font-semibold text-[#2d241c] dark:text-[#e8dfd2] truncate">
                       {thumb.label}
                     </div>
                   </button>
@@ -969,7 +973,7 @@ export const IntroductionPage: React.FC = () => {
               Try the Reader Right Here
             </h2>
             <p className="mt-3 text-base leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
-              Switch between Genesis, Hamlet, and Pride and Prejudice below. Toggle Visual Stage vs. Book View, compare original Hebrew or Modern English side by side, run Immersive word highlighting, and tap dotted words for instant definitions.
+              Switch between Genesis, Hamlet, and Pride and Prejudice below. Toggle Visual Stage vs. Book View, compare original Hebrew, Modern English, or Greek side by side, run Immersive word highlighting, and tap dotted words for instant definitions.
             </p>
           </div>
 
@@ -1030,7 +1034,7 @@ export const IntroductionPage: React.FC = () => {
                     </ul>
                   </div>
 
-                  <div className={reversed ? 'lg:order-1' : ''}>
+                  <div className={`${reversed ? 'lg:order-1' : ''} space-y-3.5`}>
                     <button
                       type="button"
                       onClick={() =>
@@ -1039,7 +1043,7 @@ export const IntroductionPage: React.FC = () => {
                           alt: pillar.screenshotAlt,
                         })
                       }
-                      className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#120f0d] shadow-md cursor-zoom-in"
+                      className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-md cursor-zoom-in"
                     >
                       <img
                         src={pillar.screenshotSrc}
@@ -1048,6 +1052,26 @@ export const IntroductionPage: React.FC = () => {
                         className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
                       />
                     </button>
+
+                    {pillar.secondaryScreenshotSrc && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({
+                            src: pillar.secondaryScreenshotSrc!,
+                            alt: pillar.secondaryScreenshotAlt ?? pillar.title,
+                          })
+                        }
+                        className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-md cursor-zoom-in"
+                      >
+                        <img
+                          src={pillar.secondaryScreenshotSrc}
+                          alt={pillar.secondaryScreenshotAlt ?? pillar.title}
+                          loading="lazy"
+                          className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                        />
+                      </button>
+                    )}
                   </div>
                 </article>
               );

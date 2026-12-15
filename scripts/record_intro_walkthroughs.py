@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-Record interactive app walkthrough videos for the Novel Navigator Introduction Page
-using Playwright + ffmpeg.
+Record Light Mode interactive app walkthrough videos and crisp screenshots for
+the Novel Navigator Introduction Page using Playwright + ffmpeg.
 
-Starts against a running local dev/preview server (default http://localhost:3000),
-intercepts catalog/book API endpoints with rich Bible (Genesis, Psalms, Job,
-Ecclesiastes) and classic literature (Hamlet, Pride and Prejudice, The Iliad,
-Crime and Punishment, War and Peace, Frankenstein, The Divine Comedy) fixtures
-so the REAL React application renders and animates authentically without needing
-live S3/Firestore credentials, and outputs web-optimized H.264 MP4 clips into
-`static-media/videos/intro/`.
+Captures 5 H.264 MP4 walkthrough clips into `static-media/videos/intro/` and
+10 Light Mode screenshots into `static-media/images/intro/`:
+  1. library-discovery.mp4         — Library, Interactive Flip Covers (hovered!), Universal Search, Genesis Title Page
+  2. genesis-visual-stage.mp4      — Genesis Visual Stage & Stacked Reading View (Book View)
+  3. hamlet-modern-english.mp4     — Hamlet Visual Stage (Elsinore backdrop), Modern English & 16 Languages (incl. Greek)
+  4. characters-dossier-and-map.mp4 — Dramatis Personae Character Dossier & Character Relationship Map
+  5. study-and-offline.mp4         — Pride & Prejudice Stage (Pemberley backdrop), Settings, Companion & Offline Library
 
 Usage:
   python3 scripts/record_intro_walkthroughs.py --base-url http://localhost:3000
@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -31,9 +30,17 @@ from typing import Any
 from playwright.sync_api import Page, Route, sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-OUT_DIR = REPO_ROOT / "static-media" / "videos" / "intro"
+VIDEO_OUT_DIR = REPO_ROOT / "static-media" / "videos" / "intro"
+IMAGE_OUT_DIR = REPO_ROOT / "static-media" / "images" / "intro"
 
 VIEWPORT = {"width": 1280, "height": 720}
+
+LIGHT_INIT_SCRIPT = """
+localStorage.setItem('themePreference', 'light');
+localStorage.setItem('isAudioEnabled', 'false');
+localStorage.setItem('novelNavigatorIntroSeen', '1');
+document.documentElement.classList.remove('dark');
+"""
 
 
 def build_demo_catalog() -> dict[str, Any]:
@@ -45,8 +52,8 @@ def build_demo_catalog() -> dict[str, Any]:
             "translatedBy": "King James Version",
             "year": "1611",
             "description": "The first book of the Bible, chronicling the Creation of the world, the Garden of Eden, Noah's Ark, and the journeys of the Patriarchs.",
-            "coverImage": "/images/intro/genesis-book-menu.jpg",
-            "accentColor": "#c9964a",
+            "coverImage": "/images/covers/book-of-psalms.jpg",
+            "accentColor": "#9d6b34",
             "goodreadsRating": 4.42,
             "abridgedEstimate": "1 hour",
             "unabridgedEstimate": "3 hours",
@@ -107,7 +114,7 @@ def build_demo_catalog() -> dict[str, Any]:
             "author": "Jane Austen",
             "year": "1813",
             "description": "Elizabeth Bennet and Mr. Darcy navigate Regency ballrooms, sharp family wit, and the quiet dismantling of first impressions.",
-            "coverImage": "/images/intro/pride-prejudice-stage.jpg",
+            "coverImage": "/images/covers/frankenstein.jpg",
             "accentColor": "#9d6b53",
             "goodreadsRating": 4.29,
             "abridgedEstimate": "4 hours",
@@ -200,22 +207,6 @@ def build_demo_catalog() -> dict[str, Any]:
             "available": True,
         },
         {
-            "id": "frankenstein",
-            "title": "Frankenstein",
-            "author": "Mary Shelley",
-            "year": "1818",
-            "description": "Victor Frankenstein's ambition gives life to a creature searching for belonging across frozen wastes.",
-            "coverImage": "/images/covers/frankenstein.jpg",
-            "accentColor": "#4a6b6e",
-            "goodreadsRating": 3.88,
-            "unabridgedEstimate": "6 hours",
-            "originalPageLength": 240,
-            "genre": ["Fiction", "Gothic"],
-            "allowedVersions": ["unabridged", "abridged"],
-            "sourceType": "public-domain",
-            "available": True,
-        },
-        {
             "id": "divine-comedy",
             "title": "The Divine Comedy",
             "author": "Dante Alighieri",
@@ -263,7 +254,7 @@ def build_demo_catalog() -> dict[str, Any]:
     scores = {n["id"]: 99 - i * 3 for i, n in enumerate(novels)}
 
     return {
-        "version": "demo-intro-v1",
+        "version": "demo-intro-light-v2",
         "novelsMetadata": novels,
         "novelPageCounts": page_counts,
         "novelShortOverviews": overviews,
@@ -275,7 +266,6 @@ def build_demo_catalog() -> dict[str, Any]:
             "Fyodor Dostoevsky": 95,
             "Leo Tolstoy": 94,
             "Dante Alighieri": 93,
-            "Mary Shelley": 90,
         },
     }
 
@@ -286,19 +276,21 @@ def build_demo_books() -> dict[str, dict[str, Any]]:
             "narrator": {
                 "id": "narrator",
                 "name": "Narrator",
-                "color": "#d8a978",
+                "color": "#9d6b34",
                 "description": "The solemn, poetic voice chronicling the Creation and early history of humanity.",
                 "personality": "Measured, luminous, and timeless.",
-                "significance": "Guides the reader through the opening verses of scripture.",
+                "relationships": "Guides the reader across all generations from Adam and Eve to Noah and Abraham.",
+                "significance": "Frames the opening verses of scripture with reverent cadence.",
                 "isMain": True,
                 "voiceName": "Archivist (Deep Baritone)",
             },
             "voice_of_god": {
                 "id": "voice_of_god",
                 "name": "The Voice of Creation",
-                "color": "#f5c978",
-                "description": "The divine voice speaking light, firmament, and life into existence.",
-                "personality": "Resonant, serene, and sovereign.",
+                "color": "#c98a2c",
+                "description": "The sovereign voice speaking light, firmament, seas, and living creatures into being.",
+                "personality": "Resonant, serene, and commanding.",
+                "relationships": "Creator of heaven, earth, and humanity in the Garden of Eden.",
                 "significance": "Establishes the cadence of the six days of Creation.",
                 "isMain": True,
                 "voiceName": "Sovereign (Resonant)",
@@ -371,35 +363,71 @@ def build_demo_books() -> dict[str, dict[str, Any]]:
 
     hamlet = {
         "characters": {
-            "marcellus": {
-                "id": "marcellus",
-                "name": "Marcellus",
-                "color": "#a78bfa",
-                "description": "An officer of the watch at Elsinore Castle who first witnesses the Ghost.",
-                "personality": "Steadfast, observant, and loyal to Horatio and Hamlet.",
-                "relationships": "Guards Elsinore alongside Bernardo; confides in Horatio.",
+            "hamlet": {
+                "id": "hamlet",
+                "name": "Prince Hamlet",
+                "color": "#b45309",
+                "description": "The melancholic Prince of Denmark, a scholar of Wittenberg summoned home by his father's sudden death and his mother's hasty remarriage.",
+                "personality": "Brilliant, introspective, fiercely ironic, and haunted by moral doubt.",
+                "relationships": "Son of Queen Gertrude and the late King Hamlet; nephew and adversary to King Claudius; devoted confidant of Horatio; beloved of Ophelia.",
+                "significance": "Center of the tragedy—his hesitation and philosophical inquiry drive every scene at Elsinore.",
                 "isMain": True,
-                "voiceName": "Watchman (Crisp British)",
+                "voiceName": "Prince (Expressive Tenor)",
             },
             "horatio": {
                 "id": "horatio",
                 "name": "Horatio",
-                "color": "#60a5fa",
-                "description": "Hamlet's scholar friend from Wittenberg—skeptical, calm, and fiercely devoted.",
-                "personality": "Rational, steady, and compassionate.",
-                "relationships": "Closest confidant of Prince Hamlet.",
+                "color": "#2563eb",
+                "description": "Prince Hamlet's steadfast scholar friend from Wittenberg—calm, skeptical, and incorruptibly loyal.",
+                "personality": "Rational, composed, compassionate, and grounded.",
+                "relationships": "Closest friend and confidant of Prince Hamlet; trusted by Marcellus on the watch.",
+                "significance": "Serves as the audience's moral compass and survives to tell Hamlet's true story.",
                 "isMain": True,
-                "voiceName": "Scholar (Warm Tenor)",
+                "voiceName": "Scholar (Warm Baritone)",
             },
-            "hamlet": {
-                "id": "hamlet",
-                "name": "Prince Hamlet",
-                "color": "#f59e0b",
-                "description": "The melancholic Prince of Denmark, torn between grief, philosophy, and vengeance.",
-                "personality": "Brilliant, introspective, and haunted.",
-                "relationships": "Son of the late King Hamlet; nephew to Claudius.",
+            "ophelia": {
+                "id": "ophelia",
+                "name": "Ophelia",
+                "color": "#db2777",
+                "description": "Polonius's gentle, perceptive daughter caught between her love for Prince Hamlet and her obedience to the Danish court.",
+                "personality": "Tender, musical, dutiful, and deeply wounded by Elsinore's deceit.",
+                "relationships": "Beloved of Prince Hamlet; sister to Laertes; daughter of Polonius.",
+                "significance": "Embodies the innocent collateral cost of court intrigue and Hamlet's feigned madness.",
                 "isMain": True,
-                "voiceName": "Prince (Expressive)",
+                "voiceName": "Ophelia (Lyrical Soprano)",
+            },
+            "claudius": {
+                "id": "claudius",
+                "name": "King Claudius",
+                "color": "#991b1b",
+                "description": "Hamlet's uncle and the smooth-spoken new King of Denmark, who seized both crown and queen through secret fratricide.",
+                "personality": "Calculating, diplomatic, ambitious, and quietly tormented by guilt.",
+                "relationships": "Husband to Queen Gertrude; uncle and rival to Prince Hamlet; ruler over Polonius and the court.",
+                "significance": "The usurper whose hidden crime sets the entire tragedy in motion.",
+                "isMain": True,
+                "voiceName": "King (Commanding Bass)",
+            },
+            "gertrude": {
+                "id": "gertrude",
+                "name": "Queen Gertrude",
+                "color": "#7c3aed",
+                "description": "Queen of Denmark and Hamlet's mother, whose swift marriage to King Claudius fractures her bond with her son.",
+                "personality": "Gracious, affectionate, pragmatic, and conflicted.",
+                "relationships": "Mother of Prince Hamlet; wife to King Claudius; fond of Ophelia.",
+                "significance": "Stands at the emotional fault line between Prince Hamlet and King Claudius.",
+                "isMain": True,
+                "voiceName": "Queen (Regal Alto)",
+            },
+            "marcellus": {
+                "id": "marcellus",
+                "name": "Marcellus",
+                "color": "#0d9488",
+                "description": "A vigilant officer of the Elsinore watch who summons Horatio to witness the midnight apparition.",
+                "personality": "Steadfast, observant, and deeply loyal to Denmark.",
+                "relationships": "Guards the battlements alongside Horatio and brings word to Prince Hamlet.",
+                "significance": "Voices the play's famous warning that 'something is rotten in the state of Denmark.'",
+                "isMain": True,
+                "voiceName": "Watchman (Crisp British)",
             },
         },
         "chapters": [
@@ -411,7 +439,7 @@ def build_demo_books() -> dict[str, dict[str, Any]]:
                     {
                         "id": "ham-1-1",
                         "title": "Horatio's Skepticism Meets the Ghost",
-                        "background": "/images/intro/hamlet-stage.jpg",
+                        "background": "/images/intro/backdrops/hamlet-elsinore.jpg",
                         "dialogue": [
                             {
                                 "characterId": "marcellus",
@@ -437,6 +465,24 @@ def build_demo_books() -> dict[str, dict[str, Any]]:
                                 "modernText": "There are far more mysteries in heaven and earth, Horatio, than your philosophy can ever imagine.",
                                 "emotion": "contemplative",
                             },
+                            {
+                                "characterId": "ophelia",
+                                "text": "My lord, I have remembrances of yours, that I have longed long to re-deliver.",
+                                "modernText": "My lord, I have keepsakes from you that I have long wanted to return.",
+                                "emotion": "sorrowful",
+                            },
+                            {
+                                "characterId": "claudius",
+                                "text": "Though yet of Hamlet our dear brother's death the memory be green, we with wisest sorrow think on him.",
+                                "modernText": "Although the memory of our dear brother Hamlet's death is still fresh, we remember him with measured grief.",
+                                "emotion": "calculating",
+                            },
+                            {
+                                "characterId": "gertrude",
+                                "text": "Good Hamlet, cast thy nighted colour off, and let thine eye look like a friend on Denmark.",
+                                "modernText": "Dear Hamlet, put aside your dark mourning clothes and look kindly upon the King of Denmark.",
+                                "emotion": "pleading",
+                            },
                         ],
                     }
                 ],
@@ -449,34 +495,44 @@ def build_demo_books() -> dict[str, dict[str, Any]]:
             "elizabeth": {
                 "id": "elizabeth",
                 "name": "Elizabeth Bennet",
-                "color": "#e5989b",
+                "color": "#be185d",
                 "description": "The quick-witted second Bennet daughter, prized for her independence and sharp observation.",
                 "personality": "Lively, perceptive, and spirited.",
-                "relationships": "Sister to Jane Bennet; intellectual sparring partner of Mr. Darcy.",
+                "relationships": "Devoted sister to Jane Bennet; intellectual sparring partner of Fitzwilliam Darcy.",
                 "isMain": True,
                 "voiceName": "Elizabeth (Bright RP)",
             },
             "darcy": {
                 "id": "darcy",
                 "name": "Fitzwilliam Darcy",
-                "color": "#6d9dc5",
+                "color": "#1d4ed8",
                 "description": "Master of Pemberley—reserved and proud in public, yet deeply loyal and principled.",
                 "personality": "Guarded, exacting, and quietly honorable.",
-                "relationships": "Close friend of Charles Bingley; drawn to Elizabeth Bennet.",
+                "relationships": "Close friend of Charles Bingley; drawn irresistibly to Elizabeth Bennet.",
                 "isMain": True,
                 "voiceName": "Darcy (Composed Baritone)",
+            },
+            "jane": {
+                "id": "jane",
+                "name": "Jane Bennet",
+                "color": "#047857",
+                "description": "The eldest Bennet sister, admired across Hertfordshire for her warmth and charitable spirit.",
+                "personality": "Gentle, optimistic, and poised.",
+                "relationships": "Beloved sister of Elizabeth Bennet; courted by Charles Bingley.",
+                "isMain": True,
+                "voiceName": "Jane (Warm Alto)",
             },
         },
         "chapters": [
             {
                 "id": 1,
-                "title": "The Assembly at Meryton",
+                "title": "The Assembly at Meryton & Pemberley",
                 "mood": "witty",
                 "scenes": [
                     {
                         "id": "pp-1-1",
                         "title": "A Truth Universally Acknowledged",
-                        "background": "/images/intro/pride-prejudice-stage.jpg",
+                        "background": "/images/intro/backdrops/pride-pemberley.jpg",
                         "dialogue": [
                             {
                                 "text": "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.",
@@ -491,6 +547,11 @@ def build_demo_books() -> dict[str, dict[str, Any]]:
                                 "characterId": "elizabeth",
                                 "text": "I could easily forgive his pride, if he had not mortified mine.",
                                 "emotion": "witty",
+                            },
+                            {
+                                "characterId": "jane",
+                                "text": "You are too severe, Lizzy; Mr. Darcy may only be reserved among strangers.",
+                                "emotion": "gentle",
                             },
                         ],
                     }
@@ -510,11 +571,7 @@ def install_demo_routes(page: Page, catalog: dict[str, Any], books: dict[str, di
     def handle_api(route: Route) -> None:
         url = route.request.url
         if "/api/catalog/core" in url:
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(catalog),
-            )
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(catalog))
             return
         if "/api/catalog/themes" in url:
             route.fulfill(
@@ -522,17 +579,17 @@ def install_demo_routes(page: Page, catalog: dict[str, Any], books: dict[str, di
                 content_type="application/json",
                 body=json.dumps(
                     {
-                        "version": "demo-v1",
+                        "version": "demo-light-v2",
                         "novelThemes": {
                             "genesis": {
                                 "default": "/images/intro/genesis-visual-light.jpg",
                                 "eden": "/images/intro/genesis-visual-eden.jpg",
                             },
                             "hamlet": {
-                                "default": "/images/intro/hamlet-stage.jpg",
+                                "default": "/images/intro/backdrops/hamlet-elsinore.jpg",
                             },
                             "pride-prejudice": {
-                                "default": "/images/intro/pride-prejudice-stage.jpg",
+                                "default": "/images/intro/backdrops/pride-pemberley.jpg",
                             },
                         },
                     }
@@ -540,26 +597,14 @@ def install_demo_routes(page: Page, catalog: dict[str, Any], books: dict[str, di
             )
             return
         if "/api/catalog/auxiliary" in url:
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({"version": "demo-v1"}),
-            )
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"version": "demo-v2"}))
             return
         if "/api/novels/" in url and "/data-bundle" in url:
             for book_id, payload in books.items():
                 if f"/api/novels/{book_id}/data-bundle" in url:
-                    route.fulfill(
-                        status=200,
-                        content_type="application/json",
-                        body=json.dumps(payload),
-                    )
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(payload))
                     return
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps(books["genesis"]),
-            )
+            route.fulfill(status=200, content_type="application/json", body=json.dumps(books["genesis"]))
             return
         if "/api/inside-flap/" in url:
             route.fulfill(
@@ -573,11 +618,7 @@ def install_demo_routes(page: Page, catalog: dict[str, Any], books: dict[str, di
             )
             return
         if "/api/search" in url:
-            route.fulfill(
-                status=200,
-                content_type="application/json",
-                body=json.dumps({"results": []}),
-            )
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"results": []}))
             return
         route.continue_()
 
@@ -634,12 +675,18 @@ def wait_for_app_ready(page: Page, selector: str, timeout_ms: int = 20000) -> No
     page.wait_for_selector(selector, state="visible", timeout=timeout_ms)
     page.evaluate(
         """() => {
+            document.documentElement.classList.remove('dark');
             if (window.__dismissColdSplash) window.__dismissColdSplash();
             const splash = document.getElementById('cold-splash');
             if (splash) splash.remove();
         }"""
     )
     page.wait_for_timeout(450)
+
+
+def save_still(page: Page, filename: str) -> None:
+    IMAGE_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(IMAGE_OUT_DIR / filename), type="jpeg", quality=88)
 
 
 def record_clip(
@@ -655,16 +702,11 @@ def record_clip(
             viewport=VIEWPORT,
             record_video_dir=tmpdir,
             record_video_size=VIEWPORT,
-            color_scheme="dark",
+            color_scheme="light",
         )
         t_start = time.monotonic()
         page = context.new_page()
-        page.add_init_script(
-            """
-            localStorage.setItem('themePreference', 'dark');
-            localStorage.setItem('novelNavigatorIntroSeen', '1');
-            """
-        )
+        page.add_init_script(LIGHT_INIT_SCRIPT)
         install_demo_routes(page, catalog, books)
         trim_sec = 0.0
         try:
@@ -673,8 +715,8 @@ def record_clip(
             video = page.video
             context.close()
         webm_path = Path(video.path())
-        mp4_path = OUT_DIR / f"{name}.mp4"
-        poster_path = OUT_DIR / f"{name}-poster.jpg"
+        mp4_path = VIDEO_OUT_DIR / f"{name}.mp4"
+        poster_path = VIDEO_OUT_DIR / f"{name}-poster.jpg"
         transcode_to_mp4(webm_path, mp4_path, poster_path, trim_start_sec=trim_sec)
         size_kb = mp4_path.stat().st_size / 1024
         print(f"Recorded {mp4_path.name} ({size_kb:.1f} KB, trimmed {trim_sec:.1f}s)")
@@ -685,65 +727,89 @@ def clip_library_discovery(page: Page, base_url: str, t_start: float) -> float:
     page.goto(f"{base_url}/", wait_until="domcontentloaded")
     wait_for_app_ready(page, "text=Available Novels")
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(2400)
+    page.wait_for_timeout(1400)
 
-    # Smoothly scroll down to showcase Bible & Classic Literature covers
-    page.mouse.wheel(0, 260)
-    page.wait_for_timeout(1600)
-
-    # Switch to Covers view
+    # Switch to Covers view so interactive 3D flip cards appear
     covers_btn = page.get_by_role("button", name="Covers")
     if covers_btn.count() > 0:
         covers_btn.first.click()
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(1200)
+
+    # Scroll covers nicely into view
+    page.mouse.wheel(0, 260)
+    page.wait_for_timeout(1000)
+
+    # Hover first cover card to trigger REAL 3D interactive flip!
+    flip_cards = page.locator(".book-cover-flip-scene")
+    if flip_cards.count() > 0:
+        flip_cards.nth(0).hover()
+        page.wait_for_timeout(2400)
+        save_still(page, "library-gallery.jpg")
+    if flip_cards.count() > 1:
+        flip_cards.nth(1).hover()
+        page.wait_for_timeout(2400)
+    # Move mouse away to show smooth flip-back
+    page.mouse.move(40, 40)
+    page.wait_for_timeout(800)
 
     # Scroll back up and open Universal Library Search
-    page.mouse.wheel(0, -300)
-    page.wait_for_timeout(800)
-    search_input = page.locator("input[placeholder*='Search'], button:has-text('Search books')")
-    if search_input.count() > 0:
-        search_input.first.click()
-        page.wait_for_timeout(900)
+    page.mouse.wheel(0, -320)
+    page.wait_for_timeout(700)
+    search_btn = page.locator("input[placeholder*='Search'], button:has-text('Search books')")
+    if search_btn.count() > 0:
+        search_btn.first.click()
+        page.wait_for_timeout(800)
         modal_input = page.locator("input[type='search'], input[type='text']").last
         if modal_input.is_visible():
-            modal_input.type("Genesis", delay=85)
-            page.wait_for_timeout(2000)
+            modal_input.type("Genesis", delay=80)
+            page.wait_for_timeout(1800)
+            save_still(page, "library-search.jpg")
         page.keyboard.press("Escape")
-        page.wait_for_timeout(600)
+        page.wait_for_timeout(500)
 
     # Open Genesis Title Page
     page.goto(f"{base_url}/book/genesis", wait_until="domcontentloaded")
     wait_for_app_ready(page, "text=Genesis")
-    page.wait_for_timeout(3000)
+    page.wait_for_timeout(1800)
+    save_still(page, "genesis-book-menu.jpg")
+    page.wait_for_timeout(1000)
     return trim_sec
 
 
 def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float) -> float:
-    # Scene 2 skips the auto-injected chapter title card and opens directly on "Let There Be Light"
+    # Scene 2 opens directly on "Let There Be Light"
     page.goto(
         f"{base_url}/read/genesis/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
     wait_for_app_ready(page, "button:has-text('Next')")
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(2600)
+    page.wait_for_timeout(1800)
 
-    # Step through Genesis Chapter 1 verses into Scene 3: The Garden Eastward in Eden
+    # Step through Genesis Chapter 1 verses into Scene 3: Garden Eastward in Eden
     next_btn = page.get_by_role("button", name="Next")
-    for _ in range(4):
+    for idx in range(4):
         if next_btn.count() > 0 and next_btn.first.is_visible():
             next_btn.first.click()
         else:
             page.keyboard.press("ArrowRight")
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(1500)
+        if idx == 3:
+            page.wait_for_timeout(600)
+            save_still(page, "genesis-visual-eden.jpg")
 
-    # Switch to Stacked View (Book View)
-    stacked_btn = page.locator("button:has-text('Stacked View'), button:has-text('Book View')")
-    if stacked_btn.count() > 0 and stacked_btn.first.is_visible():
-        stacked_btn.first.click()
-        page.wait_for_timeout(2600)
-        page.mouse.wheel(0, 220)
-        page.wait_for_timeout(1800)
+    # Open Stacked Reading View (Book View) directly and spend generous time showcasing it!
+    page.goto(
+        f"{base_url}/read/genesis/1/2/1?mode=stacked&version=unabridged",
+        wait_until="domcontentloaded",
+    )
+    wait_for_app_ready(page, "text=In the beginning")
+    page.wait_for_timeout(1600)
+    save_still(page, "stacked-reading-view.jpg")
+    page.mouse.wheel(0, 260)
+    page.wait_for_timeout(2000)
+    page.mouse.wheel(0, 260)
+    page.wait_for_timeout(2000)
     return trim_sec
 
 
@@ -754,30 +820,81 @@ def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float) -> flo
     )
     wait_for_app_ready(page, "button:has-text('Next')")
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(2200)
+    page.wait_for_timeout(1600)
 
-    # Toggle Modern English sidebar if available
+    # Ensure Modern English sidebar is visible and capture Light Mode Hamlet stage screenshot!
     modern_btn = page.locator("button:has-text('Modern'), button[title*='Modern']")
     if modern_btn.count() > 0 and modern_btn.first.is_visible():
-        modern_btn.first.click()
-        page.wait_for_timeout(2200)
+        # Only click if side panel isn't already open
+        if page.locator("text=THIS PASSAGE").count() == 0:
+            modern_btn.first.click()
+            page.wait_for_timeout(1400)
+    save_still(page, "hamlet-stage.jpg")
+    page.wait_for_timeout(1800)
 
-    # Advance through Hamlet lines
+    # Advance through Hamlet lines to show synced Modern English updates
     next_btn = page.get_by_role("button", name="Next")
-    for _ in range(2):
+    for _ in range(3):
         if next_btn.count() > 0 and next_btn.first.is_visible():
             next_btn.first.click()
         else:
             page.keyboard.press("ArrowRight")
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(1900)
 
-    # Open Language selector to showcase 15 supported languages
+    # Open Language selector to showcase all 16 languages (including Greek / Ελληνικά!)
     lang_btn = page.locator("button:has-text('EN'), button[aria-label*='Language']")
     if lang_btn.count() > 0 and lang_btn.first.is_visible():
         lang_btn.first.click()
         page.wait_for_timeout(2600)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(800)
+        page.wait_for_timeout(600)
+    return trim_sec
+
+
+def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float) -> float:
+    page.goto(f"{base_url}/book/hamlet", wait_until="domcontentloaded")
+    wait_for_app_ready(page, "text=Dramatis Personae")
+    trim_sec = max(0.0, time.monotonic() - t_start)
+    page.wait_for_timeout(1400)
+
+    # Open Dramatis Personae (Character Dossier)
+    dp_btn = page.get_by_role("button", name="Dramatis Personae")
+    if dp_btn.count() > 0:
+        dp_btn.first.click()
+        page.wait_for_timeout(1800)
+
+        # Click Prince Hamlet to display full dossier
+        hamlet_item = page.locator("button:has-text('Prince Hamlet')").first
+        if hamlet_item.is_visible():
+            hamlet_item.click()
+            page.wait_for_timeout(1600)
+            save_still(page, "character-dossier.jpg")
+
+        # Click Ophelia & King Claudius to show switching dossiers
+        ophelia_item = page.locator("button:has-text('Ophelia')").first
+        if ophelia_item.is_visible():
+            ophelia_item.click()
+            page.wait_for_timeout(1800)
+
+        claudius_item = page.locator("button:has-text('King Claudius')").first
+        if claudius_item.is_visible():
+            claudius_item.click()
+            page.wait_for_timeout(1600)
+
+        # Switch directly to Character Relationship Map from inside Dramatis Personae!
+        map_btn = page.locator("button:has-text('Relationship Map')").last
+        if map_btn.is_visible():
+            map_btn.click()
+            page.wait_for_timeout(2400)
+            save_still(page, "relationship-map.jpg")
+            # Hover/click a character in the relationship map
+            svg_nodes = page.locator("svg g[role='button'], svg circle, button:has-text('Prince Hamlet')")
+            if svg_nodes.count() > 0:
+                try:
+                    svg_nodes.first.click(force=True)
+                except Exception:
+                    pass
+            page.wait_for_timeout(2400)
     return trim_sec
 
 
@@ -788,49 +905,62 @@ def clip_study_and_offline(page: Page, base_url: str, t_start: float) -> float:
     )
     wait_for_app_ready(page, "button:has-text('Next')")
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(2200)
+    page.wait_for_timeout(1600)
+    save_still(page, "pride-prejudice-stage.jpg")
+    page.wait_for_timeout(1400)
 
-    # Open Settings modal to show typography, reading speed, and themes
+    # Open Settings modal to show typography, reading speed, and Light/Dark themes
     settings_btn = page.locator("button[aria-label*='Settings'], button[title*='Settings']")
     if settings_btn.count() > 0 and settings_btn.first.is_visible():
         settings_btn.first.click()
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(2000)
         page.mouse.wheel(0, 260)
-        page.wait_for_timeout(1600)
+        page.wait_for_timeout(1500)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(800)
+        page.wait_for_timeout(700)
 
     # Open Companion modal
     companion_btn = page.locator("button:has-text('Companion'), button[title*='Companion']")
     if companion_btn.count() > 0 and companion_btn.first.is_visible():
         companion_btn.first.click()
-        page.wait_for_timeout(2200)
+        page.wait_for_timeout(2000)
         page.keyboard.press("Escape")
-        page.wait_for_timeout(700)
+        page.wait_for_timeout(600)
 
     # Return to Landing Page and open Offline Library modal
     page.goto(f"{base_url}/", wait_until="domcontentloaded")
     wait_for_app_ready(page, "text=Available Novels")
-    page.wait_for_timeout(900)
+    page.wait_for_timeout(800)
     offline_btn = page.locator("button[aria-label*='Offline'], button[title*='Offline']")
     if offline_btn.count() > 0 and offline_btn.first.is_visible():
         offline_btn.first.click()
-        page.wait_for_timeout(2600)
+        page.wait_for_timeout(2400)
     return trim_sec
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Record Novel Navigator intro walkthrough videos")
+    parser = argparse.ArgumentParser(description="Record Light Mode Novel Navigator intro walkthrough videos")
     parser.add_argument("--base-url", default="http://localhost:3000")
+    parser.add_argument("--only", default="", help="Comma-separated list of clip names to record")
     args = parser.parse_args()
 
     if not shutil.which("ffmpeg"):
         print("Error: ffmpeg is required to transcode recordings to MP4.", file=sys.stderr)
         return 1
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    VIDEO_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    IMAGE_OUT_DIR.mkdir(parents=True, exist_ok=True)
     catalog = build_demo_catalog()
     books = build_demo_books()
+    only_set = {s.strip() for s in args.only.split(",") if s.strip()}
+
+    clips = [
+        ("library-discovery", clip_library_discovery),
+        ("genesis-visual-stage", clip_genesis_visual_stage),
+        ("hamlet-modern-english", clip_hamlet_modern_english),
+        ("characters-dossier-and-map", clip_characters_dossier_and_map),
+        ("study-and-offline", clip_study_and_offline),
+    ]
 
     with sync_playwright() as p:
         executable = shutil.which("google-chrome") or shutil.which("chromium")
@@ -841,8 +971,9 @@ def main() -> int:
         )
         try:
             # Warm up Vite module compilation before recording
-            warm_ctx = browser.new_context(viewport=VIEWPORT, color_scheme="dark")
+            warm_ctx = browser.new_context(viewport=VIEWPORT, color_scheme="light")
             warm_page = warm_ctx.new_page()
+            warm_page.add_init_script(LIGHT_INIT_SCRIPT)
             install_demo_routes(warm_page, catalog, books)
             warm_page.goto(f"{args.base_url}/", wait_until="domcontentloaded")
             try:
@@ -851,14 +982,14 @@ def main() -> int:
                 pass
             warm_ctx.close()
 
-            record_clip(browser, "library-discovery", args.base_url, catalog, books, clip_library_discovery)
-            record_clip(browser, "genesis-visual-stage", args.base_url, catalog, books, clip_genesis_visual_stage)
-            record_clip(browser, "hamlet-modern-english", args.base_url, catalog, books, clip_hamlet_modern_english)
-            record_clip(browser, "study-and-offline", args.base_url, catalog, books, clip_study_and_offline)
+            for clip_name, clip_fn in clips:
+                if only_set and clip_name not in only_set:
+                    continue
+                record_clip(browser, clip_name, args.base_url, catalog, books, clip_fn)
         finally:
             browser.close()
 
-    print(f"All walkthrough videos saved to {OUT_DIR}")
+    print(f"All Light Mode walkthrough videos saved to {VIDEO_OUT_DIR}")
     return 0
 
 
