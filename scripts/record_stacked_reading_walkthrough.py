@@ -36,33 +36,24 @@ VIEWPORT = {"width": 1280, "height": 720}
 
 INIT_SCRIPT = """
 localStorage.setItem('themePreference', 'light');
-localStorage.setItem('isAudioEnabled', 'true');
+localStorage.setItem('isAudioEnabled', 'false');
 localStorage.setItem('autoAdvance', 'true');
 localStorage.setItem('novelNavigatorIntroSeen', '1');
-document.documentElement.classList.remove('dark');
+try {
+  if (document.documentElement) {
+    document.documentElement.classList.remove('dark');
+  }
+} catch (e) {}
 
-window.__recordedAudioEvents = [];
-window.__blobMap = {};
-window.__t0 = performance.now();
+window.__recordedAudioSegments = [];
+window.__blobObjects = {};
 
 const origCreateObjectURL = URL.createObjectURL.bind(URL);
 URL.createObjectURL = function(obj) {
   const url = origCreateObjectURL(obj);
   try {
-    if (obj && obj instanceof Blob && obj.size > 1000) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          const comma = reader.result.indexOf(',');
-          if (comma > 0) {
-            window.__blobMap[url] = {
-              b64: reader.result.slice(comma + 1),
-              type: obj.type || 'audio/mpeg',
-            };
-          }
-        }
-      };
-      reader.readAsDataURL(obj);
+    if (obj && obj instanceof Blob && obj.size > 500) {
+      window.__blobObjects[url] = obj;
     }
   } catch (e) {}
   return url;
@@ -70,13 +61,37 @@ URL.createObjectURL = function(obj) {
 
 const origPlay = HTMLMediaElement.prototype.play;
 HTMLMediaElement.prototype.play = function(...args) {
+  const el = this;
   try {
-    const src = this.currentSrc || this.src || '';
+    const src = el.src || el.currentSrc || '';
     if (src) {
-      window.__recordedAudioEvents.push({
+      const seg = {
         src,
-        tMs: performance.now() - window.__t0,
-      });
+        playCallEpochMs: Date.now(),
+        startEpochMs: null,
+        endEpochMs: null,
+        startOffsetSec: Number.isFinite(el.currentTime) ? el.currentTime : 0,
+        playbackRate: Number.isFinite(el.playbackRate) ? el.playbackRate : 1.0,
+      };
+      window.__recordedAudioSegments.push(seg);
+
+      const onPlaying = () => {
+        if (seg.startEpochMs === null) {
+          seg.startEpochMs = Date.now();
+          seg.startOffsetSec = Number.isFinite(el.currentTime) ? el.currentTime : seg.startOffsetSec;
+        }
+      };
+      const onStop = () => {
+        if (seg.startEpochMs !== null && seg.endEpochMs === null) {
+          seg.endEpochMs = Date.now();
+          el.removeEventListener('playing', onPlaying);
+          el.removeEventListener('pause', onStop);
+          el.removeEventListener('ended', onStop);
+        }
+      };
+      el.addEventListener('playing', onPlaying);
+      el.addEventListener('pause', onStop);
+      el.addEventListener('ended', onStop);
     }
   } catch (e) {}
   return origPlay.apply(this, args);
@@ -143,6 +158,7 @@ def main() -> int:
                 record_video_size=VIEWPORT,
                 color_scheme="light",
             )
+            t_video_start_epoch = time.time()
             page = ctx.new_page()
             page.add_init_script(INIT_SCRIPT)
 
@@ -190,7 +206,7 @@ def main() -> int:
 
             page.route("**/api/chat", handle_chat_route)
 
-            t_record_start = time.monotonic()
+            t_record_start = time.time()
             # Open Pride and Prejudice Chapter 1 Scene 1 in Light Mode Stacked View
             page.goto(
                 f"{args.base_url}/read/pride-prejudice/1/1/1?mode=stacked&version=unabridged",
@@ -199,10 +215,10 @@ def main() -> int:
             wait_for_text(page, "button[aria-label='Passage options']", timeout_ms=30000)
             # Ensure backdrops & typography settle
             page.wait_for_timeout(1200)
-            trim_sec = max(0.0, time.monotonic() - t_record_start)
+            t_trim_epoch = time.time()
 
             def mark(step_id: str, label: str):
-                sec = round(max(0.0, time.monotonic() - t_record_start - trim_sec), 2)
+                sec = round(max(0.0, time.time() - t_trim_epoch), 2)
                 step_marks.append({"id": step_id, "label": label, "t": sec})
                 print(f"[mark] {step_id} ({label}) @ {sec:.2f}s")
 
@@ -214,35 +230,41 @@ def main() -> int:
             mark("continuous-audio", "Step 1")
 
             # Make sure Voice is enabled (unmute if button says Muted)
-            muted_btn = page.locator("button:has-text('Muted')")
-            if muted_btn.count() > 0 and muted_btn.first.is_visible():
+            muted_btn = page.locator("button:has-text('Muted'):visible")
+            if muted_btn.count() > 0:
                 muted_btn.first.click()
-                page.wait_for_timeout(400)
+                page.wait_for_timeout(450)
+                print("[action] Unmuted Voice narration")
 
             # Make sure Auto-Scroll is On
-            autoscroll_off = page.locator("button:has-text('Auto-Scroll: Off')")
-            if autoscroll_off.count() > 0 and autoscroll_off.first.is_visible():
+            autoscroll_off = page.locator("button:has-text('Auto-Scroll: Off'):visible")
+            if autoscroll_off.count() > 0:
                 autoscroll_off.first.click()
                 page.wait_for_timeout(300)
 
             # Make sure Auto-Next is On
-            autonext_off = page.locator("button:has-text('Auto-Next: Off')")
-            if autonext_off.count() > 0 and autonext_off.first.is_visible():
+            autonext_off = page.locator("button:has-text('Auto-Next: Off'):visible")
+            if autonext_off.count() > 0:
                 autonext_off.first.click()
                 page.wait_for_timeout(300)
 
             # Start continuous reading (READ ONE-BY-ONE / PLAY)
-            play_btn = page.locator("button:has-text('READ ONE-BY-ONE'), button:has-text('CONTINUE READING'), button:has-text('RESUME READING')")
-            if play_btn.count() > 0 and play_btn.first.is_visible():
+            play_btn = page.locator(
+                "button:has-text('READ ONE-BY-ONE'):visible, "
+                "button:has-text('CONTINUE READING'):visible, "
+                "button:has-text('RESUME READING'):visible"
+            )
+            if play_btn.count() > 0:
                 play_btn.first.click()
                 print("[action] Started continuous Stacked View reading")
 
-            # Let it read continuously across passages with audio, word highlighting, auto-scroll & auto-next (~14s)
-            page.wait_for_timeout(14000)
+            # Let it read continuously across passages with live ElevenLabs audio, word highlighting,
+            # auto-scroll & auto-next (~16s so Passage 1 finishes and Passage 2 reads smoothly)
+            page.wait_for_timeout(16000)
 
             # Pause continuous reading cleanly before interacting with highlight/share/companion
-            pause_btn = page.locator("button:has-text('PAUSE READING')")
-            if pause_btn.count() > 0 and pause_btn.first.is_visible():
+            pause_btn = page.locator("button:has-text('PAUSE READING'):visible")
+            if pause_btn.count() > 0:
                 pause_btn.first.click()
                 page.wait_for_timeout(500)
 
@@ -349,161 +371,171 @@ def main() -> int:
                 mark("relationship-map", "Step 6")
                 page.wait_for_timeout(1500)
 
-            # Collect recorded audio playback timestamps & audio bytes from window.__blobMap
+            # Collect recorded audio playback timestamps & raw Blob bytes from window.__blobObjects
             audio_events = page.evaluate("""async () => {
+                const blobs = window.__blobObjects || {};
+                const toBase64 = (blob) => new Promise((resolve) => {
+                    try {
+                        const r = new FileReader();
+                        r.onloadend = () => {
+                            if (typeof r.result === 'string') {
+                                const i = r.result.indexOf(',');
+                                resolve(i > 0 ? r.result.slice(i + 1) : null);
+                            } else {
+                                resolve(null);
+                            }
+                        };
+                        r.onerror = () => resolve(null);
+                        r.readAsDataURL(blob);
+                    } catch {
+                        resolve(null);
+                    }
+                });
                 const out = [];
-                const bmap = window.__blobMap || {};
-                for (const ev of (window.__recordedAudioEvents || [])) {
-                    const entry = bmap[ev.src] || null;
-                    let b64 = entry ? entry.b64 : null;
-                    let ext = (entry && entry.type && entry.type.includes('wav')) ? '.wav' : '.mp3';
-                    out.push({ src: ev.src, tMs: ev.tMs, b64, ext });
+                for (const seg of (window.__recordedAudioSegments || [])) {
+                    const blob = blobs[seg.src] || null;
+                    let b64 = null;
+                    let ext = '.mp3';
+                    if (blob) {
+                        b64 = await toBase64(blob);
+                        if (blob.type && blob.type.includes('wav')) ext = '.wav';
+                    }
+                    out.push({
+                        src: seg.src,
+                        playCallEpochMs: seg.playCallEpochMs,
+                        startEpochMs: seg.startEpochMs,
+                        endEpochMs: seg.endEpochMs,
+                        startOffsetSec: seg.startOffsetSec || 0,
+                        playbackRate: seg.playbackRate || 1.0,
+                        b64,
+                        ext,
+                    });
                 }
                 return out;
             }""")
 
-            total_trimmed_sec = round(max(1.0, time.monotonic() - t_record_start - trim_sec), 2)
             mark("end", "End")
 
             video_path = Path(page.video.path())
             ctx.close()
+            t_ctx_close = time.time()
         finally:
             browser.close()
 
-    # Resolve audio segments to local files with exact delay (relative to trimmed video start)
-    audio_segments: list[tuple[float, Path]] = []
+    # Compute exact trim offset from video start epoch recorded at ctx.new_page()
+    raw_webm_dur = probe_duration(video_path)
+    trim_sec = max(0.0, t_trim_epoch - t_video_start_epoch)
+    total_trimmed_sec = max(1.0, raw_webm_dur - trim_sec)
+    print(
+        f"[timing] raw_webm={raw_webm_dur:.3f}s trim_sec={trim_sec:.3f}s "
+        f"trimmed_dur={total_trimmed_sec:.3f}s wall_dur={t_ctx_close - t_video_start_epoch:.3f}s"
+    )
+
+    # Resolve real played audio segments with exact start delay & played duration
+    print(f"[audio-debug] raw browser audio_events={len(audio_events or [])}")
+    audio_segments: list[tuple[float, float, float, Path]] = []
     blob_idx = 0
-    for ev in audio_events or []:
-        t_sec = (ev["tMs"] / 1000.0) - trim_sec
-        if t_sec < -0.5 or t_sec > total_trimmed_sec:
+    for ev_i, ev in enumerate(audio_events or []):
+        start_ms = ev.get("startEpochMs") or ev.get("playCallEpochMs")
+        end_ms = ev.get("endEpochMs")
+        print(
+            f"[audio-debug] ev[{ev_i}] src={str(ev.get('src') or '')[:60]} "
+            f"start={start_ms} end={end_ms} has_b64={bool(ev.get('b64'))}"
+        )
+        if not start_ms:
             continue
-        delay_sec = max(0.0, t_sec)
+        start_sec = (start_ms / 1000.0) - t_trim_epoch
+        if start_sec > total_trimmed_sec:
+            continue
+        start_offset = float(ev.get("startOffsetSec") or 0.0)
+        delay_sec = start_sec
+        if delay_sec < 0:
+            # Segment started slightly before trim_sec; skip the pre-trim portion
+            start_offset += -delay_sec
+            delay_sec = 0.0
+        played_dur = ((end_ms - start_ms) / 1000.0) if (end_ms and end_ms > start_ms) else 0.0
+        if start_sec < 0 and played_dur > 0:
+            played_dur = max(0.0, played_dur + start_sec)
+            if played_dur <= 0.05:
+                continue
         src = ev.get("src") or ""
         seg_path: Path | None = None
         if ev.get("b64"):
             raw = base64.b64decode(ev["b64"])
-            if len(raw) > 1000:
+            if len(raw) > 500:
                 blob_idx += 1
-                ext = ev.get("ext") or ".wav"
+                ext = ev.get("ext") or ".mp3"
                 seg_path = audio_dir / f"blob_{blob_idx:03d}{ext}"
                 seg_path.write_bytes(raw)
         elif src in captured_audio_by_url:
             seg_path = captured_audio_by_url[src]
         if seg_path and seg_path.exists():
+            seg_file_dur = probe_duration(seg_path)
+            if played_dur <= 0.05 or played_dur > seg_file_dur:
+                played_dur = seg_file_dur
             # Deduplicate identical timestamp hits within 150ms
             if not audio_segments or abs(audio_segments[-1][0] - delay_sec) > 0.15:
-                audio_segments.append((delay_sec, seg_path))
-                print(f"[audio-sync] {seg_path.name} @ {delay_sec:.2f}s")
+                audio_segments.append((delay_sec, start_offset, played_dur, seg_path))
+                print(
+                    f"[audio-sync] {seg_path.name} @ {delay_sec:.3f}s "
+                    f"(offset={start_offset:.3f}s, played={played_dur:.3f}s / file={seg_file_dur:.3f}s)"
+                )
 
     if not audio_segments:
-        # Fetch the exact 3 opening Pride & Prejudice narration clips from live local ElevenLabs TTS
-        import urllib.request
-        narrator_voice = "VzzQxirNxoUBjt9JX9x1"
-        opening_lines = [
-            "Chapter One: The News of Netherfield.",
-            "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.",
-            "However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered as the rightful property of some one or other of their daughters.",
-        ]
-        cursor_sec = 0.75
-        for idx, line_text in enumerate(opening_lines, start=1):
-            try:
-                req = urllib.request.Request(
-                    f"{args.base_url}/api/tts/elevenlabs",
-                    data=json.dumps({
-                        "text": line_text,
-                        "voiceId": narrator_voice,
-                        "modelId": "eleven_turbo_v2_5",
-                    }).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                )
-                with urllib.request.urlopen(req, timeout=25) as r:
-                    obj = json.loads(r.read().decode("utf-8"))
-                b64 = obj.get("base64Data") or obj.get("audioBase64")
-                mp3_bytes = base64.b64decode(b64) if b64 else b""
-                if len(mp3_bytes) > 1000:
-                    seg_p = audio_dir / f"el_open_{idx:02d}.mp3"
-                    seg_p.write_bytes(mp3_bytes)
-                    seg_dur = probe_duration(seg_p)
-                    audio_segments.append((cursor_sec, seg_p))
-                    print(f"[audio-tts] fetched {seg_p.name} ({seg_dur:.2f}s) @ {cursor_sec:.2f}s")
-                    cursor_sec += seg_dur + 0.35
-            except Exception as e:
-                print(f"[audio-tts] warning line {idx}: {e}")
+        print("[error] Zero real audio segments captured during playback! Aborting so we never mux unsynced audio.", file=sys.stderr)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return 1
 
     out_mp4 = VIDEO_OUT_DIR / "stacked-continuous-reading.mp4"
 
-    if audio_segments:
-        # Build ffmpeg command mixing all real narration segments at their exact timestamps
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            f"{trim_sec:.2f}",
-            "-i",
-            str(video_path),
-        ]
-        filter_parts = []
-        mix_labels = []
-        for idx, (delay_sec, seg_path) in enumerate(audio_segments, start=1):
-            cmd.extend(["-i", str(seg_path)])
-            delay_ms = int(round(delay_sec * 1000))
-            filter_parts.append(
-                f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,adelay={delay_ms}|{delay_ms}[a{idx}]"
-            )
-            mix_labels.append(f"[a{idx}]")
+    # Build ffmpeg command mixing all real narration segments at their exact timestamps
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{trim_sec:.3f}",
+        "-i",
+        str(video_path),
+    ]
+    filter_parts = []
+    mix_labels = []
+    for idx, (delay_sec, start_offset, played_dur, seg_path) in enumerate(audio_segments, start=1):
+        cmd.extend(["-i", str(seg_path)])
+        delay_ms = int(round(delay_sec * 1000))
+        trim_filter = f"atrim=start={start_offset:.3f}:duration={played_dur:.3f},asetpts=PTS-STARTPTS,"
         filter_parts.append(
-            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,apad,volume=1.15[aout]"
+            f"[{idx}:a]{trim_filter}aresample=44100,aformat=channel_layouts=stereo,adelay={delay_ms}|{delay_ms}[a{idx}]"
         )
-        cmd.extend([
-            "-filter_complex",
-            ";".join(filter_parts),
-            "-map",
-            "0:v:0",
-            "-map",
-            "[aout]",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "slow",
-            "-crf",
-            "26",
-            "-r",
-            "24",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "112k",
-            "-shortest",
-            "-movflags",
-            "+faststart",
-            str(out_mp4),
-        ])
-    else:
-        print("[warn] No audio segments captured; encoding video-only fallback")
-        cmd = [
-            "ffmpeg",
-            "-y",
-            "-ss",
-            f"{trim_sec:.2f}",
-            "-i",
-            str(video_path),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "slow",
-            "-crf",
-            "26",
-            "-r",
-            "24",
-            "-pix_fmt",
-            "yuv420p",
-            "-an",
-            "-movflags",
-            "+faststart",
-            str(out_mp4),
-        ]
+        mix_labels.append(f"[a{idx}]")
+    filter_parts.append(
+        f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,apad,volume=1.12[aout]"
+    )
+    cmd.extend([
+        "-filter_complex",
+        ";".join(filter_parts),
+        "-map",
+        "0:v:0",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "slow",
+        "-crf",
+        "26",
+        "-r",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "112k",
+        "-shortest",
+        "-movflags",
+        "+faststart",
+        str(out_mp4),
+    ])
 
     subprocess.run(cmd, check=True)
     dur = probe_duration(out_mp4)
