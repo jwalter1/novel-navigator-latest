@@ -171,6 +171,14 @@ export function useAuthAndCloudSync({
   const isAdmin = useMemo(() => isAdminUser(user), [user]);
 
   useEffect(() => {
+    void import("../lib/nativeAuth")
+      .then(({ resolvePendingWebRedirectSignIn }) =>
+        resolvePendingWebRedirectSignIn(),
+      )
+      .catch((err) => {
+        console.warn("[Auth] Redirect sign-in resolution warning:", err);
+      });
+
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       const readerStore = useReaderStore.getState();
       const uiStore = useUIStore.getState();

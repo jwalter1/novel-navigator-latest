@@ -8,9 +8,12 @@ import {
   FacebookAuthProvider,
   OAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithCredential,
   linkWithCredential,
   linkWithPopup,
+  linkWithRedirect,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   signOut,
@@ -208,8 +211,59 @@ function normalizeOAuthError(
   return error instanceof Error ? error : new Error(String(error));
 }
 
+function isPopupBlockedError(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code || '').toLowerCase();
+  if (
+    code === 'auth/popup-blocked' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
+    return true;
+  }
+  const msg = String((error as { message?: unknown })?.message || '').toLowerCase();
+  return msg.includes('popup-blocked') || msg.includes('popup blocked');
+}
+
+async function signInWithPopupOrRedirect(
+  provider: GoogleAuthProvider | FacebookAuthProvider | OAuthProvider,
+  providerKind: AuthProviderKind,
+): Promise<User | null> {
+  try {
+    const userCredential = await signInWithPopup(auth, provider);
+    return await completePendingAccountLinkIfAny(userCredential.user, providerKind);
+  } catch (error) {
+    if (isPopupBlockedError(error)) {
+      // Browser blocked the popup window — seamlessly fall back to full-page OAuth redirect.
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+    throw error;
+  }
+}
+
+let redirectResultResolved = false;
+
 /**
- * Signs in with Google using native iOS/Android Google Sign-In on Capacitor, or Firebase popup on web.
+ * Completes any pending web OAuth redirect sign-in (triggered when a browser blocks popups).
+ * Safe to call once on app startup; no-ops on native Capacitor builds.
+ */
+export async function resolvePendingWebRedirectSignIn(): Promise<User | null> {
+  if (isNativeApp() || redirectResultResolved) return null;
+  redirectResultResolved = true;
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    syncFacebookIdentityIfPresent(result.user);
+    return result.user;
+  } catch (error) {
+    if (isUserCancellationError(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Signs in with Google using native iOS/Android Google Sign-In on Capacitor, or Firebase popup (with redirect fallback) on web.
  * Always produces a signed-in Firebase JS SDK `User` so Firestore & API auth work identically.
  */
 export async function signInWithGoogleAccount(): Promise<User | null> {
@@ -228,8 +282,7 @@ export async function signInWithGoogleAccount(): Promise<User | null> {
       return await completePendingAccountLinkIfAny(userCredential.user, 'google');
     }
 
-    const userCredential = await signInWithPopup(auth, googleProvider);
-    return await completePendingAccountLinkIfAny(userCredential.user, 'google');
+    return await signInWithPopupOrRedirect(googleProvider, 'google');
   } catch (error) {
     if (isUserCancellationError(error)) {
       return null;
@@ -246,7 +299,7 @@ export async function signInWithGoogleAccount(): Promise<User | null> {
 
 /**
  * Signs in with Apple using native Sign in with Apple (`ASAuthorizationController` on iOS,
- * Firebase OAuth Custom Tab on Android), or Firebase OAuth popup on web.
+ * Firebase OAuth Custom Tab on Android), or Firebase OAuth popup (with redirect fallback) on web.
  */
 export async function signInWithAppleAccount(): Promise<User | null> {
   let nativeCredential: AuthCredential | null = null;
@@ -268,8 +321,7 @@ export async function signInWithAppleAccount(): Promise<User | null> {
       return await completePendingAccountLinkIfAny(userCredential.user, 'apple');
     }
 
-    const userCredential = await signInWithPopup(auth, appleProvider);
-    return await completePendingAccountLinkIfAny(userCredential.user, 'apple');
+    return await signInWithPopupOrRedirect(appleProvider, 'apple');
   } catch (error) {
     if (isUserCancellationError(error)) {
       return null;
@@ -280,7 +332,7 @@ export async function signInWithAppleAccount(): Promise<User | null> {
 
 /**
  * Signs in with Yahoo using Firebase OAuth on Capacitor (ASWebAuthenticationSession on iOS,
- * Custom Tabs on Android), or Firebase OAuth popup on web.
+ * Custom Tabs on Android), or Firebase OAuth popup (with redirect fallback) on web.
  */
 export async function signInWithYahooAccount(): Promise<User | null> {
   let nativeCredential: AuthCredential | null = null;
@@ -306,8 +358,7 @@ export async function signInWithYahooAccount(): Promise<User | null> {
       return await completePendingAccountLinkIfAny(userCredential.user, 'yahoo');
     }
 
-    const userCredential = await signInWithPopup(auth, yahooProvider);
-    return await completePendingAccountLinkIfAny(userCredential.user, 'yahoo');
+    return await signInWithPopupOrRedirect(yahooProvider, 'yahoo');
   } catch (error) {
     if (isUserCancellationError(error)) {
       return null;
@@ -318,7 +369,7 @@ export async function signInWithYahooAccount(): Promise<User | null> {
 
 /**
  * Signs in with Facebook using Capacitor Firebase Authentication on native builds,
- * or Firebase OAuth popup (`FacebookAuthProvider`) on web.
+ * or Firebase OAuth popup (`FacebookAuthProvider`, with redirect fallback) on web.
  */
 export async function signInWithFacebookAccount(): Promise<User | null> {
   let nativeCredential: AuthCredential | null = null;
@@ -337,8 +388,7 @@ export async function signInWithFacebookAccount(): Promise<User | null> {
       return await completePendingAccountLinkIfAny(userCredential.user, 'facebook');
     }
 
-    const userCredential = await signInWithPopup(auth, facebookProvider);
-    return await completePendingAccountLinkIfAny(userCredential.user, 'facebook');
+    return await signInWithPopupOrRedirect(facebookProvider, 'facebook');
   } catch (error) {
     if (isUserCancellationError(error)) {
       return null;
@@ -416,7 +466,16 @@ export async function linkProviderToCurrentUser(
     }
 
     const webProvider = getWebProviderForKind(providerKind);
-    const linked = await linkWithPopup(user, webProvider);
+    let linked;
+    try {
+      linked = await linkWithPopup(user, webProvider);
+    } catch (error) {
+      if (isPopupBlockedError(error)) {
+        await linkWithRedirect(user, webProvider);
+        return null;
+      }
+      throw error;
+    }
     try {
       await linked.user.reload();
     } catch {

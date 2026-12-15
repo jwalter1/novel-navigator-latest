@@ -869,7 +869,11 @@ async function applyCuratedSeedBatchIfNeeded(
   }
 
   if (needsRequestedAdditions) {
-    enqueueEntries(REQUESTED_IMPORT_QUEUE_ADDITIONS);
+    // If the shared cloud queue already has items, never resurrect previously deleted
+    // seed entries from a fresh browser/device.
+    if (!options?.cloudHasItems) {
+      enqueueEntries(REQUESTED_IMPORT_QUEUE_ADDITIONS);
+    }
     markRequestedAdditionsApplied(REQUESTED_IMPORT_QUEUE_ADDITIONS_VERSION);
   }
 
@@ -941,9 +945,12 @@ function reconcileDeletedCloudItems(cloudItems: ImportQueueItem[]): void {
     return;
   }
   const deleted = getDeletedIds();
+  const deletedBooks = getDeletedBookKeys();
   const toPurge = cloudItems.filter(
     (item) =>
-      (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) &&
+      (deleted.has(item.id) ||
+        isPermanentlyRemovedId(item.id) ||
+        deletedBooks.has(makeDeletedBookKey(item.title, item.author))) &&
       !inFlightCloudDeletes.has(item.id) &&
       canDeleteImportQueueItem(item, user),
   );
@@ -974,10 +981,15 @@ function mergeCloudAndLocalItems(
   localItems: ImportQueueItem[],
 ): ImportQueueItem[] {
   const deleted = getDeletedIds();
+  const deletedBooks = getDeletedBookKeys();
+  const isLocallyDeleted = (item: ImportQueueItem) =>
+    deleted.has(item.id) ||
+    isPermanentlyRemovedId(item.id) ||
+    deletedBooks.has(makeDeletedBookKey(item.title, item.author));
   const merged = new Map<string, ImportQueueItem>();
 
   for (const item of cloudItems) {
-    if (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) continue;
+    if (isLocallyDeleted(item)) continue;
     const pendingRequeue = pendingCloudRequeueItems.get(item.id);
     if (pendingRequeue) {
       if (item.status === 'queued' && !item.importedNovelId) {
@@ -992,7 +1004,7 @@ function mergeCloudAndLocalItems(
   }
 
   for (const item of localItems) {
-    if (deleted.has(item.id) || isPermanentlyRemovedId(item.id)) continue;
+    if (isLocallyDeleted(item)) continue;
     const existing = merged.get(item.id);
     if (!existing) {
       // Keep unsynced local-only entries so guests don't lose work,
@@ -1053,7 +1065,7 @@ async function fetchImportQueueFromNeon(): Promise<{
   backend: 'neon' | 'unconfigured';
   items: ImportQueueItem[];
 }> {
-  const res = await fetch('/api/import-queue');
+  const res = await fetch('/api/import-queue', { cache: 'no-store' });
   if (!res.ok) {
     const errData = await res.json().catch(() => null);
     throw new Error(errData?.error || `Failed to load import queue (${res.status})`);
@@ -1080,6 +1092,12 @@ async function migrateLegacyFirestoreImportQueueOnce(
 ): Promise<number> {
   if (typeof localStorage === 'undefined') return 0;
   if (localStorage.getItem(IMPORT_QUEUE_NEON_MIGRATED_KEY) === '1') return 0;
+  // If Neon already holds queue rows, the one-time Firestore -> Neon migration
+  // has already completed — never re-import old Firestore docs that were later deleted from Neon.
+  if (existingNeonIds.size > 0) {
+    localStorage.setItem(IMPORT_QUEUE_NEON_MIGRATED_KEY, '1');
+    return 0;
+  }
   const user = getEffectiveUser();
   if (!isAdminUser(user) || isNavigatorOffline()) return 0;
   if (legacyQueueMigrationInFlight) return legacyQueueMigrationInFlight;
@@ -1093,13 +1111,23 @@ async function migrateLegacyFirestoreImportQueueOnce(
         fs.limit(CLOUD_QUERY_LIMIT),
       );
       const snapshot = await fs.getDocs(queueQuery);
+      const deleted = getDeletedIds();
+      const deletedBooks = getDeletedBookKeys();
       const legacyItems: Record<string, string | number | boolean>[] = [];
       snapshot.forEach((docSnap) => {
         const clean = sanitizeImportQueueItem(
           { id: docSnap.id, ...docSnap.data() },
           { forceLocalOnly: false },
         );
-        if (!clean || existingNeonIds.has(clean.id)) return;
+        if (
+          !clean ||
+          existingNeonIds.has(clean.id) ||
+          deleted.has(clean.id) ||
+          isPermanentlyRemovedId(clean.id) ||
+          deletedBooks.has(makeDeletedBookKey(clean.title, clean.author))
+        ) {
+          return;
+        }
         legacyItems.push(toFirestorePayload(clean, clean.createdByUid || user!.uid));
       });
 

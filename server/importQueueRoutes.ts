@@ -392,6 +392,7 @@ export function registerImportCatalogAndQueueRoutes(
 
   app.get("/api/import-queue", async (_req: Request, res: Response) => {
     try {
+      res.setHeader("Cache-Control", "no-store");
       if (!isImportNeonReady()) {
         return res.json({ success: true, backend: "unconfigured", items: [] });
       }
