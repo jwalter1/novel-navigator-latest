@@ -131,7 +131,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         {
           id: 'stk-1',
           startSec: 0,
-          endSec: 17.9,
+          endSec: 19.5,
           label: 'Step 1 · Continuous Reading + Audio',
           title: 'Auto-Scroll & Auto-Next with Live Narration Audio',
           explanation:
@@ -141,8 +141,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-2',
-          startSec: 17.9,
-          endSec: 22.7,
+          startSec: 19.5,
+          endSec: 26.3,
           label: 'Step 2 · Highlight a Passage',
           title: 'Save Memorable Lines Directly in Stacked View',
           explanation:
@@ -152,8 +152,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-3',
-          startSec: 22.7,
-          endSec: 26.9,
+          startSec: 26.3,
+          endSec: 32.1,
           label: 'Step 3 · Share Quote Card',
           title: 'Generate & Share a Formatted Literary Quote Card',
           explanation:
@@ -163,8 +163,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-4',
-          startSec: 26.9,
-          endSec: 32.8,
+          startSec: 32.1,
+          endSec: 41.2,
           label: 'Step 4 · AI Literary Companion',
           title: 'Ask Context-Aware Questions About Any Line',
           explanation:
@@ -174,8 +174,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-5',
-          startSec: 32.8,
-          endSec: 36.3,
+          startSec: 41.2,
+          endSec: 45.2,
           label: 'Step 5 · Click for Cast Dossier',
           title: 'Tap Any Character Badge Inline to Inspect Their Profile',
           explanation:
@@ -185,8 +185,8 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         },
         {
           id: 'stk-6',
-          startSec: 36.3,
-          endSec: 52,
+          startSec: 45.2,
+          endSec: 63,
           label: 'Step 6 · Character Relationship Map',
           title: 'Explore Family, Romantic & Social Ties Visually',
           explanation:

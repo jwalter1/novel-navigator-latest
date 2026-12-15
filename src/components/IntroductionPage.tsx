@@ -4,9 +4,6 @@ import {
   BookOpen,
   Check,
   ChevronRight,
-  Eye,
-  EyeOff,
-  Film,
   Globe,
   Headphones,
   Layers,
@@ -46,7 +43,7 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const INTRO_MEDIA_VERSION = 'light5';
+const INTRO_MEDIA_VERSION = 'light6';
 
 function withIntroMediaVersion(src: string): string {
   if (!src) return src;
@@ -68,7 +65,6 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [showOverlays, setShowOverlays] = useState(true);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [videoFailed, setVideoFailed] = useState<Record<string, boolean>>({});
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -212,32 +208,6 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               />
             )}
 
-            {/* Top-left subtle recording badge */}
-            <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-full bg-[#f5eee2]/92 dark:bg-[#120f0d]/80 backdrop-blur-md border border-[#bfa57d]/80 dark:border-white/15 px-3 py-1 text-[11px] font-medium text-[#2c2219] dark:text-[#efe9e0] shadow-sm">
-              <Film className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
-              <span>Recorded Directly in Novel Navigator</span>
-            </div>
-
-            {/* Top-right overlay toggle */}
-            <button
-              type="button"
-              onClick={() => setShowOverlays((prev) => !prev)}
-              className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-[#120f0d]/85 hover:bg-[#1e1915] backdrop-blur-md border border-white/15 px-3 py-1 text-[11px] font-semibold text-[#efe9e0] transition-colors cursor-pointer"
-              title={showOverlays ? 'Hide explanation overlays' : 'Show explanation overlays'}
-            >
-              {showOverlays ? (
-                <>
-                  <Eye className="w-3.5 h-3.5 text-[#d8a978]" />
-                  <span>Overlays On</span>
-                </>
-              ) : (
-                <>
-                  <EyeOff className="w-3.5 h-3.5 text-[#a89c8c]" />
-                  <span>Clean View</span>
-                </>
-              )}
-            </button>
-
             {/* Center Play Prompt when paused */}
             {!isPlaying && !hasFailed && (
               <button
@@ -248,22 +218,6 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               >
                 <Play className="w-7 h-7 fill-current ml-0.5" />
               </button>
-            )}
-
-            {/* Subtle Pulsing Hotspot Beacon (never blocks the video) */}
-            {showOverlays && activeOverlay && (
-              <div
-                className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 transition-all duration-500 ease-out"
-                style={{
-                  left: `${activeOverlay.hotspot.x}%`,
-                  top: `${activeOverlay.hotspot.y}%`,
-                }}
-              >
-                <span className="relative flex h-6 w-6 items-center justify-center">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#7a4b2a] dark:bg-[#d8a978] opacity-65" />
-                  <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-[#7a4b2a] dark:bg-[#d8a978] ring-2 ring-[#faf6ee] dark:ring-[#120f0d] shadow-md" />
-                </span>
-              </div>
             )}
           </div>
 
