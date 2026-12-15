@@ -1,0 +1,123 @@
+name: Deploy to Google Cloud Run
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloud-run-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Build and Deploy to Cloud Run
+    runs-on: ubuntu-latest
+    # Runs automatically on push once GCP_PROJECT_ID is configured in repo Variables or Secrets
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      vars.GCP_PROJECT_ID != ''
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate deployment configuration
+        id: config
+        shell: bash
+        env:
+          PROJECT_ID: ${{ vars.GCP_PROJECT_ID || secrets.GCP_PROJECT_ID }}
+          REGION: ${{ vars.GCP_REGION || secrets.GCP_REGION || 'us-west1' }}
+          SERVICE_NAME: ${{ vars.CLOUD_RUN_SERVICE || secrets.CLOUD_RUN_SERVICE || 'novel-navigator' }}
+        run: |
+          if [ -z "$PROJECT_ID" ]; then
+            echo "::error::GCP_PROJECT_ID is not set. Add it in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          echo "project_id=$PROJECT_ID" >> "$GITHUB_OUTPUT"
+          echo "region=$REGION" >> "$GITHUB_OUTPUT"
+          echo "service_name=$SERVICE_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Authenticate to Google Cloud (Service Account Key)
+        if: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER == '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ steps.config.outputs.project_id }}
+
+      - name: Deploy to Cloud Run from source
+        shell: bash
+        env:
+          PROJECT_ID: ${{ steps.config.outputs.project_id }}
+          REGION: ${{ steps.config.outputs.region }}
+          SERVICE_NAME: ${{ steps.config.outputs.service_name }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION || secrets.AWS_REGION }}
+          AWS_S3_BUCKET_NAME: ${{ vars.AWS_S3_BUCKET_NAME || secrets.AWS_S3_BUCKET_NAME }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          NEON_DATABASE_URL_UNPOOLED: ${{ secrets.NEON_DATABASE_URL_UNPOOLED }}
+          CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS || secrets.CORS_ALLOWED_ORIGINS }}
+        run: |
+          # Use --update-env-vars with a pipe delimiter (^|^) so commas and '@' in Postgres URLs are safe,
+          # and any existing env vars or Secret Manager bindings already on the Cloud Run service are preserved.
+          ENV_PAIRS=("NODE_ENV=production")
+          add_env() {
+            local key="$1"
+            local val="$2"
+            if [ -n "$val" ]; then
+              ENV_PAIRS+=("${key}=${val}")
+            fi
+          }
+
+          add_env "AWS_ACCESS_KEY_ID" "$AWS_ACCESS_KEY_ID"
+          add_env "AWS_SECRET_ACCESS_KEY" "$AWS_SECRET_ACCESS_KEY"
+          add_env "AWS_REGION" "$AWS_REGION"
+          add_env "AWS_S3_BUCKET_NAME" "$AWS_S3_BUCKET_NAME"
+          add_env "GEMINI_API_KEY" "$GEMINI_API_KEY"
+          add_env "ELEVENLABS_API_KEY" "$ELEVENLABS_API_KEY"
+          add_env "NEON_DATABASE_URL" "$NEON_DATABASE_URL"
+          add_env "NEON_DATABASE_URL_UNPOOLED" "$NEON_DATABASE_URL_UNPOOLED"
+          add_env "CORS_ALLOWED_ORIGINS" "$CORS_ALLOWED_ORIGINS"
+
+          UPDATE_ENV_ARG="^|^$(IFS='|'; echo "${ENV_PAIRS[*]}")"
+
+          gcloud run deploy "$SERVICE_NAME" \
+            --project="$PROJECT_ID" \
+            --region="$REGION" \
+            --source="." \
+            --allow-unauthenticated \
+            --memory="1Gi" \
+            --cpu="1" \
+            --min-instances="0" \
+            --update-env-vars="$UPDATE_ENV_ARG"
+
+      - name: Print deployed Cloud Run URL
+        shell: bash
+        run: |
+          URL=$(gcloud run services describe "${{ steps.config.outputs.service_name }}" \
+            --project="${{ steps.config.outputs.project_id }}" \
+            --region="${{ steps.config.outputs.region }}" \
+            --format='value(status.url)')
+          echo "Deployed to: $URL"
+          echo "### Cloud Run Deployment" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Service:** \`${{ steps.config.outputs.service_name }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Region:** \`${{ steps.config.outputs.region }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **URL:** $URL" >> "$GITHUB_STEP_SUMMARY"
