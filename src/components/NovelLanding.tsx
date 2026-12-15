@@ -3163,47 +3163,51 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
             <LanguageSelector isDarkMode={isDarkMode} variant="header" />
 
-            <a
-              href="/intro"
-              aria-label="Interactive Introduction & Video Tour"
-              title="Interactive Introduction & Video Tour"
-              className={cn(
-                "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
-                isDarkMode
-                  ? "text-amber-300/90 hover:text-amber-200 hover:bg-white/10"
-                  : "text-[#7a4b2a] hover:text-[#241910] hover:bg-[#d9c6a8]"
-              )}
-            >
-              <Sparkles className="w-4 h-4" />
-            </a>
+            {user?.email?.toLowerCase() !== 'jwalter1@gmail.com' && (
+              <>
+                <a
+                  href="/intro"
+                  aria-label="Interactive Introduction & Video Tour"
+                  title="Interactive Introduction & Video Tour"
+                  className={cn(
+                    "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                    isDarkMode
+                      ? "text-amber-300/90 hover:text-amber-200 hover:bg-white/10"
+                      : "text-[#7a4b2a] hover:text-[#241910] hover:bg-[#d9c6a8]"
+                  )}
+                >
+                  <Sparkles className="w-4 h-4" />
+                </a>
 
-            <a
-              href="/features"
-              aria-label="Features & Reader Guide"
-              title="Features & Reader Guide"
-              className={cn(
-                "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
-                isDarkMode
-                  ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
-                  : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
-              )}
-            >
-              <HelpCircle className="w-4 h-4" />
-            </a>
+                <a
+                  href="/features"
+                  aria-label="Features & Reader Guide"
+                  title="Features & Reader Guide"
+                  className={cn(
+                    "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                    isDarkMode
+                      ? "text-slate-400 hover:text-slate-100 hover:bg-white/10"
+                      : "text-[#3d2817] hover:text-[#241910] hover:bg-[#d9c6a8]"
+                  )}
+                >
+                  <HelpCircle className="w-4 h-4" />
+                </a>
 
-            <a
-              href="/support"
-              aria-label="Support & Donate to Novel Navigator"
-              title="Support & Donate to Novel Navigator"
-              className={cn(
-                "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
-                isDarkMode
-                  ? "text-rose-400/90 hover:text-rose-300 hover:bg-white/10"
-                  : "text-[#9f2b2b] hover:text-[#7a1d1d] hover:bg-[#d9c6a8]"
-              )}
-            >
-              <Heart className="w-4 h-4" />
-            </a>
+                <a
+                  href="/support"
+                  aria-label="Support & Donate to Novel Navigator"
+                  title="Support & Donate to Novel Navigator"
+                  className={cn(
+                    "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                    isDarkMode
+                      ? "text-rose-400/90 hover:text-rose-300 hover:bg-white/10"
+                      : "text-[#9f2b2b] hover:text-[#7a1d1d] hover:bg-[#d9c6a8]"
+                  )}
+                >
+                  <Heart className="w-4 h-4" />
+                </a>
+              </>
+            )}
 
             {onOpenOfflineLibrary && (
               <button
