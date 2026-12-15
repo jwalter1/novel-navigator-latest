@@ -17,6 +17,7 @@ import {
   Sparkles,
   Sun,
   Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -45,7 +46,7 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const INTRO_MEDIA_VERSION = 'light2';
+const INTRO_MEDIA_VERSION = 'light3';
 
 function withIntroMediaVersion(src: string): string {
   if (!src) return src;
@@ -64,6 +65,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [showOverlays, setShowOverlays] = useState(true);
@@ -143,7 +145,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
       <div
         role="tablist"
         aria-label="App video walkthrough chapters"
-        className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 border-b border-[#d5c1a0] dark:border-[#2b241e] bg-[#f1e6d2]/90 dark:bg-[#14110e]"
+        className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 border-b border-[#d5c1a0] dark:border-[#2b241e] bg-[#f1e6d2]/90 dark:bg-[#14110e]"
       >
         {walkthroughs.map((clip, idx) => {
           const selected = idx === activeIndex;
@@ -184,7 +186,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 src={withIntroMediaVersion(activeClip.videoSrc)}
                 poster={withIntroMediaVersion(activeClip.posterSrc)}
                 playsInline
-                muted
+                muted={isMuted}
                 loop
                 preload="metadata"
                 onClick={togglePlay}
@@ -335,6 +337,30 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   title="Playback speed"
                 >
                   {playbackRate}x
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMuted((prev) => {
+                      const next = !prev;
+                      if (videoRef.current) videoRef.current.muted = next;
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                  title={isMuted ? 'Unmute walkthrough audio' : 'Mute walkthrough audio'}
+                >
+                  {isMuted ? (
+                    <>
+                      <VolumeX className="w-3.5 h-3.5" />
+                      <span>Muted</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
+                      <span>Sound On</span>
+                    </>
+                  )}
                 </button>
               </div>
 

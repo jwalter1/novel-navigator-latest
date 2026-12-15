@@ -112,8 +112,93 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
   ],
   videoWalkthroughs: [
     {
-      id: 'library-discovery',
+      id: 'stacked-continuous-reading',
       number: '01',
+      shortTitle: 'Stacked Reading & Audio',
+      title: 'Continuous Stacked Reading with Audio, Auto-Scroll, Companion & Cast Map',
+      subtitle:
+        'Listen to live multi-voice narration as passages flow continuously with Auto-Scroll and Auto-Next—then highlight a line, share a quote card, ask the AI Companion, click any character for their dossier, and explore the Relationship Map.',
+      exampleWork: 'Pride and Prejudice · Audio',
+      videoSrc: '/videos/intro/stacked-continuous-reading.mp4',
+      posterSrc: '/videos/intro/stacked-continuous-reading-poster.jpg',
+      fallbackImageSrc: '/images/intro/stacked-reading-view.jpg',
+      highlights: [
+        'Continuous Stacked View reading with live narration audio, Auto-Scroll, and Auto-Next',
+        'One-tap passage Highlights, formatted Quote Share cards, and context-aware AI Companion',
+        'Click any character portrait inline to open their Cast Dossier and Relationship Map',
+      ],
+      overlays: [
+        {
+          id: 'stk-1',
+          startSec: 0,
+          endSec: 15.5,
+          label: 'Step 1 · Continuous Reading + Audio',
+          title: 'Auto-Scroll & Auto-Next with Live Narration Audio',
+          explanation:
+            'Unmute Sound On to hear the narrator read continuously across passages while word-by-word highlighting, Auto-Scroll, and Auto-Next advance hands-free.',
+          exampleTag: 'Auto-Scroll · Auto-Next',
+          hotspot: { x: 48, y: 94, align: 'center' },
+        },
+        {
+          id: 'stk-2',
+          startSec: 15.5,
+          endSec: 20.5,
+          label: 'Step 2 · Highlight a Passage',
+          title: 'Save Memorable Lines Directly in Stacked View',
+          explanation:
+            'Open the passage options menu on any line and click Highlight to mark favorite sentences in warm gold and save them to your personal study notebook.',
+          exampleTag: 'Passage Highlight',
+          hotspot: { x: 64, y: 28, align: 'right' },
+        },
+        {
+          id: 'stk-3',
+          startSec: 20.5,
+          endSec: 24.8,
+          label: 'Step 3 · Share Quote Card',
+          title: 'Generate & Share a Formatted Literary Quote Card',
+          explanation:
+            'Turn any passage into a beautifully typeset quote card with book-cover wash styling—ready to download, copy, or share in one click.',
+          exampleTag: 'Quote Share Card',
+          hotspot: { x: 50, y: 50, align: 'center' },
+        },
+        {
+          id: 'stk-4',
+          startSec: 24.8,
+          endSec: 30.9,
+          label: 'Step 4 · AI Literary Companion',
+          title: 'Ask Context-Aware Questions About Any Line',
+          explanation:
+            'Open Companion from the toolbar to ask about irony, themes, or historical context—grounded in the exact chapter and passage you are reading.',
+          exampleTag: 'AI Companion',
+          hotspot: { x: 50, y: 45, align: 'center' },
+        },
+        {
+          id: 'stk-5',
+          startSec: 30.9,
+          endSec: 34.4,
+          label: 'Step 5 · Click for Cast Dossier',
+          title: 'Tap Any Character Badge Inline to Inspect Their Profile',
+          explanation:
+            'Click a speaker’s portrait right beside their dialogue to jump straight into their Dramatis Personae dossier—personality, relationships, and literary role.',
+          exampleTag: 'Cast Dossier',
+          hotspot: { x: 42, y: 42, align: 'left' },
+        },
+        {
+          id: 'stk-6',
+          startSec: 34.4,
+          endSec: 50,
+          label: 'Step 6 · Character Relationship Map',
+          title: 'Explore Family, Romantic & Social Ties Visually',
+          explanation:
+            'Switch directly from any character dossier into the interactive Relationship Map to trace how every figure in the novel connects.',
+          exampleTag: 'Relationship Map',
+          hotspot: { x: 46, y: 54, align: 'center' },
+        },
+      ],
+    },
+    {
+      id: 'library-discovery',
+      number: '02',
       shortTitle: 'Flip Covers & Search',
       title: 'Interactive 3D Flip Covers, Library Filters & Universal Search',
       subtitle:
@@ -176,7 +261,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
     },
     {
       id: 'genesis-visual-stage',
-      number: '02',
+      number: '03',
       shortTitle: 'Stage & Stacked View',
       title: 'The Book of Genesis: Visual Stage & Stacked Reading View',
       subtitle:
@@ -239,7 +324,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
     },
     {
       id: 'hamlet-modern-english',
-      number: '03',
+      number: '04',
       shortTitle: 'Modern English & 16 Langs',
       title: 'Shakespeare’s Hamlet: Elsinore Stage, Modern English & 16 Languages',
       subtitle:
@@ -291,7 +376,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
     },
     {
       id: 'characters-dossier-and-map',
-      number: '04',
+      number: '05',
       shortTitle: 'Dossier & Character Map',
       title: 'Character Dossier (Dramatis Personae) & Relationship Map',
       subtitle:
@@ -343,7 +428,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
     },
     {
       id: 'study-and-offline',
-      number: '05',
+      number: '06',
       shortTitle: 'Companion & Offline',
       title: 'Pride & Prejudice: Pemberley Stage, Settings, Companion & Offline',
       subtitle:
