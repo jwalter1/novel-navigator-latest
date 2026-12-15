@@ -38,6 +38,7 @@ import {
   addTitleAndAuthorToNovelCover,
   auditLibraryCoversTypography,
 } from "./server/coverTypographyHelper.ts";
+import { pauseAllActiveImportWorkersForShutdown } from "./server/headlessImportWorker.ts";
 import {
   DEFAULT_COVER_AUDIT_S3_KEY,
   runCoverTitleAuthorAudit,
@@ -1964,9 +1965,10 @@ async function startServer() {
     isShuttingDown = true;
     const forceExitTimer = setTimeout(() => {
       process.exit(0);
-    }, 2500);
+    }, 4500);
     forceExitTimer.unref();
     try {
+      await pauseAllActiveImportWorkersForShutdown(signal);
       await Promise.allSettled([
         ...shutdownHooks.map((hook) => Promise.resolve().then(() => hook())),
         closeSqlPool(),

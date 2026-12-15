@@ -38,6 +38,18 @@ import {
   normalizeWikidataId,
   workAuthorityIdsConflict,
 } from "../src/lib/workAuthorityId.ts";
+import { recordCentralError } from "./centralErrorRepository.ts";
+
+const activeHeadlessWorkers = new Set<HeadlessImportWorker>();
+
+export async function pauseAllActiveImportWorkersForShutdown(signal = "SIGTERM"): Promise<void> {
+  if (activeHeadlessWorkers.size === 0) return;
+  await Promise.allSettled(
+    Array.from(activeHeadlessWorkers).map((worker) =>
+      worker.pauseActiveSingleJobsForShutdown(signal),
+    ),
+  );
+}
 import {
   isImportNeonReady,
   markImportQueueMatchingBookImportedInNeon,
@@ -891,6 +903,7 @@ export class HeadlessImportWorker {
     onImportQuotaHalt((event) => {
       this.handleImportQuotaHalt(event);
     });
+    activeHeadlessWorkers.add(this);
   }
 
   public getInstanceId(): string {
@@ -6396,10 +6409,39 @@ export class HeadlessImportWorker {
               `[HeadlessImportWorker] Single background job ${jobId} auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`,
             );
           } else {
+            const errMsg = err?.message || String(err || "Unknown background runner error");
             console.error(
               `[HeadlessImportWorker] Single background job ${jobId} stopped with error:`,
-              err?.message || err,
+              errMsg,
             );
+            recordCentralError({
+              source: "import-pipeline",
+              severity: "error",
+              category: "background_import_stopped",
+              module: "HeadlessImportWorker",
+              message: `Single background job ${jobId} (${existingJob.title}) stopped with error: ${errMsg}`,
+              error: err,
+              novelId: existingJob.novelId,
+              context: {
+                jobId,
+                title: existingJob.title,
+                stage: existingJob.stage,
+              },
+            });
+            const latestSnap = await this.deps.getBookImportJob(jobId).catch(() => null);
+            if (
+              latestSnap &&
+              latestSnap.status !== "failed" &&
+              latestSnap.status !== "completed" &&
+              latestSnap.status !== "awaiting_review"
+            ) {
+              await this.deps
+                .cancelBookImportJob(
+                  jobId,
+                  `Background runner stopped with error: ${errMsg} (checkpoints preserved for resume).`,
+                )
+                .catch(() => {});
+            }
           }
         } finally {
           if (singleLeaseRenewTimer) {
@@ -6445,5 +6487,40 @@ export class HeadlessImportWorker {
         this.pauseItemIds.add(entry.item.id);
       }
     }
+  }
+
+  /**
+   * Called during Cloud Run / server SIGTERM or SIGINT shutdown so any active
+   * single-book background jobs record a clear pause reason instead of vanishing
+   * silently without a message on container rollover.
+   */
+  public async pauseActiveSingleJobsForShutdown(signal = "SIGTERM"): Promise<void> {
+    const activeJobIds = Array.from(this.singleJobLoops.keys());
+    if (activeJobIds.length === 0) return;
+    console.warn(
+      `[HeadlessImportWorker] Graceful shutdown (${signal}): pausing ${activeJobIds.length} active background import job(s): ${activeJobIds.join(", ")}`,
+    );
+    const distributed = this.isDistributedModeEnabled();
+    await Promise.allSettled(
+      activeJobIds.map(async (jobId) => {
+        this.singleJobStopRequested.add(jobId);
+        await this.deps
+          .cancelBookImportJob(
+            jobId,
+            `Paused automatically during server restart/deploy (${signal}) — checkpoints preserved for Resume.`,
+          )
+          .catch(() => {});
+        const ownerId = `single:${jobId}`;
+        this.releaseBookLock(ownerId);
+        if (distributed) {
+          await this.distributedStore
+            .releaseDistributedLocksByOwner({
+              ownerInstanceId: this.workerInstanceId,
+              ownerId,
+            })
+            .catch(() => {});
+        }
+      }),
+    );
   }
 }
