@@ -148,9 +148,9 @@ export function resolveCdnAssetUrl(url: string): string | null {
       (apiBase && parsed.origin === new URL(apiBase).origin);
     if (!isSameOrApiOrigin) return null;
 
-    // Route all covers directly through CloudFront CDN using canonical URLs
-    // (ignoring ?v=/?t= so browser + CloudFront edge caches always hit).
-    // Only bypass CDN when an explicit ?cb= live admin cache-bust is present.
+    // Route all covers directly through CloudFront CDN, preserving ?v=/?t=
+    // version params so browsers bust their 30-day disk cache whenever a cover
+    // is regenerated with updated typography. Only bypass CDN on explicit ?cb=.
     const hasExplicitCacheBust = parsed.searchParams.has('cb');
 
     // 1. /api/s3/get?key=<eligibleMediaKey>
@@ -160,11 +160,7 @@ export function resolveCdnAssetUrl(url: string): string | null {
       if (hasExplicitCacheBust && key.toLowerCase().startsWith('covers/')) {
         return null;
       }
-      return buildCdnUrlForKey(
-        cdnBase,
-        key,
-        key.toLowerCase().startsWith('covers/') ? undefined : parsed.searchParams,
-      );
+      return buildCdnUrlForKey(cdnBase, key, parsed.searchParams);
     }
 
     // 2. /images/covers/thumbs/<slug>.jpg or /images/covers/<slug>.(jpg|jpeg|png|webp)
@@ -173,7 +169,11 @@ export function resolveCdnAssetUrl(url: string): string | null {
     );
     if (coverThumbMatch) {
       if (hasExplicitCacheBust) return null;
-      return buildCdnUrlForKey(cdnBase, `covers/thumbs/${coverThumbMatch[1]}.jpg`);
+      return buildCdnUrlForKey(
+        cdnBase,
+        `covers/thumbs/${coverThumbMatch[1]}.jpg`,
+        parsed.searchParams,
+      );
     }
 
     const coverMatch = parsed.pathname.match(
@@ -181,7 +181,11 @@ export function resolveCdnAssetUrl(url: string): string | null {
     );
     if (coverMatch) {
       if (hasExplicitCacheBust) return null;
-      return buildCdnUrlForKey(cdnBase, `covers/${coverMatch[1]}`);
+      return buildCdnUrlForKey(
+        cdnBase,
+        `covers/${coverMatch[1]}`,
+        parsed.searchParams,
+      );
     }
 
     // 3. /images/backgrounds/<novelId>/<file>
