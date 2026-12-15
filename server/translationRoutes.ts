@@ -1,6 +1,11 @@
 import type { Express } from "express";
 import crypto from "crypto";
+import type { S3Client } from "@aws-sdk/client-s3";
 import { ThinkingLevel, Type, type GoogleGenAI } from "@google/genai";
+import {
+  readPersistentJsonCache,
+  writePersistentJsonCache,
+} from "./s3AssetCache.ts";
 
 const TARGET_LANGUAGE_NAMES: Record<string, string> = {
   es: "Spanish (Español)",
@@ -26,9 +31,16 @@ const MAX_SERVER_CACHE_ENTRIES = 2000;
 
 const serverTranslationCache = new Map<string, string>();
 
+function hashPassageText(text: string): string {
+  return crypto.createHash("sha256").update(text).digest("hex").slice(0, 24);
+}
+
 function makeCacheKey(targetLanguage: string, text: string): string {
-  const hash = crypto.createHash("sha256").update(text).digest("hex").slice(0, 20);
-  return `${targetLanguage}:${hash}`;
+  return `${targetLanguage}:${hashPassageText(text)}`;
+}
+
+function makeS3CacheKey(targetLanguage: string, text: string): string {
+  return `reference-cache/translations/${targetLanguage}/${hashPassageText(text)}.json`;
 }
 
 function setServerCacheEntry(key: string, value: string): void {
@@ -41,6 +53,8 @@ function setServerCacheEntry(key: string, value: string): void {
 
 export interface TranslationRouteDeps {
   getGenAI: () => GoogleGenAI | null;
+  getS3Client?: () => S3Client | null;
+  getS3Bucket?: () => string | undefined;
   withGeminiRetry: <T>(fn: () => Promise<T>, maxRetries?: number) => Promise<T>;
   formatGeminiRouteError: (
     error: unknown,
@@ -76,7 +90,7 @@ export function registerTranslationRoutes(
         typeof body.novelTitle === "string" ? body.novelTitle.trim().slice(0, 160) : "";
 
       const results: string[] = new Array(passages.length).fill("");
-      const uncachedIndices: number[] = [];
+      const memMissIndices: number[] = [];
       let cachedCount = 0;
 
       for (let i = 0; i < passages.length; i++) {
@@ -91,7 +105,40 @@ export function registerTranslationRoutes(
           results[i] = hit;
           cachedCount += 1;
         } else {
-          uncachedIndices.push(i);
+          memMissIndices.push(i);
+        }
+      }
+
+      // L2 persistent S3 cache check for any L1 memory misses (survives Cloud Run restarts)
+      const s3Client = deps.getS3Client?.() ?? null;
+      const s3Bucket = deps.getS3Bucket?.();
+      const uncachedIndices: number[] = [];
+
+      if (memMissIndices.length > 0) {
+        const s3Results = await Promise.all(
+          memMissIndices.map(async (idx) => {
+            const text = passages[idx];
+            const cached = await readPersistentJsonCache<{ translated?: string }>({
+              s3Client,
+              bucket: s3Bucket,
+              key: makeS3CacheKey(targetLanguage, text),
+            }).catch(() => null);
+            const translated =
+              typeof cached?.translated === "string" && cached.translated.trim()
+                ? cached.translated.trim()
+                : null;
+            return { idx, translated };
+          }),
+        );
+
+        for (const { idx, translated } of s3Results) {
+          if (translated) {
+            results[idx] = translated;
+            setServerCacheEntry(makeCacheKey(targetLanguage, passages[idx]), translated);
+            cachedCount += 1;
+          } else {
+            uncachedIndices.push(idx);
+          }
         }
       }
 
@@ -156,13 +203,25 @@ export function registerTranslationRoutes(
 
       for (let pos = 0; pos < uncachedIndices.length; pos++) {
         const origIdx = uncachedIndices[pos];
+        const origText = passages[origIdx];
         const translated =
           typeof translatedBatch[pos] === "string" && translatedBatch[pos].trim()
             ? translatedBatch[pos].trim()
-            : passages[origIdx];
+            : origText;
         results[origIdx] = translated;
-        if (translated !== passages[origIdx]) {
-          setServerCacheEntry(makeCacheKey(targetLanguage, passages[origIdx]), translated);
+        if (translated !== origText) {
+          setServerCacheEntry(makeCacheKey(targetLanguage, origText), translated);
+          void writePersistentJsonCache({
+            s3Client,
+            bucket: s3Bucket,
+            key: makeS3CacheKey(targetLanguage, origText),
+            data: {
+              version: 1,
+              targetLanguage,
+              translated,
+              savedAt: new Date().toISOString(),
+            },
+          }).catch(() => {});
         }
       }
 

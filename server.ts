@@ -1794,6 +1794,8 @@ async function startServer() {
   // Live multilingual literary passage translation (/api/translate)
   registerTranslationRoutes(app, {
     getGenAI,
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
     withGeminiRetry,
     formatGeminiRouteError,
   });

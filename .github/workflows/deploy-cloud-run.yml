@@ -21,6 +21,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      deployed_url: ${{ steps.deploy_url.outputs.url }}
 
     steps:
       - name: Checkout repository
@@ -135,14 +137,48 @@ jobs:
             --update-env-vars="$UPDATE_ENV_ARG"
 
       - name: Print deployed Cloud Run URL
+        id: deploy_url
         shell: bash
         run: |
           URL=$(gcloud run services describe "${{ steps.config.outputs.service_name }}" \
             --project="${{ steps.config.outputs.project_id }}" \
             --region="${{ steps.config.outputs.region }}" \
             --format='value(status.url)')
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
           echo "Deployed to: $URL"
           echo "### Cloud Run Deployment" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Service:** \`${{ steps.config.outputs.service_name }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Region:** \`${{ steps.config.outputs.region }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- **URL:** $URL" >> "$GITHUB_STEP_SUMMARY"
+
+  post-deploy-audit:
+    name: Post-Deploy Browser & CDN Audit
+    needs: deploy
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python & Playwright Chromium
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Playwright Chromium
+        run: |
+          python3 -m pip install --quiet playwright
+          python3 -m playwright install chromium
+
+      - name: Run deterministic live console & CDN audit
+        env:
+          AUDIT_BASE_URL: ${{ needs.deploy.outputs.deployed_url }}
+          AUDIT_TEST_EMAIL: ${{ secrets.AUDIT_TEST_EMAIL }}
+          AUDIT_TEST_PASSWORD: ${{ secrets.AUDIT_TEST_PASSWORD }}
+        run: |
+          python3 scripts/audit_live_console.py | tee audit-output.txt
+          echo "### Post-Deploy Browser & CDN Audit" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 60 audit-output.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"

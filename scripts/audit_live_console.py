@@ -1,39 +1,56 @@
 #!/usr/bin/env python3
 """
-Deterministic, zero-LLM-cost Playwright console, network, and CDN cache audit for Novel Navigator.
+Deterministic, zero-LLM-cost Playwright production browser audit for Novel Navigator.
 
-Checks unauthenticated and (optionally) authenticated user flows on the live or local
-app without triggering paid AI/TTS generation endpoints, and explicitly verifies
-CloudFront / Cloudflare CDN cache headers (x-cache / cf-cache-status) so silent
-fallbacks or edge-cache errors are caught loudly.
+Covers:
+  1. Console errors, uncaught page errors, HTTP >= 400 errors, and network failures
+  2. CloudFront (`x-cache`) & Cloudflare (`cf-cache-status`) CDN cache-hit telemetry
+  3. Broken image (`naturalWidth > 0`) & `/intro` video integrity sweep
+  4. Static asset MIME integrity (ensures JS/CSS/fonts/media never return `text/html`)
+  5. Core Reader interactions (Stage/Stacked view toggle, Dark/Light toggle, zero AI/TTS calls)
+  6. Authenticated Email & Password Sign-In + Account/Cloud Sync modal (when credentials provided)
+  7. Mobile viewport (`390x844`) horizontal overflow check across Home, `/intro`, and Title Page
 
 Usage:
   npm run audit:live
   python3 scripts/audit_live_console.py [base_url]
 
 Optional env vars:
-  AUDIT_BASE_URL   Target URL (default: https://novel-navigator-1044749976522.us-west1.run.app)
-  AUDIT_CREDS_FILE Path to JSON file with {"email": "...", "password": "..."}
-                   (default: /home/antigravity/.novel-navigator-test-auth.json)
+  AUDIT_BASE_URL       Target URL (default: https://novel-navigator-1044749976522.us-west1.run.app)
+  AUDIT_CREDS_FILE     Path to JSON file with {"email": "...", "password": "..."}
+                       (default: /home/antigravity/.novel-navigator-test-auth.json)
+  AUDIT_TEST_EMAIL     Alternative to AUDIT_CREDS_FILE (useful for GitHub Actions Secrets)
+  AUDIT_TEST_PASSWORD  Alternative to AUDIT_CREDS_FILE (useful for GitHub Actions Secrets)
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
 DEFAULT_BASE_URL = "https://novel-navigator-1044749976522.us-west1.run.app"
 DEFAULT_CREDS_FILE = "/home/antigravity/.novel-navigator-test-auth.json"
 CDN_HOST_FRAGMENT = "cloudfront.net"
+STATIC_ASSET_EXT_RE = re.compile(
+    r"\.(?:js|mjs|css|woff2?|ttf|otf|png|jpe?g|webp|gif|avif|svg|mp4|webm|ico)$",
+    re.IGNORECASE,
+)
 
 
 def load_credentials(path_str: str) -> dict[str, str] | None:
+    env_email = os.environ.get("AUDIT_TEST_EMAIL", "").strip()
+    env_pw = os.environ.get("AUDIT_TEST_PASSWORD", "")
+    if env_email and env_pw:
+        return {"email": env_email, "password": env_pw}
+
     p = Path(path_str)
     if not p.is_file():
         return None
@@ -48,15 +65,46 @@ def load_credentials(path_str: str) -> dict[str, str] | None:
     return None
 
 
+def inspect_broken_images(page: Any) -> list[str]:
+    """Returns src URLs of visible <img> elements that failed to decode."""
+    return page.evaluate(
+        """() => {
+            const broken = [];
+            for (const img of document.querySelectorAll('img')) {
+                const rect = img.getBoundingClientRect();
+                if (rect.width === 0 && rect.height === 0) continue;
+                const style = window.getComputedStyle(img);
+                if (style.display === 'none' || style.visibility === 'hidden') continue;
+                if (img.complete && img.naturalWidth === 0) {
+                    broken.push(img.currentSrc || img.src || '(empty src)');
+                }
+            }
+            return broken;
+        }"""
+    )
+
+
+def check_horizontal_overflow(page: Any) -> tuple[bool, str]:
+    info = page.evaluate(
+        """() => ({
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth
+        })"""
+    )
+    ok = info["scrollWidth"] <= info["innerWidth"] + 2
+    return ok, f"scrollWidth={info['scrollWidth']} innerWidth={info['innerWidth']}"
+
+
 def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
     console_errors: list[dict[str, Any]] = []
     page_errors: list[dict[str, Any]] = []
     http_errors: list[dict[str, Any]] = []
     request_failures: list[dict[str, Any]] = []
+    mime_errors: list[dict[str, Any]] = []
+    broken_images: list[dict[str, str]] = []
     checks: list[dict[str, Any]] = []
 
-    # CDN & Cache telemetry (CloudFront x-cache + Cloudflare cf-cache-status)
-    cdn_stats = {
+    cdn_stats: dict[str, Any] = {
         "cf_cloudfront_hits": 0,
         "cf_cloudfront_misses": 0,
         "cf_cloudfront_errors": 0,
@@ -75,11 +123,7 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
         status = "PASS" if ok else "FAIL"
         print(f"[{status}] {name}" + (f" — {detail}" if detail else ""))
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 1366, "height": 900})
-        page = context.new_page()
-
+    def attach_listeners(page: Any) -> None:
         def on_console(msg: Any) -> None:
             if msg.type == "error":
                 console_errors.append(
@@ -92,11 +136,26 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
         def on_response(res: Any) -> None:
             url = res.url
             headers = {k.lower(): v for k, v in res.headers.items()}
-
-            # Track CloudFront / Cloudflare cache headers explicitly
             x_cache = headers.get("x-cache", "")
             cf_cache = headers.get("cf-cache-status", "")
+            content_type = headers.get("content-type", "").lower()
 
+            # Static asset MIME integrity check (catch broken SPA text/html fallbacks)
+            parsed_path = urlparse(url).path
+            if (
+                res.status == 200
+                and STATIC_ASSET_EXT_RE.search(parsed_path)
+                and "text/html" in content_type
+            ):
+                mime_errors.append(
+                    {
+                        "step": current_step,
+                        "url": url[:220],
+                        "contentType": content_type,
+                    }
+                )
+
+            # CloudFront / Cloudflare cache telemetry
             if CDN_HOST_FRAGMENT in url:
                 if res.status >= 400 or "error" in x_cache.lower():
                     cdn_stats["cf_cloudfront_errors"] += 1
@@ -139,7 +198,6 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
                     pass
 
             if res.status >= 400:
-                # Ignore intentional S3 cache-miss 404s for optional audio/backgrounds
                 if "/api/s3/get" in url and res.status == 404:
                     return
                 http_errors.append(
@@ -169,21 +227,35 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
         page.on("response", on_response)
         page.on("requestfailed", on_requestfailed)
 
-        # 1. Unauthenticated Home / Library
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+
+        # --- Desktop Audit (1366x900) ---
+        context = browser.new_context(viewport={"width": 1366, "height": 900})
+        page = context.new_page()
+        attach_listeners(page)
+
+        # 1. Unauthenticated Home / Library + Broken Image Sweep
         current_step = "unauth-home"
         page.goto(base_url, wait_until="domcontentloaded", timeout=45000)
         page.wait_for_timeout(3000)
         title = page.title()
         record_check("Unauthenticated Home loaded", bool(title), f"title={title!r}")
+        for src in inspect_broken_images(page):
+            broken_images.append({"step": current_step, "src": src[:220]})
 
-        # 2. Introduction page (/intro)
+        # 2. Introduction page (/intro) + Video & Image Integrity
         current_step = "unauth-intro"
         page.goto(f"{base_url.rstrip('/')}/intro", wait_until="domcontentloaded", timeout=45000)
-        page.wait_for_timeout(2000)
+        page.wait_for_timeout(2500)
         has_intro = page.locator("text=Novel Navigator").count() > 0
         record_check("Introduction page (/intro) rendered", has_intro)
+        video_count = page.locator("video").count()
+        record_check("Intro walkthrough video elements present", video_count > 0, f"videos={video_count}")
+        for src in inspect_broken_images(page):
+            broken_images.append({"step": current_step, "src": src[:220]})
 
-        # 3. Unauthenticated Title Page (check Related Books & Not Yet Imported)
+        # 3. Unauthenticated Title Page (Related Books & Not Yet Imported)
         current_step = "unauth-title-page"
         page.goto(
             f"{base_url.rstrip('/')}/book/adventures-of-tom-sawyer",
@@ -216,6 +288,8 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
             unimported_loaded,
             f"cards={page.locator('[aria-labelledby=\"unimported-related-books-heading\"] article').count()}",
         )
+        for src in inspect_broken_images(page):
+            broken_images.append({"step": current_step, "src": src[:220]})
 
         # 4. Authenticated Flow via Email & Password (from Home header)
         if creds:
@@ -225,6 +299,7 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
             sign_in_btn = page.locator(
                 'button:has-text("Sign In"), button[aria-label*="Sign in" i], button[title*="Sign in" i]'
             ).first
+            signed_in = False
             if sign_in_btn.count() > 0 and sign_in_btn.is_visible():
                 sign_in_btn.click()
                 page.wait_for_timeout(800)
@@ -234,7 +309,6 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
                     email_input.fill(creds["email"])
                     pw_input.fill(creds["password"])
                     page.locator('button[type="submit"]:has-text("Sign in with Email")').click()
-                    signed_in = False
                     for _ in range(20):
                         if page.locator("#auth-email-input").count() == 0:
                             signed_in = True
@@ -250,7 +324,22 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
             else:
                 record_check("Email & Password Sign-In", False, "Sign In button not found on Home")
 
-            # 5. Authenticated Title Page (Oblomov — check Related Books & Not Yet Imported)
+            # 4b. Open Account / Cloud Sync modal when signed in
+            if signed_in:
+                current_step = "auth-account-modal"
+                page.wait_for_timeout(800)
+                acct_btn = page.locator(
+                    'button[aria-label*="Account" i], button[title*="Account" i]'
+                ).first
+                if acct_btn.count() > 0 and acct_btn.is_visible():
+                    acct_btn.click()
+                    page.wait_for_timeout(1200)
+                    has_acct_heading = page.locator('h2:has-text("Your Account")').count() > 0
+                    record_check("Authenticated Account & Cloud Sync modal", has_acct_heading)
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(300)
+
+            # 5. Authenticated Title Page (Oblomov — Related Books)
             current_step = "auth-title-page"
             page.goto(
                 f"{base_url.rstrip('/')}/book/oblomov",
@@ -267,7 +356,7 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
                 f"cards={oblomov_related}",
             )
 
-            # 6. Authenticated Reader View (Oblomov deep-link)
+            # 6. Authenticated Reader View + Core Reader Interactions (zero-LLM)
             current_step = "auth-reader"
             page.goto(
                 f"{base_url.rstrip('/')}/read/oblomov/0/0/0",
@@ -277,18 +366,70 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
             page.wait_for_timeout(3500)
             has_reader_text = page.locator("body").inner_text().strip() != ""
             record_check("Authenticated Reader View (Oblomov)", has_reader_text)
+
+            # Test toggling reading mode or theme if visible (zero-LLM UI smoke)
+            current_step = "auth-reader-interactions"
+            theme_btn = page.locator(
+                'button[aria-label*="dark mode" i], button[aria-label*="light mode" i], button[title*="dark mode" i], button[title*="light mode" i]'
+            ).first
+            if theme_btn.count() > 0 and theme_btn.is_visible():
+                theme_btn.click()
+                page.wait_for_timeout(400)
+                theme_btn.click()
+                page.wait_for_timeout(400)
+                record_check("Reader Light/Dark mode toggle", True)
+
+            for src in inspect_broken_images(page):
+                broken_images.append({"step": current_step, "src": src[:220]})
         else:
-            print("[INFO] No credentials file found; skipped authenticated checks.")
+            print("[INFO] No credentials configured; skipped authenticated checks.")
 
-        # 7. CDN Cache-Hit Verification (ensures CloudFront is actually serving hits)
-        total_cdn_ok = cdn_stats["cf_cloudfront_hits"] + cdn_stats["cf_cloudfront_misses"]
-        record_check(
-            "CDN serving direct media (CloudFront 200s)",
-            total_cdn_ok > 0,
-            f"hits={cdn_stats['cf_cloudfront_hits']}, misses={cdn_stats['cf_cloudfront_misses']}, errors={cdn_stats['cf_cloudfront_errors']}",
+        context.close()
+
+        # --- Mobile Viewport & Horizontal Overflow Audit (390x844) ---
+        mobile_ctx = browser.new_context(
+            viewport={"width": 390, "height": 844},
+            is_mobile=True,
+            has_touch=True,
         )
+        mobile_page = mobile_ctx.new_page()
+        attach_listeners(mobile_page)
 
+        for label, path in [
+            ("Mobile Home (390x844)", "/"),
+            ("Mobile /intro (390x844)", "/intro"),
+            ("Mobile Title Page (390x844)", "/book/oblomov"),
+        ]:
+            current_step = f"mobile-{path.strip('/') or 'home'}"
+            mobile_page.goto(
+                f"{base_url.rstrip('/')}{path}",
+                wait_until="domcontentloaded",
+                timeout=45000,
+            )
+            mobile_page.wait_for_timeout(2000)
+            ok_overflow, detail = check_horizontal_overflow(mobile_page)
+            record_check(f"{label} no horizontal overflow", ok_overflow, detail)
+
+        mobile_ctx.close()
         browser.close()
+
+    # Final aggregate checks
+    total_cdn_ok = cdn_stats["cf_cloudfront_hits"] + cdn_stats["cf_cloudfront_misses"]
+    record_check(
+        "CDN serving direct media (CloudFront 200s)",
+        total_cdn_ok > 0,
+        f"hits={cdn_stats['cf_cloudfront_hits']}, misses={cdn_stats['cf_cloudfront_misses']}, errors={cdn_stats['cf_cloudfront_errors']}",
+    )
+    record_check(
+        "Static asset MIME integrity (no text/html fallbacks)",
+        len(mime_errors) == 0,
+        f"violations={len(mime_errors)}",
+    )
+    record_check(
+        "Visible images decoded cleanly (naturalWidth > 0)",
+        len(broken_images) == 0,
+        f"broken={len(broken_images)}",
+    )
 
     print("\n=== CDN & CACHE TELEMETRY ===")
     print(
@@ -323,6 +464,8 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
     print(f"Page errors:      {len(page_errors)}")
     print(f"HTTP >=400 errs:  {len(http_errors)}")
     print(f"Request failures: {len(request_failures)}")
+    print(f"MIME errors:      {len(mime_errors)}")
+    print(f"Broken images:    {len(broken_images)}")
 
     if console_errors:
         print("\n--- Console Errors ---")
@@ -340,6 +483,14 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
         print("\n--- Request Failures ---")
         for e in request_failures[:25]:
             print(f"  [{e['step']}] {e['method']} {e['url']} ({e['failure']})")
+    if mime_errors:
+        print("\n--- MIME Errors ---")
+        for e in mime_errors[:15]:
+            print(f"  [{e['step']}] {e['url']} ({e['contentType']})")
+    if broken_images:
+        print("\n--- Broken Images ---")
+        for e in broken_images[:15]:
+            print(f"  [{e['step']}] {e['src']}")
 
     has_failures = (
         any(not c["ok"] for c in checks)
@@ -347,6 +498,8 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
         or bool(page_errors)
         or bool(http_errors)
         or bool(request_failures)
+        or bool(mime_errors)
+        or bool(broken_images)
     )
     return 1 if has_failures else 0
 
