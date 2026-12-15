@@ -400,10 +400,33 @@ const RELATED_BOOKS_RESPONSE_SCHEMA = {
   required: ["imported", "unimported"],
 };
 
+const GET_GENERATION_TIMEOUT_MS = 12_000;
+const REGENERATE_TIMEOUT_MS = 25_000;
+
+async function withGenerationTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Gemini related-books request timed out after ${timeoutMs}ms.`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function generateRelatedBooksWithGemini(
   cleanNovelId: string,
   allNovels: NovelMetadata[],
   deps: RelatedBooksDeps,
+  options?: { forceRegenerate?: boolean },
 ): Promise<CachedRelatedBooksResult> {
   const currentNovel = allNovels.find((n) => n.id === cleanNovelId);
   if (!currentNovel) {
@@ -466,18 +489,27 @@ Return JSON with:
   let lastErr: unknown = null;
   let parsed: any = null;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const isForceRegenerate = Boolean(options?.forceRegenerate);
+  const maxAttempts = isForceRegenerate ? 2 : 1;
+  const timeoutMs = isForceRegenerate
+    ? REGENERATE_TIMEOUT_MS
+    : GET_GENERATION_TIMEOUT_MS;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
-      const response = await gAI.models.generateContent({
-        model: RELATED_BOOKS_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: RELATED_BOOKS_RESPONSE_SCHEMA,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
+      const response = await withGenerationTimeout(
+        gAI.models.generateContent({
+          model: RELATED_BOOKS_MODEL,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            responseMimeType: "application/json",
+            responseSchema: RELATED_BOOKS_RESPONSE_SCHEMA,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        }),
+        timeoutMs,
+      );
       const rawText = (response.text || "").trim();
       if (!rawText) throw new Error("Empty response from Gemini.");
       parsed = JSON.parse(rawText);
@@ -486,10 +518,11 @@ Return JSON with:
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
       const isRetryable =
-        /429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|fetch failed|timeout/i.test(
+        !/timed out/i.test(msg) &&
+        /429|500|502|503|504|RESOURCE_EXHAUSTED|UNAVAILABLE|overloaded|fetch failed/i.test(
           msg,
         );
-      if (!isRetryable || attempt === 2) {
+      if (!isRetryable || attempt === maxAttempts - 1) {
         throw err;
       }
       await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
@@ -738,6 +771,7 @@ export async function getOrGenerateRelatedBooks(
       cleanNovelId,
       allNovels,
       deps,
+      { forceRegenerate: force },
     );
     try {
       await writeCacheToS3(cleanNovelId, generated, deps);

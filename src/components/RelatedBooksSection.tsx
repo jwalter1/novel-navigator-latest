@@ -558,6 +558,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
   const [isLoadingRelated, setIsLoadingRelated] = useState<boolean>(
     () => !geminiRelatedCache.has(currentMetadata.id),
   );
+  const [showInstantFallback, setShowInstantFallback] = useState<boolean>(false);
   const [isRegeneratingRelated, setIsRegeneratingRelated] = useState(false);
   const [relatedError, setRelatedError] = useState<string | null>(null);
 
@@ -567,6 +568,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     setGeminiRelated(cached);
     setRelatedError(null);
     setIsRegeneratingRelated(false);
+    setShowInstantFallback(false);
     if (cached) {
       setIsLoadingRelated(false);
       return;
@@ -578,6 +580,17 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     }
 
     const controller = new AbortController();
+    let unmounted = false;
+    let timedOut = false;
+    const fallbackRevealId = window.setTimeout(() => {
+      if (!unmounted) {
+        setShowInstantFallback(true);
+      }
+    }, 1500);
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 14_000);
     setIsLoadingRelated(true);
 
     fetch(
@@ -593,10 +606,10 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
               : "Could not load related books.",
           );
         }
-        return data as GeminiRelatedBooksPayload;
+        return data as GeminiRelatedBooksPayload & { fallback?: boolean };
       })
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (unmounted) return;
         const normalized: GeminiRelatedBooksPayload = {
           novelId: targetId,
           generatedAt: data.generatedAt,
@@ -604,22 +617,31 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
           imported: Array.isArray(data.imported) ? data.imported : [],
           unimported: Array.isArray(data.unimported) ? data.unimported : [],
         };
-        geminiRelatedCache.set(targetId, normalized);
+        if (!data.fallback) {
+          geminiRelatedCache.set(targetId, normalized);
+        }
         setGeminiRelated(normalized);
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
+        if (unmounted) return;
+        // On timeout, silently fall back to local catalog matches instead of showing an error
+        if (timedOut) return;
         setRelatedError(
           err instanceof Error ? err.message : "Could not load related books.",
         );
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        window.clearTimeout(fallbackRevealId);
+        window.clearTimeout(timeoutId);
+        if (!unmounted) {
           setIsLoadingRelated(false);
         }
       });
 
     return () => {
+      unmounted = true;
+      window.clearTimeout(fallbackRevealId);
+      window.clearTimeout(timeoutId);
       controller.abort();
     };
   }, [currentMetadata.id, isOffline]);
@@ -707,11 +729,17 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
         return resolved.slice(0, 12);
       }
     }
-    if (isLoadingRelated && !geminiRelated) {
+    if (isLoadingRelated && !geminiRelated && !showInstantFallback) {
       return [];
     }
     return getRelatedNovels(currentMetadata, effectiveAllNovels, 12);
-  }, [geminiRelated, isLoadingRelated, currentMetadata, effectiveAllNovels]);
+  }, [
+    geminiRelated,
+    isLoadingRelated,
+    showInstantFallback,
+    currentMetadata,
+    effectiveAllNovels,
+  ]);
 
   useEffect(() => {
     const el = sliderRef.current;
@@ -798,7 +826,12 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
 
   const unimportedMatches = useMemo(() => {
     const discovered = discoveredByNovelId[currentMetadata.id] ?? [];
-    if (isLoadingRelated && !geminiRelated && discovered.length === 0) {
+    if (
+      isLoadingRelated &&
+      !geminiRelated &&
+      !showInstantFallback &&
+      discovered.length === 0
+    ) {
       return [];
     }
 
@@ -834,6 +867,7 @@ export const RelatedBooksSection: React.FC<RelatedBooksSectionProps> = ({
     curatedUnimportedMatches,
     discoveredByNovelId,
     isLoadingRelated,
+    showInstantFallback,
     geminiRelated,
     currentMetadata.id,
     currentMetadata.title,
