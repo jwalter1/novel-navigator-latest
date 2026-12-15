@@ -594,7 +594,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
                 <LandingCoverImage
                   src={novel.coverImage}
                   alt={displayTitle}
-                  priority={cardIndex < 16}
+                  priority={cardIndex < 32}
                   coverRefreshVersion={coverRefreshVersion}
                   className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
                   onError={handleCoverError}

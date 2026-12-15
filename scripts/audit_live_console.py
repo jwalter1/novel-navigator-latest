@@ -10,9 +10,11 @@ Covers:
   5. Core Reader interactions (Stage/Stacked view toggle, Dark/Light toggle, zero AI/TTS calls)
   6. Authenticated Email & Password Sign-In + Account/Cloud Sync modal (when credentials provided)
   7. Mobile viewport (`390x844`) horizontal overflow check across Home, `/intro`, and Title Page
+  8. Seeded random catalog sample (default 2 books/run) for broad, reproducible coverage
 
 Usage:
   npm run audit:live
+  AUDIT_SEED=12345 npm run audit:live
   python3 scripts/audit_live_console.py [base_url]
 
 Optional env vars:
@@ -21,28 +23,64 @@ Optional env vars:
                        (default: /home/antigravity/.novel-navigator-test-auth.json)
   AUDIT_TEST_EMAIL     Alternative to AUDIT_CREDS_FILE (useful for GitHub Actions Secrets)
   AUDIT_TEST_PASSWORD  Alternative to AUDIT_CREDS_FILE (useful for GitHub Actions Secrets)
+  AUDIT_SEED           Integer seed for reproducible random book sampling (auto-generated if unset)
+  AUDIT_RANDOM_BOOKS   Number of random catalog books to sample per run (default: 2, 0 to disable)
 """
 
 from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import sync_playwright
 
 DEFAULT_BASE_URL = "https://novel-navigator-1044749976522.us-west1.run.app"
 DEFAULT_CREDS_FILE = "/home/antigravity/.novel-navigator-test-auth.json"
 CDN_HOST_FRAGMENT = "cloudfront.net"
+FIXED_TEST_NOVEL_IDS = {"adventures-of-tom-sawyer", "oblomov"}
 STATIC_ASSET_EXT_RE = re.compile(
     r"\.(?:js|mjs|css|woff2?|ttf|otf|png|jpe?g|webp|gif|avif|svg|mp4|webm|ico)$",
     re.IGNORECASE,
 )
+
+
+def fetch_random_sample_books(base_url: str, count: int, seed: int) -> list[dict[str, str]]:
+    """Deterministically samples `count` available books from /api/catalog/core using `seed`."""
+    if count <= 0:
+        return []
+    try:
+        req = Request(
+            f"{base_url.rstrip('/')}/api/catalog/core",
+            headers={"User-Agent": "novel-navigator-audit/1.0"},
+        )
+        with urlopen(req, timeout=20) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        novels = payload.get("novelsMetadata") or []
+        eligible = [
+            {"id": str(n["id"]), "title": str(n.get("title") or n["id"])}
+            for n in novels
+            if isinstance(n, dict)
+            and n.get("id")
+            and n.get("available") is not False
+            and not n.get("isAdaptation")
+            and str(n["id"]) not in FIXED_TEST_NOVEL_IDS
+        ]
+        eligible.sort(key=lambda x: x["id"])
+        if not eligible:
+            return []
+        rng = random.Random(seed)
+        return rng.sample(eligible, k=min(count, len(eligible)))
+    except Exception as exc:
+        print(f"[WARN] Could not fetch catalog for random sampling: {exc}")
+        return []
 
 
 def load_credentials(path_str: str) -> dict[str, str] | None:
@@ -95,7 +133,13 @@ def check_horizontal_overflow(page: Any) -> tuple[bool, str]:
     return ok, f"scrollWidth={info['scrollWidth']} innerWidth={info['innerWidth']}"
 
 
-def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
+def run_audit(
+    base_url: str,
+    creds: dict[str, str] | None,
+    seed: int = 0,
+    random_books: int = 2,
+) -> int:
+    sampled_books = fetch_random_sample_books(base_url, random_books, seed)
     console_errors: list[dict[str, Any]] = []
     page_errors: list[dict[str, Any]] = []
     http_errors: list[dict[str, Any]] = []
@@ -384,6 +428,55 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
         else:
             print("[INFO] No credentials configured; skipped authenticated checks.")
 
+        # 7. Seeded Random Catalog Book Sample (Title Page + Reader View)
+        if sampled_books:
+            print(
+                f"[INFO] Seeded random sample (AUDIT_SEED={seed}): "
+                + ", ".join(f"{b['id']} ({b['title']})" for b in sampled_books)
+            )
+            for book in sampled_books:
+                book_id = book["id"]
+                book_title = book["title"]
+
+                current_step = f"random-book-{book_id}"
+                page.goto(
+                    f"{base_url.rstrip('/')}/book/{book_id}",
+                    wait_until="domcontentloaded",
+                    timeout=45000,
+                )
+                rand_related_ok = False
+                for _ in range(12):
+                    if (
+                        page.locator('[aria-label="Related books slider"] button').count()
+                        > 0
+                    ):
+                        rand_related_ok = True
+                        break
+                    page.wait_for_timeout(500)
+                record_check(
+                    f"Random Book Title Page ({book_title}) Related Books",
+                    rand_related_ok,
+                    f"id={book_id}",
+                )
+                for src in inspect_broken_images(page):
+                    broken_images.append({"step": current_step, "src": src[:220]})
+
+                current_step = f"random-reader-{book_id}"
+                page.goto(
+                    f"{base_url.rstrip('/')}/read/{book_id}/0/0/0",
+                    wait_until="domcontentloaded",
+                    timeout=45000,
+                )
+                page.wait_for_timeout(3000)
+                has_text = page.locator("body").inner_text().strip() != ""
+                record_check(
+                    f"Random Book Reader View ({book_title})",
+                    has_text,
+                    f"id={book_id}",
+                )
+                for src in inspect_broken_images(page):
+                    broken_images.append({"step": current_step, "src": src[:220]})
+
         context.close()
 
         # --- Mobile Viewport & Horizontal Overflow Audit (390x844) ---
@@ -459,6 +552,7 @@ def run_audit(base_url: str, creds: dict[str, str] | None) -> int:
             print(f"  {u}")
 
     print("\n=== AUDIT SUMMARY ===")
+    print(f"Seed (repro):     AUDIT_SEED={seed} (random_books={len(sampled_books)})")
     print(f"Checks passed:    {sum(1 for c in checks if c['ok'])}/{len(checks)}")
     print(f"Console errors:   {len(console_errors)}")
     print(f"Page errors:      {len(page_errors)}")
@@ -508,7 +602,11 @@ if __name__ == "__main__":
     target_url = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("AUDIT_BASE_URL", DEFAULT_BASE_URL)
     creds_file = os.environ.get("AUDIT_CREDS_FILE", DEFAULT_CREDS_FILE)
     creds_data = load_credentials(creds_file)
+    raw_seed = os.environ.get("AUDIT_SEED", "").strip()
+    audit_seed = int(raw_seed) if raw_seed.isdigit() else (int(time.time()) % 1_000_000)
+    raw_count = os.environ.get("AUDIT_RANDOM_BOOKS", "2").strip()
+    random_count = max(0, min(10, int(raw_count))) if raw_count.isdigit() else 2
     started = time.time()
-    code = run_audit(target_url, creds_data)
+    code = run_audit(target_url, creds_data, seed=audit_seed, random_books=random_count)
     print(f"\nCompleted in {time.time() - started:.1f}s (exit={code})")
     sys.exit(code)

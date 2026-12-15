@@ -394,7 +394,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
               <LandingCoverImage
                 src={novel.coverImage}
                 alt={displayTitle}
-                priority={cardIndex < 12}
+                priority={cardIndex < 18}
                 coverRefreshVersion={coverRefreshVersion}
                 className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 pointer-events-none select-none"
                 onError={handleCoverError}
@@ -1048,7 +1048,7 @@ export const CatalogNovelCoverItem: React.FC<CatalogNovelCardProps> = React.memo
             <LandingCoverImage
               src={novel.coverImage}
               alt={displayTitle}
-              priority={cardIndex < 16}
+              priority={cardIndex < 32}
               coverRefreshVersion={coverRefreshVersion}
               className="absolute inset-0 w-full h-full object-cover group-hover:scale-[1.03] pointer-events-none select-none"
               onError={handleCoverError}

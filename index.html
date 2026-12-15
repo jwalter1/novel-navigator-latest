@@ -26,6 +26,7 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://d34lyp5oc5saaw.cloudfront.net" />
     <link rel="dns-prefetch" href="https://d34lyp5oc5saaw.cloudfront.net" />
+    <link rel="preload" href="/api/catalog/core" as="fetch" crossorigin="anonymous" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -43,7 +44,7 @@
     <script>
       (function () {
         try {
-          if (localStorage.getItem('themePreference') === 'light') {
+          if (localStorage.getItem('themePreference') !== 'dark') {
             document.documentElement.classList.remove('dark');
             document.documentElement.setAttribute('data-splash-theme', 'light');
             var meta = document.querySelector('meta[name="theme-color"]');
