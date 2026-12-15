@@ -25,6 +25,7 @@
     "index:code": "tsx scripts/generate_code_index.ts",
     "check": "npm run lint && npm test && npm run index:code",
     "check:modular": "npm run lint && npm run test:modular && npm run index:code",
+    "audit:live": "python3 scripts/audit_live_console.py",
     "reimport:cli": "tsx skills/reimport_book/scripts/reimport_cli.ts"
   },
   "dependencies": {

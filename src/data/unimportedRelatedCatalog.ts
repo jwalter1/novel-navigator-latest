@@ -102,6 +102,7 @@ export function getUnimportedRelatedBooks(
   );
 
   const scored: UnimportedRelatedMatch[] = [];
+  const fallbackScored: UnimportedRelatedMatch[] = [];
 
   for (const candidate of UNIMPORTED_RELATED_CATALOG) {
     if (findMatchingLibraryNovel(candidate.title, candidate.author, allImportedNovels)) {
@@ -168,9 +169,7 @@ export function getUnimportedRelatedBooks(
       score += Math.min(18, keywordHits * 4);
     }
 
-    if (score < 12) continue;
-
-    let reason = candidate.genre;
+    let reason = candidate.genre || 'Recommended Classic';
     if (sameAuthor) {
       reason = 'Same Author';
     } else if (isDirectPair) {
@@ -183,13 +182,22 @@ export function getUnimportedRelatedBooks(
       reason = `${sharedMoods[0]} Mood`;
     }
 
-    scored.push({ book: candidate, score, reason });
+    if (score >= 12) {
+      scored.push({ book: candidate, score, reason });
+    } else {
+      fallbackScored.push({ book: candidate, score, reason });
+    }
   }
 
-  scored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    return a.book.title.localeCompare(b.book.title);
-  });
+  const sortMatches = (list: UnimportedRelatedMatch[]) =>
+    list.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.book.title.localeCompare(b.book.title);
+    });
 
-  return scored.slice(0, limit);
+  if (scored.length > 0) {
+    return sortMatches(scored).slice(0, limit);
+  }
+
+  return sortMatches(fallbackScored).slice(0, Math.min(limit, 8));
 }

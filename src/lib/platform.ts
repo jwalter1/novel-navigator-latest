@@ -216,11 +216,21 @@ export function resolveDirectMediaUrl(url: string): string {
 
 /**
  * Tracks whether browser `fetch()` can load directly from CloudFront with CORS.
- * If CloudFront lacks `Access-Control-Allow-Origin`, `apiFetch` automatically falls back
- * to the Express proxy and backs off cleanly without breaking any images or audio.
+ * Note: HTML `<img>`/`<video>` tags use `resolveDirectMediaUrl()` and always load
+ * directly from CloudFront without CORS. JS `fetch()` is gated behind
+ * `VITE_CDN_FETCH_CORS=true` because CloudFront edge caches warmed by non-CORS
+ * `<img>` loads omit `Access-Control-Allow-Origin` unless Response Headers Policy
+ * "Managed-SimpleCORS" is attached to the distribution.
  */
 export function canUseCdnForFetch(): boolean {
   if (!getCdnBaseUrl()) return false;
+  const corsFetchOptIn =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? String(import.meta.env.VITE_CDN_FETCH_CORS ?? '').trim().toLowerCase()
+      : '';
+  if (corsFetchOptIn !== 'true' && corsFetchOptIn !== '1') {
+    return false;
+  }
   if (cdnFetchCorsState === 'unsupported') {
     if (Date.now() < cdnFetchCorsRetryAfter) return false;
     cdnFetchCorsState = 'unknown';

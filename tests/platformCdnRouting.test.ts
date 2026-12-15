@@ -3,8 +3,8 @@ import {
   canUseCdnForFetch,
   isCdnEligibleS3Key,
   isCdnFetchCorsConfirmed,
-  markCdnFetchCorsResult,
   resolveCdnAssetUrl,
+  resolveDirectMediaUrl,
 } from '../src/lib/platform';
 
 describe('CloudFront CDN routing and CORS fallback', () => {
@@ -14,20 +14,18 @@ describe('CloudFront CDN routing and CORS fallback', () => {
     expect(resolveCdnAssetUrl(`/api/s3/get?key=${encodeURIComponent(pcmKey)}`)).toBeNull();
   });
 
-  it('continues routing covers, backgrounds, and static media to CloudFront', () => {
+  it('continues routing covers, backgrounds, and static media to CloudFront for direct media elements', () => {
     expect(isCdnEligibleS3Key('covers/oblomov.jpg')).toBe(true);
     expect(isCdnEligibleS3Key('backgrounds/fallbacks/oblomov/scene.webp')).toBe(true);
     expect(resolveCdnAssetUrl('/api/s3/get?key=covers%2Foblomov.jpg')).toContain(
       'cloudfront.net/covers/oblomov.jpg',
     );
+    expect(resolveDirectMediaUrl('/images/covers/oblomov.jpg')).toContain(
+      'cloudfront.net/covers/oblomov.jpg',
+    );
   });
 
-  it('trips CDN CORS backoff immediately on first failure when CORS is unconfirmed', () => {
-    expect(isCdnFetchCorsConfirmed()).toBe(false);
-    expect(canUseCdnForFetch()).toBe(true);
-
-    markCdnFetchCorsResult(false, 'TypeError: Failed to fetch');
-
+  it('disables cross-origin JS fetch() CDN routing by default unless VITE_CDN_FETCH_CORS=true', () => {
     expect(canUseCdnForFetch()).toBe(false);
     expect(isCdnFetchCorsConfirmed()).toBe(false);
   });
