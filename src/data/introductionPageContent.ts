@@ -414,7 +414,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
       chapterLabel: 'Chapter 1 · The Dawn of Creation',
       sceneLabel: 'Scene 1 · Let There Be Light',
       speaker: 'Narrator',
-      backdropSrc: '/images/intro/genesis-visual-light.jpg',
+      backdropSrc: '/images/intro/backdrops/genesis-eden.jpg',
       originalText:
         'In the beginning God created the heaven and the earth. And the earth was without form, and void; and darkness was upon the face of the deep.',
       parallelLabel: 'Original Biblical Hebrew (Masoretic)',
@@ -611,7 +611,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
       category: 'The Bible',
       premise:
         'From the first dawn of Creation and the rivers of Eden to Noah’s Ark and Joseph in Egypt—staged with luminous artwork and original Hebrew text.',
-      coverSrc: '/images/intro/genesis-visual-eden.jpg',
+      coverSrc: '/images/intro/backdrops/genesis-eden.jpg',
       href: '/book/genesis',
     },
     {

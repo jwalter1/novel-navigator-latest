@@ -45,6 +45,16 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+const INTRO_MEDIA_VERSION = 'light2';
+
+function withIntroMediaVersion(src: string): string {
+  if (!src) return src;
+  if (src.startsWith('/images/intro/') || src.startsWith('/videos/intro/')) {
+    return src.includes('?') ? src : `${src}?v=${INTRO_MEDIA_VERSION}`;
+  }
+  return src;
+}
+
 interface WalkthroughPlayerProps {
   walkthroughs: VideoWalkthroughChapter[];
 }
@@ -164,15 +174,15 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
 
       {/* Main Studio Grid: Video Stage + Synchronized Explanation Rail */}
       <div className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr]">
-        {/* Left: Live Recorded App Video + Explanation Overlays */}
-        <div className="flex flex-col bg-[#0e0c0a]">
-          <div className="relative aspect-video w-full overflow-hidden bg-[#0e0c0a] group">
+        {/* Left: Live Recorded App Video + Transport + Synchronized Step Card */}
+        <div className="flex flex-col bg-[#f2ece2] dark:bg-[#181411]">
+          <div className="relative aspect-video w-full overflow-hidden bg-[#eadfce] dark:bg-[#0e0c0a] group">
             {!hasFailed ? (
               <video
                 key={activeClip.id}
                 ref={videoRef}
-                src={activeClip.videoSrc}
-                poster={activeClip.posterSrc}
+                src={withIntroMediaVersion(activeClip.videoSrc)}
+                poster={withIntroMediaVersion(activeClip.posterSrc)}
                 playsInline
                 muted
                 loop
@@ -194,15 +204,15 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               />
             ) : (
               <img
-                src={activeClip.fallbackImageSrc}
+                src={withIntroMediaVersion(activeClip.fallbackImageSrc)}
                 alt={activeClip.title}
                 className="w-full h-full object-cover"
               />
             )}
 
             {/* Top-left subtle recording badge */}
-            <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-full bg-[#120f0d]/80 backdrop-blur-md border border-white/15 px-3 py-1 text-[11px] font-medium text-[#efe9e0]">
-              <Film className="w-3.5 h-3.5 text-[#d8a978]" />
+            <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 rounded-full bg-[#f5eee2]/92 dark:bg-[#120f0d]/80 backdrop-blur-md border border-[#bfa57d]/80 dark:border-white/15 px-3 py-1 text-[11px] font-medium text-[#2c2219] dark:text-[#efe9e0] shadow-sm">
+              <Film className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
               <span>Recorded Directly in Novel Navigator</span>
             </div>
 
@@ -238,51 +248,27 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               </button>
             )}
 
-            {/* Synchronized Hotspot Pin + Floating Explanation Overlay */}
+            {/* Subtle Pulsing Hotspot Beacon (never blocks the video) */}
             {showOverlays && activeOverlay && (
-              <>
-                {/* Pulsing Hotspot Beacon */}
-                <div
-                  className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 transition-all duration-500 ease-out"
-                  style={{
-                    left: `${activeOverlay.hotspot.x}%`,
-                    top: `${activeOverlay.hotspot.y}%`,
-                  }}
-                >
-                  <span className="relative flex h-6 w-6 items-center justify-center">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#d8a978] opacity-65" />
-                    <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-[#d8a978] ring-2 ring-[#120f0d] shadow-md" />
-                  </span>
-                </div>
-
-                {/* Floating Glassmorphic Explanation Banner */}
-                <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex justify-center">
-                  <div className="w-full max-w-[680px] rounded-xl bg-[#120f0d]/88 backdrop-blur-md border border-[#d8a978]/40 px-4 py-3 text-[#f4eee4] shadow-2xl transition-all duration-300">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#d8a978]">
-                        <Sparkles className="w-3 h-3" />
-                        {activeOverlay.label}
-                      </span>
-                      <span className="rounded-full bg-[#d8a978]/15 border border-[#d8a978]/30 px-2.5 py-0.5 text-[11px] font-medium text-[#f2d6b0]">
-                        {activeOverlay.exampleTag}
-                      </span>
-                    </div>
-                    <h4 className="font-serif text-sm sm:text-base font-semibold text-white leading-snug">
-                      {activeOverlay.title}
-                    </h4>
-                    <p className="mt-1 text-xs sm:text-[13px] leading-relaxed text-[#d7ccbc]">
-                      {activeOverlay.explanation}
-                    </p>
-                  </div>
-                </div>
-              </>
+              <div
+                className="pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 transition-all duration-500 ease-out"
+                style={{
+                  left: `${activeOverlay.hotspot.x}%`,
+                  top: `${activeOverlay.hotspot.y}%`,
+                }}
+              >
+                <span className="relative flex h-6 w-6 items-center justify-center">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#7a4b2a] dark:bg-[#d8a978] opacity-65" />
+                  <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-[#7a4b2a] dark:bg-[#d8a978] ring-2 ring-[#faf6ee] dark:ring-[#120f0d] shadow-md" />
+                </span>
+              </div>
             )}
           </div>
 
           {/* Video Transport & Timeline Bar */}
-          <div className="px-4 py-3 bg-[#15110e] border-t border-[#2b241e] flex flex-col gap-2.5">
+          <div className="px-4 py-3 bg-[#eadfce] dark:bg-[#15110e] border-t border-[#d9c8ad] dark:border-[#2b241e] flex flex-col gap-2.5">
             <div className="relative flex items-center gap-3">
-              <span className="text-[11px] font-mono text-[#bfb2a0] w-9 text-right shrink-0">
+              <span className="text-[11px] font-mono text-[#564c42] dark:text-[#bfb2a0] w-9 text-right shrink-0">
                 {formatTime(currentTime)}
               </span>
               <div className="relative flex-1 flex items-center">
@@ -294,7 +280,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   value={currentTime}
                   onChange={handleScrub}
                   aria-label="Seek walkthrough video"
-                  className="w-full accent-[#d8a978] cursor-pointer h-1.5 bg-[#2e2721] rounded-lg"
+                  className="w-full accent-[#7a4b2a] dark:accent-[#d8a978] cursor-pointer h-1.5 bg-[#d5c3a5] dark:bg-[#2e2721] rounded-lg"
                 />
                 {/* Step marker ticks */}
                 {duration > 0 &&
@@ -304,12 +290,12 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                       <span
                         key={step.id}
                         style={{ left: `${left}%` }}
-                        className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1 h-2.5 rounded-full bg-[#d8a978]/70"
+                        className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1 h-2.5 rounded-full bg-[#7a4b2a]/70 dark:bg-[#d8a978]/70"
                       />
                     );
                   })}
               </div>
-              <span className="text-[11px] font-mono text-[#8e8170] w-9 shrink-0">
+              <span className="text-[11px] font-mono text-[#6e6255] dark:text-[#8e8170] w-9 shrink-0">
                 {formatTime(duration || 16)}
               </span>
             </div>
@@ -319,7 +305,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 <button
                   type="button"
                   onClick={togglePlay}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#d8a978] hover:bg-[#e4ba8d] text-[#14100d] px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#1c1714] hover:bg-[#352d26] text-[#faf7f2] dark:bg-[#d8a978] dark:hover:bg-[#e4ba8d] dark:text-[#14100d] px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
                 >
                   {isPlaying ? (
                     <>
@@ -336,7 +322,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 <button
                   type="button"
                   onClick={restartClip}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#3a3027] hover:bg-[#241e19] text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
                   title="Restart clip"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -345,21 +331,21 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 <button
                   type="button"
                   onClick={cycleSpeed}
-                  className="rounded-md border border-[#3a3027] hover:bg-[#241e19] text-[#dcd1c1] px-2.5 py-1.5 text-xs font-mono font-medium transition-colors cursor-pointer"
+                  className="rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-mono font-medium transition-colors cursor-pointer"
                   title="Playback speed"
                 >
                   {playbackRate}x
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-[#a89c8c]">
+              <div className="flex items-center gap-2 text-xs text-[#564c42] dark:text-[#a89c8c]">
                 <span>{Math.round(progressPct)}%</span>
                 <button
                   type="button"
                   onClick={() =>
                     handleSelectWalkthrough((activeIndex + 1) % walkthroughs.length)
                   }
-                  className="inline-flex items-center gap-1 rounded-md border border-[#3a3027] hover:border-[#d8a978]/60 hover:text-[#f4eee4] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:border-[#7a4b2a] dark:bg-transparent dark:hover:border-[#d8a978]/60 text-[#2c2219] dark:text-[#dcd1c1] dark:hover:text-[#f4eee4] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
                 >
                   <span>Next Clip</span>
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -367,6 +353,27 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Active Step Explanation Card (sits cleanly below the video — zero obstruction, zero black void) */}
+          {activeOverlay && (
+            <div className="flex-1 px-5 py-4 bg-[#faf6ee] dark:bg-[#1a1512] border-t border-[#d9c8ad] dark:border-[#2b241e] flex flex-col justify-center">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {activeOverlay.label}
+                </span>
+                <span className="rounded-full bg-[#eadfce] dark:bg-[#d8a978]/15 border border-[#bfa57d] dark:border-[#d8a978]/30 px-2.5 py-0.5 text-[11px] font-medium text-[#564c42] dark:text-[#f2d6b0]">
+                  {activeOverlay.exampleTag}
+                </span>
+              </div>
+              <h4 className="font-serif text-base sm:text-lg font-semibold text-[#1c1714] dark:text-[#f4eee4] leading-snug">
+                {activeOverlay.title}
+              </h4>
+              <p className="mt-1 text-sm leading-relaxed text-[#4f4438] dark:text-[#d7ccbc]">
+                {activeOverlay.explanation}
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Right: Synchronized Interactive Step Guide */}
@@ -567,31 +574,31 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
         <div
           className={`relative min-h-[340px] flex flex-col justify-between p-6 sm:p-8 overflow-hidden ${
             viewMode === 'visual'
-              ? 'bg-[#120f0d] text-[#f5efe6]'
+              ? 'bg-[#e6d5b8] dark:bg-[#120f0d] text-[#1c1714] dark:text-[#f5efe6]'
               : 'bg-[#f8f3ea] dark:bg-[#171411] text-[#1c1714] dark:text-[#f1ebe2]'
           }`}
         >
           {viewMode === 'visual' && (
             <>
               <img
-                src={sample.backdropSrc}
+                src={withIntroMediaVersion(sample.backdropSrc)}
                 alt={`${sample.workTitle} illustrated stage`}
-                className="absolute inset-0 w-full h-full object-cover opacity-55"
+                className="absolute inset-0 w-full h-full object-cover opacity-95 dark:opacity-65"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#100d0b] via-[#100d0b]/55 to-[#100d0b]/45" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#f2ece2]/80 via-[#f2ece2]/15 to-[#f2ece2]/40 dark:from-[#100d0b] dark:via-[#100d0b]/55 dark:to-[#100d0b]/45" />
             </>
           )}
 
           {/* Scene Header Bar */}
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
-              <span className="rounded-full bg-[#d8a978]/20 border border-[#d8a978]/40 px-2.5 py-0.5 font-semibold text-[#7a4b2a] dark:text-[#f2d6b0]">
+              <span className="rounded-full bg-[#f5eee2]/92 dark:bg-[#d8a978]/20 border border-[#bfa57d] dark:border-[#d8a978]/40 px-2.5 py-0.5 font-semibold text-[#7a4b2a] dark:text-[#f2d6b0]">
                 {sample.category}
               </span>
               <span
                 className={
                   viewMode === 'visual'
-                    ? 'text-[#dfd5c6] font-medium'
+                    ? 'rounded-full bg-[#f5eee2]/88 dark:bg-[#120f0d]/70 px-2.5 py-0.5 text-[#2c2219] dark:text-[#dfd5c6] font-medium'
                     : 'text-[#564c42] dark:text-[#bfb2a0] font-medium'
                 }
               >
@@ -602,7 +609,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
               href={sample.openHref}
               className={`inline-flex items-center gap-1 font-semibold underline underline-offset-4 ${
                 viewMode === 'visual'
-                  ? 'text-[#f2d6b0] hover:text-white'
+                  ? 'rounded-full bg-[#f5eee2]/88 dark:bg-[#120f0d]/70 px-2.5 py-0.5 text-[#7a4b2a] dark:text-[#f2d6b0] hover:opacity-80'
                   : 'text-[#7a4b2a] dark:text-[#d8a978]'
               }`}
             >
@@ -613,9 +620,9 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
 
           {/* Passage Card */}
           <div
-            className={`relative z-10 mt-8 rounded-xl p-5 sm:p-6 border ${
+            className={`relative z-10 mt-8 rounded-xl p-5 sm:p-6 border shadow-lg ${
               viewMode === 'visual'
-                ? 'bg-[#120f0d]/82 backdrop-blur-md border-white/15'
+                ? 'bg-[#f5eee2]/92 dark:bg-[#120f0d]/85 backdrop-blur-md border-[#bfa57d] dark:border-white/15'
                 : 'bg-white/75 dark:bg-[#1f1a16] border-[#d9c8ad] dark:border-[#302821]'
             }`}
           >
@@ -748,7 +755,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
 
 export const IntroductionPage: React.FC = () => {
   const doc = INTRODUCTION_PAGE_CONTENT;
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(readInitialDarkMode);
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
   const [editionFilter, setEditionFilter] = useState<'All' | 'The Bible' | 'Classic Literature'>('All');
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
@@ -762,11 +769,6 @@ export const IntroductionPage: React.FC = () => {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
-    }
-    try {
-      localStorage.setItem('themePreference', isDarkMode ? 'dark' : 'light');
-    } catch {
-      // Ignore storage errors
     }
   }, [isDarkMode]);
 
@@ -871,17 +873,17 @@ export const IntroductionPage: React.FC = () => {
 
             {/* Hero Visual Showcase Card */}
             <div className="rounded-2xl border border-[#bfa57d] dark:border-[#2e2721] bg-[#f2ece2] dark:bg-[#1a1613] p-4 shadow-xl">
-              <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#120f0d]">
+              <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#eadfce] dark:bg-[#120f0d]">
                 <img
-                  src="/images/intro/genesis-visual-eden.jpg"
+                  src={withIntroMediaVersion('/images/intro/backdrops/genesis-eden.jpg')}
                   alt="Genesis Chapter 1 Scene 4 — The Garden Eastward in Eden in Novel Navigator"
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#120f0d] via-[#120f0d]/70 to-transparent p-4">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#d8a978]">
+                <div className="absolute inset-x-3 bottom-3 rounded-lg bg-[#f5eee2]/92 dark:bg-[#120f0d]/85 backdrop-blur-md border border-[#bfa57d]/80 dark:border-white/15 px-4 py-3 shadow-md">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
                     Live Visual Stage · Genesis 2:14
                   </div>
-                  <p className="font-serif italic text-sm sm:text-base text-[#f5efe6] mt-0.5">
+                  <p className="font-serif italic text-sm sm:text-base text-[#1c1714] dark:text-[#f5efe6] mt-0.5">
                     “And the fourth river is Euphrates.”
                   </p>
                 </div>
@@ -890,19 +892,19 @@ export const IntroductionPage: React.FC = () => {
               <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {[
                   {
-                    src: '/images/intro/stacked-reading-view.jpg',
+                    src: withIntroMediaVersion('/images/intro/stacked-reading-view.jpg'),
                     label: 'Stacked View',
                   },
                   {
-                    src: '/images/intro/hamlet-stage.jpg',
+                    src: withIntroMediaVersion('/images/intro/hamlet-stage.jpg'),
                     label: 'Hamlet Stage',
                   },
                   {
-                    src: '/images/intro/pride-prejudice-stage.jpg',
+                    src: withIntroMediaVersion('/images/intro/pride-prejudice-stage.jpg'),
                     label: 'Pride & Prejudice',
                   },
                   {
-                    src: '/images/intro/relationship-map.jpg',
+                    src: withIntroMediaVersion('/images/intro/relationship-map.jpg'),
                     label: 'Character Map',
                   },
                 ].map((thumb) => (
@@ -1039,14 +1041,14 @@ export const IntroductionPage: React.FC = () => {
                       type="button"
                       onClick={() =>
                         setLightboxImage({
-                          src: pillar.screenshotSrc,
+                          src: withIntroMediaVersion(pillar.screenshotSrc),
                           alt: pillar.screenshotAlt,
                         })
                       }
                       className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-md cursor-zoom-in"
                     >
                       <img
-                        src={pillar.screenshotSrc}
+                        src={withIntroMediaVersion(pillar.screenshotSrc)}
                         alt={pillar.screenshotAlt}
                         loading="lazy"
                         className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
@@ -1058,14 +1060,14 @@ export const IntroductionPage: React.FC = () => {
                         type="button"
                         onClick={() =>
                           setLightboxImage({
-                            src: pillar.secondaryScreenshotSrc!,
+                            src: withIntroMediaVersion(pillar.secondaryScreenshotSrc!),
                             alt: pillar.secondaryScreenshotAlt ?? pillar.title,
                           })
                         }
                         className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-md cursor-zoom-in"
                       >
                         <img
-                          src={pillar.secondaryScreenshotSrc}
+                          src={withIntroMediaVersion(pillar.secondaryScreenshotSrc)}
                           alt={pillar.secondaryScreenshotAlt ?? pillar.title}
                           loading="lazy"
                           className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
@@ -1116,9 +1118,9 @@ export const IntroductionPage: React.FC = () => {
                 href={book.href}
                 className="group rounded-xl border border-[#bfa57d] dark:border-[#2b241e] bg-[#f2ece2] dark:bg-[#171310] overflow-hidden flex flex-col hover:border-[#7a4b2a] dark:hover:border-[#d8a978] transition-all hover:-translate-y-0.5 shadow-sm"
               >
-                <div className="aspect-[3/4] w-full overflow-hidden bg-[#1e1915] relative">
+                <div className="aspect-[3/4] w-full overflow-hidden bg-[#eadfce] dark:bg-[#1e1915] relative">
                   <img
-                    src={book.coverSrc}
+                    src={withIntroMediaVersion(book.coverSrc)}
                     alt={`${book.title} cover`}
                     loading="lazy"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
