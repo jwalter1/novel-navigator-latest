@@ -10,6 +10,7 @@ const TARGET_LANGUAGE_NAMES: Record<string, string> = {
   pt: "Portuguese (Português)",
   ru: "Russian (Русский)",
   uk: "Ukrainian (Українська)",
+  el: "Greek (Ελληνικά)",
   ja: "Japanese (日本語)",
   zh: "Simplified Chinese (简体中文)",
   ko: "Korean (한국어)",

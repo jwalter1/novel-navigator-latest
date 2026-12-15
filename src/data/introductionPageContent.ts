@@ -105,7 +105,7 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
   metrics: [
     { value: '340+', label: 'Scripture & classic literary works' },
     { value: '100%', label: 'Unabridged text preserved word for word' },
-    { value: '15', label: 'Languages + original-script editions' },
+    { value: '16', label: 'Languages + original-script editions' },
     { value: '0', label: 'Ads, distractions, or required sign-ups' },
   ],
   videoWalkthroughs: [
@@ -238,17 +238,17 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
     {
       id: 'hamlet-modern-english',
       number: '03',
-      shortTitle: 'Modern English & 15 Languages',
+      shortTitle: 'Modern English & 16 Languages',
       title: 'Shakespeare’s Hamlet: Parallel Modern English & Live Translation',
       subtitle:
-        'Keep Shakespeare’s First Folio verse intact on stage while syncing a clear Modern English panel beside it—or translate any book and the entire interface into 15 languages.',
+        'Keep Shakespeare’s First Folio verse intact on stage while syncing a clear Modern English panel beside it—or translate any book and the entire interface into 16 languages.',
       exampleWork: 'William Shakespeare · Hamlet',
       videoSrc: '/videos/intro/hamlet-modern-english.mp4',
       posterSrc: '/videos/intro/hamlet-modern-english-poster.jpg',
       fallbackImageSrc: '/images/intro/hamlet-stage.jpg',
       highlights: [
         'Line-by-line synced Modern English companion for Shakespeare',
-        '15 interface & live-translation languages including Hebrew, Arabic & Japanese',
+        '16 interface & live-translation languages including Greek, Hebrew, Arabic & Japanese',
         'Inline Original option compares translation against the author’s original text',
       ],
       overlays: [
@@ -278,10 +278,10 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
           id: 'ham-3',
           startSec: 8.5,
           endSec: 30,
-          label: 'Step 3 · 15 Languages',
-          title: 'Read & Translate Across 15 Global Languages',
+          label: 'Step 3 · 16 Languages',
+          title: 'Read & Translate Across 16 Global Languages',
           explanation:
-            'Open the Language selector in the header to switch between English, Spanish, French, German, Italian, Portuguese, Russian, Ukrainian, Japanese, Chinese, Korean, Arabic, Hebrew, Aramaic, and Pali.',
+            'Open the Language selector in the header to switch between English, Spanish, French, German, Italian, Portuguese, Russian, Ukrainian, Greek, Japanese, Chinese, Korean, Arabic, Hebrew, Aramaic, and Pali.',
           exampleTag: 'Multilingual Reader',
           hotspot: { x: 74, y: 16, align: 'right' },
         },
@@ -487,17 +487,17 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
     {
       id: 'pillar-languages-modern',
       number: '03',
-      title: '15 Languages, Original Scripts & Modern English',
+      title: '16 Languages, Original Scripts & Modern English',
       tagline: 'Multilingual & Parallel Reading',
       description:
-        'Read Shakespeare alongside synced Modern English, study Genesis with Biblical Hebrew inline, or switch the interface and live book translation across 15 languages.',
+        'Read Shakespeare alongside synced Modern English, study Genesis with Biblical Hebrew inline, or switch the interface and live book translation across 16 languages.',
       exampleQuote: '“O, farewell, honest soldier: Who hath relieved you?” ↔ “Oh, goodbye, honest soldier: who relieved you?”',
       exampleSource: 'Hamlet · Act I, Scene 1',
       screenshotSrc: '/images/intro/hamlet-stage.jpg',
       screenshotAlt: 'Hamlet Visual Stage with synced Modern English side panel',
       bullets: [
         'Side-by-side Modern English panel synced passage by passage',
-        'Live translation in 15 languages with Inline Original comparison',
+        'Live translation in 16 languages with Inline Original comparison',
         'Original-language text for classic works authored in Hebrew, Greek, French & more',
       ],
     },

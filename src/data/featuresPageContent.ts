@@ -69,7 +69,7 @@ export const FEATURES_GUIDE_CONTENT: FeaturesGuideDocument = {
       number: '04',
       title: 'Translate, annotate & save',
       description:
-        'Read in 15 languages with inline originals, save highlights and vocabulary, and download books for offline travel.',
+        'Read in 16 languages with inline originals, save highlights and vocabulary, and download books for offline travel.',
       targetSectionId: 'multilingual',
     },
   ],
@@ -241,13 +241,13 @@ export const FEATURES_GUIDE_CONTENT: FeaturesGuideDocument = {
       shortTitle: 'Languages & Translation',
       title: 'Multilingual Reading & Original-Language Editions',
       intro:
-        'Read the interface and book passages in 15 languages, compare translations side-by-side with the original text, or experience works in their originally authored language.',
+        'Read the interface and book passages in 16 languages, compare translations side-by-side with the original text, or experience works in their originally authored language.',
       features: [
         {
           id: 'interface-and-live-translation',
-          title: '15 Supported Languages & Live Book Translation',
+          title: '16 Supported Languages & Live Book Translation',
           summary:
-            'Switch the entire interface and on-demand book translation between English, Spanish, French, German, Italian, Portuguese, Russian, Ukrainian, Japanese, Chinese, Korean, Arabic, Hebrew, Aramaic, and Pali.',
+            'Switch the entire interface and on-demand book translation between English, Spanish, French, German, Italian, Portuguese, Russian, Ukrainian, Greek, Japanese, Chinese, Korean, Arabic, Hebrew, Aramaic, and Pali.',
           steps: [
             'Click the Globe language selector in the top bar (on the landing page or inside the reader) or open Settings → Language & Translation to choose your language.',
             'On a first visit, Novel Navigator automatically detects your browser or device language if supported; your manual selection is then saved for future visits.',
