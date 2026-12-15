@@ -919,7 +919,7 @@ function scheduleS3Backup(): void {
   }, 4_000);
 }
 
-async function flushCentralErrorsToS3(): Promise<void> {
+export async function flushCentralErrorsToS3(): Promise<void> {
   if (isVitestEnvironment() || !s3Config) return;
   const client = s3Config.getS3Client();
   const bucket = s3Config.getS3Bucket();
