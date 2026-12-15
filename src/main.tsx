@@ -63,10 +63,11 @@ if (standalonePage) {
   void ensureCoreCatalogLoaded().catch(() => {});
 
   if (typeof window !== 'undefined') {
-    window.addEventListener('vite:preloadError', (event) => {
-      if (triggerGuardedReloadOnce()) {
-        event.preventDefault();
-      }
+    window.addEventListener('vite:preloadError', () => {
+      // Trigger a single guarded reload without calling event.preventDefault():
+      // calling preventDefault() causes Vite's __vitePreload to resolve to `undefined`,
+      // which crashes `.then(m => ({ default: m.NamedExport }))` before the reload completes.
+      triggerGuardedReloadOnce();
     });
     window.addEventListener('unhandledrejection', (event) => {
       if (isDynamicImportFetchError(event.reason) && triggerGuardedReloadOnce()) {
