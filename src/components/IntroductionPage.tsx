@@ -138,12 +138,12 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   return (
-    <div className="rounded-2xl border border-[#bfa57d] dark:border-[#2e2721] bg-[#f2ece2] dark:bg-[#181411] overflow-hidden shadow-xl">
+    <div className="rounded-2xl border border-[#b99968]/80 dark:border-[#322922] bg-[#fcf8f0]/95 dark:bg-[#181411]/95 backdrop-blur-sm overflow-hidden shadow-[0_24px_60px_-22px_rgba(48,28,10,0.34),inset_0_1px_0_rgba(255,253,248,0.9)] dark:shadow-2xl">
       {/* Walkthrough Chapter Tabs */}
       <div
         role="tablist"
         aria-label="App video walkthrough chapters"
-        className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 border-b border-[#d9c8ad] dark:border-[#2b241e] bg-[#eadfce] dark:bg-[#14110e]"
+        className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 border-b border-[#d5c1a0] dark:border-[#2b241e] bg-[#f1e6d2]/90 dark:bg-[#14110e]"
       >
         {walkthroughs.map((clip, idx) => {
           const selected = idx === activeIndex;
@@ -778,21 +778,54 @@ export const IntroductionPage: React.FC = () => {
   }, [doc.featuredEditions, editionFilter]);
 
   return (
-    <div className="min-h-screen bg-[#d6bf9b] text-[#1c1714] dark:bg-[#120f0d] dark:text-[#f1ebe2] font-sans antialiased selection:bg-[#7a4b2a]/20 dark:selection:bg-[#d8a978]/25">
+    <div className="relative min-h-screen bg-[#dfd0b6] text-[#1c1714] dark:bg-[#120f0d] dark:text-[#f1ebe2] font-sans antialiased selection:bg-[#8c5220]/20 dark:selection:bg-[#d8a978]/25 overflow-x-clip">
+      {/* Layered Paper Texture & Warm Atmospheric Glow */}
+      {!isDarkMode ? (
+        <>
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 pointer-events-none select-none z-0 light-paper-bg"
+          />
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 pointer-events-none select-none z-0"
+            style={{
+              backgroundImage:
+                'radial-gradient(ellipse 85% 55% at 50% -5%, rgba(255, 250, 236, 0.72) 0%, rgba(255, 246, 224, 0.22) 48%, transparent 78%), radial-gradient(ellipse 100% 70% at 50% 105%, rgba(120, 76, 30, 0.14) 0%, transparent 65%)',
+            }}
+          />
+        </>
+      ) : (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 pointer-events-none select-none z-0"
+          style={{
+            backgroundImage:
+              'radial-gradient(ellipse 78% 50% at 50% -5%, rgba(216, 169, 120, 0.13) 0%, transparent 70%), radial-gradient(ellipse 90% 60% at 50% 105%, rgba(122, 75, 42, 0.10) 0%, transparent 65%)',
+          }}
+        />
+      )}
+
       {/* Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-[#bfa57d] dark:border-[#2b241e] bg-[#d6bf9b]/92 dark:bg-[#120f0d]/92 backdrop-blur-md">
+      <header
+        className={`sticky top-0 z-30 border-b backdrop-blur-md ${
+          isDarkMode
+            ? 'border-[#2b241e] bg-[#120f0d]/90'
+            : 'light-vellum-header'
+        }`}
+      >
         <div className="mx-auto max-w-[1200px] px-6 md:px-10 py-4 flex items-center justify-between gap-6">
           <a
             href="/"
             className="flex items-center gap-2.5 font-serif text-[1.35rem] font-semibold tracking-tight text-[#1c1714] dark:text-[#f1ebe2] whitespace-nowrap shrink-0"
           >
-            <BookOpen className="w-5 h-5 text-[#7a4b2a] dark:text-[#d8a978]" />
+            <BookOpen className="w-5 h-5 text-[#8a4f1f] dark:text-[#d8a978]" />
             <span>{doc.appName}</span>
           </a>
 
           <nav
             aria-label="Introduction sections"
-            className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#564c42] dark:text-[#c2b6a6]"
+            className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#4a3e33] dark:text-[#c2b6a6]"
           >
             <a href="#video-tour" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] transition-colors">
               Video Walkthroughs
@@ -816,13 +849,13 @@ export const IntroductionPage: React.FC = () => {
               type="button"
               onClick={() => setIsDarkMode((d) => !d)}
               aria-label={isDarkMode ? 'Switch to light parchment theme' : 'Switch to dark walnut theme'}
-              className="h-9 w-9 rounded-md border border-[#bfa57d] dark:border-[#2e2721] inline-flex items-center justify-center text-[#4a3d31] dark:text-[#d8a978] hover:bg-[#cbb188] dark:hover:bg-[#1f1a16] transition-colors cursor-pointer"
+              className="h-9 w-9 rounded-md border border-[#b49669] dark:border-[#2e2721] bg-[#fcf8f0]/80 dark:bg-[#1b1612] inline-flex items-center justify-center text-[#5c3a1a] dark:text-[#d8a978] hover:bg-[#f4e8d2] dark:hover:bg-[#241e19] shadow-xs transition-colors cursor-pointer"
             >
               {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
             <a
               href={doc.primaryCtaHref}
-              className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-md bg-[#1c1714] text-[#faf7f2] dark:bg-[#d8a978] dark:text-[#14100d] text-xs sm:text-sm font-semibold hover:bg-[#352d26] dark:hover:bg-[#e5bc90] whitespace-nowrap shrink-0 transition-colors"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-md bg-gradient-to-b from-[#2b2017] to-[#17110c] text-[#fcf7ee] dark:from-[#e2b685] dark:to-[#cf9b63] dark:text-[#14100d] text-xs sm:text-sm font-semibold shadow-[0_6px_16px_-6px_rgba(42,24,8,0.5)] hover:brightness-110 whitespace-nowrap shrink-0 transition-all"
             >
               <span>{doc.primaryCtaLabel}</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -831,40 +864,40 @@ export const IntroductionPage: React.FC = () => {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1200px] px-6 md:px-10">
+      <main className="relative z-10 mx-auto max-w-[1200px] px-6 md:px-10">
         {/* Hero Section */}
         <section className="pt-12 pb-12 lg:pt-16 lg:pb-16">
           <div className="grid grid-cols-1 lg:grid-cols-[1.08fr_0.92fr] gap-10 lg:gap-12 items-center">
-            <div>
-              <p className="inline-flex items-center gap-2 rounded-full border border-[#bfa57d] dark:border-[#342b23] bg-[#eadfce] dark:bg-[#1a1613] px-3.5 py-1 text-xs font-semibold text-[#7a4b2a] dark:text-[#d8a978] mb-5">
+            <div className={!isDarkMode ? 'light-on-paper' : ''}>
+              <p className="inline-flex items-center gap-2 rounded-full border border-[#b59262] dark:border-[#342b23] bg-[#fcf8f0]/90 dark:bg-[#1a1613] px-4 py-1.5 text-xs font-semibold text-[#854c1e] dark:text-[#d8a978] shadow-xs mb-5">
                 <Sparkles className="w-3.5 h-3.5" />
                 <span>{doc.eyebrow}</span>
               </p>
-              <h1 className="font-serif text-4xl sm:text-5xl lg:text-[3.55rem] font-semibold leading-[1.06] tracking-[-0.02em] [text-wrap:balance]">
+              <h1 className="font-serif text-4xl sm:text-5xl lg:text-[3.65rem] font-semibold leading-[1.05] tracking-[-0.025em] text-[#1a130d] dark:text-[#f6f0e6] [text-wrap:balance]">
                 {doc.headline}
               </h1>
-              <p className="mt-5 text-base sm:text-[1.05rem] leading-[1.72] text-[#4f453b] dark:text-[#c5b9a8] max-w-[58ch]">
+              <p className="mt-5 text-base sm:text-[1.06rem] leading-[1.72] text-[#3f342a] dark:text-[#c5b9a8] max-w-[58ch]">
                 {doc.subheadline}
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-4">
                 <a
                   href={doc.primaryCtaHref}
-                  className="inline-flex items-center gap-2 min-h-[46px] px-6 py-2.5 rounded-lg bg-[#1c1714] text-[#faf7f2] dark:bg-[#d8a978] dark:text-[#14100d] text-sm font-semibold hover:bg-[#352d26] dark:hover:bg-[#e5bc90] transition-colors"
+                  className="inline-flex items-center gap-2 min-h-[48px] px-6 py-2.5 rounded-lg bg-gradient-to-b from-[#2c2016] to-[#16100b] text-[#fcf7ee] dark:from-[#e3b786] dark:to-[#cd985f] dark:text-[#14100d] text-sm font-semibold shadow-[0_12px_28px_-10px_rgba(42,24,8,0.58)] ring-1 ring-[#7a4b2a]/35 hover:-translate-y-0.5 hover:brightness-110 transition-all"
                 >
                   <span>{doc.primaryCtaLabel}</span>
                   <ArrowRight className="w-4 h-4" />
                 </a>
                 <a
                   href="#video-tour"
-                  className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-lg border border-[#a88e68] dark:border-[#3a3027] bg-[#eadfce] dark:bg-[#1a1613] text-sm font-semibold text-[#1c1714] dark:text-[#f1ebe2] hover:border-[#7a4b2a] dark:hover:border-[#d8a978] transition-colors"
+                  className="inline-flex items-center gap-2 min-h-[48px] px-5 py-2.5 rounded-lg border border-[#b08e5d] dark:border-[#3a3027] bg-[#fcf8f0]/92 dark:bg-[#1a1613] text-sm font-semibold text-[#1c1714] dark:text-[#f1ebe2] shadow-[0_8px_20px_-12px_rgba(42,24,8,0.3)] hover:border-[#854c1e] dark:hover:border-[#d8a978] hover:-translate-y-0.5 transition-all"
                 >
-                  <Play className="w-4 h-4 text-[#7a4b2a] dark:text-[#d8a978]" />
+                  <Play className="w-4 h-4 text-[#854c1e] dark:text-[#d8a978] fill-current" />
                   <span>Watch Video Walkthroughs</span>
                 </a>
                 <a
                   href={doc.secondaryCtaHref}
-                  className="text-sm font-semibold text-[#7a4b2a] dark:text-[#d8a978] underline underline-offset-4 hover:opacity-80"
+                  className="text-sm font-semibold text-[#854c1e] dark:text-[#d8a978] underline decoration-[#854c1e]/50 underline-offset-4 hover:decoration-[#854c1e]"
                 >
                   {doc.secondaryCtaLabel}
                 </a>
@@ -872,15 +905,15 @@ export const IntroductionPage: React.FC = () => {
             </div>
 
             {/* Hero Visual Showcase Card */}
-            <div className="rounded-2xl border border-[#bfa57d] dark:border-[#2e2721] bg-[#f2ece2] dark:bg-[#1a1613] p-4 shadow-xl">
-              <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#eadfce] dark:bg-[#120f0d]">
+            <div className="rounded-2xl border border-[#b99968]/85 dark:border-[#2e2721] bg-[#fcf8f0]/95 dark:bg-[#1a1613]/95 backdrop-blur-sm p-4 shadow-[0_28px_64px_-24px_rgba(46,26,8,0.38),inset_0_1px_0_rgba(255,254,250,0.92)] dark:shadow-2xl">
+              <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#eadfce] dark:bg-[#120f0d] ring-1 ring-[#8a5a2b]/25">
                 <img
                   src={withIntroMediaVersion('/images/intro/backdrops/genesis-eden.jpg')}
                   alt="Genesis Chapter 1 Scene 4 — The Garden Eastward in Eden in Novel Navigator"
                   className="w-full h-full object-cover"
                 />
-                <div className="absolute inset-x-3 bottom-3 rounded-lg bg-[#f5eee2]/92 dark:bg-[#120f0d]/85 backdrop-blur-md border border-[#bfa57d]/80 dark:border-white/15 px-4 py-3 shadow-md">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
+                <div className="absolute inset-x-3 bottom-3 rounded-lg bg-[#fcf8f0]/92 dark:bg-[#120f0d]/85 backdrop-blur-md border border-[#bfa275]/80 dark:border-white/15 px-4 py-3 shadow-md">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#854c1e] dark:text-[#e2b685]">
                     Live Visual Stage · Genesis 2:14
                   </div>
                   <p className="font-serif italic text-sm sm:text-base text-[#1c1714] dark:text-[#f5efe6] mt-0.5">
@@ -912,7 +945,7 @@ export const IntroductionPage: React.FC = () => {
                     key={thumb.label}
                     type="button"
                     onClick={() => setLightboxImage({ src: thumb.src, alt: thumb.label })}
-                    className="group text-left rounded-lg overflow-hidden border border-[#d9c8ad] dark:border-[#2d2620] bg-[#faf6ee] dark:bg-[#120f0d] cursor-pointer"
+                    className="group text-left rounded-lg overflow-hidden border border-[#ccb48d] dark:border-[#2d2620] bg-white dark:bg-[#120f0d] shadow-xs hover:border-[#854c1e] dark:hover:border-[#d8a978] transition-all cursor-pointer"
                   >
                     <div className="aspect-[16/10] overflow-hidden">
                       <img
@@ -935,12 +968,12 @@ export const IntroductionPage: React.FC = () => {
             {doc.metrics.map((metric) => (
               <div
                 key={metric.label}
-                className="rounded-xl border border-[#bfa57d] dark:border-[#2b241e] bg-[#eadfce] dark:bg-[#171310] px-5 py-4"
+                className="rounded-xl border border-[#c4a87c] border-t-2 border-t-[#965924] dark:border-[#2b241e] dark:border-t-[#d8a978]/70 bg-[#fcf8f0]/92 dark:bg-[#171310]/95 backdrop-blur-sm px-5 py-4 shadow-[0_12px_28px_-18px_rgba(48,28,10,0.34),inset_0_1px_0_rgba(255,253,248,0.85)]"
               >
-                <div className="font-serif text-2xl sm:text-3xl font-semibold text-[#7a4b2a] dark:text-[#d8a978]">
+                <div className="font-serif text-2xl sm:text-3xl font-semibold text-[#854c1e] dark:text-[#e2b685]">
                   {metric.value}
                 </div>
-                <div className="mt-1 text-xs sm:text-sm text-[#564c42] dark:text-[#bdb09f]">
+                <div className="mt-1 text-xs sm:text-sm font-medium text-[#4a3e33] dark:text-[#bdb09f]">
                   {metric.label}
                 </div>
               </div>
@@ -948,16 +981,23 @@ export const IntroductionPage: React.FC = () => {
           </div>
         </section>
 
+        {/* Ornamental Divider */}
+        <div aria-hidden="true" className="flex items-center gap-4 my-2">
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+          <span className="text-[10px] text-[#8a5a2b] dark:text-[#d8a978]/70 select-none">◆</span>
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+        </div>
+
         {/* Section 1: Interactive Playwright Video Walkthrough Studio */}
         <section id="video-tour" className="py-12 lg:py-16 scroll-mt-20">
-          <div className="max-w-[70ch] mb-8">
-            <p className="text-xs font-semibold uppercase tracking-widest text-[#7a4b2a] dark:text-[#d8a978]">
+          <div className={`max-w-[70ch] mb-8 ${!isDarkMode ? 'light-on-paper' : ''}`}>
+            <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
               Recorded Directly From The App
             </p>
-            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight">
+            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
               Interactive Video Walkthroughs with Live Explanations
             </h2>
-            <p className="mt-3 text-base leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
+            <p className="mt-3 text-base leading-relaxed text-[#43372c] dark:text-[#c2b6a6]">
               Watch real recordings of Novel Navigator in action—guided by synchronized callout overlays. Click any step in the timeline to jump straight to that moment, or toggle Clean View to watch unobstructed.
             </p>
           </div>
@@ -965,16 +1005,23 @@ export const IntroductionPage: React.FC = () => {
           <InteractiveVideoWalkthroughStudio walkthroughs={doc.videoWalkthroughs} />
         </section>
 
+        {/* Ornamental Divider */}
+        <div aria-hidden="true" className="flex items-center gap-4 my-2">
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+          <span className="text-[10px] text-[#8a5a2b] dark:text-[#d8a978]/70 select-none">◆</span>
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+        </div>
+
         {/* Section 2: Hands-On Interactive Reader Sandbox */}
         <section id="try-it-live" className="py-12 lg:py-16 scroll-mt-20">
-          <div className="max-w-[70ch] mb-8">
-            <p className="text-xs font-semibold uppercase tracking-widest text-[#7a4b2a] dark:text-[#d8a978]">
+          <div className={`max-w-[70ch] mb-8 ${!isDarkMode ? 'light-on-paper' : ''}`}>
+            <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
               Hands-On Feature Preview
             </p>
-            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight">
+            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
               Try the Reader Right Here
             </h2>
-            <p className="mt-3 text-base leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
+            <p className="mt-3 text-base leading-relaxed text-[#43372c] dark:text-[#c2b6a6]">
               Switch between Genesis, Hamlet, and Pride and Prejudice below. Toggle Visual Stage vs. Book View, compare original Hebrew, Modern English, or Greek side by side, run Immersive word highlighting, and tap dotted words for instant definitions.
             </p>
           </div>
@@ -982,43 +1029,50 @@ export const IntroductionPage: React.FC = () => {
           <InteractiveReaderSandbox samples={doc.interactiveSamples} />
         </section>
 
+        {/* Ornamental Divider */}
+        <div aria-hidden="true" className="flex items-center gap-4 my-2">
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+          <span className="text-[10px] text-[#8a5a2b] dark:text-[#d8a978]/70 select-none">◆</span>
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+        </div>
+
         {/* Section 3: Reader Feature Pillars (Zero Admin Features) */}
         <section id="features" className="py-12 lg:py-16 scroll-mt-20">
-          <div className="max-w-[70ch] mb-10">
-            <p className="text-xs font-semibold uppercase tracking-widest text-[#7a4b2a] dark:text-[#d8a978]">
+          <div className={`max-w-[70ch] mb-10 ${!isDarkMode ? 'light-on-paper' : ''}`}>
+            <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
               Designed Purely For Readers
             </p>
-            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight">
+            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
               Every Passage Intact. Every Tool Within Reach.
             </h2>
           </div>
 
-          <div className="space-y-12">
+          <div className="space-y-10">
             {doc.featurePillars.map((pillar, idx) => {
               const reversed = idx % 2 === 1;
               return (
                 <article
                   key={pillar.id}
-                  className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 items-center rounded-2xl border border-[#bfa57d] dark:border-[#2b241e] bg-[#f2ece2] dark:bg-[#171310] p-6 sm:p-8"
+                  className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 items-center rounded-2xl border border-[#bfa275]/85 dark:border-[#2b241e] bg-[#fcf8f0]/93 dark:bg-[#171310]/95 backdrop-blur-sm p-6 sm:p-8 shadow-[0_20px_50px_-24px_rgba(48,28,10,0.32),inset_0_1px_0_rgba(255,253,248,0.9)]"
                 >
                   <div className={reversed ? 'lg:order-2' : ''}>
-                    <div className="flex items-center gap-2.5 text-xs font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
+                    <div className="flex items-center gap-2.5 text-xs font-semibold uppercase tracking-wider text-[#854c1e] dark:text-[#d8a978]">
                       <span>{pillar.number}</span>
                       <span>·</span>
                       <span>{pillar.tagline}</span>
                     </div>
-                    <h3 className="mt-2 font-serif text-2xl sm:text-3xl font-semibold leading-snug">
+                    <h3 className="mt-2 font-serif text-2xl sm:text-3xl font-semibold leading-snug text-[#1a130d] dark:text-[#f6f0e6]">
                       {pillar.title}
                     </h3>
-                    <p className="mt-3 text-sm sm:text-base leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
+                    <p className="mt-3 text-sm sm:text-base leading-relaxed text-[#4b4036] dark:text-[#c2b6a6]">
                       {pillar.description}
                     </p>
 
-                    <blockquote className="mt-5 pl-4 border-l-2 border-[#7a4b2a] dark:border-[#d8a978]">
+                    <blockquote className="mt-5 pl-4 py-1 border-l-2 border-[#965924] dark:border-[#d8a978] bg-[#f4ead8]/55 dark:bg-transparent rounded-r-md">
                       <p className="font-serif italic text-sm sm:text-[15px] text-[#2a221b] dark:text-[#ebe2d5]">
                         {pillar.exampleQuote}
                       </p>
-                      <footer className="mt-1 text-xs font-medium text-[#786c5f] dark:text-[#9c8e7d]">
+                      <footer className="mt-1 text-xs font-medium text-[#736454] dark:text-[#9c8e7d]">
                         {pillar.exampleSource}
                       </footer>
                     </blockquote>
@@ -1027,9 +1081,9 @@ export const IntroductionPage: React.FC = () => {
                       {pillar.bullets.map((bullet) => (
                         <li
                           key={bullet}
-                          className="flex items-start gap-2.5 text-sm text-[#433930] dark:text-[#cfc4b4]"
+                          className="flex items-start gap-2.5 text-sm text-[#3d332a] dark:text-[#cfc4b4]"
                         >
-                          <Check className="w-4 h-4 text-[#7a4b2a] dark:text-[#d8a978] shrink-0 mt-0.5" />
+                          <Check className="w-4 h-4 text-[#854c1e] dark:text-[#d8a978] shrink-0 mt-0.5" />
                           <span>{bullet}</span>
                         </li>
                       ))}
@@ -1045,7 +1099,7 @@ export const IntroductionPage: React.FC = () => {
                           alt: pillar.screenshotAlt,
                         })
                       }
-                      className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-md cursor-zoom-in"
+                      className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
                     >
                       <img
                         src={withIntroMediaVersion(pillar.screenshotSrc)}
@@ -1064,7 +1118,7 @@ export const IntroductionPage: React.FC = () => {
                             alt: pillar.secondaryScreenshotAlt ?? pillar.title,
                           })
                         }
-                        className="group block w-full rounded-xl overflow-hidden border border-[#bfa57d] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-md cursor-zoom-in"
+                        className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
                       >
                         <img
                           src={withIntroMediaVersion(pillar.secondaryScreenshotSrc)}
@@ -1081,14 +1135,21 @@ export const IntroductionPage: React.FC = () => {
           </div>
         </section>
 
+        {/* Ornamental Divider */}
+        <div aria-hidden="true" className="flex items-center gap-4 my-2">
+          <div className="h-px flex-1 bg-gradient-to-r from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+          <span className="text-[10px] text-[#8a5a2b] dark:text-[#d8a978]/70 select-none">◆</span>
+          <div className="h-px flex-1 bg-gradient-to-l from-transparent via-[#9b7242]/45 to-[#9b7242]/45 dark:via-[#d8a978]/25" />
+        </div>
+
         {/* Section 4: Scripture & Classic Literature Editions */}
         <section id="editions" className="py-12 lg:py-16 scroll-mt-20">
           <div className="flex flex-wrap items-end justify-between gap-4 mb-8">
-            <div className="max-w-[62ch]">
-              <p className="text-xs font-semibold uppercase tracking-widest text-[#7a4b2a] dark:text-[#d8a978]">
+            <div className={`max-w-[62ch] ${!isDarkMode ? 'light-on-paper' : ''}`}>
+              <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
                 Featured Works In The Archive
               </p>
-              <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight">
+              <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
                 From Sacred Scripture to Timeless Epics
               </h2>
             </div>
@@ -1099,10 +1160,10 @@ export const IntroductionPage: React.FC = () => {
                   key={tab}
                   type="button"
                   onClick={() => setEditionFilter(tab)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
                     editionFilter === tab
-                      ? 'bg-[#1c1714] text-[#faf7f2] dark:bg-[#d8a978] dark:text-[#14100d]'
-                      : 'bg-[#eadfce] dark:bg-[#1a1613] text-[#564c42] dark:text-[#c2b6a6] border border-[#bfa57d] dark:border-[#2e2721]'
+                      ? 'bg-[#1c1714] text-[#faf7f2] dark:bg-[#d8a978] dark:text-[#14100d] shadow-sm'
+                      : 'bg-[#fcf8f0]/90 dark:bg-[#1a1613] text-[#4a3e33] dark:text-[#c2b6a6] border border-[#bfa275] dark:border-[#2e2721] hover:border-[#854c1e]'
                   }`}
                 >
                   {tab}
@@ -1116,7 +1177,7 @@ export const IntroductionPage: React.FC = () => {
               <a
                 key={book.id}
                 href={book.href}
-                className="group rounded-xl border border-[#bfa57d] dark:border-[#2b241e] bg-[#f2ece2] dark:bg-[#171310] overflow-hidden flex flex-col hover:border-[#7a4b2a] dark:hover:border-[#d8a978] transition-all hover:-translate-y-0.5 shadow-sm"
+                className="group rounded-xl border border-[#bfa275]/85 dark:border-[#2b241e] bg-[#fcf8f0]/95 dark:bg-[#171310]/95 backdrop-blur-sm overflow-hidden flex flex-col hover:border-[#854c1e] dark:hover:border-[#d8a978] transition-all hover:-translate-y-1 shadow-[0_14px_30px_-18px_rgba(48,28,10,0.34)] hover:shadow-[0_22px_40px_-18px_rgba(48,28,10,0.44)]"
               >
                 <div className="aspect-[3/4] w-full overflow-hidden bg-[#eadfce] dark:bg-[#1e1915] relative">
                   <img
@@ -1153,38 +1214,48 @@ export const IntroductionPage: React.FC = () => {
 
         {/* Closing Call to Action */}
         <section className="py-12 lg:py-16">
-          <div className="rounded-2xl border border-[#bfa57d] dark:border-[#342b23] bg-[#1c1714] text-[#f4eee4] px-6 sm:px-12 py-12 text-center shadow-xl">
-            <p className="text-xs font-semibold uppercase tracking-widest text-[#d8a978]">
-              Begin Reading Today
-            </p>
-            <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold max-w-[22ch] mx-auto [text-wrap:balance]">
-              Open Genesis, Hamlet, or any of 340+ classics—free of distractions.
-            </h2>
-            <p className="mt-3 text-sm sm:text-base text-[#c8bcb0] max-w-[54ch] mx-auto leading-relaxed">
-              No ads, no tracking, and no account required to start reading. Sign in optionally anytime to sync your bookmarks, highlights, and reading streaks across devices.
-            </p>
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-4">
-              <a
-                href="/"
-                className="inline-flex items-center gap-2 min-h-[46px] px-6 py-2.5 rounded-lg bg-[#d8a978] hover:bg-[#e5bc90] text-[#14100d] text-sm font-semibold transition-colors"
-              >
-                <span>Open Novel Navigator</span>
-                <ArrowRight className="w-4 h-4" />
-              </a>
-              <a
-                href="/features"
-                className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-lg border border-white/20 hover:border-[#d8a978] text-sm font-semibold text-[#f4eee4] transition-colors"
-              >
-                <span>Read Full Feature Manual</span>
-              </a>
+          <div className="relative overflow-hidden rounded-2xl border border-[#b99968]/70 dark:border-[#3c3024] bg-gradient-to-br from-[#241911] via-[#17110c] to-[#261a11] text-[#f4eee4] px-6 sm:px-12 py-12 text-center shadow-[0_28px_64px_-24px_rgba(36,20,6,0.65)] ring-1 ring-[#d8a978]/30">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundImage:
+                  'radial-gradient(ellipse 70% 60% at 50% 0%, rgba(226, 182, 133, 0.18) 0%, transparent 70%)',
+              }}
+            />
+            <div className="relative z-10">
+              <p className="text-xs font-semibold uppercase tracking-widest text-[#e2b685]">
+                Begin Reading Today
+              </p>
+              <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold max-w-[22ch] mx-auto [text-wrap:balance]">
+                Open Genesis, Hamlet, or any of 340+ classics—free of distractions.
+              </h2>
+              <p className="mt-3 text-sm sm:text-base text-[#cfc3b4] max-w-[54ch] mx-auto leading-relaxed">
+                No ads, no tracking, and no account required to start reading. Sign in optionally anytime to sync your bookmarks, highlights, and reading streaks across devices.
+              </p>
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-4">
+                <a
+                  href="/"
+                  className="inline-flex items-center gap-2 min-h-[46px] px-6 py-2.5 rounded-lg bg-gradient-to-b from-[#e5bc90] to-[#cf9b63] hover:brightness-105 text-[#14100d] text-sm font-semibold shadow-[0_10px_24px_-8px_rgba(216,169,120,0.45)] transition-all"
+                >
+                  <span>Open Novel Navigator</span>
+                  <ArrowRight className="w-4 h-4" />
+                </a>
+                <a
+                  href="/features"
+                  className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-lg border border-white/25 hover:border-[#e2b685] text-sm font-semibold text-[#f4eee4] transition-colors"
+                >
+                  <span>Read Full Feature Manual</span>
+                </a>
+              </div>
             </div>
           </div>
         </section>
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-[#bfa57d] dark:border-[#2b241e] py-8 mt-6">
-        <div className="mx-auto max-w-[1200px] px-6 md:px-10 flex flex-wrap items-center justify-between gap-4 text-xs text-[#564c42] dark:text-[#9c8e7d]">
+      <footer className="relative z-10 border-t border-[#bfa275]/75 dark:border-[#2b241e] bg-[#efe3cd]/75 dark:bg-[#120f0d]/85 backdrop-blur-sm py-8 mt-6">
+        <div className="mx-auto max-w-[1200px] px-6 md:px-10 flex flex-wrap items-center justify-between gap-4 text-xs text-[#4a3e33] dark:text-[#9c8e7d]">
           <span className="font-serif text-sm font-semibold text-[#1c1714] dark:text-[#f1ebe2]">
             {doc.appName}
           </span>
