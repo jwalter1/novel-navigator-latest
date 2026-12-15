@@ -148,25 +148,23 @@ export function resolveCdnAssetUrl(url: string): string | null {
       (apiBase && parsed.origin === new URL(apiBase).origin);
     if (!isSameOrApiOrigin) return null;
 
-    // CloudFront's cache policy ignores query strings; only bypass CDN for *fresh*
-    // cover cache-busts (explicit `cb=` or a `v=`/`t=` timestamp within the last 24h)
-    // so older regenerated covers still serve fast from CloudFront edge cache.
-    const RECENT_COVER_BUST_MS = 24 * 60 * 60 * 1000;
-    const rawBustVal = parsed.searchParams.get('v') || parsed.searchParams.get('t') || '';
-    const parsedBustTs = /^\d{12,14}$/.test(rawBustVal) ? Number(rawBustVal) : NaN;
-    const isRecentCoverCacheBust =
-      parsed.searchParams.has('cb') ||
-      (Number.isFinite(parsedBustTs) &&
-        Math.abs(Date.now() - parsedBustTs) < RECENT_COVER_BUST_MS);
+    // Route all covers directly through CloudFront CDN using canonical URLs
+    // (ignoring ?v=/?t= so browser + CloudFront edge caches always hit).
+    // Only bypass CDN when an explicit ?cb= live admin cache-bust is present.
+    const hasExplicitCacheBust = parsed.searchParams.has('cb');
 
     // 1. /api/s3/get?key=<eligibleMediaKey>
     if (parsed.pathname === '/api/s3/get') {
       const key = parsed.searchParams.get('key') || '';
       if (!isCdnEligibleS3Key(key)) return null;
-      if (isRecentCoverCacheBust && key.toLowerCase().startsWith('covers/')) {
+      if (hasExplicitCacheBust && key.toLowerCase().startsWith('covers/')) {
         return null;
       }
-      return buildCdnUrlForKey(cdnBase, key, parsed.searchParams);
+      return buildCdnUrlForKey(
+        cdnBase,
+        key,
+        key.toLowerCase().startsWith('covers/') ? undefined : parsed.searchParams,
+      );
     }
 
     // 2. /images/covers/thumbs/<slug>.jpg or /images/covers/<slug>.(jpg|jpeg|png|webp)
@@ -174,20 +172,16 @@ export function resolveCdnAssetUrl(url: string): string | null {
       /^\/images\/covers\/thumbs\/([a-z0-9._-]+)\.jpg$/i,
     );
     if (coverThumbMatch) {
-      if (isRecentCoverCacheBust) return null;
-      return buildCdnUrlForKey(
-        cdnBase,
-        `covers/thumbs/${coverThumbMatch[1]}.jpg`,
-        parsed.searchParams,
-      );
+      if (hasExplicitCacheBust) return null;
+      return buildCdnUrlForKey(cdnBase, `covers/thumbs/${coverThumbMatch[1]}.jpg`);
     }
 
     const coverMatch = parsed.pathname.match(
       /^\/images\/covers\/([a-z0-9._-]+\.(?:jpg|jpeg|png|webp))$/i,
     );
     if (coverMatch) {
-      if (isRecentCoverCacheBust) return null;
-      return buildCdnUrlForKey(cdnBase, `covers/${coverMatch[1]}`, parsed.searchParams);
+      if (hasExplicitCacheBust) return null;
+      return buildCdnUrlForKey(cdnBase, `covers/${coverMatch[1]}`);
     }
 
     // 3. /images/backgrounds/<novelId>/<file>

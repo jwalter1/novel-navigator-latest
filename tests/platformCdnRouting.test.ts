@@ -25,15 +25,11 @@ describe('CloudFront CDN routing and CORS fallback', () => {
     );
   });
 
-  it('routes settled ?v= covers through CloudFront while bypassing CDN only for fresh (<24h) or ?cb= cache-busts', () => {
-    const oldTs = Date.now() - 48 * 60 * 60 * 1000;
+  it('routes all ?v= covers directly to canonical CloudFront URLs and bypasses only on explicit ?cb=', () => {
     const recentTs = Date.now() - 60 * 1000;
     expect(
-      resolveCdnAssetUrl(`/images/covers/thumbs/demian.jpg?v=${oldTs}`),
-    ).toContain('cloudfront.net/covers/thumbs/demian.jpg');
-    expect(
       resolveCdnAssetUrl(`/images/covers/thumbs/demian.jpg?v=${recentTs}`),
-    ).toBeNull();
+    ).toBe('https://d34lyp5oc5saaw.cloudfront.net/covers/thumbs/demian.jpg');
     expect(
       resolveCdnAssetUrl('/images/covers/thumbs/demian.jpg?cb=12345'),
     ).toBeNull();

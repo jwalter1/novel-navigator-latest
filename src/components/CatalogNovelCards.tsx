@@ -19,48 +19,18 @@ import { TruncatedBlurbTooltip, textEndsWithEllipsis } from './TruncatedBlurbToo
 import { useLanguage } from '../contexts/LanguageContext';
 import { useCachedTranslation } from '../hooks/useTranslatedTexts';
 
-// Tracks landing cover URLs already decoded in this session so remounts (back from book,
-// filter/sort changes, drag overlays, fast scrolling) render at full opacity on frame 0 with zero flicker.
+// Retained for backwards compatibility with callers that check loaded cover URLs.
 export const LOADED_LANDING_COVER_URLS = new Set<string>();
-const INFLIGHT_COVER_PREWARM_URLS = new Set<string>();
 
 /**
- * Resolves the exact thumbnail URL used by LandingCoverImage and warms the browser's
- * HTTP + decoded bitmap cache ahead of scroll so covers render instantaneously on frame 0.
+ * No-op: covers load directly from CloudFront over HTTP/2 via native <img> priority
+ * without competing background JS Image() prewarm workers.
  */
 export function prewarmLandingCoverThumbnail(
-  rawSrc: string,
-  coverRefreshVersion?: number,
+  _rawSrc: string,
+  _coverRefreshVersion?: number,
 ): Promise<void> {
-  if (typeof Image === 'undefined' || !rawSrc) return Promise.resolve();
-  const versionedRawSrc = applyCoverCacheVersion(rawSrc, coverRefreshVersion);
-  const fullSrc = resolveDirectMediaUrl(versionedRawSrc);
-  const thumbSrc = resolveDirectMediaUrl(resolveCoverThumbnail(versionedRawSrc));
-  const targetSrc = thumbSrc || fullSrc;
-  if (!targetSrc || LOADED_LANDING_COVER_URLS.has(targetSrc) || INFLIGHT_COVER_PREWARM_URLS.has(targetSrc)) {
-    return Promise.resolve();
-  }
-  INFLIGHT_COVER_PREWARM_URLS.add(targetSrc);
-
-  return new Promise<void>((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.referrerPolicy = 'no-referrer';
-    const done = (loaded: boolean) => {
-      INFLIGHT_COVER_PREWARM_URLS.delete(targetSrc);
-      if (loaded) LOADED_LANDING_COVER_URLS.add(targetSrc);
-      resolve();
-    };
-    img.onload = () => {
-      if (typeof img.decode === 'function') {
-        img.decode().then(() => done(true)).catch(() => done(true));
-      } else {
-        done(true);
-      }
-    };
-    img.onerror = () => done(false);
-    img.src = targetSrc;
-  });
+  return Promise.resolve();
 }
 
 export interface LandingCoverImageProps {
@@ -77,91 +47,33 @@ export const LandingCoverImage: React.FC<LandingCoverImageProps> = React.memo(
     const versionedRawSrc = applyCoverCacheVersion(rawSrc, coverRefreshVersion);
     const fullSrc = resolveDirectMediaUrl(versionedRawSrc);
     const thumbSrc = resolveDirectMediaUrl(resolveCoverThumbnail(versionedRawSrc));
-    const proxyFullSrc = resolveBackendUrl(versionedRawSrc);
-    const hasDistinctThumb = Boolean(thumbSrc && thumbSrc !== fullSrc);
-    const initialSrc = hasDistinctThumb ? thumbSrc : fullSrc;
+    const primarySrc = thumbSrc || fullSrc;
 
-    const imgRef = React.useRef<HTMLImageElement | null>(null);
-    const fallbackStepRef = React.useRef<'thumb' | 'full' | 'proxy' | 'bust'>(
-      hasDistinctThumb ? 'thumb' : 'full',
+    const handleError = React.useCallback(
+      (e: React.SyntheticEvent<HTMLImageElement>) => {
+        const img = e.currentTarget;
+        if (img.dataset.fallbackUsed !== '1' && fullSrc && img.src !== fullSrc) {
+          img.dataset.fallbackUsed = '1';
+          img.src = fullSrc;
+          return;
+        }
+        onError?.();
+      },
+      [fullSrc, onError],
     );
-    const [activeSrc, setActiveSrc] = React.useState(initialSrc);
-    const [isReady, setIsReady] = React.useState(
-      () =>
-        LOADED_LANDING_COVER_URLS.has(initialSrc) ||
-        LOADED_LANDING_COVER_URLS.has(fullSrc),
-    );
-
-    React.useEffect(() => {
-      fallbackStepRef.current = hasDistinctThumb ? 'thumb' : 'full';
-      setActiveSrc(initialSrc);
-      setIsReady(
-        LOADED_LANDING_COVER_URLS.has(initialSrc) ||
-          LOADED_LANDING_COVER_URLS.has(fullSrc),
-      );
-    }, [initialSrc, fullSrc, hasDistinctThumb]);
-
-    // Synchronously reveal before paint if the browser already has the decoded image in memory
-    React.useLayoutEffect(() => {
-      const el = imgRef.current;
-      if (el && el.complete && el.naturalWidth > 0) {
-        LOADED_LANDING_COVER_URLS.add(activeSrc);
-        if (!isReady) setIsReady(true);
-      }
-    }, [activeSrc, isReady]);
-
-    const handleLoad = React.useCallback(() => {
-      LOADED_LANDING_COVER_URLS.add(activeSrc);
-      setIsReady(true);
-    }, [activeSrc]);
-
-    const handleError = React.useCallback(() => {
-      if (fallbackStepRef.current === 'thumb' && fullSrc) {
-        fallbackStepRef.current = 'full';
-        setActiveSrc(fullSrc);
-        return;
-      }
-      if (
-        fallbackStepRef.current === 'full' &&
-        proxyFullSrc &&
-        proxyFullSrc !== fullSrc
-      ) {
-        fallbackStepRef.current = 'proxy';
-        setActiveSrc(proxyFullSrc);
-        return;
-      }
-      if (
-        (fallbackStepRef.current === 'full' || fallbackStepRef.current === 'proxy') &&
-        proxyFullSrc &&
-        !proxyFullSrc.startsWith('data:') &&
-        !proxyFullSrc.startsWith('blob:')
-      ) {
-        fallbackStepRef.current = 'bust';
-        const sep = proxyFullSrc.includes('?') ? '&' : '?';
-        setActiveSrc(`${proxyFullSrc}${sep}cb=${Date.now()}`);
-        return;
-      }
-      onError?.();
-    }, [fullSrc, proxyFullSrc, onError]);
 
     return (
       <img
-        ref={imgRef}
-        src={activeSrc}
+        src={primarySrc}
         alt={alt}
         width={128}
         height={192}
         loading={priority ? 'eager' : 'lazy'}
-        fetchPriority={priority ? 'high' : 'low'}
+        fetchPriority={priority ? 'high' : 'auto'}
         decoding="async"
         referrerPolicy="no-referrer"
-        onLoad={handleLoad}
         onError={handleError}
-        className={cn(
-          className,
-          isReady ? 'opacity-100' : 'opacity-0',
-          'transition-opacity duration-75 ease-out',
-        )}
+        className={className}
       />
     );
   },
