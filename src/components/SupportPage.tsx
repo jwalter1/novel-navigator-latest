@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Heart } from 'lucide-react';
 import { SUPPORT_PAGE_CONTENT } from '../data/supportPageContent';
+import { DONATION_SECTION_COPY } from '../data/donationOptions';
+import { DonateOptionsGrid } from './DonateOptionsGrid';
 
 function renderTextWithEmailLink(text: string, email: string): React.ReactNode {
   if (!text.includes(email)) {
@@ -35,7 +37,7 @@ export const SupportPage: React.FC = () => {
       <header className="border-b border-[#ddd3c5] dark:border-[#2e2721] bg-[#d6bf9b] dark:bg-[#120f0d]">
         <div className="mx-auto max-w-[1080px] px-6 md:px-10 py-5 flex items-center justify-between gap-8">
           <a
-            href="/marketing"
+            href="/"
             className="font-serif text-[1.4rem] font-semibold tracking-tight text-[#1e1915] dark:text-[#efe9e0] whitespace-nowrap shrink-0"
           >
             {doc.appName}
@@ -44,17 +46,20 @@ export const SupportPage: React.FC = () => {
             aria-label="Support sections"
             className="hidden md:flex items-center gap-7 text-sm font-medium text-[#564c42] dark:text-[#c2b6a6]"
           >
+            <a href="#donate" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+              Donate
+            </a>
             <a href="#faq" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               Common Questions
-            </a>
-            <a href="#account-deletion" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
-              Account Deletion
             </a>
             <a href="#troubleshooting" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               Troubleshooting
             </a>
             <a href="#contact" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               Contact
+            </a>
+            <a href="/about" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+              About
             </a>
           </nav>
           <a
@@ -66,14 +71,36 @@ export const SupportPage: React.FC = () => {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1080px] px-6 md:px-10 pt-14 md:pt-18 pb-24">
-        <section className="pb-9 border-b border-[#ddd3c5] dark:border-[#2e2721]">
+      <main className="mx-auto max-w-[1080px] px-6 md:px-10 pt-12 md:pt-16 pb-24">
+        <section id="donate" className="pb-12 border-b border-[#bfa57d] dark:border-[#2e2721]">
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+            <p className="inline-flex items-center gap-2 text-[13px] font-semibold uppercase tracking-[0.08em] text-[#7a4b2a] dark:text-[#d8a978]">
+              <Heart className="w-3.5 h-3.5 fill-current" />
+              {DONATION_SECTION_COPY.eyebrow}
+            </p>
+            <a
+              href="/about"
+              className="text-[13.5px] font-medium text-[#7a4b2a] dark:text-[#d8a978] underline underline-offset-4 hover:text-[#5c351b] dark:hover:text-[#ecc69c] transition-colors"
+            >
+              Read our story &rarr;
+            </a>
+          </div>
+          <h1 className="font-serif text-4xl sm:text-5xl md:text-[3.4rem] font-semibold leading-[1.06] tracking-tight mb-4 [text-wrap:balance]">
+            {DONATION_SECTION_COPY.heading}
+          </h1>
+          <p className="text-base sm:text-[1.05rem] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[66ch] mb-8">
+            {DONATION_SECTION_COPY.lead}
+          </p>
+          <DonateOptionsGrid />
+        </section>
+
+        <section className="pt-12 pb-9 border-b border-[#ddd3c5] dark:border-[#2e2721]">
           <p className="text-[13px] font-medium text-[#786c5f] dark:text-[#968979] mb-3.5">
             {doc.appName} &middot; Reader Support
           </p>
-          <h1 className="font-serif text-4xl sm:text-5xl md:text-[3.5rem] font-semibold leading-[1.08] tracking-tight mb-4 [text-wrap:balance]">
+          <h2 className="font-serif text-3xl sm:text-4xl md:text-[2.75rem] font-semibold leading-[1.08] tracking-tight mb-4 [text-wrap:balance]">
             {doc.title}
-          </h1>
+          </h2>
           <p className="text-base sm:text-[1.05rem] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[64ch] mb-7">
             {doc.subtitle}
           </p>
@@ -250,7 +277,7 @@ export const SupportPage: React.FC = () => {
             {doc.appName} &middot; {doc.bundleId}
           </span>
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-[#564c42] dark:text-[#c2b6a6]">
-            <a href="/marketing" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
+            <a href="/about" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
               About Novel Navigator
             </a>
             <a href="/privacy" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">

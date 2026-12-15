@@ -826,7 +826,7 @@ async function startServer() {
     sendStandaloneHtml(res, cachedSupportPageHtml);
   });
 
-  app.get(["/marketing", "/about"], (_req, res) => {
+  app.get("/marketing", (_req, res) => {
     sendStandaloneHtml(res, cachedMarketingPageHtml);
   });
 

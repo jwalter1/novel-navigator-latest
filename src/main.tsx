@@ -5,6 +5,7 @@ import {AppRouterProvider} from './contexts/AppRouterContext.tsx';
 import {LanguageProvider} from './contexts/LanguageContext.tsx';
 import App from './App.tsx';
 import {MarketingPage} from './components/MarketingPage.tsx';
+import {AboutPage} from './components/AboutPage.tsx';
 import {PrivacyPolicyPage} from './components/PrivacyPolicyPage.tsx';
 import {SupportPage} from './components/SupportPage.tsx';
 import {FeaturesPage} from './components/FeaturesPage.tsx';
@@ -22,13 +23,15 @@ const standalonePage = /^\/privacy(?:-policy)?\/?$/i.test(pathname)
   ? 'privacy'
   : /^\/(?:support|help)\/?$/i.test(pathname)
     ? 'support'
-    : /^\/(?:marketing|about)\/?$/i.test(pathname)
-      ? 'marketing'
-      : /^\/(?:features|guide)\/?$/i.test(pathname)
-        ? 'features'
-        : /^\/(?:intro|introduction|welcome)\/?$/i.test(pathname)
-          ? 'intro'
-          : null;
+    : /^\/about\/?$/i.test(pathname)
+      ? 'about'
+      : /^\/marketing\/?$/i.test(pathname)
+        ? 'marketing'
+        : /^\/(?:features|guide)\/?$/i.test(pathname)
+          ? 'features'
+          : /^\/(?:intro|introduction|welcome)\/?$/i.test(pathname)
+            ? 'intro'
+            : null;
 
 if (standalonePage) {
   const StandaloneView =
@@ -36,11 +39,13 @@ if (standalonePage) {
       ? PrivacyPolicyPage
       : standalonePage === 'support'
         ? SupportPage
-        : standalonePage === 'features'
-          ? FeaturesPage
-          : standalonePage === 'intro'
-            ? IntroductionPage
-            : MarketingPage;
+        : standalonePage === 'about'
+          ? AboutPage
+          : standalonePage === 'features'
+            ? FeaturesPage
+            : standalonePage === 'intro'
+              ? IntroductionPage
+              : MarketingPage;
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <StandaloneView />

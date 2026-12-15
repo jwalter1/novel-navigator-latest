@@ -1,4 +1,8 @@
 import { SUPPORT_PAGE_CONTENT } from '../src/data/supportPageContent.ts';
+import {
+  DONATION_OPTIONS,
+  DONATION_SECTION_COPY,
+} from '../src/data/donationOptions.ts';
 
 function escapeHtml(text: string): string {
   return text
@@ -18,6 +22,39 @@ function linkifyEmail(escapedText: string, email: string): string {
 export function renderSupportPageHtml(): string {
   const doc = SUPPORT_PAGE_CONTENT;
   const pageTitle = `${doc.title} — ${doc.appName}`;
+
+  const donateCardsHtml = DONATION_OPTIONS.map((option) => {
+    const quickAmountsHtml =
+      option.quickAmounts && option.quickAmounts.length > 0
+        ? `<div class="donate-amounts" aria-label="Quick ${escapeHtml(option.name)} amounts">${option.quickAmounts
+            .map(
+              (amt) =>
+                `<a href="${escapeHtml(amt.href)}" target="_blank" rel="noopener noreferrer" class="donate-amt-btn">${escapeHtml(amt.label)}</a>`,
+            )
+            .join('')}</div>`
+        : '';
+
+    const actionHtml = option.copyValue
+      ? `<div class="donate-copy-box"><code>${escapeHtml(option.copyValue)}</code></div>
+         <button type="button" class="donate-primary-btn" data-copy-value="${escapeHtml(option.copyValue)}">${escapeHtml(option.ctaLabel)}</button>`
+      : `<a href="${escapeHtml(option.href || '#')}" target="_blank" rel="noopener noreferrer" class="donate-primary-btn">${escapeHtml(option.ctaLabel)} &rarr;</a>`;
+
+    return `
+      <div class="donate-card">
+        <div>
+          <div class="donate-card-top">
+            <h3>${escapeHtml(option.name)}</h3>
+            <span class="donate-badge">${escapeHtml(option.badge)}</span>
+          </div>
+          <p class="donate-desc">${escapeHtml(option.description)}</p>
+        </div>
+        <div class="donate-actions">
+          ${quickAmountsHtml}
+          ${actionHtml}
+          <p class="donate-footnote">${escapeHtml(option.footnote)}</p>
+        </div>
+      </div>`;
+  }).join('');
 
   const faqsHtml = doc.faqs
     .map(
@@ -512,26 +549,227 @@ export function renderSupportPageHtml(): string {
         color: var(--ink);
         text-decoration: underline;
       }
+
+      .donate-section {
+        padding-bottom: 44px;
+        margin-bottom: 40px;
+        border-bottom: 1px solid var(--rule);
+      }
+
+      .donate-header-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 24px;
+        margin-bottom: 14px;
+      }
+
+      .donate-eyebrow {
+        margin: 0;
+        font-size: 12.5px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--accent);
+      }
+
+      .donate-story-link {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: var(--accent);
+        text-decoration: underline;
+        text-underline-offset: 4px;
+      }
+
+      .donate-story-link:hover {
+        color: var(--accent-hover);
+      }
+
+      .donate-heading {
+        font-family: 'Cormorant Garamond', Georgia, serif;
+        font-size: clamp(2.35rem, 5vw, 3.4rem);
+        font-weight: 600;
+        line-height: 1.06;
+        letter-spacing: -0.02em;
+        margin: 0 0 14px;
+      }
+
+      .donate-lead {
+        font-size: 1.04rem;
+        line-height: 1.65;
+        color: var(--ink-muted);
+        max-width: 66ch;
+        margin: 0 0 28px;
+      }
+
+      .donate-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+      }
+
+      @media (max-width: 820px) {
+        .donate-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .donate-card {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: var(--surface);
+        border: 1px solid var(--rule);
+        border-radius: 12px;
+        padding: 22px;
+      }
+
+      .donate-card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      .donate-card-top h3 {
+        font-family: 'Cormorant Garamond', Georgia, serif;
+        font-size: 1.38rem;
+        font-weight: 600;
+        margin: 0;
+        color: var(--ink);
+      }
+
+      .donate-badge {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--rule);
+        color: var(--accent);
+        white-space: nowrap;
+      }
+
+      .donate-desc {
+        font-size: 14.5px;
+        line-height: 1.6;
+        color: var(--ink-muted);
+        margin: 0 0 18px;
+      }
+
+      .donate-actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .donate-amounts {
+        display: flex;
+        gap: 8px;
+      }
+
+      .donate-amt-btn {
+        flex: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 36px;
+        border-radius: 6px;
+        border: 1px solid var(--rule);
+        background: var(--bg);
+        color: var(--ink);
+        font-size: 13.5px;
+        font-weight: 600;
+        text-decoration: none;
+        transition: border-color 140ms ease, background 140ms ease;
+      }
+
+      .donate-amt-btn:hover {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+
+      .donate-copy-box {
+        padding: 8px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--rule);
+        background: var(--bg);
+        font-size: 13.5px;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .donate-copy-box code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        user-select: all;
+      }
+
+      .donate-primary-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 42px;
+        padding: 10px 16px;
+        border-radius: 6px;
+        border: none;
+        background: var(--btn-bg);
+        color: var(--btn-fg);
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+        cursor: pointer;
+        font-family: inherit;
+        transition: background 140ms ease;
+      }
+
+      .donate-primary-btn:hover {
+        background: var(--btn-hover);
+      }
+
+      .donate-footnote {
+        margin: 0;
+        font-size: 12px;
+        color: var(--ink-subtle);
+        text-align: center;
+      }
     </style>
   </head>
   <body>
     <header class="topbar">
       <div class="topbar-inner">
-        <a href="/marketing" class="brand">${escapeHtml(doc.appName)}</a>
+        <a href="/" class="brand">${escapeHtml(doc.appName)}</a>
         <nav class="nav-links" aria-label="Support sections">
+          <a href="#donate">Donate</a>
           <a href="#faq">Common Questions</a>
-          <a href="#account-deletion">Account Deletion</a>
           <a href="#troubleshooting">Troubleshooting</a>
           <a href="#contact">Contact</a>
+          <a href="/about">About</a>
         </nav>
         <a href="mailto:${escapeHtml(doc.contactEmail)}?subject=Novel%20Navigator%20Support" class="cta-btn">Email Support</a>
       </div>
     </header>
 
     <main class="page">
+      <section id="donate" class="donate-section">
+        <div class="donate-header-row">
+          <p class="donate-eyebrow">${escapeHtml(DONATION_SECTION_COPY.eyebrow)}</p>
+          <a href="/about" class="donate-story-link">Read our story &rarr;</a>
+        </div>
+        <h1 class="donate-heading">${escapeHtml(DONATION_SECTION_COPY.heading)}</h1>
+        <p class="donate-lead">${escapeHtml(DONATION_SECTION_COPY.lead)}</p>
+        <div class="donate-grid">
+          ${donateCardsHtml}
+        </div>
+      </section>
+
       <section class="masthead">
         <p class="kicker">${escapeHtml(doc.appName)} &middot; Reader Support</p>
-        <h1>${escapeHtml(doc.title)}</h1>
+        <h2 class="donate-heading" style="font-size:clamp(2rem,4vw,2.75rem);">${escapeHtml(doc.title)}</h2>
         <p class="subtitle">${escapeHtml(doc.subtitle)}</p>
         <div class="op-ribbon">
           <span><strong>Email:</strong> <a href="mailto:${escapeHtml(doc.contactEmail)}">${escapeHtml(doc.contactEmail)}</a></span>
@@ -591,12 +829,41 @@ export function renderSupportPageHtml(): string {
       <div class="footer-inner">
         <span>${escapeHtml(doc.appName)} &middot; ${escapeHtml(doc.bundleId)}</span>
         <div class="footer-links">
-          <a href="/marketing">About Novel Navigator</a>
+          <a href="/about">About Novel Navigator</a>
+          <a href="/features">Features Guide</a>
           <a href="/privacy">Privacy Policy</a>
           <a href="mailto:${escapeHtml(doc.contactEmail)}">${escapeHtml(doc.contactEmail)}</a>
         </div>
       </div>
     </footer>
+    <script>
+      (function () {
+        document.querySelectorAll('[data-copy-value]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var val = btn.getAttribute('data-copy-value');
+            if (!val) return;
+            var orig = btn.textContent;
+            function done() {
+              btn.textContent = 'Copied to Clipboard';
+              setTimeout(function () { btn.textContent = orig; }, 2400);
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(val).then(done).catch(done);
+            } else {
+              var ta = document.createElement('textarea');
+              ta.value = val;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              try { document.execCommand('copy'); } catch (e) {}
+              document.body.removeChild(ta);
+              done();
+            }
+          });
+        });
+      })();
+    </script>
   </body>
 </html>`;
 }

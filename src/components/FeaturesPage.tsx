@@ -244,6 +244,12 @@ export const FeaturesPage: React.FC = () => {
               Tour
             </a>
             <a
+              href="/about"
+              className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
+            >
+              About
+            </a>
+            <a
               href="/support"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
@@ -257,12 +263,20 @@ export const FeaturesPage: React.FC = () => {
             </a>
           </nav>
 
-          <a
-            href="/"
-            className="inline-flex items-center justify-center min-h-[40px] px-5 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-[13.5px] font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978]"
-          >
-            Open Library
-          </a>
+          <div className="flex items-center gap-3 shrink-0">
+            <a
+              href="/about"
+              className="md:hidden text-sm font-medium text-[#564c42] dark:text-[#c2b6a6] hover:text-[#1e1915] dark:hover:text-[#efe9e0] underline underline-offset-4 whitespace-nowrap transition-colors"
+            >
+              About
+            </a>
+            <a
+              href="/"
+              className="inline-flex items-center justify-center min-h-[40px] px-5 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-[13.5px] font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978]"
+            >
+              Open Library
+            </a>
+          </div>
         </div>
       </header>
 
