@@ -1,8 +1,10 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   AlertCircle,
+  CheckCircle2,
+  Cpu,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -14,7 +16,47 @@ import {
   AdminSearchableSelect,
   type SearchableSelectOption,
 } from "./AdminSearchableSelect";
+import { apiFetch } from "../../lib/apiAuthFetch";
 import type { Novel, Scene } from "../../types";
+
+type TextAiModelId = "gemini-4-hydrogen" | "gemini-3.5-flash-lite" | "gpt-6-luna";
+type ImportPipelineTextModelId = "inherit" | TextAiModelId;
+
+interface TextAiModelOptionItem {
+  id: TextAiModelId;
+  provider: "gemini" | "openai";
+  label: string;
+  shortLabel: string;
+  priceLabel: string;
+  summary: string;
+}
+
+const FALLBACK_TEXT_AI_OPTIONS: TextAiModelOptionItem[] = [
+  {
+    id: "gemini-4-hydrogen",
+    provider: "gemini",
+    label: "Gemini 4 Hydrogen ($1.50 / $7.50 per 1M)",
+    shortLabel: "Gemini 4 Hydrogen",
+    priceLabel: "$1.50 in / $7.50 out",
+    summary: "Default Gemini 4 text & literary adaptation model.",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    provider: "gemini",
+    label: "Gemini 3.5 Flash-Lite ($0.30 / $2.50 per 1M)",
+    shortLabel: "Gemini 3.5 Flash-Lite",
+    priceLabel: "$0.30 in / $2.50 out",
+    summary: "Fast, low-cost Gemini tier with minimal default thinking.",
+  },
+  {
+    id: "gpt-6-luna",
+    provider: "openai",
+    label: "OpenAI GPT-6 Luna ($0.10 / $0.50 per 1M)",
+    shortLabel: "GPT-6 Luna",
+    priceLabel: "$0.10 in / $0.50 out",
+    summary: "Ultra-low-cost OpenAI text model via OPENAI_API_KEY.",
+  },
+];
 
 export interface AdminPromptsTabProps {
   novelData: Novel | null;
@@ -51,6 +93,94 @@ export function AdminPromptsTab({
   isSavingPrompt,
   handleSavePrompt,
 }: AdminPromptsTabProps) {
+  const [defaultTextModel, setDefaultTextModel] =
+    useState<TextAiModelId>("gemini-4-hydrogen");
+  const [importPipelineTextModel, setImportPipelineTextModel] =
+    useState<ImportPipelineTextModelId>("inherit");
+  const [modelOptions, setModelOptions] = useState<TextAiModelOptionItem[]>(
+    FALLBACK_TEXT_AI_OPTIONS,
+  );
+  const [hasOpenAiKey, setHasOpenAiKey] = useState<boolean>(false);
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
+  const [isLoadingModels, setIsLoadingModels] = useState<boolean>(true);
+  const [isSavingModels, setIsSavingModels] = useState<boolean>(false);
+  const [modelSaveMessage, setModelSaveMessage] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setIsLoadingModels(true);
+    apiFetch("/api/admin/ai-model-settings")
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.settings?.defaultTextModel) {
+          setDefaultTextModel(data.settings.defaultTextModel);
+        }
+        if (data.settings?.importPipelineTextModel) {
+          setImportPipelineTextModel(data.settings.importPipelineTextModel);
+        }
+        if (Array.isArray(data.options) && data.options.length > 0) {
+          setModelOptions(data.options);
+        }
+        if (data.credentials) {
+          setHasOpenAiKey(Boolean(data.credentials.hasOpenAiApiKey));
+          setHasGeminiKey(Boolean(data.credentials.hasGeminiApiKey));
+        }
+      })
+      .catch(() => {
+        // Keep defaults if offline or unavailable
+      })
+      .finally(() => {
+        if (active) setIsLoadingModels(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveModelSettings = async () => {
+    setIsSavingModels(true);
+    setModelSaveMessage(null);
+    try {
+      const res = await apiFetch("/api/admin/ai-model-settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          defaultTextModel,
+          importPipelineTextModel,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || `Failed to save (HTTP ${res.status})`);
+      }
+      if (data.credentials) {
+        setHasOpenAiKey(Boolean(data.credentials.hasOpenAiApiKey));
+        setHasGeminiKey(Boolean(data.credentials.hasGeminiApiKey));
+      }
+      setModelSaveMessage({
+        type: "success",
+        text: "Text AI model settings saved to S3 and active immediately.",
+      });
+    } catch (err: any) {
+      setModelSaveMessage({
+        type: "error",
+        text: err?.message || "Failed to save model settings.",
+      });
+    } finally {
+      setIsSavingModels(false);
+    }
+  };
+
+  const usesOpenAi =
+    defaultTextModel === "gpt-6-luna" || importPipelineTextModel === "gpt-6-luna";
+
   const sceneOptions = useMemo<SearchableSelectOption[]>(() => {
     if (!novelData) return [];
     const opts: SearchableSelectOption[] = [];
@@ -71,7 +201,165 @@ export function AdminPromptsTab({
   }, [novelData]);
 
   return (
-    <div className="flex-1 flex flex-col space-y-6 overflow-hidden">
+    <div className="flex-1 flex flex-col space-y-6 overflow-y-auto pr-1">
+      {/* Server-Wide & Book Import Text AI Model Settings */}
+      <div className="bg-[#decaa9] dark:bg-[#211c18] border border-[#96784e] dark:border-[#352c23] p-4 sm:p-5 rounded-lg space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base sm:text-lg font-serif font-bold flex items-center gap-2 text-[#21150c] dark:text-[#f5efe6]">
+              <Cpu className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+              Text AI Model Settings (Server-Wide &amp; Book Imports)
+            </h3>
+            <p className="text-xs text-[#5c4d3c] dark:text-[#b5a795] mt-0.5">
+              Choose the active text model for Reader Chat, Translate, Related Books, and the Book Import Pipeline. Image generation, TTS, embeddings, and Google Search grounding automatically stay on Gemini.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded border",
+                hasGeminiKey
+                  ? "bg-emerald-100/80 dark:bg-emerald-950/50 border-emerald-500/40 text-emerald-800 dark:text-emerald-300"
+                  : "bg-rose-100 dark:bg-rose-950/50 border-rose-500/40 text-rose-800 dark:text-rose-300",
+              )}
+            >
+              GEMINI_API_KEY: {hasGeminiKey ? "Ready" : "Missing"}
+            </span>
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded border",
+                hasOpenAiKey
+                  ? "bg-emerald-100/80 dark:bg-emerald-950/50 border-emerald-500/40 text-emerald-800 dark:text-emerald-300"
+                  : "bg-amber-100 dark:bg-amber-950/50 border-amber-500/40 text-amber-800 dark:text-amber-300",
+              )}
+            >
+              OPENAI_API_KEY: {hasOpenAiKey ? "Ready" : "Not Set"}
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="admin-default-text-model"
+              className="text-[11px] font-bold uppercase tracking-wider text-[#5c4d3c] dark:text-[#d4b88c] block"
+            >
+              Default Text AI Model (Chat, Translate, Related Books)
+            </label>
+            <select
+              id="admin-default-text-model"
+              value={defaultTextModel}
+              disabled={isLoadingModels || isSavingModels}
+              onChange={(e) => {
+                setDefaultTextModel(e.target.value as TextAiModelId);
+                setModelSaveMessage(null);
+              }}
+              className="w-full p-2.5 border border-[#96784e] dark:border-[#352c23] rounded bg-[#f6efe2] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-semibold outline-none focus:ring-1 focus:ring-[#8b7355] disabled:opacity-60"
+            >
+              {modelOptions.map((opt) => (
+                <option
+                  key={opt.id}
+                  value={opt.id}
+                  className="bg-[#f6efe2] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]"
+                >
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[#5c4d3c] dark:text-[#a89b8b]">
+              {modelOptions.find((o) => o.id === defaultTextModel)?.summary}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="admin-import-text-model"
+              className="text-[11px] font-bold uppercase tracking-wider text-[#5c4d3c] dark:text-[#d4b88c] block"
+            >
+              Book Import Pipeline Model Override
+            </label>
+            <select
+              id="admin-import-text-model"
+              value={importPipelineTextModel}
+              disabled={isLoadingModels || isSavingModels}
+              onChange={(e) => {
+                setImportPipelineTextModel(e.target.value as ImportPipelineTextModelId);
+                setModelSaveMessage(null);
+              }}
+              className="w-full p-2.5 border border-[#96784e] dark:border-[#352c23] rounded bg-[#f6efe2] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6] [color-scheme:light] dark:[color-scheme:dark] text-xs font-semibold outline-none focus:ring-1 focus:ring-[#8b7355] disabled:opacity-60"
+            >
+              <option
+                value="inherit"
+                className="bg-[#f6efe2] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]"
+              >
+                Same as Default ({modelOptions.find((o) => o.id === defaultTextModel)?.shortLabel || defaultTextModel})
+              </option>
+              {modelOptions.map((opt) => (
+                <option
+                  key={opt.id}
+                  value={opt.id}
+                  className="bg-[#f6efe2] dark:bg-[#191613] text-[#21150c] dark:text-[#f5efe6]"
+                >
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-[#5c4d3c] dark:text-[#a89b8b]">
+              Override book imports independently (e.g., use GPT-6 Luna for bulk chapter imports while keeping Hydrogen for live chat).
+            </p>
+          </div>
+        </div>
+
+        {usesOpenAi && !hasOpenAiKey && (
+          <div className="flex items-start gap-2 p-2.5 rounded border border-amber-600/50 bg-amber-100/70 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <strong>OPENAI_API_KEY</strong> is not set on this Cloud Run service yet. Until you add <code className="font-mono">OPENAI_API_KEY</code> to your Cloud Run environment variables, calls will safely fall back to Gemini.
+            </span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="text-xs">
+            {modelSaveMessage && (
+              <span
+                className={cn(
+                  "inline-flex items-center gap-1.5 font-medium",
+                  modelSaveMessage.type === "success"
+                    ? "text-emerald-800 dark:text-emerald-300"
+                    : "text-rose-700 dark:text-rose-300",
+                )}
+              >
+                {modelSaveMessage.type === "success" ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                {modelSaveMessage.text}
+              </span>
+            )}
+          </div>
+          <Button
+            type="button"
+            onClick={() => void handleSaveModelSettings()}
+            disabled={isLoadingModels || isSavingModels}
+            className="h-9 px-4 bg-[#21150c] hover:bg-[#3a2618] dark:bg-[#d4b88c] dark:hover:bg-[#e5cfa8] text-[#faf5eb] dark:text-[#1a130c] text-xs font-bold uppercase tracking-wider flex items-center gap-2 cursor-pointer"
+          >
+            {isSavingModels ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Saving...
+              </>
+            ) : (
+              <>
+                <Save className="w-3.5 h-3.5" />
+                Save Model Settings
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+
       {/* Prompt Scope Switch */}
       <div className="flex border-b border-[#b39770] dark:border-[#2e261f] overflow-x-auto">
         <button

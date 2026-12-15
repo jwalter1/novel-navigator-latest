@@ -133,6 +133,11 @@ import {
   recordCentralError,
   registerCentralErrorRepositoryRoutes,
 } from "./server/centralErrorRepository.ts";
+import {
+  configureTextAiModelSettingsS3,
+  ensureTextAiModelSettingsHydrated,
+  registerTextAiModelSettingsRoutes,
+} from "./server/textAiModelConfig.ts";
 
 // Load environment variables
 config(); // Load .env
@@ -1675,6 +1680,12 @@ async function startServer() {
   void ensureCentralErrorRepoHydrated();
   app.use("/api", centralErrorRequestMiddleware);
 
+  configureTextAiModelSettingsS3({
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+  });
+  void ensureTextAiModelSettingsHydrated();
+
   // Per-user API quota status endpoint (admin jwalter1@gmail.com is unlimited)
   app.get("/api/quota/status", handleQuotaStatusRequest);
 
@@ -1688,6 +1699,7 @@ async function startServer() {
   app.use("/api/nano-banana-layers", requireAdminMiddleware);
   app.use("/api/admin", requireAdminMiddleware);
   registerCentralErrorRepositoryRoutes(app);
+  registerTextAiModelSettingsRoutes(app, { requireAdminMiddleware });
   app.use("/api/import", requireAdminMiddleware);
   app.post("/api/s3/upload", requireAdminMiddleware);
   app.post("/api/s3/upload-json", requireAdminMiddleware);

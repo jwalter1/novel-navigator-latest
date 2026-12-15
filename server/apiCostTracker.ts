@@ -19,6 +19,11 @@ import {
   raceWithImportAbort,
   tripImportQuotaHalt,
 } from "./importQuotaGuard.ts";
+import {
+  callOpenAiTextModel,
+  resolveEffectiveTextModel,
+  streamOpenAiTextModel,
+} from "./textAiModelConfig.ts";
 
 export type ApiCostProvider =
   | "gemini"
@@ -407,6 +412,18 @@ export const MODEL_PRICING_CATALOG: ModelPricingEntry[] = [
     perVideoSecond: 0,
     per1KChars: 0,
     notes: "Multi-reference storyboard consistency ($0.01 flat per generated or edited image).",
+  },
+  {
+    model: "gpt-6-luna",
+    provider: "openai",
+    tierLabel: "OpenAI GPT-6 Luna",
+    inputPer1M: 0.1,
+    cachedInputPer1M: 0.01,
+    outputPer1M: 0.5,
+    perImage: 0,
+    perVideoSecond: 0,
+    per1KChars: 0,
+    notes: "Ultra-low-cost OpenAI text model ($0.10/1M input, $0.50/1M output).",
   },
   {
     model: "gpt-image-2.5-flare",
@@ -1516,10 +1533,17 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
               assertImportQuotaNotHalted();
             }
             const startedAt = Date.now();
-            const model = normalizeModelName(params?.model);
+            const requestedModel = normalizeModelName(params?.model);
             const config = params?.config;
             const searchGrounded = hasSearchGroundingTool(config);
-            const imageCall = isImageGenerationCall(model, config);
+            const imageCall = isImageGenerationCall(requestedModel, config);
+            const resolvedRoute = resolveEffectiveTextModel({
+              requestedModel,
+              inImport,
+              searchGrounded,
+              imageCall,
+            });
+            const model = resolvedRoute.model;
             const ctx = getCurrentApiCostContext();
             const callType: ApiCostCallType = imageCall
               ? "image"
@@ -1528,15 +1552,64 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                 : ctx.callType || "text";
 
             const effectiveParams =
-              inImport && params && typeof params === "object"
+              params && typeof params === "object"
                 ? {
                     ...params,
-                    config: {
-                      ...(params.config || {}),
-                      abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
-                    },
+                    ...(resolvedRoute.overridden && resolvedRoute.provider === "gemini"
+                      ? { model }
+                      : {}),
+                    ...(inImport
+                      ? {
+                          config: {
+                            ...(params.config || {}),
+                            abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
+                          },
+                        }
+                      : {}),
                   }
                 : params;
+
+            if (resolvedRoute.provider === "openai") {
+              try {
+                const rawPromise = callOpenAiTextModel(effectiveParams, model);
+                const openAiResult = inImport
+                  ? await raceWithImportAbort(rawPromise)
+                  : await rawPromise;
+                const durationMs = Date.now() - startedAt;
+                recordApiCostEvent({
+                  provider: "openai",
+                  model,
+                  callType,
+                  inputTokens: openAiResult.inputTokens,
+                  cachedInputTokens: openAiResult.cachedInputTokens,
+                  outputTokens: openAiResult.outputTokens,
+                  thinkingTokens: 0,
+                  totalTokens: openAiResult.totalTokens,
+                  tokenSource: openAiResult.totalTokens > 0 ? "api" : "estimated",
+                  searchGrounded: false,
+                  durationMs,
+                  status: "success",
+                });
+                return openAiResult.response;
+              } catch (err: any) {
+                if (!isImportQuotaHaltError(err)) {
+                  recordApiCostEvent({
+                    provider: "openai",
+                    model,
+                    callType,
+                    searchGrounded: false,
+                    durationMs: Date.now() - startedAt,
+                    status: "error",
+                    errorMessage: err?.message || String(err),
+                  });
+                  if (inImport && isCreditOrQuotaError(err)) {
+                    const evt = tripImportQuotaHalt({ provider: "OpenAI", err });
+                    throw new ImportQuotaHaltError(evt);
+                  }
+                }
+                throw err;
+              }
+            }
 
             try {
               const rawPromise = value.call(target, effectiveParams, ...rest);
@@ -1607,9 +1680,17 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
               assertImportQuotaNotHalted();
             }
             const startedAt = Date.now();
-            const model = normalizeModelName(params?.model);
+            const requestedModel = normalizeModelName(params?.model);
             const config = params?.config;
             const searchGrounded = hasSearchGroundingTool(config);
+            const resolvedRoute = resolveEffectiveTextModel({
+              requestedModel,
+              inImport,
+              searchGrounded,
+              imageCall: false,
+            });
+            const model = resolvedRoute.model;
+            const activeProvider: ApiCostProvider = resolvedRoute.provider;
             const ctx = getCurrentApiCostContext();
             const callType: ApiCostCallType = searchGrounded
               ? "search-grounded"
@@ -1617,21 +1698,30 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
             const capturedCtx = { ...ctx };
 
             const effectiveParams =
-              inImport && params && typeof params === "object"
+              params && typeof params === "object"
                 ? {
                     ...params,
-                    config: {
-                      ...(params.config || {}),
-                      abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
-                    },
+                    ...(resolvedRoute.overridden && resolvedRoute.provider === "gemini"
+                      ? { model }
+                      : {}),
+                    ...(inImport
+                      ? {
+                          config: {
+                            ...(params.config || {}),
+                            abortSignal: combineWithImportAbortSignal(params.config?.abortSignal),
+                          },
+                        }
+                      : {}),
                   }
                 : params;
 
             try {
-              const rawPromise = value.call(target, effectiveParams, ...rest);
-              const stream = inImport
-                ? await raceWithImportAbort(rawPromise)
-                : await rawPromise;
+              const stream =
+                activeProvider === "openai"
+                  ? streamOpenAiTextModel(effectiveParams, model)
+                  : await (inImport
+                      ? raceWithImportAbort(value.call(target, effectiveParams, ...rest))
+                      : value.call(target, effectiveParams, ...rest));
               const wrappedStream = {
                 async *[Symbol.asyncIterator]() {
                   let lastUsage = extractUsageMetadata(null);
@@ -1665,7 +1755,7 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                     }
                     recordApiCostEvent({
                       ...capturedCtx,
-                      provider: "gemini",
+                      provider: activeProvider,
                       model,
                       callType,
                       inputTokens,
@@ -1683,7 +1773,7 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                     if (!isImportQuotaHaltError(streamErr)) {
                       recordApiCostEvent({
                         ...capturedCtx,
-                        provider: "gemini",
+                        provider: activeProvider,
                         model,
                         callType,
                         searchGrounded,
@@ -1692,7 +1782,10 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                         errorMessage: streamErr?.message || String(streamErr),
                       });
                       if (inImport && isCreditOrQuotaError(streamErr)) {
-                        const evt = tripImportQuotaHalt({ provider: "Gemini", err: streamErr });
+                        const evt = tripImportQuotaHalt({
+                          provider: activeProvider === "openai" ? "OpenAI" : "Gemini",
+                          err: streamErr,
+                        });
                         throw new ImportQuotaHaltError(evt);
                       }
                     }

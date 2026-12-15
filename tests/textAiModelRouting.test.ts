@@ -1,0 +1,149 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  convertGeminiParamsToOpenAiPayload,
+  resolveEffectiveTextModel,
+  setTextAiModelSettingsInMemory,
+} from "../server/textAiModelConfig";
+import { resolveModelPricing } from "../server/apiCostTracker";
+
+describe("Text AI Model Settings & gpt-6-luna routing", () => {
+  const prevOpenAiKey = process.env.OPENAI_API_KEY;
+
+  beforeEach(() => {
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gemini-4-hydrogen",
+      importPipelineTextModel: "inherit",
+    });
+  });
+
+  afterEach(() => {
+    if (prevOpenAiKey === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = prevOpenAiKey;
+    }
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gemini-4-hydrogen",
+      importPipelineTextModel: "inherit",
+    });
+  });
+
+  it("routes standard text calls to gpt-6-luna when selected and OPENAI_API_KEY is set", () => {
+    process.env.OPENAI_API_KEY = "sk-test-key";
+    setTextAiModelSettingsInMemory({ defaultTextModel: "gpt-6-luna" });
+
+    const res = resolveEffectiveTextModel({
+      requestedModel: "gemini-4-hydrogen",
+      inImport: false,
+      searchGrounded: false,
+      imageCall: false,
+    });
+    expect(res).toEqual({ provider: "openai", model: "gpt-6-luna", overridden: true });
+  });
+
+  it("falls back safely to Gemini if gpt-6-luna is selected without OPENAI_API_KEY", () => {
+    delete process.env.OPENAI_API_KEY;
+    setTextAiModelSettingsInMemory({ defaultTextModel: "gpt-6-luna" });
+
+    const res = resolveEffectiveTextModel({
+      requestedModel: "gemini-4-hydrogen",
+      inImport: false,
+      searchGrounded: false,
+      imageCall: false,
+    });
+    expect(res).toEqual({ provider: "gemini", model: "gemini-4-hydrogen", overridden: false });
+  });
+
+  it("applies Book Import Pipeline override independently of defaultTextModel", () => {
+    process.env.OPENAI_API_KEY = "sk-test-key";
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gemini-4-hydrogen",
+      importPipelineTextModel: "gpt-6-luna",
+    });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: false,
+        searchGrounded: false,
+        imageCall: false,
+      }),
+    ).toEqual({ provider: "gemini", model: "gemini-4-hydrogen", overridden: false });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: true,
+        searchGrounded: false,
+        imageCall: false,
+      }),
+    ).toEqual({ provider: "openai", model: "gpt-6-luna", overridden: true });
+  });
+
+  it("never overrides image, TTS, or Google Search grounded calls", () => {
+    process.env.OPENAI_API_KEY = "sk-test-key";
+    setTextAiModelSettingsInMemory({ defaultTextModel: "gpt-6-luna" });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: true,
+        searchGrounded: true,
+        imageCall: false,
+      }).provider,
+    ).toBe("gemini");
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-3.1-flash-lite-image",
+        inImport: true,
+        searchGrounded: false,
+        imageCall: true,
+      }).provider,
+    ).toBe("gemini");
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-3.8-flash-lite-tts",
+        inImport: false,
+        searchGrounded: false,
+        imageCall: false,
+      }).provider,
+    ).toBe("gemini");
+  });
+
+  it("converts Gemini generateContent params into OpenAI Chat Completions JSON payload", () => {
+    const payload = convertGeminiParamsToOpenAiPayload(
+      {
+        contents: [
+          { role: "user", parts: [{ text: "Translate 'Hello' to Greek." }] },
+        ],
+        config: {
+          systemInstruction: "You are a literary translator.",
+          responseMimeType: "application/json",
+          temperature: 0.2,
+          maxOutputTokens: 512,
+        },
+      },
+      "gpt-6-luna",
+    );
+
+    expect(payload.model).toBe("gpt-6-luna");
+    expect(payload.temperature).toBe(0.2);
+    expect(payload.max_completion_tokens).toBe(512);
+    expect(payload.response_format).toEqual({ type: "json_object" });
+    expect(payload.messages[0].role).toBe("system");
+    expect(payload.messages[0].content).toContain("literary translator");
+    expect(payload.messages[1]).toEqual({
+      role: "user",
+      content: "Translate 'Hello' to Greek.",
+    });
+  });
+
+  it("resolves gpt-6-luna pricing accurately in apiCostTracker", () => {
+    const pricing = resolveModelPricing("gpt-6-luna", "openai");
+    expect(pricing.model).toBe("gpt-6-luna");
+    expect(pricing.inputPer1M).toBe(0.1);
+    expect(pricing.outputPer1M).toBe(0.5);
+  });
+});
