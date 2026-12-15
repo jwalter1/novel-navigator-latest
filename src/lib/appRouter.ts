@@ -40,7 +40,8 @@ export function isStandaloneUtilityPath(pathname: string): boolean {
     /^\/privacy(?:-policy)?\/?$/i.test(pathname) ||
     /^\/(?:support|help)\/?$/i.test(pathname) ||
     /^\/(?:marketing|about)\/?$/i.test(pathname) ||
-    /^\/(?:features|guide)\/?$/i.test(pathname)
+    /^\/(?:features|guide)\/?$/i.test(pathname) ||
+    /^\/(?:intro|introduction|welcome)\/?$/i.test(pathname)
   );
 }
 

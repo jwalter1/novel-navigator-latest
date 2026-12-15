@@ -238,6 +238,12 @@ export const FeaturesPage: React.FC = () => {
               Shortcuts
             </a>
             <a
+              href="/intro"
+              className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
+            >
+              Tour
+            </a>
+            <a
               href="/support"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >

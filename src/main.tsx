@@ -8,6 +8,7 @@ import {MarketingPage} from './components/MarketingPage.tsx';
 import {PrivacyPolicyPage} from './components/PrivacyPolicyPage.tsx';
 import {SupportPage} from './components/SupportPage.tsx';
 import {FeaturesPage} from './components/FeaturesPage.tsx';
+import {IntroductionPage} from './components/IntroductionPage.tsx';
 import './index.css';
 import {installApiAuthFetchInterceptor} from './lib/apiAuthFetch';
 import {ensureCoreCatalogLoaded} from './lib/catalogDataLoader';
@@ -25,7 +26,9 @@ const standalonePage = /^\/privacy(?:-policy)?\/?$/i.test(pathname)
       ? 'marketing'
       : /^\/(?:features|guide)\/?$/i.test(pathname)
         ? 'features'
-        : null;
+        : /^\/(?:intro|introduction|welcome)\/?$/i.test(pathname)
+          ? 'intro'
+          : null;
 
 if (standalonePage) {
   const StandaloneView =
@@ -35,7 +38,9 @@ if (standalonePage) {
         ? SupportPage
         : standalonePage === 'features'
           ? FeaturesPage
-          : MarketingPage;
+          : standalonePage === 'intro'
+            ? IntroductionPage
+            : MarketingPage;
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <StandaloneView />

@@ -1533,6 +1533,18 @@ async function startServer() {
     },
   );
   app.use(
+    "/videos",
+    express.static(path.join(staticMediaDir, "videos"), {
+      maxAge: "30d",
+      setHeaders: (res) => {
+        res.removeHeader("Pragma");
+        res.removeHeader("Expires");
+        res.removeHeader("Surrogate-Control");
+        res.setHeader("Cache-Control", "public, max-age=2592000");
+      },
+    }),
+  );
+  app.use(
     "/audio",
     express.static(path.join(staticMediaDir, "audio"), {
       maxAge: "30d",

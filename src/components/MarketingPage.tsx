@@ -57,6 +57,9 @@ export const MarketingPage: React.FC = () => {
             <a href="#privacy" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               Privacy
             </a>
+            <a href="/intro" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
+              Tour
+            </a>
             <a href="/support" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
               Support
             </a>
