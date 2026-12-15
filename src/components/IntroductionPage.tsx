@@ -46,7 +46,7 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const INTRO_MEDIA_VERSION = 'light3';
+const INTRO_MEDIA_VERSION = 'light4';
 
 function withIntroMediaVersion(src: string): string {
   if (!src) return src;
@@ -187,11 +187,11 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 poster={withIntroMediaVersion(activeClip.posterSrc)}
                 playsInline
                 muted={isMuted}
-                loop
                 preload="metadata"
                 onClick={togglePlay}
                 onPlay={() => setIsPlaying(true)}
                 onPause={() => setIsPlaying(false)}
+                onEnded={() => setIsPlaying(false)}
                 onLoadedMetadata={(e) => {
                   const vid = e.currentTarget;
                   if (Number.isFinite(vid.duration)) {

@@ -96,19 +96,19 @@ export interface IntroductionPageDocument {
 
 export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
   appName: 'Novel Navigator',
-  eyebrow: 'Interactive Introduction · Scripture & Classic Literature',
+  eyebrow: 'Interactive Introduction · 100+ Books FREE · Scripture & Classics',
   headline: 'Step inside the Bible and the world’s greatest classics.',
   subheadline:
-    'Novel Navigator pairs unabridged scripture, epic poetry, Shakespearean drama, and timeless novels with illustrated Visual Stages, continuous Stacked Reading View, Character Dossiers & Relationship Maps, live word-by-word narration, 16-language translation, and offline reading.',
+    'Read 100+ unabridged classics and Scripture editions completely FREE—paired with illustrated Visual Stages, continuous Stacked Reading View, Character Dossiers & Relationship Maps, reading progress tracking & daily goals, live word-by-word narration, 16-language translation, and offline reading.',
   primaryCtaLabel: 'Enter the Library',
   primaryCtaHref: '/',
   secondaryCtaLabel: 'Read Genesis Now',
   secondaryCtaHref: '/book/genesis',
   metrics: [
-    { value: '340+', label: 'Scripture & classic literary works' },
+    { value: '100+ FREE', label: 'Classic books & Scripture editions — 100% free' },
     { value: '100%', label: 'Unabridged text preserved word for word' },
     { value: '16', label: 'Languages + original-script editions' },
-    { value: '0', label: 'Ads, distractions, or required sign-ups' },
+    { value: '0', label: 'Ads, paywalls, or required sign-ups' },
   ],
   videoWalkthroughs: [
     {
@@ -381,46 +381,46 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
       title: 'Character Dossier (Dramatis Personae) & Relationship Map',
       subtitle:
         'Never lose track of large casts in Shakespeare, Tolstoy, or scripture. Inspect full character dossiers—personality, significance, and voice casting—then explore the interactive Character Relationship Map.',
-      exampleWork: 'Hamlet · Cast & Relationships',
+      exampleWork: 'Pride & Prejudice · Cast & Relationships',
       videoSrc: '/videos/intro/characters-dossier-and-map.mp4',
       posterSrc: '/videos/intro/characters-dossier-and-map-poster.jpg',
       fallbackImageSrc: '/images/intro/character-dossier.jpg',
       highlights: [
-        'Dramatis Personae provides detailed biographies, roles, and voice assignments',
-        'Interactive Relationship Map visualizes alliances, rivalries, and family ties',
-        'Jump smoothly between any node on the map and its full Character Dossier',
+        'Dramatis Personae pairs illustrated character portraits with biographies, roles & voices',
+        'Interactive Relationship Map visualizes family ties, romances, alliances & rivalries',
+        'Jump smoothly between any portrait node on the map and its full Character Dossier',
       ],
       overlays: [
         {
           id: 'char-1',
           startSec: 0,
-          endSec: 3.4,
+          endSec: 4.5,
           label: 'Step 1 · Open Dramatis Personae',
-          title: 'Every Major & Supporting Character Organized',
+          title: 'Click Any Speaker Portrait Inline to Inspect the Cast',
           explanation:
-            'Launch Dramatis Personae from any book’s Title Page or inside the reader to browse the complete cast without leaving your chapter.',
-          exampleTag: 'Hamlet Cast',
+            'Tap a character’s portrait directly beside their dialogue—or from the Title Page—to open the complete illustrated cast without leaving your chapter.',
+          exampleTag: 'Pride & Prejudice Cast',
           hotspot: { x: 48, y: 76, align: 'center' },
         },
         {
           id: 'char-2',
-          startSec: 3.4,
-          endSec: 8.6,
-          label: 'Step 2 · Character Dossier',
-          title: 'Deep Dossiers: Role, Personality & Relationships',
+          startSec: 4.5,
+          endSec: 12.5,
+          label: 'Step 2 · Illustrated Character Dossier',
+          title: 'Deep Dossiers: Portrait, Personality & Literary Role',
           explanation:
-            'Select Prince Hamlet, Ophelia, or King Claudius to inspect their full literary profile, key relationships, narrative significance, and assigned voice.',
+            'Select Elizabeth Bennet, Mr. Darcy, or Mrs. Bennet to inspect their painted portrait, temperament, social connections, and literary significance.',
           exampleTag: 'Character Dossier',
           hotspot: { x: 64, y: 44, align: 'right' },
         },
         {
           id: 'char-3',
-          startSec: 8.6,
-          endSec: 30,
+          startSec: 12.5,
+          endSec: 22,
           label: 'Step 3 · Character Relationship Map',
           title: 'Interactive Visual Web of Every Connection',
           explanation:
-            'Switch directly to the Relationship Map to see how characters connect across families, courts, and rivalries—click any figure to spotlight their links.',
+            'Switch directly to the Relationship Map to see how characters connect across families, romances, and rivalries—click any portrait node to spotlight their ties.',
           exampleTag: 'Relationship Map',
           hotspot: { x: 50, y: 50, align: 'center' },
         },
@@ -639,9 +639,9 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         '“Good Hamlet, cast thy nighted colour off, and let thine eye look like a friend on Denmark.”',
       exampleSource: 'Hamlet · Dramatis Personae & Relationship Map',
       screenshotSrc: '/images/intro/character-dossier.jpg',
-      screenshotAlt: 'Hamlet Dramatis Personae Character Dossier in Light Mode',
+      screenshotAlt: 'Pride and Prejudice Dramatis Personae Character Dossier with illustrated portrait in Light Mode',
       secondaryScreenshotSrc: '/images/intro/relationship-map.jpg',
-      secondaryScreenshotAlt: 'Hamlet interactive Character Relationship Map in Light Mode',
+      secondaryScreenshotAlt: 'Pride and Prejudice interactive Character Relationship Map with populated character portraits in Light Mode',
       bullets: [
         'Full character dossiers with literary biography, personality, significance & voice cast',
         'Interactive Relationship Map visualizes family ties, alliances, and rivalries at a glance',
@@ -684,6 +684,24 @@ export const INTRODUCTION_PAGE_CONTENT: IntroductionPageDocument = {
         '3D Flip Covers reveal curated inside-flap premises and quick edition launchers',
         'Universal Search spans titles, characters, passages, highlights, and Companion chats',
         'Offline Library caches complete books, bookmarks, and progress for flights or commutes',
+      ],
+    },
+    {
+      id: 'pillar-progress-tracking',
+      number: '06',
+      title: 'Reading Progress Tracking, Daily Goals & Streaks',
+      tagline: 'Page Goals, Reading Calendar Heatmap & Timeline',
+      description:
+        'Build a lasting reading habit with effortless progress tracking across every book and edition. Set daily page or minute targets, watch your streak grow on the visual calendar heatmap, and review your reading timeline and completion milestones at a glance.',
+      exampleQuote:
+        '“A lady’s imagination is very rapid; it jumps from admiration to love, from love to matrimony in a moment.”',
+      exampleSource: 'Pride and Prejudice · Daily Goal & Progress Tracking',
+      screenshotSrc: '/images/intro/progress-tracking.jpg',
+      screenshotAlt: 'Light Mode Reading Goals, Streaks, and Progress Tracking dashboard in Novel Navigator',
+      bullets: [
+        'Track independent completion percentages and exact pages read for every book and edition',
+        'Set flexible daily page or time goals with live streak counters and gentle milestone celebrations',
+        'Visualize your consistency with the Reading Calendar Heatmap, Session Log, and Reading Timeline',
       ],
     },
   ],
