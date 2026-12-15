@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Share2, Check, Copy, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp, Archive, WifiOff, HardDriveDownload, HelpCircle } from 'lucide-react';
+import { LogIn, ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Pin, Search as SearchIcon, Sparkles, Loader2, Moon, Sun, Flame, Target, Clock, CheckCircle2, SlidersHorizontal, Highlighter, Bookmark as BookmarkIcon, BookOpen, BookOpenCheck, RotateCcw, Tag, Play, BarChart3, Users, UserRound, Network, List, LayoutGrid, ListPlus, History, Image as ImageIcon, Share2, Check, Copy, X, ArrowUpDown, GripVertical, Calendar, Layers, Award, TrendingUp, Archive, WifiOff, HardDriveDownload, HelpCircle, Heart } from 'lucide-react';
 import { useOfflineBooks, useOfflineMode } from '../hooks/useOfflineMode';
 import { Novel, NovelMetadata, BookVersion } from '../types';
 import type { AdminTab } from './AdminPanel';
@@ -3189,6 +3189,20 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               )}
             >
               <HelpCircle className="w-4 h-4" />
+            </a>
+
+            <a
+              href="/support"
+              aria-label="Support & Donate to Novel Navigator"
+              title="Support & Donate to Novel Navigator"
+              className={cn(
+                "h-8 w-8 sm:h-9 sm:w-9 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600",
+                isDarkMode
+                  ? "text-rose-400/90 hover:text-rose-300 hover:bg-white/10"
+                  : "text-[#9f2b2b] hover:text-[#7a1d1d] hover:bg-[#d9c6a8]"
+              )}
+            >
+              <Heart className="w-4 h-4" />
             </a>
 
             {onOpenOfflineLibrary && (
