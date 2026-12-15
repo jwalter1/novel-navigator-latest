@@ -11,6 +11,10 @@ const CDN_MEDIA_PREFIXES = [
   'videos/',
   'scenes/',
 ] as const;
+// Note: on-demand TTS `.pcm` files are intentionally excluded here because they
+// are fetched via JS `fetch()` (requiring CORS) and frequently cache-miss in S3
+// before generation; CloudFront's Managed-SimpleCORS omits Access-Control-Allow-Origin
+// on S3 OAC 403/404 responses, so `.pcm` audio should route via same-origin `/api/s3/get`.
 const CDN_MEDIA_EXTENSIONS = new Set([
   'png',
   'jpg',
@@ -23,7 +27,6 @@ const CDN_MEDIA_EXTENSIONS = new Set([
   'wav',
   'ogg',
   'm4a',
-  'pcm',
   'mp4',
   'webm',
 ]);
@@ -226,6 +229,10 @@ export function canUseCdnForFetch(): boolean {
   return true;
 }
 
+export function isCdnFetchCorsConfirmed(): boolean {
+  return cdnFetchCorsState === 'supported';
+}
+
 export function markCdnFetchCorsResult(
   supported: boolean,
   failureDetail?: string,
@@ -236,7 +243,12 @@ export function markCdnFetchCorsResult(
     return;
   }
   cdnConsecutiveFetchFailures += 1;
-  if (cdnConsecutiveFetchFailures < CDN_CORS_CONSECUTIVE_FAILURE_THRESHOLD) {
+  // If CORS has never been confirmed for this session, trip backoff immediately on the first
+  // failure so an origin-wide CORS mismatch doesn't spam console errors on subsequent requests.
+  if (
+    cdnFetchCorsState !== 'unknown' &&
+    cdnConsecutiveFetchFailures < CDN_CORS_CONSECUTIVE_FAILURE_THRESHOLD
+  ) {
     return;
   }
   cdnFetchCorsState = 'unsupported';

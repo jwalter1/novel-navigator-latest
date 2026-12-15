@@ -3,6 +3,7 @@ import { auth } from "../firebase";
 import {
   canUseCdnForFetch,
   isAppApiUrl,
+  isCdnFetchCorsConfirmed,
   markCdnFetchCorsResult,
   resolveBackendUrl,
   resolveCdnAssetUrl,
@@ -425,6 +426,7 @@ export async function apiFetch(
           if (
             isAbortSignalAborted(input, init) ||
             !(firstErr instanceof TypeError) ||
+            !isCdnFetchCorsConfirmed() ||
             effectiveCdnUrl.includes("cb=")
           ) {
             throw firstErr;
