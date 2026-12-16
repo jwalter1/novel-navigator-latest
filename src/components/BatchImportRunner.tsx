@@ -104,6 +104,7 @@ const DEFAULT_SETTINGS: HeadlessBatchSettingsDto = {
   fallbackToAdaptationIfMissing: false,
   parallelChapters: false,
   chapterConcurrency: 4,
+  maxInstances: null,
   reimportOptions: { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS },
 };
 
@@ -952,10 +953,16 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
           </div>
         </div>
 
-        {showInstanceBreakdown && (
+        {(!isRunning || showInstanceBreakdown) && (
           <WorkerInstanceBreakdownStrip
             status={workerStatus}
             isDarkMode={isDarkMode}
+            alwaysShow={!isRunning}
+            maxInstances={settings.maxInstances ?? null}
+            disabled={isRunning}
+            onChangeMaxInstances={(nextMax) =>
+              void handleUpdateSetting({ maxInstances: nextMax })
+            }
             onWorkersRefreshed={(fresh) => {
               applyServerResponse(fresh, attachToServerBatch || isAttachedToServer);
             }}

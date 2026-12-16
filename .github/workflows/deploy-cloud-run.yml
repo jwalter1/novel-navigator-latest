@@ -135,7 +135,9 @@ jobs:
             --allow-unauthenticated \
             --memory="1Gi" \
             --cpu="1" \
+            --concurrency="20" \
             --min-instances="0" \
+            --max-instances="10" \
             --update-env-vars="$UPDATE_ENV_ARG"
 
       - name: Print deployed Cloud Run URL

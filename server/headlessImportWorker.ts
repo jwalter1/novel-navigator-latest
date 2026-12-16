@@ -141,6 +141,7 @@ export interface HeadlessBatchSettings {
   fallbackToAdaptationIfMissing: boolean;
   parallelChapters: boolean;
   chapterConcurrency: number;
+  maxInstances?: number | null;
   reimportOptions: ReimportPreservationOptions;
 }
 
@@ -463,6 +464,7 @@ const DEFAULT_HEADLESS_BATCH_SETTINGS: HeadlessBatchSettings = {
   fallbackToAdaptationIfMissing: false,
   parallelChapters: false,
   chapterConcurrency: 4,
+  maxInstances: null,
   reimportOptions: { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS },
 };
 
@@ -560,6 +562,12 @@ function normalizeHeadlessSettings(
       typeof raw.chapterConcurrency === "number" && Number.isFinite(raw.chapterConcurrency)
         ? Math.max(2, Math.min(8, Math.floor(raw.chapterConcurrency)))
         : base.chapterConcurrency,
+    maxInstances:
+      raw.maxInstances === null
+        ? null
+        : typeof raw.maxInstances === "number" && Number.isFinite(raw.maxInstances) && raw.maxInstances > 0
+          ? Math.max(1, Math.min(10, Math.floor(raw.maxInstances)))
+          : base.maxInstances ?? null,
     reimportOptions: normalizedReimportOptions,
   };
 }
@@ -894,6 +902,10 @@ export class HeadlessImportWorker {
   private singleJobLoops = new Map<string, Promise<void>>();
   private singleJobStopRequested = new Set<string>();
 
+  // Distributed chapter sub-tasks executed on this instance + remembered public service origin
+  private activeChapterTaskCount = 0;
+  private serviceBaseUrl: string | null = process.env.CLOUD_RUN_SERVICE_URL?.trim() || null;
+
   // One-time legacy S3 -> Neon backfill sentinels
   private neonStateBackfilledFromS3 = false;
   private neonControlBackfilledFromS3 = false;
@@ -982,9 +994,82 @@ export class HeadlessImportWorker {
     }
   }
 
+  public getWorkerInstanceId(): string {
+    return this.workerInstanceId;
+  }
+
+  public setServiceBaseUrl(url?: string | null): void {
+    const clean = String(url || "").trim().replace(/\/+$/, "");
+    if (!clean) return;
+    if (/^https?:\/\/[^/\s]+/i.test(clean)) {
+      this.serviceBaseUrl = clean;
+    }
+  }
+
+  public getServiceBaseUrl(): string | null {
+    return this.serviceBaseUrl;
+  }
+
+  public beginExternalChapterTask(): void {
+    this.activeChapterTaskCount += 1;
+    void this.publishWorkerHeartbeat();
+  }
+
+  public endExternalChapterTask(): void {
+    this.activeChapterTaskCount = Math.max(0, this.activeChapterTaskCount - 1);
+    void this.publishWorkerHeartbeat();
+  }
+
+  public async getClusterAvailability(): Promise<{
+    totalInstances: number;
+    activeInstances: number;
+    readyInstances: number;
+    maxInstances: number | null;
+    distributedMode: boolean;
+    liveWorkers: DistributedWorkerInstanceInfo[];
+  }> {
+    const distributedMode = this.isDistributedModeEnabled();
+    const activeSlots =
+      this.localOwnedItemIds.size + this.singleJobLoops.size + this.activeChapterTaskCount;
+    const maxSlots = clampBatchConcurrency(this.state.settings.concurrency, 1);
+    const now = Date.now();
+    let liveWorkers: DistributedWorkerInstanceInfo[] = [];
+    if (distributedMode) {
+      liveWorkers = await this.distributedStore
+        .listLiveWorkerInstances(Math.max(60_000, this.distributedDiscoveryIntervalMs * 4))
+        .catch(() => []);
+    }
+    if (!liveWorkers.some((w) => w.instanceId === this.workerInstanceId)) {
+      liveWorkers.unshift({
+        instanceId: this.workerInstanceId,
+        hostname: getWorkerHostname(),
+        activeSlots,
+        maxSlots,
+        activeBatchId: this.activeLoopPromise && this.state.batchId ? this.state.batchId : null,
+        status: activeSlots > 0 ? "busy" : "ready",
+        startedAt: this.workerStartedAt,
+        lastHeartbeatAt: now,
+      });
+    }
+    const activeInstances = liveWorkers.filter(
+      (w) => (w.activeSlots || 0) > 0 || w.status === "busy",
+    ).length;
+    const totalInstances = liveWorkers.length;
+    const readyInstances = Math.max(0, totalInstances - activeInstances);
+    return {
+      totalInstances,
+      activeInstances,
+      readyInstances,
+      maxInstances: this.state.settings.maxInstances ?? null,
+      distributedMode,
+      liveWorkers,
+    };
+  }
+
   private async publishWorkerHeartbeat(): Promise<void> {
     if (!this.isDistributedModeEnabled()) return;
-    const activeSlots = this.localOwnedItemIds.size + this.singleJobLoops.size;
+    const activeSlots =
+      this.localOwnedItemIds.size + this.singleJobLoops.size + this.activeChapterTaskCount;
     const maxSlots = clampBatchConcurrency(this.state.settings.concurrency, 1);
     const activeBatchId =
       this.activeLoopPromise && this.state.batchId ? this.state.batchId : null;
@@ -1017,6 +1102,25 @@ export class HeadlessImportWorker {
       ]);
       if (!remote || !remote.batchId || remote.status !== "running") return false;
       if (this.isControlSignalPausing(control, remote.batchId)) return false;
+
+      // Respect maxInstances utilization cap if configured by the admin
+      const maxInstances =
+        typeof remote.settings?.maxInstances === "number" && remote.settings.maxInstances > 0
+          ? Math.floor(remote.settings.maxInstances)
+          : null;
+      if (maxInstances !== null) {
+        const liveWorkers = await this.distributedStore
+          .listLiveWorkerInstances(Math.max(60_000, this.distributedDiscoveryIntervalMs * 4))
+          .catch(() => []);
+        const activeBatchInstances = liveWorkers.filter(
+          (w) =>
+            w.instanceId !== this.workerInstanceId &&
+            (w.activeBatchId === remote.batchId || (w.activeSlots || 0) > 0),
+        ).length;
+        if (activeBatchInstances >= maxInstances) {
+          return false;
+        }
+      }
 
       await this.mergeDistributedItemsIntoState(remote, true);
       const hasClaimable = remote.items.some(
@@ -1074,7 +1178,7 @@ export class HeadlessImportWorker {
    * Verifies Neon, S3, and Gemini readiness, registers this container's live heartbeat,
    * auto-joins any already-running distributed batch, and returns active cluster workers.
    */
-  public async runWarmupCheck(): Promise<HeadlessWarmupResponse> {
+  public async runWarmupCheck(opts?: { holdMs?: number }): Promise<HeadlessWarmupResponse> {
     const neonReady = await this.distributedStore.ensureReady().catch(() => false);
     const s3Ready = Boolean(this.deps.getS3Client() && this.deps.getS3Bucket());
     const geminiReady = Boolean(this.deps.getGenAI());
@@ -1085,7 +1189,19 @@ export class HeadlessImportWorker {
       await this.checkAndJoinDistributedBatch().catch(() => false);
     }
 
-    const activeSlots = this.localOwnedItemIds.size + this.singleJobLoops.size;
+    const holdMs =
+      typeof opts?.holdMs === "number" && Number.isFinite(opts.holdMs)
+        ? Math.max(0, Math.min(8_000, Math.floor(opts.holdMs)))
+        : 0;
+    if (holdMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, holdMs));
+      if (neonReady) {
+        await this.publishWorkerHeartbeat();
+      }
+    }
+
+    const activeSlots =
+      this.localOwnedItemIds.size + this.singleJobLoops.size + this.activeChapterTaskCount;
     const maxSlots = clampBatchConcurrency(this.state.settings.concurrency, 1);
     const now = Date.now();
 
@@ -2291,7 +2407,8 @@ export class HeadlessImportWorker {
 
     const now = Date.now();
     const effectiveMaxSlots = clampBatchConcurrency(effectiveState.settings.concurrency, 1);
-    const localActiveSlots = this.localOwnedItemIds.size + this.singleJobLoops.size;
+    const localActiveSlots =
+      this.localOwnedItemIds.size + this.singleJobLoops.size + this.activeChapterTaskCount;
     const workerMap = new Map<string, DistributedWorkerInstanceInfo>();
     for (const w of liveWorkers || []) {
       if (!w?.instanceId) continue;

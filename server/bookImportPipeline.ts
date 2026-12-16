@@ -307,6 +307,59 @@ const SAFE_JOB_ID_RE = /^imp_[a-z0-9_]{6,48}$/;
 const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{1,80}$/;
 const SAFE_CHAR_ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/i;
 
+function getInternalWorkerToken(): string | null {
+  const secret = String(
+    process.env.AWS_SECRET_ACCESS_KEY ||
+      process.env.NEON_DATABASE_URL ||
+      process.env.GEMINI_API_KEY ||
+      "",
+  ).trim();
+  if (!secret) return null;
+  return crypto
+    .createHmac("sha256", secret)
+    .update("novel-navigator-internal-worker-v1")
+    .digest("hex");
+}
+
+function isValidInternalWorkerToken(req: Request): boolean {
+  const expected = getInternalWorkerToken();
+  if (!expected) return false;
+  const provided = String(req.get("x-internal-worker-token") || "").trim();
+  if (!provided || provided.length !== expected.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(provided, "utf8"), Buffer.from(expected, "utf8"));
+  } catch {
+    return false;
+  }
+}
+
+function deriveServiceBaseUrl(req: Request): string | null {
+  if (process.env.CLOUD_RUN_SERVICE_URL?.trim()) {
+    return process.env.CLOUD_RUN_SERVICE_URL.trim().replace(/\/+$/, "");
+  }
+  const host = String(req.get("x-forwarded-host") || req.get("host") || "").trim();
+  if (!host) return null;
+  const proto = String(req.get("x-forwarded-proto") || req.protocol || "https")
+    .split(",")[0]
+    .trim();
+  return `${proto}://${host}`;
+}
+
+interface DistributedChapterDispatchResult {
+  chapterIndex: number;
+  title: string;
+  scenesCount: number;
+  executedByInstanceId: string;
+  usageDelta?: Partial<ActualUsageTracker>;
+}
+
+let distributedChapterDispatcher:
+  | ((params: {
+      jobId: string;
+      chapterIndex: number;
+    }) => Promise<DistributedChapterDispatchResult | null>)
+  | null = null;
+
 export interface BookImportPipelineDeps {
   getGenAI: () => GoogleGenAI | null;
   getS3Client: () => S3Client | null;
@@ -3601,8 +3654,39 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
         }),
       };
       if (batch.length > 0) {
+        const shouldTryRemoteDispatch =
+          batch.length > 1 &&
+          plan.options.parallelChapters === true &&
+          Boolean(distributedChapterDispatcher);
+
         await Promise.all(
-          batch.map(async (idx) => {
+          batch.map(async (idx, batchPos) => {
+            if (shouldTryRemoteDispatch && batchPos > 0 && distributedChapterDispatcher) {
+              const remoteResult = await distributedChapterDispatcher({
+                jobId,
+                chapterIndex: idx,
+              }).catch(() => null);
+              if (remoteResult) {
+                doneSet.add(idx);
+                plan.chapterTitles[idx + 1] = remoteResult.title;
+                if (remoteResult.usageDelta) {
+                  plan.actualUsage.textInputTokens += remoteResult.usageDelta.textInputTokens || 0;
+                  plan.actualUsage.textOutputTokens += remoteResult.usageDelta.textOutputTokens || 0;
+                  plan.actualUsage.textThinkingTokens +=
+                    remoteResult.usageDelta.textThinkingTokens || 0;
+                  plan.actualUsage.s3PutCount += remoteResult.usageDelta.s3PutCount || 0;
+                  plan.actualUsage.s3BytesUploaded += remoteResult.usageDelta.s3BytesUploaded || 0;
+                  plan.actualCostUsd = computeActualUsageUsd(plan.actualUsage);
+                }
+                const shortInst = remoteResult.executedByInstanceId.slice(0, 12);
+                appendPlanLog(
+                  plan,
+                  `Checkpointed chapter ${idx + 1}/${plan.totalChapters}: "${remoteResult.title}" (${remoteResult.scenesCount} scenes) [distributed → ${shortInst}]`,
+                );
+                return;
+              }
+            }
+
             const rawChapter = source.chapters[idx] || {
               index: idx + 1,
               title: cleanNumeralFreeHeading("", idx),
@@ -9236,17 +9320,249 @@ export function registerBookImportRoutes(
     },
   );
 
+  // Register distributed parallel chapter dispatcher for ready cluster instances
+  distributedChapterDispatcher = async ({ jobId, chapterIndex }) => {
+    const token = getInternalWorkerToken();
+    const baseUrl = headlessWorker.getServiceBaseUrl();
+    if (!token || !baseUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(baseUrl)) {
+      return null;
+    }
+    const availability = await headlessWorker.getClusterAvailability().catch(() => null);
+    if (!availability || !availability.distributedMode) return null;
+    if (availability.maxInstances === 1) return null;
+    if (availability.totalInstances <= 1) return null;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 300_000);
+    try {
+      const resp = await fetch(`${baseUrl}/api/import/internal/execute-chapter`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-internal-worker-token": token,
+        },
+        body: JSON.stringify({
+          jobId,
+          chapterIndex,
+          originInstanceId: headlessWorker.getWorkerInstanceId(),
+        }),
+        signal: controller.signal,
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json().catch(() => null)) as any;
+      if (!data?.success || typeof data.title !== "string") return null;
+      return {
+        chapterIndex,
+        title: data.title,
+        scenesCount: Number(data.scenesCount || 0),
+        executedByInstanceId: String(data.executedByInstanceId || "remote"),
+        usageDelta: data.usageDelta,
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // Internal worker-to-worker warmup probe (used by activate-instances fan-out to trigger Cloud Run scale-out)
+  app.post("/api/import/internal/warmup", async (req: Request, res: Response) => {
+    if (!isValidInternalWorkerToken(req)) {
+      return res.status(403).json({ success: false, error: "Forbidden" });
+    }
+    try {
+      const holdMs =
+        typeof req.body?.holdMs === "number" && Number.isFinite(req.body.holdMs)
+          ? Math.max(0, Math.min(8_000, Math.floor(req.body.holdMs)))
+          : 0;
+      const warmup = await headlessWorker.runWarmupCheck({ holdMs });
+      return res.json({ success: true, ...warmup });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Internal warmup failed",
+      });
+    }
+  });
+
+  // Internal worker-to-worker distributed chapter executor (processes a single chapter of a parallel book batch)
+  app.post("/api/import/internal/execute-chapter", async (req: Request, res: Response) => {
+    if (!isValidInternalWorkerToken(req)) {
+      return res.status(403).json({ success: false, error: "Forbidden" });
+    }
+    const jobId = String(req.body?.jobId || "").trim();
+    const chapterIndex = Number(req.body?.chapterIndex);
+    if (!SAFE_JOB_ID_RE.test(jobId) || !Number.isInteger(chapterIndex) || chapterIndex < 0) {
+      return res.status(400).json({ success: false, error: "Invalid jobId or chapterIndex" });
+    }
+    const gAI = deps.getGenAI();
+    const s3Client = deps.getS3Client();
+    const bucket = deps.getS3Bucket();
+    if (!gAI || !s3Client || !bucket) {
+      return res.status(503).json({ success: false, error: "Worker dependencies not configured" });
+    }
+
+    headlessWorker.beginExternalChapterTask();
+    try {
+      const [plan, source, characters] = await Promise.all([
+        loadScratchPlan(s3Client, bucket, jobId),
+        s3ReadGzipJson<ScratchSourcePayload>(s3Client, bucket, scratchKey(jobId, "source.json.gz")),
+        s3ReadJson<Record<string, Character>>(s3Client, bucket, scratchKey(jobId, "characters.json")),
+      ]);
+      if (!plan || !source || !characters) {
+        return res.status(404).json({ success: false, error: "Import scratch data not found" });
+      }
+      if (plan.unresumable || plan.invalidatedAt) {
+        return res.status(409).json({ success: false, error: "Import job is unresumable" });
+      }
+
+      const rawChapter = source.chapters[chapterIndex] || {
+        index: chapterIndex + 1,
+        title: cleanNumeralFreeHeading("", chapterIndex),
+        text: "",
+        wordCount: 0,
+        charCount: 0,
+      };
+      const localPlanClone: ScratchPlanState = {
+        ...plan,
+        actualUsage: {
+          textInputTokens: 0,
+          textOutputTokens: 0,
+          textThinkingTokens: 0,
+          imageCount: 0,
+          embeddingTokens: 0,
+          s3PutCount: 0,
+          s3BytesUploaded: 0,
+          firestoreWrites: 0,
+        },
+      };
+
+      const chapter = await runWithImportContext({ jobId, source: "step" }, () =>
+        generateOneStructuredChapter({
+          gAI,
+          plan: localPlanClone,
+          characters,
+          rawChapter,
+          chapterIndex,
+          adaptationSynopsis: source.adaptationSynopsis,
+        }),
+      );
+
+      await s3WriteJson(
+        s3Client,
+        bucket,
+        scratchKey(jobId, `chapters/${chapterFileName(chapterIndex + 1)}`),
+        chapter,
+        localPlanClone,
+      );
+
+      return res.json({
+        success: true,
+        chapterIndex,
+        title: chapter.title,
+        scenesCount: chapter.scenes.length,
+        executedByInstanceId: headlessWorker.getWorkerInstanceId(),
+        usageDelta: localPlanClone.actualUsage,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: err?.message || "Distributed chapter execution failed",
+      });
+    } finally {
+      headlessWorker.endExternalChapterTask();
+    }
+  });
+
   app.post(
     "/api/import/headless/warmup",
     requireAdminMiddleware,
-    async (_req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       try {
-        const warmup = await headlessWorker.runWarmupCheck();
+        headlessWorker.setServiceBaseUrl(deriveServiceBaseUrl(req));
+        const holdMs =
+          typeof req.body?.holdMs === "number" && Number.isFinite(req.body.holdMs)
+            ? Math.max(0, Math.min(8_000, Math.floor(req.body.holdMs)))
+            : 0;
+        const warmup = await headlessWorker.runWarmupCheck({ holdMs });
         return res.json({ success: true, ...warmup });
       } catch (err: any) {
         return res.status(500).json({
           success: false,
           error: err?.message || "Failed to run headless worker warmup check",
+        });
+      }
+    },
+  );
+
+  // Admin: Explicitly wake/activate N Cloud Run worker instances by fanning out bounded
+  // concurrent hold-open warmup probes so Cloud Run's autoscaler boots new containers and
+  // registers their heartbeats in Neon before a batch starts.
+  app.post(
+    "/api/import/headless/activate-instances",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const baseUrl = deriveServiceBaseUrl(req);
+        headlessWorker.setServiceBaseUrl(baseUrl);
+        const requestedTarget = Number(req.body?.targetInstances ?? 4);
+        const targetInstances = Number.isFinite(requestedTarget)
+          ? Math.max(1, Math.min(10, Math.floor(requestedTarget)))
+          : 4;
+
+        await headlessWorker.runWarmupCheck();
+        let availability = await headlessWorker.getClusterAvailability();
+        const beforeCount = availability.totalInstances;
+        const token = getInternalWorkerToken();
+        const isLocalhost = !baseUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(baseUrl);
+
+        if (availability.totalInstances < targetInstances && token && baseUrl && !isLocalhost) {
+          // With Cloud Run --concurrency=20, sending targetInstances * 22 concurrent probes held for 4.2s
+          // saturates existing containers and causes Cloud Run to boot new instances immediately.
+          const probesPerWave = Math.max(24, Math.min(140, targetInstances * 22));
+          for (let wave = 0; wave < 2; wave++) {
+            const waveProbes = Array.from({ length: probesPerWave }, async () => {
+              const controller = new AbortController();
+              const t = setTimeout(() => controller.abort(), 9_000);
+              try {
+                await fetch(`${baseUrl}/api/import/internal/warmup`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "x-internal-worker-token": token,
+                  },
+                  body: JSON.stringify({ holdMs: 4_200 }),
+                  signal: controller.signal,
+                });
+              } catch {
+                // individual probe timeout/abort is fine
+              } finally {
+                clearTimeout(t);
+              }
+            });
+            await Promise.allSettled(waveProbes);
+            availability = await headlessWorker.getClusterAvailability();
+            if (availability.totalInstances >= targetInstances) break;
+          }
+        }
+
+        const status = await headlessWorker.getStatus();
+        return res.json({
+          success: true,
+          targetInstances,
+          beforeInstances: beforeCount,
+          activatedInstances: Math.max(0, availability.totalInstances - beforeCount),
+          totalInstances: availability.totalInstances,
+          activeInstances: availability.activeInstances,
+          readyInstances: availability.readyInstances,
+          distributedMode: availability.distributedMode,
+          liveWorkers: availability.liveWorkers,
+          status,
+        });
+      } catch (err: any) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to activate worker instances",
         });
       }
     },
@@ -9270,6 +9586,7 @@ export function registerBookImportRoutes(
     requireAdminMiddleware,
     async (req: Request, res: Response) => {
       try {
+        headlessWorker.setServiceBaseUrl(deriveServiceBaseUrl(req));
         const { mode, items, settings, append } = req.body || {};
         const status = await headlessWorker.startBatch({
           mode: mode === "reimport" ? "reimport" : "import",

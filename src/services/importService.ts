@@ -1483,6 +1483,7 @@ export interface HeadlessBatchSettingsDto {
   fallbackToAdaptationIfMissing: boolean;
   parallelChapters?: boolean;
   chapterConcurrency?: number;
+  maxInstances?: number | null;
   reimportOptions: ReimportPreservationOptions;
 }
 
@@ -1678,6 +1679,50 @@ function parseHeadlessStatusResponse(data: any): HeadlessWorkerStatusResponseDto
             ).length,
           }
         : {}),
+  };
+}
+
+export interface ActivateWorkerInstancesResponseDto {
+  targetInstances: number;
+  beforeInstances: number;
+  activatedInstances: number;
+  totalInstances: number;
+  activeInstances: number;
+  readyInstances: number;
+  distributedMode: boolean;
+  liveWorkers: DistributedWorkerInstanceDto[];
+  status: HeadlessWorkerStatusResponseDto;
+}
+
+/**
+ * Actively wakes/scales up to `targetInstances` Cloud Run worker containers by running
+ * bounded hold-open warmup fan-out waves on the server so new instances register in Neon
+ * and become Ready & Waiting before a batch or parallel-chapter book import begins.
+ */
+export async function activateHeadlessImportWorkers(
+  targetInstances = 4,
+): Promise<ActivateWorkerInstancesResponseDto> {
+  const res = await fetch("/api/import/headless/activate-instances", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      targetInstances: Math.max(1, Math.min(10, Math.floor(targetInstances || 4))),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to activate worker instances");
+  }
+  return {
+    targetInstances: Number(data.targetInstances || targetInstances),
+    beforeInstances: Number(data.beforeInstances || 0),
+    activatedInstances: Number(data.activatedInstances || 0),
+    totalInstances: Number(data.totalInstances || 0),
+    activeInstances: Number(data.activeInstances || 0),
+    readyInstances: Number(data.readyInstances || 0),
+    distributedMode: Boolean(data.distributedMode),
+    liveWorkers: Array.isArray(data.liveWorkers) ? data.liveWorkers : [],
+    status: parseHeadlessStatusResponse(data.status || data),
   };
 }
 

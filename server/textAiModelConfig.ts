@@ -749,4 +749,194 @@ export function registerTextAiModelSettingsRoutes(
       });
     },
   );
+
+  app.post(
+    "/api/admin/ai-model-settings/ping",
+    deps.requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const requested = Array.isArray(req.body?.models)
+        ? (req.body.models as string[]).filter((m): m is TextAiModelId =>
+            VALID_TEXT_MODELS.has(m as TextAiModelId),
+          )
+        : TEXT_AI_MODEL_OPTIONS.map((o) => o.id);
+      const targetModels = requested.length > 0 ? requested : TEXT_AI_MODEL_OPTIONS.map((o) => o.id);
+      const resultsList = await Promise.all(targetModels.map((m) => pingTextAiModel(m)));
+      const results: Record<string, TextAiModelPingResult> = {};
+      for (const r of resultsList) {
+        results[r.model] = r;
+      }
+      return res.json({
+        ok: true,
+        checkedAt: new Date().toISOString(),
+        results,
+      });
+    },
+  );
+}
+
+export interface TextAiModelPingResult {
+  model: TextAiModelId;
+  provider: "gemini" | "openai";
+  status: "ok" | "blocked" | "unconfigured";
+  httpStatus?: number;
+  latencyMs: number;
+  message: string;
+}
+
+export async function pingTextAiModel(model: TextAiModelId): Promise<TextAiModelPingResult> {
+  const startedAt = Date.now();
+  const isOpenAi = OPENAI_TEXT_MODELS.has(model);
+  const provider: "gemini" | "openai" = isOpenAi ? "openai" : "gemini";
+  const timeoutMs = 12_000;
+
+  if (isOpenAi) {
+    const apiKey = String(process.env.OPENAI_API_KEY || "").trim();
+    if (!apiKey) {
+      return {
+        model,
+        provider,
+        status: "unconfigured",
+        latencyMs: 0,
+        message: "OPENAI_API_KEY not configured on server",
+      };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "Reply with OK" }],
+          max_completion_tokens: 16,
+          reasoning_effort: "low",
+        }),
+        signal: controller.signal,
+      });
+      const latencyMs = Date.now() - startedAt;
+      if (resp.ok) {
+        return {
+          model,
+          provider,
+          status: "ok",
+          httpStatus: resp.status,
+          latencyMs,
+          message: `Accepting requests (${latencyMs}ms)`,
+        };
+      }
+      const rawErr = await resp.text().catch(() => `HTTP ${resp.status}`);
+      let detail = rawErr.slice(0, 180);
+      try {
+        const parsed = JSON.parse(rawErr);
+        if (parsed?.error?.message) detail = String(parsed.error.message).slice(0, 180);
+      } catch {
+        // keep raw
+      }
+      return {
+        model,
+        provider,
+        status: "blocked",
+        httpStatus: resp.status,
+        latencyMs,
+        message: `HTTP ${resp.status}: ${detail}`,
+      };
+    } catch (err: any) {
+      return {
+        model,
+        provider,
+        status: "blocked",
+        latencyMs: Date.now() - startedAt,
+        message:
+          err?.name === "AbortError"
+            ? `Timed out after ${Math.round(timeoutMs / 1000)}s`
+            : String(err?.message || "Network error").slice(0, 180),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Gemini model ping
+  const geminiKey = String(
+    process.env.CUSTOM_GEMINI_API_KEY ||
+      process.env.GEMINI_API_KEY ||
+      process.env.API_KEY ||
+      "",
+  ).trim();
+  if (!geminiKey) {
+    return {
+      model,
+      provider,
+      status: "unconfigured",
+      latencyMs: 0,
+      message: "GEMINI_API_KEY not configured on server",
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": geminiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "Reply with OK" }] }],
+          generationConfig: {
+            maxOutputTokens: 16,
+            thinkingConfig: { thinkingLevel: "LOW" },
+          },
+        }),
+        signal: controller.signal,
+      },
+    );
+    const latencyMs = Date.now() - startedAt;
+    if (resp.ok) {
+      return {
+        model,
+        provider,
+        status: "ok",
+        httpStatus: resp.status,
+        latencyMs,
+        message: `Accepting requests (${latencyMs}ms)`,
+      };
+    }
+    const rawErr = await resp.text().catch(() => `HTTP ${resp.status}`);
+    let detail = rawErr.slice(0, 180);
+    try {
+      const parsed = JSON.parse(rawErr);
+      if (parsed?.error?.message) detail = String(parsed.error.message).slice(0, 180);
+    } catch {
+      // keep raw
+    }
+    return {
+      model,
+      provider,
+      status: "blocked",
+      httpStatus: resp.status,
+      latencyMs,
+      message: `HTTP ${resp.status}: ${detail}`,
+    };
+  } catch (err: any) {
+    return {
+      model,
+      provider,
+      status: "blocked",
+      latencyMs: Date.now() - startedAt,
+      message:
+        err?.name === "AbortError"
+          ? `Timed out after ${Math.round(timeoutMs / 1000)}s`
+          : String(err?.message || "Network error").slice(0, 180),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }

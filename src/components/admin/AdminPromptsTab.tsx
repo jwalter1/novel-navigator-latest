@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  Activity,
   AlertCircle,
   CheckCircle2,
   Cpu,
   Image as ImageIcon,
   Loader2,
   Plus,
+  RefreshCw,
   Save,
 } from "lucide-react";
 import { CachedAsset } from "../CachedAsset";
@@ -134,10 +136,45 @@ export function AdminPromptsTab({
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(true);
   const [isSavingModels, setIsSavingModels] = useState<boolean>(false);
+  const [isPingingModels, setIsPingingModels] = useState<boolean>(false);
+  const [pingCheckedAt, setPingCheckedAt] = useState<string | null>(null);
+  const [modelPingResults, setModelPingResults] = useState<
+    Record<
+      string,
+      {
+        model: string;
+        provider: "gemini" | "openai";
+        status: "ok" | "blocked" | "unconfigured";
+        httpStatus?: number;
+        latencyMs: number;
+        message: string;
+      }
+    >
+  >({});
   const [modelSaveMessage, setModelSaveMessage] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
+
+  const handlePingModels = async () => {
+    setIsPingingModels(true);
+    try {
+      const res = await apiFetch("/api/admin/ai-model-settings/ping", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.results) {
+        setModelPingResults(data.results);
+        setPingCheckedAt(data.checkedAt || new Date().toISOString());
+      }
+    } catch {
+      // keep previous ping results
+    } finally {
+      setIsPingingModels(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -169,6 +206,10 @@ export function AdminPromptsTab({
       .finally(() => {
         if (active) setIsLoadingModels(false);
       });
+
+    // Automatically ping APIs on open to confirm live availability and detect blocks/503s
+    void handlePingModels();
+
     return () => {
       active = false;
     };
@@ -340,6 +381,95 @@ export function AdminPromptsTab({
             <p className="text-[11px] text-[#5c4d3c] dark:text-[#a89b8b]">
               Override book imports independently (e.g., use GPT-6 Luna for bulk chapter imports while keeping Hydrogen for live chat).
             </p>
+          </div>
+        </div>
+
+        {/* Live API Connectivity & Block Check */}
+        <div className="rounded-md border border-[#b79a6f]/60 dark:border-[#352c23] bg-[#e9dac0]/60 dark:bg-[#191512] p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#21150c] dark:text-[#f5efe6]">
+              <Activity className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+              <span>Live API Status (Confirming Requests Are Not Blocked)</span>
+              {pingCheckedAt && !isPingingModels && (
+                <span className="text-[10px] font-normal text-[#6b5a46] dark:text-[#9c8f7f]">
+                  · checked {new Date(pingCheckedAt).toLocaleTimeString()}
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={isPingingModels}
+              onClick={() => void handlePingModels()}
+              className="h-7 px-2.5 text-[11px] font-semibold gap-1.5 bg-[#f6efe2] dark:bg-[#241e19] border-[#96784e] dark:border-[#3c3228] text-[#21150c] dark:text-[#f5efe6] hover:bg-[#efe3cc] dark:hover:bg-[#2d2620] cursor-pointer"
+            >
+              <RefreshCw className={cn("w-3 h-3", isPingingModels && "animate-spin")} />
+              <span>{isPingingModels ? "Pinging APIs…" : "Ping APIs"}</span>
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {modelOptions.map((opt) => {
+              const ping = modelPingResults[opt.id];
+              const isOk = ping?.status === "ok";
+              const isBlocked = ping?.status === "blocked";
+              const isUnconfigured = ping?.status === "unconfigured";
+              return (
+                <div
+                  key={opt.id}
+                  title={ping?.message || "Pending live ping"}
+                  className={cn(
+                    "rounded border px-2.5 py-2 text-[11px] flex flex-col gap-1",
+                    isOk
+                      ? "bg-emerald-50/80 dark:bg-emerald-950/25 border-emerald-500/40"
+                      : isBlocked
+                        ? "bg-rose-50/90 dark:bg-rose-950/30 border-rose-500/50"
+                        : "bg-[#f6efe2]/70 dark:bg-[#211c18] border-[#c9b390] dark:border-[#332b23]",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#21150c] dark:text-[#f5efe6] truncate">
+                      {opt.shortLabel}
+                    </span>
+                    {isPingingModels && !ping ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-[#6b5a46] dark:text-[#9c8f7f] shrink-0">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        Pinging
+                      </span>
+                    ) : isOk ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 shrink-0">
+                        <CheckCircle2 className="w-2.5 h-2.5" />
+                        OK · {ping.latencyMs}ms
+                      </span>
+                    ) : isBlocked ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-rose-100 dark:bg-rose-900/50 text-rose-800 dark:text-rose-300 shrink-0">
+                        <AlertCircle className="w-2.5 h-2.5" />
+                        {ping.httpStatus ? `HTTP ${ping.httpStatus}` : "Blocked"}
+                      </span>
+                    ) : isUnconfigured ? (
+                      <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-300 shrink-0">
+                        No Key
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-[#6b5a46] dark:text-[#9c8f7f] shrink-0">
+                        —
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className={cn(
+                      "text-[10px] truncate",
+                      isBlocked
+                        ? "text-rose-800 dark:text-rose-300"
+                        : "text-[#6b5a46] dark:text-[#9c8f7f]",
+                    )}
+                  >
+                    {ping ? ping.message : isPingingModels ? "Sending test request…" : "Not tested yet"}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
