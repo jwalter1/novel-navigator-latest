@@ -1481,6 +1481,8 @@ export interface HeadlessBatchSettingsDto {
   generateEmbeddings: boolean;
   includeWebSearch: boolean;
   fallbackToAdaptationIfMissing: boolean;
+  parallelChapters?: boolean;
+  chapterConcurrency?: number;
   reimportOptions: ReimportPreservationOptions;
 }
 

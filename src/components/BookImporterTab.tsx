@@ -302,6 +302,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     indexForSearch: true,
     generateEmbeddings: true,
     maxChapters: null,
+    parallelChapters: false,
+    chapterConcurrency: 4,
   });
 
   // Authoritative Original-Language Verbatim Source Discovery UI state
@@ -4043,6 +4045,60 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 </p>
               </div>
             </label>
+
+            <div className="flex items-start gap-2.5 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] hover:border-[#8b7355]/60 transition-colors">
+              <input
+                id="importer-parallel-chapters"
+                type="checkbox"
+                checked={Boolean(options.parallelChapters)}
+                disabled={options.bookMode === "editorial_adaptation"}
+                onChange={(e) =>
+                  setOptions((o) => ({
+                    ...o,
+                    parallelChapters: e.target.checked,
+                    chapterConcurrency: o.chapterConcurrency || 4,
+                  }))
+                }
+                className="mt-0.5 accent-[#8b7355] cursor-pointer disabled:opacity-50"
+              />
+              <div className="min-w-0 flex-1">
+                <label
+                  htmlFor="importer-parallel-chapters"
+                  className="text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Zap className="w-3.5 h-3.5 text-[#8b7355]" />
+                  Import Chapters in Parallel
+                </label>
+                <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f] mt-0.5">
+                  {options.bookMode === "editorial_adaptation"
+                    ? "Disabled for Editorial Adaptation to preserve rolling chapter continuity."
+                    : "Structures multiple chapters and large-chapter chunks concurrently for faster imports."}
+                </p>
+                {options.parallelChapters && options.bookMode !== "editorial_adaptation" && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <span className="text-[11px] font-medium text-[#5c4d3c] dark:text-[#c7baa8]">
+                      Concurrency:
+                    </span>
+                    <select
+                      aria-label="Parallel chapter concurrency"
+                      value={options.chapterConcurrency || 4}
+                      onChange={(e) =>
+                        setOptions((o) => ({
+                          ...o,
+                          chapterConcurrency: Number.parseInt(e.target.value, 10) || 4,
+                        }))
+                      }
+                      className="h-6 px-2 rounded border border-[#c7b392] dark:border-[#3c3229] bg-[#f5efe6] dark:bg-[#231d18] text-[11px] font-mono text-[#21150c] dark:text-[#f5efe6] cursor-pointer"
+                    >
+                      <option value={2}>2 chapters</option>
+                      <option value={4}>4 chapters</option>
+                      <option value={6}>6 chapters</option>
+                      <option value={8}>8 chapters</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            </div>
 
             {/* Optional Authoritative Original-Language Verbatim Text Import */}
             <div className="sm:col-span-2 lg:col-span-3 p-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#e0d4c0] dark:border-[#2e261f] space-y-2.5">

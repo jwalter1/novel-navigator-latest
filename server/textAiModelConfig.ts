@@ -318,6 +318,43 @@ function convertPartsToOpenAiContent(parts: any[]): string | Array<Record<string
   return out;
 }
 
+export function expectsTopLevelJsonArray(params: any): boolean {
+  const schemaType = String(params?.config?.responseSchema?.type || "").trim().toUpperCase();
+  return schemaType === "ARRAY";
+}
+
+/**
+ * OpenAI's `response_format: { type: "json_object" }` requires a top-level JSON
+ * object (`{ "items": [...] }`), whereas Gemini `Type.ARRAY` schemas return a
+ * top-level JSON array (`[...]`). Unwrap object-wrapped arrays back to `[...]`
+ * so callers doing `Array.isArray(JSON.parse(resp.text))` work seamlessly.
+ */
+export function unwrapOpenAiTopLevelArrayResponse(rawText: string): string {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed || trimmed.startsWith("[")) return rawText;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return trimmed;
+    if (parsed && typeof parsed === "object") {
+      if (Array.isArray((parsed as any).items)) {
+        return JSON.stringify((parsed as any).items);
+      }
+      const arrayValues = Object.values(parsed).filter((v) => Array.isArray(v));
+      if (arrayValues.length === 1) {
+        return JSON.stringify(arrayValues[0]);
+      }
+      if (arrayValues.length > 1) {
+        // Prefer the longest array (e.g., characters/scenes/items)
+        arrayValues.sort((a: any, b: any) => b.length - a.length);
+        return JSON.stringify(arrayValues[0]);
+      }
+    }
+  } catch {
+    // leave raw text intact for caller error handling
+  }
+  return rawText;
+}
+
 /**
  * Translates Gemini `models.generateContent` parameters into an OpenAI Chat Completions payload.
  */
@@ -338,14 +375,19 @@ export function convertGeminiParamsToOpenAiPayload(
   const wantsJson =
     String(config.responseMimeType || "").toLowerCase().includes("application/json") ||
     Boolean(config.responseSchema);
+  const wantsTopLevelArray = expectsTopLevelJsonArray(params);
 
   if (wantsJson) {
-    let jsonHint = "Respond with valid JSON only (no markdown code fences or prose outside JSON).";
+    let jsonHint = wantsTopLevelArray
+      ? 'Respond with valid JSON only as a JSON object with a single key "items" containing the array (e.g. {"items": [...]}) — no markdown code fences or prose outside JSON.'
+      : "Respond with valid JSON only (no markdown code fences or prose outside JSON).";
     if (config.responseSchema) {
       try {
         const schemaStr = JSON.stringify(config.responseSchema);
         if (schemaStr.length <= 6000) {
-          jsonHint += ` Match this JSON schema strictly: ${schemaStr}`;
+          jsonHint += wantsTopLevelArray
+            ? ` The "items" array must strictly match this JSON schema: ${schemaStr}`
+            : ` Match this JSON schema strictly: ${schemaStr}`;
         }
       } catch {
         // ignore non-serializable schema
@@ -398,13 +440,26 @@ export function convertGeminiParamsToOpenAiPayload(
     messages,
   };
 
-  const supportsCustomTemperature = !/^(?:o[1-9]|gpt-[56](?:[.-]|$))/i.test(openAiModel.trim());
+  const isReasoningOpenAiModel = /^(?:o[1-9]|gpt-[56](?:[.-]|$))/i.test(openAiModel.trim());
+  const supportsCustomTemperature = !isReasoningOpenAiModel;
   if (
     supportsCustomTemperature &&
     typeof config.temperature === "number" &&
     Number.isFinite(config.temperature)
   ) {
     payload.temperature = config.temperature;
+  }
+  if (isReasoningOpenAiModel) {
+    const rawThinkingLevel = String(config.thinkingConfig?.thinkingLevel || "")
+      .trim()
+      .toUpperCase();
+    if (rawThinkingLevel === "MINIMAL" || rawThinkingLevel === "LOW") {
+      payload.reasoning_effort = "low";
+    } else if (rawThinkingLevel === "MEDIUM") {
+      payload.reasoning_effort = "medium";
+    } else if (rawThinkingLevel === "HIGH") {
+      payload.reasoning_effort = "high";
+    }
   }
   if (typeof config.maxOutputTokens === "number" && Number.isFinite(config.maxOutputTokens)) {
     payload.max_completion_tokens = Math.max(1, Math.trunc(config.maxOutputTokens));
@@ -496,7 +551,10 @@ export async function callOpenAiTextModel(
     }
 
     const json = (await resp.json()) as any;
-    const text = String(json?.choices?.[0]?.message?.content ?? "");
+    const rawContent = String(json?.choices?.[0]?.message?.content ?? "");
+    const text = expectsTopLevelJsonArray(params)
+      ? unwrapOpenAiTopLevelArrayResponse(rawContent)
+      : rawContent;
     const inputTokens = Number(json?.usage?.prompt_tokens || 0);
     const cachedInputTokens = Number(json?.usage?.prompt_tokens_details?.cached_tokens || 0);
     const outputTokens = Number(json?.usage?.completion_tokens || 0);

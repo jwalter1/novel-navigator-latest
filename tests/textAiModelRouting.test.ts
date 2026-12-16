@@ -3,8 +3,13 @@ import {
   convertGeminiParamsToOpenAiPayload,
   resolveEffectiveTextModel,
   setTextAiModelSettingsInMemory,
+  unwrapOpenAiTopLevelArrayResponse,
 } from "../server/textAiModelConfig";
 import { resolveModelPricing } from "../server/apiCostTracker";
+import {
+  normalizeChapterConcurrency,
+  resolveEffectiveChapterBatchSize,
+} from "../server/bookImportPipeline";
 
 describe("Text AI Model Settings & gpt-6-luna routing", () => {
   const prevOpenAiKey = process.env.OPENAI_API_KEY;
@@ -217,5 +222,71 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     expect(pricing.model).toBe("gemini-4-neon");
     expect(pricing.inputPer1M).toBe(3.0);
     expect(pricing.outputPer1M).toBe(15.0);
+  });
+
+  it("wraps Type.ARRAY schemas for OpenAI json_object and unwraps responses back to arrays", () => {
+    const payload = convertGeminiParamsToOpenAiPayload(
+      {
+        contents: "Extract characters.",
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: { type: "ARRAY", items: { type: "OBJECT" } },
+          thinkingConfig: { thinkingLevel: "LOW" },
+        },
+      },
+      "gpt-6.2-sol",
+    );
+
+    expect(payload.reasoning_effort).toBe("low");
+    expect(payload.response_format).toEqual({ type: "json_object" });
+    expect(payload.messages[0].content).toContain('"items"');
+
+    expect(
+      JSON.parse(
+        unwrapOpenAiTopLevelArrayResponse(JSON.stringify({ items: [{ id: "moses", name: "Moses" }] })),
+      ),
+    ).toEqual([{ id: "moses", name: "Moses" }]);
+
+    expect(
+      JSON.parse(
+        unwrapOpenAiTopLevelArrayResponse(
+          JSON.stringify({ characters: [{ id: "adam", name: "Adam" }] }),
+        ),
+      ),
+    ).toEqual([{ id: "adam", name: "Adam" }]);
+  });
+
+  it("resolves parallel chapter concurrency and keeps editorial_adaptation sequential", () => {
+    expect(normalizeChapterConcurrency(undefined)).toBe(4);
+    expect(normalizeChapterConcurrency(1)).toBe(2);
+    expect(normalizeChapterConcurrency(99)).toBe(8);
+
+    expect(
+      resolveEffectiveChapterBatchSize(
+        { bookMode: "public_domain_prose", parallelChapters: true, chapterConcurrency: 6 },
+        "unabridged",
+      ),
+    ).toBe(6);
+
+    expect(
+      resolveEffectiveChapterBatchSize(
+        { bookMode: "public_domain_prose", parallelChapters: false, chapterConcurrency: 6 },
+        "unabridged",
+      ),
+    ).toBe(1);
+
+    expect(
+      resolveEffectiveChapterBatchSize(
+        { bookMode: "editorial_adaptation", parallelChapters: true, chapterConcurrency: 8 },
+        "unabridged",
+      ),
+    ).toBe(1);
+
+    expect(
+      resolveEffectiveChapterBatchSize(
+        { bookMode: "public_domain_prose" },
+        "unabridged",
+      ),
+    ).toBe(2);
   });
 });

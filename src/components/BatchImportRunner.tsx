@@ -102,6 +102,8 @@ const DEFAULT_SETTINGS: HeadlessBatchSettingsDto = {
   continueOnError: true,
   includeWebSearch: false,
   fallbackToAdaptationIfMissing: false,
+  parallelChapters: false,
+  chapterConcurrency: 4,
   reimportOptions: { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS },
 };
 
@@ -1267,6 +1269,55 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     </span>
                   </span>
                 </label>
+
+                <div className="space-y-1.5">
+                  <label className="flex items-start gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.parallelChapters)}
+                      disabled={isRunning}
+                      onChange={(e) =>
+                        void handleUpdateSetting({
+                          parallelChapters: e.target.checked,
+                          chapterConcurrency: settings.chapterConcurrency || 4,
+                        })
+                      }
+                      className="mt-0.5 accent-amber-600"
+                    />
+                    <span>
+                      <strong className="block font-medium">Import Chapters in Parallel</strong>
+                      <span className={cn("text-[11px]", mutedText)}>
+                        Processes multiple chapters &amp; large-chapter chunks concurrently per book
+                      </span>
+                    </span>
+                  </label>
+                  {settings.parallelChapters && (
+                    <div className="pl-5 flex items-center gap-2">
+                      <span className={cn("text-[11px]", mutedText)}>Chapters per step:</span>
+                      <select
+                        aria-label="Batch parallel chapter concurrency"
+                        disabled={isRunning}
+                        value={settings.chapterConcurrency || 4}
+                        onChange={(e) =>
+                          void handleUpdateSetting({
+                            chapterConcurrency: Number.parseInt(e.target.value, 10) || 4,
+                          })
+                        }
+                        className={cn(
+                          "h-6 px-2 rounded border text-[11px] font-mono cursor-pointer",
+                          isDarkMode
+                            ? "bg-[#1a1612] border-[#352e27] text-[#ece6dd]"
+                            : "bg-[#f5efe6] border-[#d9d2c5] text-[#26211b]",
+                        )}
+                      >
+                        <option value={2}>2</option>
+                        <option value={4}>4</option>
+                        <option value={6}>6</option>
+                        <option value={8}>8</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
 
                 <div className="space-y-1.5">
                   <label className="flex items-start gap-2 cursor-pointer select-none">

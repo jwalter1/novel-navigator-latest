@@ -277,6 +277,31 @@ const UNABRIDGED_BATCH_SIZE = 2;
 const ABRIDGED_BATCH_SIZE = 3;
 const REPAIR_BATCH_SIZE = 2;
 const MAX_REPAIR_ROUNDS = 2;
+const DEFAULT_PARALLEL_CHAPTER_CONCURRENCY = 4;
+const MAX_PARALLEL_CHAPTER_CONCURRENCY = 8;
+
+export function normalizeChapterConcurrency(val?: number | null): number {
+  if (typeof val !== "number" || !Number.isFinite(val)) {
+    return DEFAULT_PARALLEL_CHAPTER_CONCURRENCY;
+  }
+  return Math.max(2, Math.min(MAX_PARALLEL_CHAPTER_CONCURRENCY, Math.floor(val)));
+}
+
+export function resolveEffectiveChapterBatchSize(
+  options: Pick<ImportPipelineOptions, "bookMode" | "parallelChapters" | "chapterConcurrency">,
+  stage: "unabridged" | "abridged",
+): number {
+  if (stage === "unabridged" && options.bookMode === "editorial_adaptation") {
+    return 1;
+  }
+  if (options.parallelChapters === true) {
+    return normalizeChapterConcurrency(options.chapterConcurrency);
+  }
+  if (options.parallelChapters === false) {
+    return 1;
+  }
+  return stage === "abridged" ? ABRIDGED_BATCH_SIZE : UNABRIDGED_BATCH_SIZE;
+}
 
 const SAFE_JOB_ID_RE = /^imp_[a-z0-9_]{6,48}$/;
 const SAFE_NOVEL_ID_RE = /^[a-z0-9][a-z0-9-]{1,80}$/;
@@ -2304,8 +2329,18 @@ async function generateOneStructuredChapter(params: {
   chapterIndex: number;
   adaptationSynopsis?: string;
   repairFeedback?: string;
+  onChunkProgress?: (chunkNumber: number, totalChunks: number) => Promise<void> | void;
 }): Promise<Chapter> {
-  const { gAI, plan, characters, rawChapter, chapterIndex, adaptationSynopsis, repairFeedback } = params;
+  const {
+    gAI,
+    plan,
+    characters,
+    rawChapter,
+    chapterIndex,
+    adaptationSynopsis,
+    repairFeedback,
+    onChunkProgress,
+  } = params;
   const chapterId = chapterIndex + 1;
   const mode = plan.options.bookMode;
   const isVerse = mode === "early_modern_verse";
@@ -2598,7 +2633,10 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
     }
   } else {
     const chunks = splitChapterIntoChunks(rawChapter.text, MAX_CHAPTER_CHUNK_CHARS);
-    for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+    const processChunk = async (cIdx: number): Promise<{ chapterTitle?: string; rawScenes: any[] }> => {
+      if (chunks.length > 1 && onChunkProgress) {
+        await onChunkProgress(cIdx + 1, chunks.length);
+      }
       const chunk = chunks[cIdx];
       const verseRule = isVerse
         ? `6. EARLY-MODERN VERSE MODE: Preserve 100% of the original Early Modern English text in "text" AND provide a clear, faithful, natural Modern English translation in "modernText" on EVERY SINGLE dialogue entry — INCLUDING narrator lines and stage directions (never leave modernText empty).`
@@ -2659,16 +2697,45 @@ ${chunk}`,
       recordGeminiUsageOnPlan(plan, chResp.usageMetadata);
 
       const parsed = JSON.parse(chResp.text || "{}");
-      if (
-        cIdx === 0 &&
-        typeof parsed.chapterTitle === "string" &&
-        parsed.chapterTitle.trim().length >= 3
-      ) {
-        refinedChapterTitle = cleanNumeralFreeHeading(parsed.chapterTitle, chapterIndex);
+      return {
+        chapterTitle:
+          typeof parsed.chapterTitle === "string" && parsed.chapterTitle.trim().length >= 3
+            ? parsed.chapterTitle
+            : undefined,
+        rawScenes: Array.isArray(parsed.scenes) ? parsed.scenes : [],
+      };
+    };
+
+    const chunkResults: Array<{ chapterTitle?: string; rawScenes: any[] }> = new Array(chunks.length);
+    const chunkConcurrency =
+      plan.options.parallelChapters === true && chunks.length > 1
+        ? Math.min(4, normalizeChapterConcurrency(plan.options.chapterConcurrency))
+        : 1;
+
+    if (chunkConcurrency > 1) {
+      let nextIdx = 0;
+      const workers = Array.from({ length: Math.min(chunkConcurrency, chunks.length) }, async () => {
+        while (true) {
+          const current = nextIdx++;
+          if (current >= chunks.length) break;
+          chunkResults[current] = await processChunk(current);
+        }
+      });
+      await Promise.all(workers);
+    } else {
+      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+        chunkResults[cIdx] = await processChunk(cIdx);
+      }
+    }
+
+    for (let cIdx = 0; cIdx < chunkResults.length; cIdx++) {
+      const res = chunkResults[cIdx];
+      if (!res) continue;
+      if (cIdx === 0 && res.chapterTitle) {
+        refinedChapterTitle = cleanNumeralFreeHeading(res.chapterTitle, chapterIndex);
       }
 
-      const rawScenes = Array.isArray(parsed.scenes) ? parsed.scenes : [];
-      for (const sc of rawScenes) {
+      for (const sc of res.rawScenes) {
         const dialogue = (Array.isArray(sc?.dialogue) ? sc.dialogue : [])
           .map((line: any) => {
             const rawId = String(line?.characterId || "narrator")
@@ -3516,8 +3583,7 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
       }
 
       // Run editorial_adaptation 1 chapter per step so rolling continuity flows seamlessly from chapter N -> N+1
-      const effectiveBatchSize =
-        plan.options.bookMode === "editorial_adaptation" ? 1 : UNABRIDGED_BATCH_SIZE;
+      const effectiveBatchSize = resolveEffectiveChapterBatchSize(plan.options, "unabridged");
       const batch = pendingIndices.slice(0, effectiveBatchSize);
       currentStepInput = {
         ...currentStepInput,
@@ -3551,6 +3617,15 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
               rawChapter,
               chapterIndex: idx,
               adaptationSynopsis: source.adaptationSynopsis,
+              onChunkProgress: async (chunkNumber, totalChunks) => {
+                const chLabel = rawChapter.title || `Chapter ${idx + 1}`;
+                plan.stageLabel = `Structuring ch ${idx + 1}/${plan.totalChapters} "${chLabel}" (part ${chunkNumber}/${totalChunks})`;
+                appendPlanLog(
+                  plan,
+                  `Structuring chapter ${idx + 1}/${plan.totalChapters} "${chLabel}" — part ${chunkNumber}/${totalChunks}…`,
+                );
+                await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
+              },
             });
             await s3WriteJson(
               s3Client,
@@ -3616,7 +3691,10 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
       for (let i = 0; i < plan.totalChapters; i++) {
         if (!doneSet.has(i)) pendingIndices.push(i);
       }
-      const batch = pendingIndices.slice(0, ABRIDGED_BATCH_SIZE);
+      const batch = pendingIndices.slice(
+        0,
+        resolveEffectiveChapterBatchSize(plan.options, "abridged"),
+      );
       currentStepInput = {
         ...currentStepInput,
         batchChapterNumbers: batch.map((idx) => idx + 1),
@@ -5392,6 +5470,12 @@ async function analyzeBookSourceInternalImpl(
       typeof options?.maxChapters === "number" && options.maxChapters > 0
         ? Math.min(chapters.length, Math.floor(options.maxChapters))
         : null,
+    ...(typeof options?.parallelChapters === "boolean"
+      ? { parallelChapters: options.parallelChapters }
+      : {}),
+    ...(typeof options?.chapterConcurrency === "number"
+      ? { chapterConcurrency: normalizeChapterConcurrency(options.chapterConcurrency) }
+      : {}),
   };
 
   const estimate = estimateImportCost(metrics, normalizedOptions, {
@@ -5996,6 +6080,12 @@ async function createBookImportJobInternal(
       typeof options?.maxChapters === "number" && options.maxChapters > 0
         ? Math.min(entry.chapters.length, Math.floor(options.maxChapters))
         : null,
+    ...(typeof options?.parallelChapters === "boolean"
+      ? { parallelChapters: options.parallelChapters }
+      : {}),
+    ...(typeof options?.chapterConcurrency === "number"
+      ? { chapterConcurrency: normalizeChapterConcurrency(options.chapterConcurrency) }
+      : {}),
   };
 
   const targetChapters =

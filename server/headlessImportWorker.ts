@@ -139,6 +139,8 @@ export interface HeadlessBatchSettings {
   generateEmbeddings: boolean;
   includeWebSearch: boolean;
   fallbackToAdaptationIfMissing: boolean;
+  parallelChapters: boolean;
+  chapterConcurrency: number;
   reimportOptions: ReimportPreservationOptions;
 }
 
@@ -459,6 +461,8 @@ const DEFAULT_HEADLESS_BATCH_SETTINGS: HeadlessBatchSettings = {
   generateEmbeddings: false,
   includeWebSearch: false,
   fallbackToAdaptationIfMissing: false,
+  parallelChapters: false,
+  chapterConcurrency: 4,
   reimportOptions: { ...DEFAULT_REIMPORT_PRESERVATION_OPTIONS },
 };
 
@@ -550,6 +554,12 @@ function normalizeHeadlessSettings(
       typeof raw.fallbackToAdaptationIfMissing === "boolean"
         ? raw.fallbackToAdaptationIfMissing
         : base.fallbackToAdaptationIfMissing,
+    parallelChapters:
+      typeof raw.parallelChapters === "boolean" ? raw.parallelChapters : base.parallelChapters,
+    chapterConcurrency:
+      typeof raw.chapterConcurrency === "number" && Number.isFinite(raw.chapterConcurrency)
+        ? Math.max(2, Math.min(8, Math.floor(raw.chapterConcurrency)))
+        : base.chapterConcurrency,
     reimportOptions: normalizedReimportOptions,
   };
 }
@@ -5394,6 +5404,8 @@ export class HeadlessImportWorker {
           indexForSearch: cfg.indexForSearch,
           generateEmbeddings: cfg.indexForSearch && cfg.generateEmbeddings,
           maxChapters: null,
+          parallelChapters: cfg.parallelChapters,
+          chapterConcurrency: cfg.chapterConcurrency,
         };
 
         let analysisResult: HeadlessAnalyzeBookResult | null = null;

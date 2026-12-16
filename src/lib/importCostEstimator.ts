@@ -194,6 +194,8 @@ export interface ImportPipelineOptions {
   indexForSearch: boolean;
   generateEmbeddings: boolean;
   maxChapters?: number | null;
+  parallelChapters?: boolean;
+  chapterConcurrency?: number;
 }
 
 export interface ImportCostEstimateContext {
