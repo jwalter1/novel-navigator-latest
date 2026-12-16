@@ -129,7 +129,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     );
 
     expect(payload.model).toBe("gpt-6-luna");
-    expect(payload.temperature).toBe(0.2);
+    expect(payload.temperature).toBeUndefined();
     expect(payload.max_completion_tokens).toBe(512);
     expect(payload.response_format).toEqual({ type: "json_object" });
     expect(payload.messages[0].role).toBe("system");
@@ -138,6 +138,13 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
       role: "user",
       content: "Translate 'Hello' to Greek.",
     });
+
+    const solPayload = convertGeminiParamsToOpenAiPayload(
+      { contents: "Summarize", config: { temperature: 0.1 } },
+      "gpt-6.2-sol",
+    );
+    expect(solPayload.model).toBe("gpt-6.2-sol");
+    expect(solPayload.temperature).toBeUndefined();
   });
 
   it("resolves gpt-6-luna pricing accurately in apiCostTracker", () => {

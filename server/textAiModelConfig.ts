@@ -398,7 +398,12 @@ export function convertGeminiParamsToOpenAiPayload(
     messages,
   };
 
-  if (typeof config.temperature === "number" && Number.isFinite(config.temperature)) {
+  const supportsCustomTemperature = !/^(?:o[1-9]|gpt-[56](?:[.-]|$))/i.test(openAiModel.trim());
+  if (
+    supportsCustomTemperature &&
+    typeof config.temperature === "number" &&
+    Number.isFinite(config.temperature)
+  ) {
     payload.temperature = config.temperature;
   }
   if (typeof config.maxOutputTokens === "number" && Number.isFinite(config.maxOutputTokens)) {
