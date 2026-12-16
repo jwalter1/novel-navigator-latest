@@ -1447,6 +1447,9 @@ async function deleteScratchFolder(
     );
     continuationToken = listRes.IsTruncated ? listRes.NextContinuationToken : undefined;
   } while (continuationToken);
+  if (isImportNeonReady()) {
+    await deleteImportJobFromNeon(jobId).catch(() => {});
+  }
   return deleted;
 }
 
@@ -3650,8 +3653,31 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
         s3ReadGzipJson<ScratchSourcePayload>(s3Client, bucket, scratchKey(jobId, "source.json.gz")),
         s3ReadJson<Record<string, Character>>(s3Client, bucket, scratchKey(jobId, "characters.json")),
       ]);
+      if (source && !characters) {
+        // Self-heal: source.json.gz is intact, so roll back to "characters" stage to regenerate characters.json
+        // while preserving all already-completed chapter checkpoints.
+        plan.stage = "characters";
+        plan.stageLabel = "Regenerating missing characters.json from S3 source";
+        appendPlanLog(
+          plan,
+          `characters.json missing in S3 scratch while source.json.gz is intact — rolling back to "characters" stage to regenerate it (${plan.completedChapterIndices.length}/${plan.totalChapters} chapters preserved).`,
+        );
+        await saveScratchPlan(s3Client, bucket, plan);
+        return {
+          job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+          hasMoreSteps: true,
+        };
+      }
       if (!source || !characters) {
-        throw new Error("Missing source or character scratch data in S3.");
+        const missingKeys = [
+          !source ? "source.json.gz" : null,
+          !characters ? "characters.json" : null,
+        ]
+          .filter(Boolean)
+          .join(", ");
+        throw new Error(
+          `Missing S3 scratch data (${missingKeys}) for job ${jobId} — the S3 scratch folder was previously discarded or expired; delete/discard this job and start a fresh import.`,
+        );
       }
 
       const doneSet = new Set(plan.completedChapterIndices);
