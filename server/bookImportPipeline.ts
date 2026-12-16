@@ -73,7 +73,9 @@ import {
   deleteImportJobFromNeon,
   ensureImportNeonSchema,
   getAnalysisSessionFromNeon,
+  hasActiveDistributedLockForJobInNeon,
   isImportNeonReady,
+  listActiveDistributedJobIdsInNeon,
   listArchivedJobStatusesFromNeon,
   listImportJobPlansFromNeon,
   loadImportJobPlanFromNeon,
@@ -8683,11 +8685,16 @@ export function registerBookImportRoutes(
     try {
       const snap = await getBookImportJobInternal(deps, jobId, true);
       if (snap) {
+        const localRunning =
+          headlessWorker.isJobBackgroundRunning(jobId) || activeStepLocks.has(jobId);
+        const distributedRunning =
+          !localRunning && isImportNeonReady()
+            ? await hasActiveDistributedLockForJobInNeon(jobId).catch(() => false)
+            : false;
         return res.json({
           success: true,
           job: snap,
-          backgroundRunning:
-            headlessWorker.isJobBackgroundRunning(jobId) || activeStepLocks.has(jobId),
+          backgroundRunning: localRunning || distributedRunning,
         });
       }
       const s3Client = deps.getS3Client();
@@ -10665,6 +10672,12 @@ export function registerBookImportRoutes(
         }
 
         const activeSingleSet = new Set(headlessBatch.activeSingleJobIds || []);
+        if (isImportNeonReady()) {
+          const distributedActiveJobIds = await listActiveDistributedJobIdsInNeon().catch(() => []);
+          for (const activeJobId of distributedActiveJobIds) {
+            activeSingleSet.add(activeJobId);
+          }
+        }
         const scratchJobIds = new Set(scratchPlans.map((p) => p.jobId));
         const currentBatchItems = Array.isArray(headlessBatch.state?.items)
           ? headlessBatch.state.items.filter((it) => it && it.item && typeof it.item.id === "string")

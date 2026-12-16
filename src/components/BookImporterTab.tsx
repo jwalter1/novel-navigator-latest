@@ -520,6 +520,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           }
         }
 
+        let consecutiveNotRunningPolls = 0;
+
         while (mountedRef.current && !pauseRequestedRef.current) {
           await new Promise((resolve) => setTimeout(resolve, 2200));
           if (!mountedRef.current || pauseRequestedRef.current) break;
@@ -541,9 +543,19 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             break;
           }
 
-          if (job.status === "failed" || job.status === "cancelled" || !backgroundRunning) {
+          if (job.status === "failed" || job.status === "cancelled") {
             await refreshScratchJobs();
             break;
+          }
+
+          if (!backgroundRunning) {
+            consecutiveNotRunningPolls += 1;
+            if (consecutiveNotRunningPolls >= 2) {
+              await refreshScratchJobs();
+              break;
+            }
+          } else {
+            consecutiveNotRunningPolls = 0;
           }
         }
       } catch (err: any) {

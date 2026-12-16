@@ -2029,6 +2029,41 @@ export async function releaseDistributedLocksByOwnerInNeon(params: {
   );
 }
 
+export async function hasActiveDistributedLockForJobInNeon(
+  jobId: string,
+): Promise<boolean> {
+  const trimmed = String(jobId || '').trim();
+  if (!trimmed) return false;
+  if (!(await ensureImportNeonSchema())) return false;
+  const now = Date.now();
+  const res = await queryWithRetry<{ lock_key: string }>(
+    `SELECT lock_key
+     FROM import_distributed_locks
+     WHERE job_id = $1
+       AND lease_expires_at > $2
+       AND (lock_key = $3 OR lock_key = $4)
+     LIMIT 1`,
+    [trimmed, now, `single:${trimmed}`, `step:${trimmed}`],
+  );
+  return res.rows.length > 0;
+}
+
+export async function listActiveDistributedJobIdsInNeon(): Promise<string[]> {
+  if (!(await ensureImportNeonSchema())) return [];
+  const now = Date.now();
+  const res = await queryWithRetry<{ job_id: string }>(
+    `SELECT DISTINCT job_id
+     FROM import_distributed_locks
+     WHERE job_id IS NOT NULL
+       AND lease_expires_at > $1
+       AND (lock_key LIKE 'single:%' OR lock_key LIKE 'step:%')`,
+    [now],
+  );
+  return res.rows
+    .map((r) => String(r.job_id || '').trim())
+    .filter(Boolean);
+}
+
 export async function releaseDistributedLockKeyInNeon(
   lockKey: string,
   ownerId?: string,
