@@ -21,6 +21,7 @@ import type { Novel, Scene } from "../../types";
 
 type TextAiModelId =
   | "gemini-4-hydrogen"
+  | "gemini-4-neon"
   | "gemini-3.5-flash-lite"
   | "gpt-6-luna"
   | "gpt-6.1-terra"
@@ -44,6 +45,14 @@ const FALLBACK_TEXT_AI_OPTIONS: TextAiModelOptionItem[] = [
     shortLabel: "Gemini 4 Hydrogen",
     priceLabel: "$1.50 in / $7.50 out",
     summary: "Default Gemini 4 text & literary adaptation model.",
+  },
+  {
+    id: "gemini-4-neon",
+    provider: "gemini",
+    label: "Gemini 4 Neon ($3.00 / $15.00 per 1M)",
+    shortLabel: "Gemini 4 Neon",
+    priceLabel: "$3.00 in / $15.00 out",
+    summary: "Higher-reasoning Gemini 4 tier via GEMINI_API_KEY (paid tier, 1M context).",
   },
   {
     id: "gemini-3.5-flash-lite",

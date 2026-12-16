@@ -4,6 +4,7 @@ import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 
 export type TextAiModelId =
   | "gemini-4-hydrogen"
+  | "gemini-4-neon"
   | "gemini-3.5-flash-lite"
   | "gpt-6-luna"
   | "gpt-6.1-terra"
@@ -40,6 +41,17 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
     outputPer1M: 7.5,
     summary:
       "Default Gemini 4 text & literary adaptation model. Highest literary quality, supports Google Search grounding.",
+  },
+  {
+    id: "gemini-4-neon",
+    provider: "gemini",
+    label: "Gemini 4 Neon ($3.00 / $15.00 per 1M)",
+    shortLabel: "Gemini 4 Neon",
+    priceLabel: "$3.00 in / $15.00 out",
+    inputPer1M: 3.0,
+    outputPer1M: 15.0,
+    summary:
+      "Higher-reasoning Gemini 4 tier via GEMINI_API_KEY (paid tier, 1M context). Deeper reasoning than Hydrogen and separate capacity pool.",
   },
   {
     id: "gemini-3.5-flash-lite",
@@ -89,6 +101,7 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
 
 const VALID_TEXT_MODELS = new Set<TextAiModelId>([
   "gemini-4-hydrogen",
+  "gemini-4-neon",
   "gemini-3.5-flash-lite",
   "gpt-6-luna",
   "gpt-6.1-terra",
@@ -635,7 +648,7 @@ export function registerTextAiModelSettingsRoutes(
       if (nextDefault !== undefined && !VALID_TEXT_MODELS.has(nextDefault)) {
         return res.status(400).json({
           error:
-            "Invalid defaultTextModel. Must be gemini-4-hydrogen, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
+            "Invalid defaultTextModel. Must be gemini-4-hydrogen, gemini-4-neon, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
         });
       }
       if (
@@ -645,7 +658,7 @@ export function registerTextAiModelSettingsRoutes(
       ) {
         return res.status(400).json({
           error:
-            "Invalid importPipelineTextModel. Must be inherit, gemini-4-hydrogen, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
+            "Invalid importPipelineTextModel. Must be inherit, gemini-4-hydrogen, gemini-4-neon, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
         });
       }
 

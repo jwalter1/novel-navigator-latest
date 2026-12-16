@@ -190,4 +190,25 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     expect(pricing.inputPer1M).toBe(2.0);
     expect(pricing.outputPer1M).toBe(10.0);
   });
+
+  it("routes standard text calls and pricing for gemini-4-neon on Gemini", () => {
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gemini-4-neon",
+      importPipelineTextModel: "inherit",
+    });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: false,
+        searchGrounded: false,
+        imageCall: false,
+      }),
+    ).toEqual({ provider: "gemini", model: "gemini-4-neon", overridden: true });
+
+    const pricing = resolveModelPricing("gemini-4-neon", "gemini");
+    expect(pricing.model).toBe("gemini-4-neon");
+    expect(pricing.inputPer1M).toBe(3.0);
+    expect(pricing.outputPer1M).toBe(15.0);
+  });
 });
