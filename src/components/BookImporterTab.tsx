@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   Award,
+  Ban,
   BookOpen,
   Calculator,
   CheckCircle2,
@@ -53,6 +54,7 @@ import {
   listBookImportJobs,
   publishBookImportJob,
   regenerateImportCover,
+  stopAndArchiveBookImportJob,
   regenerateImportSprite,
   type ReimportPreservationOptions,
   type ReimportSnapshotSummary,
@@ -357,6 +359,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [isPublishing, setIsPublishing] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
   const [discardingJobId, setDiscardingJobId] = useState<string | null>(null);
+  const [confirmStopArchiveJobId, setConfirmStopArchiveJobId] = useState<string | null>(null);
+  const [isStoppingUnresumable, setIsStoppingUnresumable] = useState(false);
 
   const savedCompletedJobIdsRef = useRef<Set<string>>(new Set());
   const isSteppingRef = useRef(false);
@@ -841,6 +845,30 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       await refreshScratchJobs();
     } catch (err: any) {
       setErrorMessage(err?.message || "Failed to pause import job.");
+    }
+  };
+
+  const handleStopAndArchiveJob = async () => {
+    if (!activeJob || isStoppingUnresumable) return;
+    pauseRequestedRef.current = true;
+    setIsStoppingUnresumable(true);
+    setConfirmStopArchiveJobId(null);
+    setErrorMessage(null);
+    try {
+      const { job: stoppedJob } = await stopAndArchiveBookImportJob(activeJob.jobId);
+      setIsStepping(false);
+      isSteppingRef.current = false;
+      setActiveJob(stoppedJob);
+      const stoppedQueueItemId = activeJob.queueItemId || linkedQueueItemId;
+      if (stoppedQueueItemId && !isReimportMode) {
+        void updateImportQueueItem(stoppedQueueItemId, { status: "queued" }).catch(() => {});
+      }
+      void syncImportQueueFromCloud({ force: true });
+      await refreshScratchJobs();
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to stop and archive import job.");
+    } finally {
+      if (mountedRef.current) setIsStoppingUnresumable(false);
     }
   };
 
@@ -2091,6 +2119,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
               )}
               {!isStepping &&
                 activeJob.hasScratchCheckpoint &&
+                !activeJob.unresumable &&
                 activeJob.status !== "awaiting_review" &&
                 activeJob.status !== "completed" && (
                   <Button
@@ -2102,6 +2131,46 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     Resume from Checkpoint
                   </Button>
                 )}
+              {activeJob.status !== "completed" && !activeJob.unresumable && (
+                confirmStopArchiveJobId === activeJob.jobId ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      disabled={isStoppingUnresumable}
+                      onClick={() => void handleStopAndArchiveJob()}
+                      className="h-8 text-xs bg-rose-700 hover:bg-rose-800 text-white"
+                    >
+                      {isStoppingUnresumable ? (
+                        <Loader2 className="w-3 h-3 mr-1.5 animate-spin" />
+                      ) : (
+                        <Ban className="w-3 h-3 mr-1.5" />
+                      )}
+                      Confirm Stop &amp; Archive
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={isStoppingUnresumable}
+                      onClick={() => setConfirmStopArchiveJobId(null)}
+                      className="h-8 text-xs"
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={isStoppingUnresumable}
+                    onClick={() => setConfirmStopArchiveJobId(activeJob.jobId)}
+                    title="Permanently stop this import job, mark it unresumable, and automatically archive it"
+                    className="h-8 text-xs border-rose-400 text-rose-700 hover:bg-rose-50 dark:border-rose-700 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                  >
+                    <Ban className="w-3 h-3 mr-1.5" />
+                    Stop &amp; Archive
+                  </Button>
+                )
+              )}
               {activeJob.status === "completed" && onOpenNovel && (
                 <Button
                   size="sm"

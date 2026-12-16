@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Ban,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -46,6 +47,7 @@ import {
   rollbackImportQueueRectification,
   runBookImportJobInBackground,
   skipHeadlessImportItem,
+  stopAndArchiveBookImportJob,
   updateHeadlessImportSettings,
   type HeadlessBatchHistoryEntryDto,
   type HeadlessWorkerStatusResponseDto,
@@ -311,6 +313,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   const [lastRectifyRunId, setLastRectifyRunId] = useState<string | null>(null);
   const [isRollingBackRectify, setIsRollingBackRectify] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
+  const [confirmStopArchiveJobId, setConfirmStopArchiveJobId] = useState<string | null>(null);
   const [isBatchNoticeExpanded, setIsBatchNoticeExpanded] = useState(false);
   const [showInstanceBreakdown, setShowInstanceBreakdown] = useState(false);
   const [jobsPage, setJobsPage] = useState(1);
@@ -667,6 +670,27 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       await loadOverview(true, false);
     } catch (err: any) {
       setErrorBanner(err?.message || `Failed to discard checkpoint for "${job.title}".`);
+    } finally {
+      if (mountedRef.current) setJobBusy(stableKey, false);
+    }
+  };
+
+  const handleStopAndArchiveJob = async (job: UnifiedImportJobDto) => {
+    const stableKey = getStableJobKey(job);
+    if (!job.jobId || busyJobIds.has(stableKey)) return;
+    setJobBusy(stableKey, true);
+    setConfirmStopArchiveJobId(null);
+    setErrorBanner(null);
+    setNoticeBanner(null);
+    try {
+      await stopAndArchiveBookImportJob(job.jobId);
+      setNoticeBanner(
+        `Stopped "${job.title}" — marked unresumable and automatically archived.`,
+      );
+      void syncImportQueueFromCloud({ force: true });
+      await loadOverview(true, false);
+    } catch (err: any) {
+      setErrorBanner(err?.message || `Failed to stop and archive "${job.title}".`);
     } finally {
       if (mountedRef.current) setJobBusy(stableKey, false);
     }
@@ -2012,6 +2036,7 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
             const canRunBackground =
               Boolean(job.jobId) &&
               job.hasScratchCheckpoint &&
+              !job.unresumable &&
               !job.backgroundRunning &&
               !job.isCurrentBatch &&
               !anotherJobRunningForSameBook &&
@@ -2019,12 +2044,18 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
 
             const canPublish =
               job.status === "awaiting_review" &&
+              !job.unresumable &&
               Boolean(job.jobId || (job.isCurrentBatch && job.batchItemId));
 
             const canRetryBatchItem =
               Boolean(job.isCurrentBatch && job.batchItemId) &&
               !currentBatchRunning &&
               (job.status === "failed" || job.status === "skipped");
+
+            const canStopAndArchive =
+              Boolean(job.jobId) &&
+              !job.unresumable &&
+              job.status !== "completed";
 
             const canDiscard =
               Boolean(job.jobId) &&
@@ -2280,6 +2311,52 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                         )}
                       </button>
                     )}
+
+                    {canStopAndArchive &&
+                      (confirmStopArchiveJobId === job.jobId ? (
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => void handleStopAndArchiveJob(job)}
+                            className="h-7 px-2 text-[11px] font-semibold rounded-md bg-rose-700 hover:bg-rose-800 text-white whitespace-nowrap cursor-pointer"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin mr-1" />
+                            ) : null}
+                            Confirm Stop &amp; Archive
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmStopArchiveJobId(null)}
+                            className={cn("text-[11px] px-1.5 py-1 cursor-pointer", mutedText)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setConfirmDiscardJobId(null);
+                            setConfirmStopArchiveJobId(job.jobId || null);
+                          }}
+                          title="Permanently stop this job, mark it unresumable, and automatically archive it"
+                          className={cn(
+                            "h-7 px-2 text-[11px] font-medium rounded-md gap-1 whitespace-nowrap shrink-0 cursor-pointer",
+                            isDarkMode
+                              ? "bg-rose-950/30 border-rose-800/50 text-rose-300 hover:bg-rose-950/60"
+                              : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100",
+                          )}
+                        >
+                          <Ban className="w-3 h-3" />
+                          <span>Stop &amp; Archive</span>
+                        </Button>
+                      ))}
 
                     {canDiscard &&
                       (confirmDiscardJobId === job.jobId ? (

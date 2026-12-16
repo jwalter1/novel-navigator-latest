@@ -369,6 +369,12 @@ export async function publishScratchJobAtomically(
   if (!plan) {
     throw new Error("Import draft not found in S3 scratch.");
   }
+  if (plan.unresumable || plan.invalidatedAt) {
+    throw ctx.createHttpError(
+      409,
+      "This import job was permanently stopped and archived (unresumable). Start a new import instead.",
+    );
+  }
   if (!SAFE_NOVEL_ID_RE.test(plan.novelId)) {
     throw new Error("Invalid novelId.");
   }

@@ -619,6 +619,8 @@ export interface ClientImportJobSnapshot {
   updatedAt: number;
   finishedAt: number | null;
   hasScratchCheckpoint: boolean;
+  unresumable?: boolean;
+  archived?: boolean;
   statusRecordS3Key?: string;
   options: ImportPipelineOptions;
   estimate: ImportCostEstimate;
@@ -963,15 +965,51 @@ export async function getBookImportJob(
 
 export async function cancelBookImportJob(
   jobId: string,
+  opts?: { unresumable?: boolean; reason?: string },
 ): Promise<ClientImportJobSnapshot> {
+  const hasBody = Boolean(opts && (opts.unresumable !== undefined || opts.reason));
   const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/cancel`, {
     method: "POST",
+    ...(hasBody
+      ? {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(opts?.unresumable !== undefined ? { unresumable: opts.unresumable } : {}),
+            ...(opts?.reason ? { reason: opts.reason } : {}),
+          }),
+        }
+      : {}),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data?.success) {
-    throw new Error(data?.error || "Failed to pause import job");
+    throw new Error(
+      data?.error ||
+        (opts?.unresumable
+          ? "Failed to stop and archive import job"
+          : "Failed to pause import job"),
+    );
   }
   return data.job as ClientImportJobSnapshot;
+}
+
+export async function stopAndArchiveBookImportJob(
+  jobId: string,
+  reason?: string,
+): Promise<{ job: ClientImportJobSnapshot; archived: boolean; unresumable: boolean }> {
+  const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/stop-unresumable`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(reason ? { reason } : {}),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to stop and archive import job");
+  }
+  return {
+    job: data.job as ClientImportJobSnapshot,
+    archived: Boolean(data.archived),
+    unresumable: Boolean(data.unresumable),
+  };
 }
 
 export async function discardBookImportJob(jobId: string): Promise<void> {
@@ -1957,6 +1995,7 @@ export interface UnifiedImportJobDto {
   updatedAt: number;
   finishedAt: number | null;
   hasScratchCheckpoint: boolean;
+  unresumable?: boolean;
   backgroundRunning: boolean;
   sourceUrl?: string;
   error: string | null;

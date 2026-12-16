@@ -411,6 +411,8 @@ export interface ImportJobSnapshot {
   updatedAt: number;
   finishedAt: number | null;
   hasScratchCheckpoint: boolean;
+  unresumable?: boolean;
+  archived?: boolean;
   statusRecordS3Key?: string;
   options: ImportPipelineOptions;
   estimate: ImportCostEstimate;
@@ -545,6 +547,7 @@ export interface ScratchPlanState {
   stageHistory?: Record<string, ImportStageRecord>;
   errors?: ImportErrorQueueEntry[];
   sourceParseReport?: CachedAnalysisEntry["sourceParseReport"] | null;
+  unresumable?: boolean;
   invalidatedAt?: number | null;
   invalidatedReason?: string | null;
   supersededByJobId?: string | null;
@@ -755,7 +758,7 @@ function buildJobStatusRecord(
     updatedAt: plan.updatedAt,
     finishedAt: plan.finishedAt,
     lastCheckpointAt: new Date(plan.updatedAt || Date.now()).toISOString(),
-    hasScratchCheckpoint,
+    hasScratchCheckpoint: hasScratchCheckpoint && !plan.unresumable && !plan.invalidatedAt,
     totalChapters: plan.totalChapters,
     completedChapterIndices: [...(plan.completedChapterIndices || [])],
     abridgedCompletedIndices: [...(plan.abridgedCompletedIndices || [])],
@@ -767,6 +770,7 @@ function buildJobStatusRecord(
     error: plan.error,
     errors: Array.isArray(plan.errors) ? [...plan.errors] : [],
     logs: Array.isArray(plan.logs) ? [...plan.logs] : [],
+    ...(plan.unresumable ? { unresumable: true } : {}),
     ...(plan.invalidatedAt ? { invalidatedAt: plan.invalidatedAt } : {}),
     ...(plan.invalidatedReason ? { invalidatedReason: plan.invalidatedReason } : {}),
     ...(plan.supersededByJobId ? { supersededByJobId: plan.supersededByJobId } : {}),
@@ -1473,7 +1477,7 @@ async function invalidateScratchAndArchivedJob(
           completedChapters: updatedPlan.completedChapterIndices?.length || 0,
           totalChapters: updatedPlan.totalChapters || 0,
           actualCostUsd: updatedPlan.actualCostUsd || 0,
-          hasScratchCheckpoint: true,
+          hasScratchCheckpoint: !updatedPlan.unresumable,
           invalidatedAt,
           startedAt: updatedPlan.startedAt,
           updatedAt: updatedPlan.updatedAt,
@@ -1641,7 +1645,14 @@ async function listScratchPlansFromS3(
               statusJson: statusRec,
             }).catch(() => {});
           }
-          if (p.invalidatedAt) {
+          if (p.unresumable && !p.invalidatedAt) {
+            const inv = await invalidateScratchAndArchivedJob(client, bucket, p.jobId, {
+              reason: p.invalidatedReason || "Automatically archived unresumable import job",
+              existingPlan: p,
+            }).catch(() => null);
+            p.invalidatedAt = inv?.invalidatedAt ?? Date.now();
+          }
+          if (p.invalidatedAt || p.unresumable) {
             knownInvalidatedScratchJobIds.add(jobId);
           } else {
             knownInvalidatedScratchJobIds.delete(jobId);
@@ -1996,7 +2007,9 @@ async function buildSnapshotFromPlan(
     startedAt: plan.startedAt,
     updatedAt: plan.updatedAt,
     finishedAt: plan.finishedAt,
-    hasScratchCheckpoint: true,
+    hasScratchCheckpoint: !plan.unresumable && !plan.invalidatedAt,
+    ...(plan.unresumable ? { unresumable: true } : {}),
+    ...(plan.invalidatedAt ? { archived: true } : {}),
     statusRecordS3Key: scratchKey(plan.jobId, "status.json"),
     options: plan.options,
     estimate: plan.estimate,
@@ -2959,6 +2972,19 @@ async function executeOneImportStep(
     quotaCtx.jobId = plan.jobId;
     quotaCtx.novelId = plan.novelId;
     quotaCtx.title = plan.title;
+  }
+
+  if (plan.unresumable || plan.invalidatedAt) {
+    if (plan.unresumable && !plan.invalidatedAt) {
+      await invalidateScratchAndArchivedJob(s3Client, bucket, jobId, {
+        reason: plan.invalidatedReason || "Automatically archived unresumable import job",
+        existingPlan: plan,
+      }).catch(() => {});
+    }
+    throw new PipelineHttpError(
+      409,
+      "This import job was permanently stopped and archived (unresumable). Start a new import instead.",
+    );
   }
 
   if (plan.status === "completed" || plan.status === "awaiting_review") {
@@ -6617,6 +6643,160 @@ async function cancelBookImportJobInternal(
   return buildSnapshotFromPlan(s3Client, bucket, plan, false);
 }
 
+/**
+ * Permanently stops an import job, marks it unresumable, and automatically
+ * archives it so it can never be resumed and no longer clutters active jobs.
+ */
+async function stopAndArchiveUnresumableJobInternal(
+  deps: BookImportPipelineDeps,
+  jobId: string,
+  reasonMessage?: string,
+): Promise<{ job: ImportJobSnapshot; archived: boolean; unresumable: boolean }> {
+  if (!SAFE_JOB_ID_RE.test(jobId)) {
+    throw new PipelineHttpError(400, "Invalid job ID");
+  }
+  const s3Client = deps.getS3Client();
+  const bucket = deps.getS3Bucket();
+  if (!s3Client || !bucket) {
+    throw new PipelineHttpError(503, "S3 not configured");
+  }
+
+  const plan = await loadScratchPlan(s3Client, bucket, jobId);
+  if (!plan) {
+    const existingArchive = await loadJobStatusRecordFromS3(s3Client, bucket, jobId).catch(
+      () => null,
+    );
+    if (!existingArchive) {
+      throw new PipelineHttpError(404, "Import job not found");
+    }
+    if (existingArchive.status === "completed") {
+      throw new PipelineHttpError(409, "Completed import jobs cannot be stopped.");
+    }
+    const archiveReason =
+      reasonMessage?.trim() || "Permanently stopped and marked unresumable by admin";
+    await invalidateArchivedStatusOnly(s3Client, bucket, jobId, {
+      reason: archiveReason,
+      existingArchive: {
+        ...existingArchive,
+        status: "cancelled",
+        unresumable: true,
+        hasScratchCheckpoint: false,
+        finishedAt: existingArchive.finishedAt || Date.now(),
+        stageLabel: "Stopped (unresumable) — archived",
+        error: null,
+      },
+    }).catch(() => {});
+    await resolveJobErrorsInS3(
+      { getS3Client: () => s3Client, getS3Bucket: () => bucket },
+      jobId,
+    ).catch(() => {});
+    const now = Date.now();
+    return {
+      archived: true,
+      unresumable: true,
+      job: {
+        jobId: existingArchive.jobId,
+        novelId: existingArchive.novelId,
+        ...(existingArchive.isReimport ? { isReimport: true } : {}),
+        title: existingArchive.title,
+        author: existingArchive.author,
+        status: "cancelled",
+        stage: existingArchive.stage,
+        lastResumableStage: existingArchive.lastResumableStage,
+        stageLabel: "Stopped (unresumable) — archived",
+        progressPercent: existingArchive.progressPercent,
+        resumeCount: existingArchive.resumeCount,
+        completedChapters: existingArchive.completedChapterIndices?.length || 0,
+        abridgedCompletedChapters: existingArchive.abridgedCompletedIndices?.length || 0,
+        totalChapters: existingArchive.totalChapters,
+        startedAt: existingArchive.startedAt,
+        updatedAt: now,
+        finishedAt: existingArchive.finishedAt || now,
+        hasScratchCheckpoint: false,
+        unresumable: true,
+        archived: true,
+        options: existingArchive.options,
+        estimate: {
+          currency: "USD",
+          lowUsd: existingArchive.actualCostUsd || 0,
+          expectedUsd: existingArchive.actualCostUsd || 0,
+          highUsd: existingArchive.actualCostUsd || 0,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          estimatedDurationSeconds: 0,
+          estimatedS3StorageKb: 0,
+          effectiveChapterCount: existingArchive.totalChapters,
+          effectiveWordCount: 0,
+          lineItems: [],
+          pricingDisclaimer: "Restored from archived S3 status record.",
+        },
+        actualUsage: {
+          textInputTokens: 0,
+          textOutputTokens: 0,
+          textThinkingTokens: 0,
+          imageCount: 0,
+          embeddingTokens: 0,
+          s3PutCount: 0,
+          s3BytesUploaded: 0,
+          firestoreWrites: 0,
+        },
+        actualCostUsd: existingArchive.actualCostUsd || 0,
+        logs: [
+          ...(existingArchive.logs || []),
+          `[${new Date(now).toISOString()}] ${archiveReason} — automatically archived.`,
+        ],
+        error: null,
+        reviewDraft: null,
+        result: null,
+      },
+    };
+  }
+
+  if (plan.status === "completed") {
+    throw new PipelineHttpError(409, "Completed import jobs cannot be stopped.");
+  }
+
+  const now = Date.now();
+  const archiveReason =
+    reasonMessage?.trim() || "Permanently stopped and marked unresumable by admin";
+
+  plan.status = "cancelled";
+  plan.unresumable = true;
+  plan.error = null;
+  plan.finishedAt = now;
+  plan.updatedAt = now;
+  plan.stageLabel = "Stopped (unresumable) — archived";
+  appendPlanLog(
+    plan,
+    `${archiveReason} — automatically archived (cannot be resumed).`,
+  );
+
+  // Automatically archive the unresumable job in Neon & S3 so it leaves active/resumable views
+  const inv = await invalidateScratchAndArchivedJob(s3Client, bucket, jobId, {
+    reason: archiveReason,
+    existingPlan: plan,
+  });
+  plan.invalidatedAt = inv.invalidatedAt;
+  plan.invalidatedReason = archiveReason;
+
+  await resolveJobErrorsInS3(
+    { getS3Client: () => s3Client, getS3Bucket: () => bucket },
+    jobId,
+  ).catch(() => {});
+
+  // Return non-reimport queue item back to "queued" so it isn't left stranded in "In Process"
+  if (!plan.isReimport) {
+    await markImportQueueMatchingBookQueuedInNeon({
+      queueItemId: plan.queueItemId,
+      title: plan.title,
+      author: plan.author,
+    }).catch(() => {});
+  }
+
+  const snap = await buildSnapshotFromPlan(s3Client, bucket, plan, false);
+  return { job: snap, archived: true, unresumable: true };
+}
+
 async function getBookImportJobInternal(
   deps: BookImportPipelineDeps,
   jobId: string,
@@ -8265,7 +8445,12 @@ export function registerBookImportRoutes(
             startedAt: archived.startedAt,
             updatedAt: archived.updatedAt,
             finishedAt: archived.finishedAt,
-            hasScratchCheckpoint: archived.hasScratchCheckpoint,
+            hasScratchCheckpoint:
+              Boolean(archived.hasScratchCheckpoint) &&
+              !archived.unresumable &&
+              !archived.invalidatedAt,
+            ...(archived.unresumable ? { unresumable: true } : {}),
+            ...(archived.invalidatedAt ? { archived: true } : {}),
             statusRecordS3Key: archived.hasScratchCheckpoint
               ? scratchKey(archived.jobId, "status.json")
               : statusArchiveKey(archived.jobId),
@@ -8800,21 +8985,73 @@ export function registerBookImportRoutes(
     },
   );
 
-  // Admin: Pause / cancel an active job (keeps S3 scratch checkpoints intact for later resume or discard)
+  // Admin: Pause / cancel an active job (keeps S3 scratch checkpoints intact for later resume or discard),
+  // OR permanently stop, mark unresumable, and automatically archive when { unresumable: true } is passed.
   app.post(
     "/api/import/jobs/:jobId/cancel",
     requireAdminMiddleware,
     async (req: Request, res: Response) => {
       const jobId = String(req.params.jobId || "").trim();
+      const unresumable = Boolean(req.body?.unresumable);
+      const reason =
+        typeof req.body?.reason === "string" && req.body.reason.trim()
+          ? req.body.reason.trim()
+          : undefined;
       try {
+        if (unresumable) {
+          await headlessWorker.detachOrSkipJobIfInBatch(jobId);
+          const result = await stopAndArchiveUnresumableJobInternal(deps, jobId, reason);
+          invalidateOverviewCache();
+          return res.json({
+            success: true,
+            archived: result.archived,
+            unresumable: result.unresumable,
+            job: result.job,
+          });
+        }
         headlessWorker.stopSingleJobBackground(jobId);
-        const snap = await cancelBookImportJobInternal(deps, jobId);
+        const snap = await cancelBookImportJobInternal(deps, jobId, reason);
+        invalidateOverviewCache();
         return res.json({ success: true, job: snap });
       } catch (err: any) {
         const status = err instanceof PipelineHttpError ? err.status : 500;
         return res.status(status).json({
           success: false,
-          error: err?.message || "Failed to pause import job",
+          error:
+            err?.message ||
+            (unresumable
+              ? "Failed to stop and archive import job"
+              : "Failed to pause import job"),
+        });
+      }
+    },
+  );
+
+  // Admin: Permanently stop an import job, mark it unresumable, and automatically archive it
+  app.post(
+    "/api/import/jobs/:jobId/stop-unresumable",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      const reason =
+        typeof req.body?.reason === "string" && req.body.reason.trim()
+          ? req.body.reason.trim()
+          : undefined;
+      try {
+        await headlessWorker.detachOrSkipJobIfInBatch(jobId);
+        const result = await stopAndArchiveUnresumableJobInternal(deps, jobId, reason);
+        invalidateOverviewCache();
+        return res.json({
+          success: true,
+          archived: result.archived,
+          unresumable: result.unresumable,
+          job: result.job,
+        });
+      } catch (err: any) {
+        const status = err instanceof PipelineHttpError ? err.status : 500;
+        return res.status(status).json({
+          success: false,
+          error: err?.message || "Failed to stop and archive import job",
         });
       }
     },

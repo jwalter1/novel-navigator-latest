@@ -314,6 +314,7 @@ export interface ImportJobStatusRecord {
   error: string | null;
   errors: ImportErrorQueueEntry[];
   logs: string[];
+  unresumable?: boolean;
   invalidatedAt?: number | null;
   invalidatedReason?: string | null;
   supersededByJobId?: string | null;

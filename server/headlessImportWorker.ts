@@ -301,6 +301,7 @@ export interface HeadlessJobSnapshotLike {
   completedChapters: number;
   totalChapters: number;
   hasScratchCheckpoint: boolean;
+  unresumable?: boolean;
   actualCostUsd: number;
   logs: string[];
   error: string | null;
@@ -6187,6 +6188,14 @@ export class HeadlessImportWorker {
       err.status = 404;
       throw err;
     }
+    if (existingJob.unresumable) {
+      const err: any = new Error(
+        "This import job was permanently stopped and archived (unresumable). Start a new import instead.",
+      );
+      err.status = 409;
+      err.code = "JOB_UNRESUMABLE";
+      throw err;
+    }
     if (existingJob.status === "completed") {
       return { job: existingJob, backgroundRunning: false };
     }
@@ -6487,6 +6496,23 @@ export class HeadlessImportWorker {
         this.pauseItemIds.add(entry.item.id);
       }
     }
+  }
+
+  public async detachOrSkipJobIfInBatch(jobId: string): Promise<boolean> {
+    this.stopSingleJobBackground(jobId);
+    await this.ensureStateLoaded(true).catch(() => {});
+    const matchingEntries = this.state.items.filter(
+      (entry) =>
+        entry.jobId === jobId &&
+        !entry.supersededByBatchId &&
+        entry.status !== "completed" &&
+        entry.status !== "skipped",
+    );
+    if (matchingEntries.length === 0) return false;
+    for (const entry of matchingEntries) {
+      await this.skipItem(entry.item.id).catch(() => {});
+    }
+    return true;
   }
 
   /**
