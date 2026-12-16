@@ -6492,7 +6492,7 @@ export class HeadlessImportWorker {
                     jobId,
                     haltEvent
                       ? `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`
-                      : "Paused by admin (S3 checkpoints preserved).",
+                      : "Paused by admin after in-flight step finished (S3 checkpoints preserved).",
                   )
                   .catch(() => {});
               }

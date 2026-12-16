@@ -514,9 +514,19 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
       try {
         if (!alreadyRunningOnServer) {
-          const started = await runBookImportJobInBackground(jobId);
-          if (mountedRef.current) {
-            setActiveJob(started.job);
+          try {
+            const started = await runBookImportJobInBackground(jobId);
+            if (mountedRef.current) {
+              setActiveJob(started.job);
+            }
+          } catch (startErr: any) {
+            const msg = String(startErr?.message || "");
+            const isSameJobAlreadyRunningRemotely =
+              msg.includes(`(${jobId})`) && /already running/i.test(msg);
+            if (!isSameJobAlreadyRunningRemotely) {
+              throw startErr;
+            }
+            // Same jobId is already running on another worker instance — attach to live polling.
           }
         }
 
@@ -889,13 +899,23 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
   const handlePauseJob = async () => {
     if (!activeJob) return;
-    pauseRequestedRef.current = true;
     setIsPausingJob(true);
     try {
       const updated = await cancelBookImportJob(activeJob.jobId);
-      setActiveJob(updated);
-      await refreshScratchJobs();
+      if (updated) {
+        setActiveJob(updated);
+      }
+      // If the job is still running (finishing its in-flight step), keep polling so the user
+      // sees the in-flight step complete and transition cleanly to Paused.
+      if (updated?.status === "cancelled") {
+        pauseRequestedRef.current = true;
+        setIsPausingJob(false);
+        await refreshScratchJobs();
+      } else if (!isSteppingRef.current) {
+        void driveJobSteps(activeJob.jobId, true);
+      }
     } catch (err: any) {
+      setIsPausingJob(false);
       setErrorMessage(err?.message || "Failed to pause import job.");
     }
   };

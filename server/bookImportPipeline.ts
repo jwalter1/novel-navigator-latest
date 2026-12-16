@@ -9287,10 +9287,33 @@ export function registerBookImportRoutes(
             job: result.job,
           });
         }
+        const isJobCurrentlyInFlight =
+          headlessWorker.isJobBackgroundRunning(jobId) ||
+          activeStepLocks.has(jobId) ||
+          (isImportNeonReady()
+            ? await hasActiveDistributedLockForJobInNeon(jobId).catch(() => false)
+            : false);
         headlessWorker.stopSingleJobBackground(jobId);
+        if (isJobCurrentlyInFlight) {
+          // Let the in-flight step finish and save its checkpoints cleanly without racing
+          // on plan.json; the background runner will stop spawning new steps and mark the
+          // job paused as soon as the active step completes.
+          const currentSnap = await getBookImportJobInternal(deps, jobId);
+          invalidateOverviewCache();
+          return res.json({
+            success: true,
+            pausing: true,
+            job: currentSnap
+              ? {
+                  ...currentSnap,
+                  stageLabel: `Pausing — finishing in-flight step (${currentSnap.stageLabel})`,
+                }
+              : null,
+          });
+        }
         const snap = await cancelBookImportJobInternal(deps, jobId, reason);
         invalidateOverviewCache();
-        return res.json({ success: true, job: snap });
+        return res.json({ success: true, pausing: false, job: snap });
       } catch (err: any) {
         const status = err instanceof PipelineHttpError ? err.status : 500;
         return res.status(status).json({
