@@ -32,6 +32,7 @@ import {
   type ApiCostCallContext,
 } from "./apiCostTracker.ts";
 import {
+  isValidTextAiModelId,
   refreshTextAiModelSettingsIfStale,
   resolveEffectiveTextModel,
 } from "./textAiModelConfig.ts";
@@ -361,8 +362,18 @@ let distributedChapterDispatcher:
   | ((params: {
       jobId: string;
       chapterIndex: number;
+      maxInstances?: number | null;
     }) => Promise<DistributedChapterDispatchResult | null>)
   | null = null;
+
+export function normalizeImportMaxInstances(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "" || raw === "auto") {
+    return null;
+  }
+  const n = typeof raw === "number" ? raw : Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.max(1, Math.min(10, Math.floor(n)));
+}
 
 export interface BookImportPipelineDeps {
   getGenAI: () => GoogleGenAI | null;
@@ -501,6 +512,7 @@ export interface ImportJobSnapshot {
   actualUsage: ActualUsageTracker;
   actualCostUsd: number;
   activeTextModel?: string;
+  textModelSetAt?: number;
   logs: string[];
   error: string | null;
   errors?: ImportErrorQueueEntry[];
@@ -557,6 +569,7 @@ export interface ScratchPlanState {
   actualUsage: ActualUsageTracker;
   actualCostUsd: number;
   activeTextModel?: string;
+  textModelSetAt?: number;
   logs: string[];
   error: string | null;
 
@@ -3101,6 +3114,11 @@ async function executeOneImportStep(
     quotaCtx.jobId = plan.jobId;
     quotaCtx.novelId = plan.novelId;
     quotaCtx.title = plan.title;
+    quotaCtx.textModelOverride = isValidTextAiModelId(plan.options?.textModel)
+      ? plan.options.textModel
+      : null;
+    quotaCtx.textModelSetAt =
+      typeof plan.textModelSetAt === "number" ? plan.textModelSetAt : plan.startedAt ?? null;
   }
 
   if (plan.unresumable || plan.invalidatedAt) {
@@ -3188,6 +3206,11 @@ async function executeOneImportStep(
     inImport: true,
     searchGrounded: false,
     imageCall: false,
+    jobTextModelOverride: isValidTextAiModelId(plan.options?.textModel)
+      ? plan.options.textModel
+      : null,
+    jobTextModelSetAt:
+      typeof plan.textModelSetAt === "number" ? plan.textModelSetAt : plan.startedAt ?? null,
   });
   if (plan.activeTextModel && plan.activeTextModel !== effectiveTextRoute.model) {
     appendPlanLog(
@@ -3705,17 +3728,27 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
         }),
       };
       if (batch.length > 0) {
+        const jobMaxInstances = normalizeImportMaxInstances(plan.options.maxInstances);
         const shouldTryRemoteDispatch =
           batch.length > 1 &&
           plan.options.parallelChapters === true &&
+          jobMaxInstances !== 1 &&
           Boolean(distributedChapterDispatcher);
 
         await Promise.all(
           batch.map(async (idx, batchPos) => {
-            if (shouldTryRemoteDispatch && batchPos > 0 && distributedChapterDispatcher) {
+            const withinInstanceCap =
+              jobMaxInstances === null || batchPos < jobMaxInstances;
+            if (
+              shouldTryRemoteDispatch &&
+              batchPos > 0 &&
+              withinInstanceCap &&
+              distributedChapterDispatcher
+            ) {
               const remoteResult = await distributedChapterDispatcher({
                 jobId,
                 chapterIndex: idx,
+                maxInstances: jobMaxInstances,
               }).catch(() => null);
               if (remoteResult) {
                 doneSet.add(idx);
@@ -5611,6 +5644,12 @@ async function analyzeBookSourceInternalImpl(
     ...(typeof options?.chapterConcurrency === "number"
       ? { chapterConcurrency: normalizeChapterConcurrency(options.chapterConcurrency) }
       : {}),
+    ...(options?.maxInstances !== undefined
+      ? { maxInstances: normalizeImportMaxInstances(options.maxInstances) }
+      : {}),
+    ...(isValidTextAiModelId(options?.textModel)
+      ? { textModel: options.textModel }
+      : {}),
   };
 
   const estimate = estimateImportCost(metrics, normalizedOptions, {
@@ -6221,6 +6260,12 @@ async function createBookImportJobInternal(
     ...(typeof options?.chapterConcurrency === "number"
       ? { chapterConcurrency: normalizeChapterConcurrency(options.chapterConcurrency) }
       : {}),
+    ...(options?.maxInstances !== undefined
+      ? { maxInstances: normalizeImportMaxInstances(options.maxInstances) }
+      : {}),
+    ...(isValidTextAiModelId(options?.textModel)
+      ? { textModel: options.textModel }
+      : {}),
   };
 
   const targetChapters =
@@ -6446,6 +6491,7 @@ async function createBookImportJobInternal(
       firestoreWrites: 0,
     },
     actualCostUsd: 0,
+    ...(normalizedOptions.textModel ? { textModelSetAt: Date.now() } : {}),
     logs: [],
     error: null,
     title: finalTitle,
@@ -9372,7 +9418,7 @@ export function registerBookImportRoutes(
   );
 
   // Register distributed parallel chapter dispatcher for ready cluster instances
-  distributedChapterDispatcher = async ({ jobId, chapterIndex }) => {
+  distributedChapterDispatcher = async ({ jobId, chapterIndex, maxInstances }) => {
     const token = getInternalWorkerToken();
     const baseUrl = headlessWorker.getServiceBaseUrl();
     if (!token || !baseUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(baseUrl)) {
@@ -9380,7 +9426,16 @@ export function registerBookImportRoutes(
     }
     const availability = await headlessWorker.getClusterAvailability().catch(() => null);
     if (!availability || !availability.distributedMode) return null;
-    if (availability.maxInstances === 1) return null;
+    const jobCap = normalizeImportMaxInstances(maxInstances);
+    const clusterCap =
+      typeof availability.maxInstances === "number" && availability.maxInstances > 0
+        ? availability.maxInstances
+        : null;
+    const effectiveMaxInstances =
+      jobCap !== null && clusterCap !== null
+        ? Math.min(jobCap, clusterCap)
+        : (jobCap ?? clusterCap);
+    if (effectiveMaxInstances === 1) return null;
     if (availability.totalInstances <= 1) return null;
 
     const controller = new AbortController();
@@ -9491,15 +9546,25 @@ export function registerBookImportRoutes(
       // Ensure distributed chapter workers immediately reflect any mid-import Text AI model update.
       await refreshTextAiModelSettingsIfStale({ force: true });
 
-      const chapter = await runWithImportContext({ jobId, source: "step" }, () =>
-        generateOneStructuredChapter({
-          gAI,
-          plan: localPlanClone,
-          characters,
-          rawChapter,
-          chapterIndex,
-          adaptationSynopsis: source.adaptationSynopsis,
-        }),
+      const chapter = await runWithImportContext(
+        {
+          jobId,
+          source: "step",
+          textModelOverride: isValidTextAiModelId(plan.options?.textModel)
+            ? plan.options.textModel
+            : null,
+          textModelSetAt:
+            typeof plan.textModelSetAt === "number" ? plan.textModelSetAt : plan.startedAt ?? null,
+        },
+        () =>
+          generateOneStructuredChapter({
+            gAI,
+            plan: localPlanClone,
+            characters,
+            rawChapter,
+            chapterIndex,
+            adaptationSynopsis: source.adaptationSynopsis,
+          }),
       );
 
       await s3WriteJson(

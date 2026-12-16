@@ -5,6 +5,8 @@ export interface ImportQuotaContext {
   novelId?: string;
   title?: string;
   source?: string;
+  textModelOverride?: string | null;
+  textModelSetAt?: number | null;
 }
 
 export interface ImportQuotaHaltEvent {
@@ -147,6 +149,8 @@ export function runWithImportContext<T>(
     novelId: ctx.novelId ?? parent?.novelId,
     title: ctx.title ?? parent?.title,
     source: ctx.source ?? parent?.source,
+    textModelOverride: ctx.textModelOverride ?? parent?.textModelOverride,
+    textModelSetAt: ctx.textModelSetAt ?? parent?.textModelSetAt,
   };
   return importQuotaContextStorage.run(merged, fn);
 }

@@ -303,25 +303,57 @@ export interface ResolvedTextModelRoute {
   overridden: boolean;
 }
 
+export function isValidTextAiModelId(value: unknown): value is TextAiModelId {
+  return typeof value === "string" && VALID_TEXT_MODELS.has(value as TextAiModelId);
+}
+
 /**
  * Resolves the effective text model for a Gemini `generateContent` / `generateContentStream` call.
  * Leaves image, TTS, video, embedding, and Google-Search-grounded calls untouched on Gemini.
+ *
+ * When `inImport` is true and a job-level `jobTextModelOverride` was selected at import creation
+ * (e.g. in the Cost Estimation window), that model is used unless the server-wide Text AI Model
+ * Settings were updated more recently than `jobTextModelSetAt` — so mid-import server-wide updates
+ * still switch in-process jobs seamlessly.
  */
 export function resolveEffectiveTextModel(params: {
   requestedModel: string;
   inImport: boolean;
   searchGrounded: boolean;
   imageCall: boolean;
+  jobTextModelOverride?: string | null;
+  jobTextModelSetAt?: number | null;
 }): ResolvedTextModelRoute {
-  const { requestedModel, inImport, searchGrounded, imageCall } = params;
+  const {
+    requestedModel,
+    inImport,
+    searchGrounded,
+    imageCall,
+    jobTextModelOverride,
+    jobTextModelSetAt,
+  } = params;
   if (imageCall || searchGrounded || !isStandardTextGeminiModel(requestedModel)) {
     return { provider: "gemini", model: requestedModel, overridden: false };
   }
 
-  const targetModel: TextAiModelId =
+  let targetModel: TextAiModelId =
     inImport && currentSettings.importPipelineTextModel !== "inherit"
       ? currentSettings.importPipelineTextModel
       : currentSettings.defaultTextModel;
+
+  if (inImport && isValidTextAiModelId(jobTextModelOverride)) {
+    const serverUpdatedAtMs = currentSettings.updatedAt
+      ? Date.parse(currentSettings.updatedAt)
+      : Number.NaN;
+    const serverUpdatedMoreRecently =
+      typeof jobTextModelSetAt === "number" &&
+      Number.isFinite(jobTextModelSetAt) &&
+      Number.isFinite(serverUpdatedAtMs) &&
+      serverUpdatedAtMs > jobTextModelSetAt;
+    if (!serverUpdatedMoreRecently) {
+      targetModel = jobTextModelOverride;
+    }
+  }
 
   if (OPENAI_TEXT_MODELS.has(targetModel)) {
     if (!hasOpenAiTextApiKey()) {

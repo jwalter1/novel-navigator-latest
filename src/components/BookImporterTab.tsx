@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
   DollarSign,
   ExternalLink,
   Eye,
@@ -75,9 +76,13 @@ import {
   formatCompactNumber,
   formatEstimatedDuration,
   formatUsd,
+  IMPORT_TEXT_MODEL_OPTIONS,
+  resolveImportTextModelOption,
   type ImportBookMode,
   type ImportPipelineOptions,
+  type ImportTextModelId,
 } from "../lib/importCostEstimator";
+import { apiFetch } from "../lib/apiAuthFetch";
 import {
   findDuplicateQueueItem,
   getImportQueueItems,
@@ -304,7 +309,38 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     maxChapters: null,
     parallelChapters: false,
     chapterConcurrency: 4,
+    maxInstances: null,
+    textModel: null,
   });
+
+  // Server-wide Text AI Model Settings (for default label & live cost estimation)
+  const [serverDefaultImportModel, setServerDefaultImportModel] =
+    useState<ImportTextModelId>("gemini-4-hydrogen");
+  const [hasOpenAiKey, setHasOpenAiKey] = useState<boolean>(true);
+
+  useEffect(() => {
+    let active = true;
+    apiFetch("/api/admin/ai-model-settings")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const effectiveModel =
+          data.settings?.importPipelineTextModel &&
+          data.settings.importPipelineTextModel !== "inherit"
+            ? data.settings.importPipelineTextModel
+            : data.settings?.defaultTextModel;
+        if (typeof effectiveModel === "string" && effectiveModel) {
+          setServerDefaultImportModel(resolveImportTextModelOption(effectiveModel).id);
+        }
+        if (data.credentials && typeof data.credentials.hasOpenAiApiKey === "boolean") {
+          setHasOpenAiKey(data.credentials.hasOpenAiApiKey);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Authoritative Original-Language Verbatim Source Discovery UI state
   const [isSearchingOrigLang, setIsSearchingOrigLang] = useState(false);
@@ -827,6 +863,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           ? reimportSnapshot.characterAudit.principalCharacterIds!.length
           : undefined,
       originalPageLength: adaptationResearch?.originalPageLength ?? null,
+      defaultTextModel: serverDefaultImportModel,
     });
   }, [
     analysis,
@@ -835,6 +872,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     reimportOptions.preserveSpritesAndCharacterIds,
     reimportSnapshot,
     adaptationResearch?.originalPageLength,
+    serverDefaultImportModel,
   ]);
 
   const handlePauseJob = async () => {
@@ -4075,26 +4113,55 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     : "Structures multiple chapters and large-chapter chunks concurrently for faster imports."}
                 </p>
                 {options.parallelChapters && options.bookMode !== "editorial_adaptation" && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="text-[11px] font-medium text-[#5c4d3c] dark:text-[#c7baa8]">
-                      Concurrency:
-                    </span>
-                    <select
-                      aria-label="Parallel chapter concurrency"
-                      value={options.chapterConcurrency || 4}
-                      onChange={(e) =>
-                        setOptions((o) => ({
-                          ...o,
-                          chapterConcurrency: Number.parseInt(e.target.value, 10) || 4,
-                        }))
-                      }
-                      className="h-6 px-2 rounded border border-[#c7b392] dark:border-[#3c3229] bg-[#f5efe6] dark:bg-[#231d18] text-[11px] font-mono text-[#21150c] dark:text-[#f5efe6] cursor-pointer"
-                    >
-                      <option value={2}>2 chapters</option>
-                      <option value={4}>4 chapters</option>
-                      <option value={6}>6 chapters</option>
-                      <option value={8}>8 chapters</option>
-                    </select>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-[#5c4d3c] dark:text-[#c7baa8]">
+                        Concurrency:
+                      </span>
+                      <select
+                        aria-label="Parallel chapter concurrency"
+                        value={options.chapterConcurrency || 4}
+                        onChange={(e) =>
+                          setOptions((o) => ({
+                            ...o,
+                            chapterConcurrency: Number.parseInt(e.target.value, 10) || 4,
+                          }))
+                        }
+                        className="h-6 px-2 rounded border border-[#c7b392] dark:border-[#3c3229] bg-[#f5efe6] dark:bg-[#231d18] text-[11px] font-mono text-[#21150c] dark:text-[#f5efe6] cursor-pointer"
+                      >
+                        <option value={2}>2 chapters</option>
+                        <option value={4}>4 chapters</option>
+                        <option value={6}>6 chapters</option>
+                        <option value={8}>8 chapters</option>
+                      </select>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-[#5c4d3c] dark:text-[#c7baa8]">
+                        Max instances:
+                      </span>
+                      <select
+                        aria-label="Parallel max worker instances"
+                        value={options.maxInstances ?? "auto"}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setOptions((o) => ({
+                            ...o,
+                            maxInstances: raw === "auto" ? null : Number.parseInt(raw, 10) || null,
+                          }));
+                        }}
+                        className="h-6 px-2 rounded border border-[#c7b392] dark:border-[#3c3229] bg-[#f5efe6] dark:bg-[#231d18] text-[11px] font-mono text-[#21150c] dark:text-[#f5efe6] cursor-pointer"
+                      >
+                        <option value="auto">Auto (All ready)</option>
+                        <option value={1}>1 (Local only)</option>
+                        <option value={2}>2 instances</option>
+                        <option value={3}>3 instances</option>
+                        <option value={4}>4 instances</option>
+                        <option value={5}>5 instances</option>
+                        <option value={6}>6 instances</option>
+                        <option value={8}>8 instances</option>
+                        <option value={10}>10 instances</option>
+                      </select>
+                    </div>
                   </div>
                 )}
               </div>
@@ -4561,6 +4628,55 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                       : `${liveEstimate.estimatedS3StorageKb} KB`}
                   </div>
                 </div>
+              </div>
+            </div>
+
+            <div className="px-4 py-2.5 border-b border-[#e5dac8] dark:border-[#2e261f] bg-[#f2e8d6]/70 dark:bg-[#1e1914] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cpu className="w-3.5 h-3.5 text-[#8b7355] dark:text-[#d4b88c] shrink-0" />
+                <label
+                  htmlFor="cost-estimator-text-model"
+                  className="text-[11px] font-bold uppercase tracking-wider text-[#5c4d3c] dark:text-[#d4b88c] shrink-0"
+                >
+                  Import Text AI Model
+                </label>
+              </div>
+              <div className="flex flex-col sm:items-end gap-1 flex-1 sm:max-w-md">
+                <select
+                  id="cost-estimator-text-model"
+                  aria-label="Import Text AI Model"
+                  value={options.textModel || "default"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOptions((o) => ({
+                      ...o,
+                      textModel: val === "default" ? null : (val as ImportTextModelId),
+                    }));
+                  }}
+                  className="w-full h-8 px-2.5 rounded bg-[#faf6ee] dark:bg-[#15120f] border border-[#96784e] dark:border-[#3c3229] text-xs font-semibold text-[#21150c] dark:text-[#f5efe6] cursor-pointer"
+                >
+                  <option value="default">
+                    Server Default ({resolveImportTextModelOption(serverDefaultImportModel).shortLabel})
+                  </option>
+                  {IMPORT_TEXT_MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {(() => {
+                  const chosen = resolveImportTextModelOption(
+                    options.textModel || serverDefaultImportModel,
+                  );
+                  if (chosen.provider === "OpenAI" && !hasOpenAiKey) {
+                    return (
+                      <span className="text-[10px] text-amber-800 dark:text-amber-300">
+                        OPENAI_API_KEY is not configured on the server; calls will fall back to Gemini.
+                      </span>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
             </div>
 

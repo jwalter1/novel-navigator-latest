@@ -3,6 +3,84 @@ export type ImportBookMode =
   | 'early_modern_verse'
   | 'editorial_adaptation';
 
+export type ImportTextModelId =
+  | 'gemini-4-hydrogen'
+  | 'gemini-4-neon'
+  | 'gemini-3.5-flash-lite'
+  | 'gpt-6-luna'
+  | 'gpt-6.1-terra'
+  | 'gpt-6.2-sol';
+
+export interface ImportTextModelOption {
+  id: ImportTextModelId;
+  provider: 'Gemini' | 'OpenAI';
+  label: string;
+  shortLabel: string;
+  inputPer1M: number;
+  outputPer1M: number;
+}
+
+export const IMPORT_TEXT_MODEL_OPTIONS: ImportTextModelOption[] = [
+  {
+    id: 'gemini-4-hydrogen',
+    provider: 'Gemini',
+    label: 'Gemini 4 Hydrogen ($1.50 / $7.50 per 1M)',
+    shortLabel: 'Gemini 4 Hydrogen',
+    inputPer1M: 1.5,
+    outputPer1M: 7.5,
+  },
+  {
+    id: 'gemini-4-neon',
+    provider: 'Gemini',
+    label: 'Gemini 4 Neon ($3.00 / $15.00 per 1M)',
+    shortLabel: 'Gemini 4 Neon',
+    inputPer1M: 3.0,
+    outputPer1M: 15.0,
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    provider: 'Gemini',
+    label: 'Gemini 3.5 Flash-Lite ($0.30 / $2.50 per 1M)',
+    shortLabel: 'Gemini 3.5 Flash-Lite',
+    inputPer1M: 0.3,
+    outputPer1M: 2.5,
+  },
+  {
+    id: 'gpt-6-luna',
+    provider: 'OpenAI',
+    label: 'OpenAI GPT-6 Luna ($0.10 / $0.50 per 1M)',
+    shortLabel: 'GPT-6 Luna',
+    inputPer1M: 0.1,
+    outputPer1M: 0.5,
+  },
+  {
+    id: 'gpt-6.1-terra',
+    provider: 'OpenAI',
+    label: 'OpenAI GPT-6.1 Terra ($1.00 / $5.00 per 1M)',
+    shortLabel: 'GPT-6.1 Terra',
+    inputPer1M: 1.0,
+    outputPer1M: 5.0,
+  },
+  {
+    id: 'gpt-6.2-sol',
+    provider: 'OpenAI',
+    label: 'OpenAI GPT-6.2 Sol ($2.00 / $10.00 per 1M)',
+    shortLabel: 'GPT-6.2 Sol',
+    inputPer1M: 2.0,
+    outputPer1M: 10.0,
+  },
+];
+
+export function resolveImportTextModelOption(
+  modelId?: string | null,
+): ImportTextModelOption {
+  const normalized = String(modelId || '').trim();
+  return (
+    IMPORT_TEXT_MODEL_OPTIONS.find((opt) => opt.id === normalized) ||
+    IMPORT_TEXT_MODEL_OPTIONS[0]
+  );
+}
+
 /**
  * Shared bounds for Maximally Expanded Editorial Adaptations (post-1930 copyrighted works).
  * Balances full-arc dramatic depth (multi-scene chapters + rolling continuity) with strict
@@ -196,6 +274,8 @@ export interface ImportPipelineOptions {
   maxChapters?: number | null;
   parallelChapters?: boolean;
   chapterConcurrency?: number;
+  maxInstances?: number | null;
+  textModel?: ImportTextModelId | null;
 }
 
 export interface ImportCostEstimateContext {
@@ -204,6 +284,7 @@ export interface ImportCostEstimateContext {
   estimatedCastSize?: number;
   originalPageLength?: number | null;
   nativeLanguageOnly?: boolean;
+  defaultTextModel?: ImportTextModelId | null;
 }
 
 export interface AnalyzedBookMetrics {
@@ -235,7 +316,7 @@ export interface AnalyzedBookMetrics {
 export interface CostLineItem {
   id: string;
   label: string;
-  provider: 'Gemini' | 'AWS S3' | 'Firebase' | 'ElevenLabs';
+  provider: 'Gemini' | 'OpenAI' | 'AWS S3' | 'Firebase' | 'ElevenLabs';
   modelOrResource: string;
   enabled: boolean;
   inputTokens?: number;
@@ -336,6 +417,11 @@ export function estimateImportCost(
         : Math.max(1, effectiveChapterCount, Math.ceil(effectiveCharCount / MAX_CHAPTER_CHUNK_CHARS));
 
   const nativeOnly = Boolean(context?.nativeLanguageOnly);
+  const activeTextModel = resolveImportTextModelOption(
+    options.textModel || context?.defaultTextModel || 'gemini-4-hydrogen',
+  );
+  const textInputRatePer1M = activeTextModel.inputPer1M;
+  const textOutputRatePer1M = activeTextModel.outputPer1M;
   const lineItems: CostLineItem[] = [];
 
   // 1. Metadata + Short Overview + Genres
@@ -345,13 +431,13 @@ export function estimateImportCost(
   const metaOutputTokens = nativeOnly ? 0 : 850;
   const metaUsd = nativeOnly
     ? 0
-    : (metaInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (metaOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+    : (metaInputTokens / 1_000_000) * textInputRatePer1M +
+      (metaOutputTokens / 1_000_000) * textOutputRatePer1M;
   lineItems.push({
     id: 'metadata',
     label: 'Metadata, Genres & Overview',
-    provider: 'Gemini',
-    modelOrResource: 'gemini-4-hydrogen',
+    provider: activeTextModel.provider,
+    modelOrResource: activeTextModel.id,
     enabled: !nativeOnly,
     inputTokens: metaInputTokens,
     outputTokens: metaOutputTokens,
@@ -368,13 +454,13 @@ export function estimateImportCost(
   const charOutputTokens = nativeOnly ? 0 : 2_400;
   const charUsd = nativeOnly
     ? 0
-    : (charInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (charOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+    : (charInputTokens / 1_000_000) * textInputRatePer1M +
+      (charOutputTokens / 1_000_000) * textOutputRatePer1M;
   lineItems.push({
     id: 'characters',
     label: 'Dramatis Personae Extraction',
-    provider: 'Gemini',
-    modelOrResource: 'gemini-4-hydrogen',
+    provider: activeTextModel.provider,
+    modelOrResource: activeTextModel.id,
     enabled: !nativeOnly,
     inputTokens: charInputTokens,
     outputTokens: charOutputTokens,
@@ -403,8 +489,8 @@ export function estimateImportCost(
 
   const unabridgedUsd = nativeOnly
     ? 0
-    : (unabridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (unabridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd;
+    : (unabridgedInputTokens / 1_000_000) * textInputRatePer1M +
+      (unabridgedOutputTokens / 1_000_000) * textOutputRatePer1M;
 
   lineItems.push({
     id: 'unabridged',
@@ -413,8 +499,8 @@ export function estimateImportCost(
       : isVerse
         ? 'Verse Structuring + Parallel Modern English'
         : 'Unabridged Scene & Dialogue Structuring',
-    provider: 'Gemini',
-    modelOrResource: 'gemini-4-hydrogen',
+    provider: activeTextModel.provider,
+    modelOrResource: activeTextModel.id,
     enabled: !nativeOnly,
     inputTokens: unabridgedInputTokens,
     outputTokens: unabridgedOutputTokens,
@@ -445,14 +531,14 @@ export function estimateImportCost(
     ? Math.ceil(Math.max(rawBodyTokens * (isVerse ? 0.30 : 0.18), effectiveChapterCount * 950)) + abridgedCalls * 250
     : 0;
   const abridgedUsd = runAbridgedGen
-    ? (abridgedInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (abridgedOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    ? (abridgedInputTokens / 1_000_000) * textInputRatePer1M +
+      (abridgedOutputTokens / 1_000_000) * textOutputRatePer1M
     : 0;
   lineItems.push({
     id: 'abridged',
     label: 'Abridged Edition Generation',
-    provider: 'Gemini',
-    modelOrResource: 'gemini-4-hydrogen',
+    provider: activeTextModel.provider,
+    modelOrResource: activeTextModel.id,
     enabled: runAbridgedGen,
     inputTokens: abridgedInputTokens,
     outputTokens: abridgedOutputTokens,
@@ -478,14 +564,14 @@ export function estimateImportCost(
     ? Math.ceil(rawBodyTokens * 1.15) + Math.max(1, effectiveChapterCount) * 300
     : 0;
   const origLangUsd = origLangEnabled
-    ? (origLangInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (origLangOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    ? (origLangInputTokens / 1_000_000) * textInputRatePer1M +
+      (origLangOutputTokens / 1_000_000) * textOutputRatePer1M
     : 0;
   lineItems.push({
     id: 'original_language',
     label: 'Original Authored Language (Verbatim Source Alignment)',
-    provider: 'Gemini',
-    modelOrResource: 'authoritative archive + gemini-4-hydrogen',
+    provider: activeTextModel.provider,
+    modelOrResource: `authoritative archive + ${activeTextModel.id}`,
     enabled: origLangEnabled,
     inputTokens: origLangInputTokens,
     outputTokens: origLangOutputTokens,
@@ -509,14 +595,14 @@ export function estimateImportCost(
     ? Math.ceil((unabridgedOutputTokens / Math.max(1, effectiveChapterCount)) * expectedRepairs * 0.65)
     : 0;
   const repairUsd = options.runValidationHarness
-    ? (repairInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (repairOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    ? (repairInputTokens / 1_000_000) * textInputRatePer1M +
+      (repairOutputTokens / 1_000_000) * textOutputRatePer1M
     : 0;
   lineItems.push({
     id: 'harness',
     label: 'Validation & Targeted Auto-Repair Harness',
-    provider: 'Gemini',
-    modelOrResource: 'validate + gemini-4-hydrogen',
+    provider: activeTextModel.provider,
+    modelOrResource: `validate + ${activeTextModel.id}`,
     enabled: options.runValidationHarness,
     inputTokens: repairInputTokens,
     outputTokens: repairOutputTokens,
@@ -602,8 +688,8 @@ export function estimateImportCost(
   const voiceAuditInputTokens = voicePasses * 1_800;
   const voiceAuditOutputTokens = voicePasses * 450;
   const voiceAuditUsd = voicesEnabled
-    ? (voiceAuditInputTokens / 1_000_000) * IMPORT_PRICING_RATES.textInputPerMillionUsd +
-      (voiceAuditOutputTokens / 1_000_000) * IMPORT_PRICING_RATES.textOutputPerMillionUsd
+    ? (voiceAuditInputTokens / 1_000_000) * textInputRatePer1M +
+      (voiceAuditOutputTokens / 1_000_000) * textOutputRatePer1M
     : 0;
   const origLangVoiceLabel = options.originalLanguageName?.trim() || 'Original Language';
   lineItems.push({
@@ -710,6 +796,20 @@ export function estimateImportCost(
   const totalInputTokens = lineItems.reduce((sum, item) => sum + (item.enabled ? item.inputTokens || 0 : 0), 0);
   const totalOutputTokens = lineItems.reduce((sum, item) => sum + (item.enabled ? item.outputTokens || 0 : 0), 0);
 
+  const effectiveParallelFactor =
+    !isAdaptation && options.parallelChapters
+      ? Math.max(
+          2,
+          Math.min(
+            8,
+            Math.floor(options.chapterConcurrency || 4),
+          ),
+        ) *
+        (typeof options.maxInstances === 'number' && options.maxInstances === 1
+          ? 0.85
+          : 1)
+      : 2;
+
   const estimatedDurationSeconds = nativeOnly
     ? Math.max(
         10,
@@ -723,7 +823,9 @@ export function estimateImportCost(
         15,
         Math.round(
           7 +
-            (isAdaptation ? effectiveChapterCount * 16 : (estimatedChunkCalls / 2) * 10) +
+            (isAdaptation
+              ? effectiveChapterCount * 16
+              : (estimatedChunkCalls / effectiveParallelFactor) * 10) +
             (options.includeAbridged ? Math.max(4, effectiveChapterCount * 2.2) : 0) +
             (origLangEnabled ? Math.max(4, effectiveChapterCount * 4) : 0) +
             (options.runValidationHarness ? expectedRepairs * 6 : 0) +
@@ -747,8 +849,7 @@ export function estimateImportCost(
     effectiveChapterCount,
     effectiveWordCount,
     lineItems,
-    pricingDisclaimer:
-      'Estimates use reference Gemini Flash-tier, Image, Embedding, AWS S3, and Firestore rates including S3 scratch checkpoints and validation harness budget. Actual spend is tracked live from Gemini token telemetry.',
+    pricingDisclaimer: `Estimates use ${activeTextModel.shortLabel} ($${activeTextModel.inputPer1M.toFixed(2)} in / $${activeTextModel.outputPer1M.toFixed(2)} out per 1M tokens) plus Gemini Image, Embedding, AWS S3, and Firestore reference rates. Actual spend is tracked live from API token telemetry.`,
   };
 }
 

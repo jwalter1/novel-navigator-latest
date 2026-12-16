@@ -1299,29 +1299,61 @@ export const BatchImportRunner: React.FC<BatchImportRunnerProps> = ({
                     </span>
                   </label>
                   {settings.parallelChapters && (
-                    <div className="pl-5 flex items-center gap-2">
-                      <span className={cn("text-[11px]", mutedText)}>Chapters per step:</span>
-                      <select
-                        aria-label="Batch parallel chapter concurrency"
-                        disabled={isRunning}
-                        value={settings.chapterConcurrency || 4}
-                        onChange={(e) =>
-                          void handleUpdateSetting({
-                            chapterConcurrency: Number.parseInt(e.target.value, 10) || 4,
-                          })
-                        }
-                        className={cn(
-                          "h-6 px-2 rounded border text-[11px] font-mono cursor-pointer",
-                          isDarkMode
-                            ? "bg-[#1a1612] border-[#352e27] text-[#ece6dd]"
-                            : "bg-[#f5efe6] border-[#d9d2c5] text-[#26211b]",
-                        )}
-                      >
-                        <option value={2}>2</option>
-                        <option value={4}>4</option>
-                        <option value={6}>6</option>
-                        <option value={8}>8</option>
-                      </select>
+                    <div className="pl-5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className={cn("text-[11px]", mutedText)}>Chapters per step:</span>
+                        <select
+                          aria-label="Batch parallel chapter concurrency"
+                          disabled={isRunning}
+                          value={settings.chapterConcurrency || 4}
+                          onChange={(e) =>
+                            void handleUpdateSetting({
+                              chapterConcurrency: Number.parseInt(e.target.value, 10) || 4,
+                            })
+                          }
+                          className={cn(
+                            "h-6 px-2 rounded border text-[11px] font-mono cursor-pointer",
+                            isDarkMode
+                              ? "bg-[#1a1612] border-[#352e27] text-[#ece6dd]"
+                              : "bg-[#f5efe6] border-[#d9d2c5] text-[#26211b]",
+                          )}
+                        >
+                          <option value={2}>2</option>
+                          <option value={4}>4</option>
+                          <option value={6}>6</option>
+                          <option value={8}>8</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className={cn("text-[11px]", mutedText)}>Max instances:</span>
+                        <select
+                          aria-label="Batch parallel max worker instances"
+                          disabled={isRunning}
+                          value={settings.maxInstances ?? "auto"}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            void handleUpdateSetting({
+                              maxInstances: raw === "auto" ? null : Number.parseInt(raw, 10) || null,
+                            });
+                          }}
+                          className={cn(
+                            "h-6 px-2 rounded border text-[11px] font-mono cursor-pointer",
+                            isDarkMode
+                              ? "bg-[#1a1612] border-[#352e27] text-[#ece6dd]"
+                              : "bg-[#f5efe6] border-[#d9d2c5] text-[#26211b]",
+                          )}
+                        >
+                          <option value="auto">Auto (All)</option>
+                          <option value={1}>1 (Local)</option>
+                          <option value={2}>2</option>
+                          <option value={3}>3</option>
+                          <option value={4}>4</option>
+                          <option value={5}>5</option>
+                          <option value={6}>6</option>
+                          <option value={8}>8</option>
+                          <option value={10}>10</option>
+                        </select>
+                      </div>
                     </div>
                   )}
                 </div>

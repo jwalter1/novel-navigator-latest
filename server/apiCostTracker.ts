@@ -13,6 +13,7 @@ import {
   ImportQuotaHaltError,
   assertImportQuotaNotHalted,
   combineWithImportAbortSignal,
+  getImportQuotaContext,
   isCreditOrQuotaError,
   isImportQuotaHaltError,
   isInsideImportContext,
@@ -1566,11 +1567,14 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
             if (!imageCall && !searchGrounded && isStandardTextGeminiModel(requestedModel)) {
               await refreshTextAiModelSettingsIfStale();
             }
+            const importCtx = inImport ? getImportQuotaContext() : undefined;
             const resolvedRoute = resolveEffectiveTextModel({
               requestedModel,
               inImport,
               searchGrounded,
               imageCall,
+              jobTextModelOverride: importCtx?.textModelOverride,
+              jobTextModelSetAt: importCtx?.textModelSetAt,
             });
             const model = resolvedRoute.model;
             const ctx = getCurrentApiCostContext();
@@ -1715,11 +1719,14 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
             if (!searchGrounded && isStandardTextGeminiModel(requestedModel)) {
               await refreshTextAiModelSettingsIfStale();
             }
+            const importCtx = inImport ? getImportQuotaContext() : undefined;
             const resolvedRoute = resolveEffectiveTextModel({
               requestedModel,
               inImport,
               searchGrounded,
               imageCall: false,
+              jobTextModelOverride: importCtx?.textModelOverride,
+              jobTextModelSetAt: importCtx?.textModelSetAt,
             });
             const model = resolvedRoute.model;
             const activeProvider: ApiCostProvider = resolvedRoute.provider;

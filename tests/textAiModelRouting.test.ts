@@ -12,8 +12,10 @@ import { instrumentGenAI, resolveModelPricing } from "../server/apiCostTracker";
 import { runWithImportContext } from "../server/importQuotaGuard";
 import {
   normalizeChapterConcurrency,
+  normalizeImportMaxInstances,
   resolveEffectiveChapterBatchSize,
 } from "../server/bookImportPipeline";
+import { estimateImportCost } from "../src/lib/importCostEstimator";
 
 describe("Text AI Model Settings & gpt-6-luna routing", () => {
   const prevOpenAiKey = process.env.OPENAI_API_KEY;
@@ -408,5 +410,100 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
         "gemini-3.5-flash-lite",
       ]);
     });
+  });
+
+  it("honors per-job textModelOverride unless server-wide settings are updated more recently", () => {
+    process.env.OPENAI_API_KEY = "sk-test-key";
+    const jobCreatedAt = Date.parse("2026-12-16T04:00:00.000Z");
+
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gemini-4-hydrogen",
+      importPipelineTextModel: "inherit",
+      updatedAt: "2026-12-16T03:00:00.000Z",
+    });
+
+    // Job chose gpt-6-luna at the cost estimation window -> uses gpt-6-luna
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: true,
+        searchGrounded: false,
+        imageCall: false,
+        jobTextModelOverride: "gpt-6-luna",
+        jobTextModelSetAt: jobCreatedAt,
+      }),
+    ).toEqual({ provider: "openai", model: "gpt-6-luna", overridden: true });
+
+    // Admin later updates server-wide Text AI Model Settings -> newer server setting wins mid-import
+    setTextAiModelSettingsInMemory({
+      defaultTextModel: "gemini-4-hydrogen",
+      importPipelineTextModel: "gemini-4-neon",
+      updatedAt: "2026-12-16T04:05:00.000Z",
+    });
+
+    expect(
+      resolveEffectiveTextModel({
+        requestedModel: "gemini-4-hydrogen",
+        inImport: true,
+        searchGrounded: false,
+        imageCall: false,
+        jobTextModelOverride: "gpt-6-luna",
+        jobTextModelSetAt: jobCreatedAt,
+      }),
+    ).toEqual({ provider: "gemini", model: "gemini-4-neon", overridden: true });
+  });
+
+  it("updates cost estimate pricing by selected textModel and normalizes maxInstances", () => {
+    const metrics = {
+      title: "Sample Novel",
+      author: "Author",
+      suggestedId: "sample-novel",
+      sourceKind: "url" as const,
+      detectedBookMode: "public_domain_prose" as const,
+      charCount: 120_000,
+      wordCount: 20_000,
+      chapterCount: 8,
+      estimatedDialogs: 300,
+      estimatedBookPages: 80,
+      estimatedUnabridgedMinutes: 100,
+      estimatedAbridgedMinutes: 20,
+      chaptersPreview: Array.from({ length: 8 }, (_, idx) => ({
+        index: idx + 1,
+        title: `Chapter ${idx + 1}`,
+        wordCount: 2_500,
+        charCount: 15_000,
+      })),
+    };
+    const baseOptions = {
+      bookMode: "public_domain_prose" as const,
+      includeAbridged: true,
+      generateCover: false,
+      runCoverCritic: false,
+      generateSprites: false,
+      autoAssignVoices: false,
+      runValidationHarness: true,
+      pauseForReview: true,
+      indexForSearch: false,
+      generateEmbeddings: false,
+      parallelChapters: true,
+      chapterConcurrency: 4,
+    };
+
+    const lunaEstimate = estimateImportCost(metrics, { ...baseOptions, textModel: "gpt-6-luna" });
+    const neonEstimate = estimateImportCost(metrics, { ...baseOptions, textModel: "gemini-4-neon" });
+
+    expect(neonEstimate.expectedUsd).toBeGreaterThan(lunaEstimate.expectedUsd * 10);
+    expect(lunaEstimate.lineItems.find((i) => i.id === "unabridged")?.modelOrResource).toBe(
+      "gpt-6-luna",
+    );
+    expect(neonEstimate.lineItems.find((i) => i.id === "unabridged")?.modelOrResource).toBe(
+      "gemini-4-neon",
+    );
+
+    expect(normalizeImportMaxInstances(null)).toBeNull();
+    expect(normalizeImportMaxInstances("auto")).toBeNull();
+    expect(normalizeImportMaxInstances(1)).toBe(1);
+    expect(normalizeImportMaxInstances(4)).toBe(4);
+    expect(normalizeImportMaxInstances(99)).toBe(10);
   });
 });
