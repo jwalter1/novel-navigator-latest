@@ -32,6 +32,10 @@ import {
   type ApiCostCallContext,
 } from "./apiCostTracker.ts";
 import {
+  refreshTextAiModelSettingsIfStale,
+  resolveEffectiveTextModel,
+} from "./textAiModelConfig.ts";
+import {
   DEFAULT_GEMINI_IMAGE_MODEL,
   generateGeminiImageSingleAttempt,
   generateGeminiImageWithFallback,
@@ -496,6 +500,7 @@ export interface ImportJobSnapshot {
   estimate: ImportCostEstimate;
   actualUsage: ActualUsageTracker;
   actualCostUsd: number;
+  activeTextModel?: string;
   logs: string[];
   error: string | null;
   errors?: ImportErrorQueueEntry[];
@@ -551,6 +556,7 @@ export interface ScratchPlanState {
   estimate: ImportCostEstimate;
   actualUsage: ActualUsageTracker;
   actualCostUsd: number;
+  activeTextModel?: string;
   logs: string[];
   error: string | null;
 
@@ -3170,6 +3176,24 @@ async function executeOneImportStep(
     }).catch(() => {});
   }
 
+  // Always pull the latest server-wide / book-import Text AI model settings from S3
+  // before starting the next step so an in-process import job picks up model changes
+  // immediately (even across separate Cloud Run instances).
+  await refreshTextAiModelSettingsIfStale({ force: true });
+  const effectiveTextRoute = resolveEffectiveTextModel({
+    requestedModel: "gemini-4-hydrogen",
+    inImport: true,
+    searchGrounded: false,
+    imageCall: false,
+  });
+  if (plan.activeTextModel && plan.activeTextModel !== effectiveTextRoute.model) {
+    appendPlanLog(
+      plan,
+      `Text AI model switched mid-import: ${plan.activeTextModel} -> ${effectiveTextRoute.model} (${effectiveTextRoute.provider}).`,
+    );
+  }
+  plan.activeTextModel = effectiveTextRoute.model;
+
   const activeStageAtStepStart = plan.stage;
   recordStageTransition(plan, activeStageAtStepStart, "running");
 
@@ -3182,6 +3206,7 @@ async function executeOneImportStep(
     author: plan.author,
     stage: plan.stage,
     bookMode: plan.options.bookMode,
+    activeTextModel: effectiveTextRoute.model,
     isReimport: Boolean(plan.isReimport),
     totalChapters: plan.totalChapters,
     completedChapters: plan.completedChapterIndices.length,
@@ -9436,6 +9461,9 @@ export function registerBookImportRoutes(
           firestoreWrites: 0,
         },
       };
+
+      // Ensure distributed chapter workers immediately reflect any mid-import Text AI model update.
+      await refreshTextAiModelSettingsIfStale({ force: true });
 
       const chapter = await runWithImportContext({ jobId, source: "step" }, () =>
         generateOneStructuredChapter({

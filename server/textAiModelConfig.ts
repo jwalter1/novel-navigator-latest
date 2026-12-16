@@ -116,6 +116,7 @@ const OPENAI_TEXT_MODELS = new Set<TextAiModelId>([
 
 const S3_SETTINGS_KEY = "_system/text-ai-model-settings.json";
 const DEFAULT_OPENAI_TIMEOUT_MS = 180_000;
+export const DEFAULT_TEXT_AI_SETTINGS_REFRESH_TTL_MS = 5_000;
 
 let currentSettings: TextAiModelSettings = {
   defaultTextModel: "gemini-4-hydrogen",
@@ -126,13 +127,20 @@ let s3Persistence: {
   getS3Client: () => S3Client | null;
   getS3Bucket: () => string | undefined;
 } | null = null;
-let hydrationPromise: Promise<void> | null = null;
+let lastSyncedAt = 0;
+let lastS3Etag: string | null = null;
+let inFlightRefreshPromise: Promise<void> | null = null;
 
-export function configureTextAiModelSettingsS3(config: {
-  getS3Client: () => S3Client | null;
-  getS3Bucket: () => string | undefined;
-}): void {
+export function configureTextAiModelSettingsS3(
+  config: {
+    getS3Client: () => S3Client | null;
+    getS3Bucket: () => string | undefined;
+  } | null,
+): void {
   s3Persistence = config;
+  lastSyncedAt = 0;
+  lastS3Etag = null;
+  inFlightRefreshPromise = null;
 }
 
 export function getTextAiModelSettings(): TextAiModelSettings {
@@ -170,31 +178,88 @@ export function hasGeminiTextApiKey(): boolean {
   );
 }
 
-export async function ensureTextAiModelSettingsHydrated(): Promise<void> {
-  if (hydrationPromise) return hydrationPromise;
-  if (!s3Persistence) return;
-  hydrationPromise = (async () => {
+/**
+ * Refreshes Text AI model settings from S3 when the in-memory cache is older
+ * than `maxAgeMs` (default 5s) or when `force: true` is passed.
+ * Uses conditional ETag (`IfNoneMatch`) so unchanged settings return a fast 304
+ * without transferring or re-parsing the JSON body, and deduplicates concurrent
+ * refreshes so parallel chapter imports share a single S3 check.
+ *
+ * This ensures an in-process book import job (including on another Cloud Run
+ * container instance or distributed chapter worker) picks up model changes made
+ * in Admin -> Prompts -> Text AI Model Settings without waiting for a restart.
+ */
+export async function refreshTextAiModelSettingsIfStale(options?: {
+  force?: boolean;
+  maxAgeMs?: number;
+}): Promise<TextAiModelSettings> {
+  if (!s3Persistence) return getTextAiModelSettings();
+  const force = Boolean(options?.force);
+  const maxAgeMs =
+    typeof options?.maxAgeMs === "number"
+      ? Math.max(0, options.maxAgeMs)
+      : DEFAULT_TEXT_AI_SETTINGS_REFRESH_TTL_MS;
+
+  if (!force && lastSyncedAt > 0 && Date.now() - lastSyncedAt < maxAgeMs) {
+    return getTextAiModelSettings();
+  }
+
+  if (inFlightRefreshPromise) {
+    await inFlightRefreshPromise;
+    return getTextAiModelSettings();
+  }
+
+  const refreshTask = (async () => {
     try {
       const client = s3Persistence?.getS3Client();
       const bucket = s3Persistence?.getS3Bucket();
       if (!client || !bucket) return;
       const resp = await client.send(
-        new GetObjectCommand({ Bucket: bucket, Key: S3_SETTINGS_KEY }),
+        new GetObjectCommand({
+          Bucket: bucket,
+          Key: S3_SETTINGS_KEY,
+          ...(lastS3Etag ? { IfNoneMatch: lastS3Etag } : {}),
+        }),
       );
-      if (!resp.Body) return;
-      const chunks: Buffer[] = [];
-      for await (const chunk of resp.Body as AsyncIterable<Uint8Array | string>) {
-        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+      if (resp.Body) {
+        const chunks: Buffer[] = [];
+        for await (const chunk of resp.Body as AsyncIterable<Uint8Array | string>) {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk));
+        }
+        const parsed = JSON.parse(
+          Buffer.concat(chunks).toString("utf8"),
+        ) as Partial<TextAiModelSettings>;
+        setTextAiModelSettingsInMemory(parsed);
       }
-      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Partial<TextAiModelSettings>;
-      setTextAiModelSettingsInMemory(parsed);
+      if (resp.ETag) {
+        lastS3Etag = String(resp.ETag);
+      }
+      lastSyncedAt = Date.now();
     } catch (err: any) {
-      if (err?.name !== "NoSuchKey" && err?.$metadata?.httpStatusCode !== 404) {
-        console.warn("[TextAiModelConfig] S3 hydration warning:", err?.message || err);
+      const httpStatus = err?.$metadata?.httpStatusCode;
+      if (err?.name === "NotModified" || httpStatus === 304) {
+        lastSyncedAt = Date.now();
+        return;
       }
+      if (err?.name === "NoSuchKey" || httpStatus === 404) {
+        lastS3Etag = null;
+        lastSyncedAt = Date.now();
+        return;
+      }
+      console.warn("[TextAiModelConfig] S3 hydration warning:", err?.message || err);
+      lastSyncedAt = Date.now();
+    } finally {
+      inFlightRefreshPromise = null;
     }
   })();
-  return hydrationPromise;
+
+  inFlightRefreshPromise = refreshTask;
+  await refreshTask;
+  return getTextAiModelSettings();
+}
+
+export async function ensureTextAiModelSettingsHydrated(): Promise<void> {
+  await refreshTextAiModelSettingsIfStale({ force: lastSyncedAt === 0 });
 }
 
 async function persistTextAiModelSettingsToS3(settings: TextAiModelSettings): Promise<void> {
@@ -202,7 +267,7 @@ async function persistTextAiModelSettingsToS3(settings: TextAiModelSettings): Pr
   const client = s3Persistence.getS3Client();
   const bucket = s3Persistence.getS3Bucket();
   if (!client || !bucket) return;
-  await client.send(
+  const putResp = await client.send(
     new PutObjectCommand({
       Bucket: bucket,
       Key: S3_SETTINGS_KEY,
@@ -211,9 +276,11 @@ async function persistTextAiModelSettingsToS3(settings: TextAiModelSettings): Pr
       CacheControl: "no-cache",
     }),
   );
+  lastS3Etag = putResp?.ETag ? String(putResp.ETag) : null;
+  lastSyncedAt = Date.now();
 }
 
-function isStandardTextGeminiModel(modelName: string): boolean {
+export function isStandardTextGeminiModel(modelName: string): boolean {
   const lower = String(modelName || "").trim().toLowerCase();
   if (!lower) return false;
   if (
@@ -687,7 +754,7 @@ export function registerTextAiModelSettingsRoutes(
     "/api/admin/ai-model-settings",
     deps.requireAdminMiddleware,
     async (_req: Request, res: Response) => {
-      await ensureTextAiModelSettingsHydrated();
+      await refreshTextAiModelSettingsIfStale({ force: true });
       return res.json({
         settings: getTextAiModelSettings(),
         options: TEXT_AI_MODEL_OPTIONS,
@@ -703,7 +770,7 @@ export function registerTextAiModelSettingsRoutes(
     "/api/admin/ai-model-settings",
     deps.requireAdminMiddleware,
     async (req: Request, res: Response) => {
-      await ensureTextAiModelSettingsHydrated();
+      await refreshTextAiModelSettingsIfStale({ force: true });
       const body = req.body || {};
       const nextDefault = body.defaultTextModel as TextAiModelId | undefined;
       const nextImport = body.importPipelineTextModel as ImportPipelineTextModelId | undefined;

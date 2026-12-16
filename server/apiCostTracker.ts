@@ -21,6 +21,8 @@ import {
 } from "./importQuotaGuard.ts";
 import {
   callOpenAiTextModel,
+  isStandardTextGeminiModel,
+  refreshTextAiModelSettingsIfStale,
   resolveEffectiveTextModel,
   streamOpenAiTextModel,
 } from "./textAiModelConfig.ts";
@@ -1561,6 +1563,9 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
             const config = params?.config;
             const searchGrounded = hasSearchGroundingTool(config);
             const imageCall = isImageGenerationCall(requestedModel, config);
+            if (!imageCall && !searchGrounded && isStandardTextGeminiModel(requestedModel)) {
+              await refreshTextAiModelSettingsIfStale();
+            }
             const resolvedRoute = resolveEffectiveTextModel({
               requestedModel,
               inImport,
@@ -1707,6 +1712,9 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
             const requestedModel = normalizeModelName(params?.model);
             const config = params?.config;
             const searchGrounded = hasSearchGroundingTool(config);
+            if (!searchGrounded && isStandardTextGeminiModel(requestedModel)) {
+              await refreshTextAiModelSettingsIfStale();
+            }
             const resolvedRoute = resolveEffectiveTextModel({
               requestedModel,
               inImport,

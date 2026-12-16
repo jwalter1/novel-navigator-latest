@@ -1,11 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  configureTextAiModelSettingsS3,
   convertGeminiParamsToOpenAiPayload,
+  getTextAiModelSettings,
+  refreshTextAiModelSettingsIfStale,
   resolveEffectiveTextModel,
   setTextAiModelSettingsInMemory,
   unwrapOpenAiTopLevelArrayResponse,
 } from "../server/textAiModelConfig";
-import { resolveModelPricing } from "../server/apiCostTracker";
+import { instrumentGenAI, resolveModelPricing } from "../server/apiCostTracker";
+import { runWithImportContext } from "../server/importQuotaGuard";
 import {
   normalizeChapterConcurrency,
   resolveEffectiveChapterBatchSize,
@@ -22,6 +26,8 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
   });
 
   afterEach(() => {
+    configureTextAiModelSettingsS3(null);
+    vi.useRealTimers();
     if (prevOpenAiKey === undefined) {
       delete process.env.OPENAI_API_KEY;
     } else {
@@ -288,5 +294,119 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
         "unabridged",
       ),
     ).toBe(2);
+  });
+
+  it("refreshes S3 model settings with ETag 304 caching and allows an in-process import job to switch models mid-run", async () => {
+    let s3Doc = {
+      defaultTextModel: "gemini-4-hydrogen",
+      importPipelineTextModel: "inherit",
+    };
+    let s3Etag = '"etag-v1"';
+    let s3GetCount = 0;
+
+    const fakeS3Client = {
+      send: vi.fn(async (cmd: any) => {
+        s3GetCount += 1;
+        if (cmd?.input?.IfNoneMatch && cmd.input.IfNoneMatch === s3Etag) {
+          const notMod: any = new Error("Not Modified");
+          notMod.name = "NotModified";
+          notMod.$metadata = { httpStatusCode: 304 };
+          throw notMod;
+        }
+        return {
+          ETag: s3Etag,
+          Body: (async function* () {
+            yield Buffer.from(JSON.stringify(s3Doc), "utf8");
+          })(),
+        };
+      }),
+    };
+
+    configureTextAiModelSettingsS3({
+      getS3Client: () => fakeS3Client as any,
+      getS3Bucket: () => "test-bucket",
+    });
+
+    const invokedModels: string[] = [];
+    const fakeGenAi = instrumentGenAI({
+      models: {
+        generateContent: vi.fn(async (params: any) => {
+          invokedModels.push(String(params?.model || ""));
+          return {
+            text: "ok",
+            usageMetadata: {
+              promptTokenCount: 10,
+              candidatesTokenCount: 5,
+              totalTokenCount: 15,
+            },
+          };
+        }),
+      },
+    } as any);
+
+    await runWithImportContext({ jobId: "job-mid-switch", source: "step" }, async () => {
+      // First call during import uses initial S3 model (gemini-4-hydrogen)
+      await fakeGenAi.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: "Chapter 1",
+      });
+      expect(invokedModels).toEqual(["gemini-4-hydrogen"]);
+      expect(s3GetCount).toBe(1);
+
+      // Immediate second call within TTL does not hit S3 again
+      await fakeGenAi.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: "Chapter 2",
+      });
+      expect(s3GetCount).toBe(1);
+
+      // Force refresh when unchanged returns 304 NotModified and keeps current model
+      await refreshTextAiModelSettingsIfStale({ force: true });
+      expect(s3GetCount).toBe(2);
+      expect(getTextAiModelSettings().importPipelineTextModel).toBe("inherit");
+
+      // Simulate admin updating Text AI Model Settings on another instance (writes new S3 object + ETag)
+      s3Doc = {
+        defaultTextModel: "gemini-4-hydrogen",
+        importPipelineTextModel: "gemini-4-neon",
+      };
+      s3Etag = '"etag-v2"';
+
+      // Next step force-refreshes S3 -> same in-process import job switches to gemini-4-neon
+      await refreshTextAiModelSettingsIfStale({ force: true });
+      await fakeGenAi.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: "Chapter 3",
+      });
+      expect(invokedModels).toEqual([
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+      ]);
+
+      // Simulate another mid-run update after TTL expires without an explicit force refresh
+      s3Doc = {
+        defaultTextModel: "gemini-3.5-flash-lite",
+        importPipelineTextModel: "inherit",
+      };
+      s3Etag = '"etag-v3"';
+
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+      try {
+        await fakeGenAi.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents: "Chapter 4",
+        });
+      } finally {
+        nowSpy.mockRestore();
+      }
+
+      expect(invokedModels).toEqual([
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-3.5-flash-lite",
+      ]);
+    });
   });
 });

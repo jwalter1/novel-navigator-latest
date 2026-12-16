@@ -237,7 +237,7 @@ export function AdminPromptsTab({
       }
       setModelSaveMessage({
         type: "success",
-        text: "Text AI model settings saved to S3 and active immediately.",
+        text: "Text AI model settings saved to S3 and active immediately (including in-process book imports).",
       });
     } catch (err: any) {
       setModelSaveMessage({
@@ -379,7 +379,7 @@ export function AdminPromptsTab({
               ))}
             </select>
             <p className="text-[11px] text-[#5c4d3c] dark:text-[#a89b8b]">
-              Override book imports independently (e.g., use GPT-6 Luna for bulk chapter imports while keeping Hydrogen for live chat).
+              Override book imports independently (e.g., use GPT-6 Luna for bulk chapter imports while keeping Hydrogen for live chat). Changes apply immediately to in-process import jobs on their next step or AI call.
             </p>
           </div>
         </div>
