@@ -96,6 +96,10 @@ import {
   audioPlaybackProgressStore,
   silentPlaybackProgressStore,
 } from "./lib/audioProgressStore";
+import {
+  installNarrationMediaSession,
+  setNarrationMediaPlaybackState,
+} from "./lib/narrationMediaSession";
 import { getBookWikipediaUrl } from "./lib/wikipediaUrl";
 import {
   getQuickBookOverview,
@@ -6698,6 +6702,7 @@ Keep the response concise and formatted with markdown.`;
                 ) {
                   const activeCharId = currentCharacterIdRef.current;
                   if (
+                    document.visibilityState !== "hidden" &&
                     activeCharId &&
                     activeCharId !== "narrator" &&
                     (isGeneratingRef.current[activeCharId] ||
@@ -6989,6 +6994,50 @@ Keep the response concise and formatted with markdown.`;
     isAudioStarting,
     clearPendingAutoAdvance,
   ]);
+
+  const mediaControlsRef = useRef({
+    toggle: toggleAudioPlayback,
+    isAudioPaused,
+    isAudioPlaying,
+    isAutoAdvancePending,
+    isAudioLoading,
+    isAudioStarting,
+  });
+  mediaControlsRef.current = {
+    toggle: toggleAudioPlayback,
+    isAudioPaused,
+    isAudioPlaying,
+    isAutoAdvancePending,
+    isAudioLoading,
+    isAudioStarting,
+  };
+
+  useEffect(() => {
+    if (!isReaderActive || !isAudioEnabled) return;
+    return installNarrationMediaSession({
+      title: novel?.metadata?.title || "Novel Navigator",
+      artist: novel?.metadata?.author,
+      onPlay: () => {
+        const state = mediaControlsRef.current;
+        if (state.isAudioPaused || !(state.isAudioPlaying || state.isAutoAdvancePending || state.isAudioLoading || state.isAudioStarting)) {
+          state.toggle();
+        }
+      },
+      onPause: () => {
+        const state = mediaControlsRef.current;
+        if (!state.isAudioPaused && (state.isAudioPlaying || state.isAutoAdvancePending || state.isAudioLoading || state.isAudioStarting)) {
+          state.toggle();
+        }
+      },
+    });
+  }, [isReaderActive, isAudioEnabled, novel?.metadata?.title, novel?.metadata?.author]);
+
+  useEffect(() => {
+    if (!isReaderActive || !isAudioEnabled) return;
+    setNarrationMediaPlaybackState(
+      isAudioPaused ? "paused" : isAudioPlaying || isAutoAdvancePending ? "playing" : "none",
+    );
+  }, [isReaderActive, isAudioEnabled, isAudioPaused, isAudioPlaying, isAutoAdvancePending]);
 
   const togglePauseAudio = (e: any) => {
     e.stopPropagation();
@@ -7610,7 +7659,7 @@ Keep the response concise and formatted with markdown.`;
           setCurrentDialogueIndex(0);
         }
 
-        if (readerViewMode !== "stacked") {
+        if (readerViewMode !== "stacked" && document.visibilityState !== "hidden") {
           setIsScenePaused(true);
           setTimeout(() => {
             setIsScenePaused(false);
@@ -7659,6 +7708,30 @@ Keep the response concise and formatted with markdown.`;
   readingSpeedRef.current = readingSpeed;
   const nextDialogueRef = useRef(nextDialogue);
   nextDialogueRef.current = nextDialogue;
+
+  useEffect(() => {
+    const advancePastHiddenVisualWait = () => {
+      const pending = pendingAutoAdvanceCoordRef.current;
+      if (
+        document.visibilityState !== "hidden" ||
+        !pending ||
+        !isAudioEnabled ||
+        isAudioPaused ||
+        isScenePaused ||
+        !isAutoAdvanceRef.current ||
+        isManualPausedRef.current ||
+        isMenuOpenRef.current ||
+        isSettingsOpenRef.current ||
+        pending.chapter !== currentDialogueRef.current.chapter ||
+        pending.scene !== currentDialogueRef.current.scene ||
+        pending.dialogue !== currentDialogueRef.current.dialogue
+      ) return;
+      pendingAutoAdvanceCoordRef.current = null;
+      nextDialogueRef.current({ fromAutoAdvance: true });
+    };
+    document.addEventListener("visibilitychange", advancePastHiddenVisualWait);
+    return () => document.removeEventListener("visibilitychange", advancePastHiddenVisualWait);
+  }, [isAudioEnabled, isAudioPaused, isScenePaused]);
 
   // Resume deferred auto-advance once automatic character sprite generation completes
   useEffect(() => {

@@ -290,6 +290,9 @@ export function splitChapterIntoChunks(
   text: string,
   maxChars = MAX_CHAPTER_CHUNK_CHARS,
 ): string[] {
+  if (!Number.isInteger(maxChars) || maxChars < 2) {
+    throw new RangeError("maxChars must be an integer of at least 2");
+  }
   if (text.length <= maxChars) return [text];
   const paragraphs = text.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
   const chunks: string[] = [];
@@ -302,8 +305,15 @@ export function splitChapterIntoChunks(
       len = 0;
     }
     if (para.length > maxChars) {
-      for (let i = 0; i < para.length; i += maxChars) {
-        chunks.push(para.slice(i, i + maxChars));
+      for (let i = 0; i < para.length;) {
+        let end = Math.min(i + maxChars, para.length);
+        const last = para.charCodeAt(end - 1);
+        const next = para.charCodeAt(end);
+        if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+          end--;
+        }
+        chunks.push(para.slice(i, end));
+        i = end;
       }
     } else {
       buf.push(para);

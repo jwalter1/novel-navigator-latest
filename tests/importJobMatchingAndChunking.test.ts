@@ -159,6 +159,20 @@ describe("Chapter chunking, scene cap, runtime dialog counting, stage transition
     expect(splitChapterIntoChunks(giantPara, 20).map((c) => c.length)).toEqual([20, 20, 15]);
   });
 
+  it("preserves supplementary Unicode characters across hard chunk boundaries", () => {
+    const text = "abc😀def😀ghi";
+    const chunks = splitChapterIntoChunks(text, 4);
+    expect(chunks).toEqual(["abc", "😀de", "f😀g", "hi"]);
+    expect(chunks.join("")).toBe(text);
+    expect(chunks.every((chunk) => chunk.length <= 4)).toBe(true);
+  });
+
+  it("rejects invalid chunk sizes instead of looping indefinitely", () => {
+    for (const size of [0, 1, -1, 2.5, Infinity, NaN]) {
+      expect(() => splitChapterIntoChunks("a long chapter", size)).toThrow(RangeError);
+    }
+  });
+
   it("caps oversized scenes into balanced parts and drops empty dialogue lines", () => {
     const scenes: Scene[] = [
       {

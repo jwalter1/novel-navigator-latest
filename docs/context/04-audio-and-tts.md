@@ -15,6 +15,7 @@ Covers AI voice narration, ElevenLabs TTS synthesis, S3 audio caching, custom Vo
   - Requests first check S3 cache (`audio/<novelId>/...` when cache key is provided); misses synthesize via ElevenLabs (`eleven_v4` / configured model), stream/return MP3, and write back to S3.
   - **Concurrency Backoff**: `isElevenLabsConcurrencyError()` detects ElevenLabs 429 / concurrent-request saturation and retries with jittered backoff before surfacing errors.
 - **Voice Studio Prompt Builder**: `buildVoiceDesignDescription()` constructs deterministic character voice prompts for `POST /api/tts/elevenlabs/generate-voice-preview` and `POST /api/tts/elevenlabs/create-voice-from-preview`.
+- **Best-Effort Background Narration**: The reader exposes Media Session play/pause controls and skips visual-only waits while hidden. The iOS app enables background audio and configures a playback audio session. Playback still depends on browser/WebView scheduling; an OS can suspend the app between passages, and Android does not have a foreground playback service.
 
 ## 3. End-to-End Data Path & Control Sequence
 
@@ -29,6 +30,9 @@ Covers AI voice narration, ElevenLabs TTS synthesis, S3 audio caching, custom Vo
    - `POST /api/tts/elevenlabs/search-library` + `POST /api/tts/elevenlabs/add-shared-voice` browse/import shared voices.
    - `POST /api/tts/elevenlabs/generate-voice-preview` + `POST /api/tts/elevenlabs/create-voice-from-preview` design and persist custom character voices.
    - `DELETE /api/books/:novelId/voice-config` resets a book's voice assignments.
+
+### Tier-2 Submodule Design Cards
+- [`docs/context/04-audio-and-tts/background-narration.md`](./04-audio-and-tts/background-narration.md) — Media Session controls, iOS audio mode, hidden-reader transitions, and platform limitations.
 
 ## 4. Pitfalls & Gotchas
 

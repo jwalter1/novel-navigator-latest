@@ -132,13 +132,15 @@ describe("catalogStore serialization, URL validation, and HTTP ETag caching", ()
 
       const etag = res1.headers.get("etag");
       expect(etag).toBeTruthy();
-      expect(res1.headers.get("cache-control")).toContain("stale-while-revalidate=86400");
+      expect(res1.headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
+      expect(res1.headers.get("vary")).toContain("Authorization");
 
       // Matching If-None-Match returns 304 without re-hitting S3
       const res304 = await fetch(`${baseUrl}/api/catalog/core`, {
         headers: { "If-None-Match": etag! },
       });
       expect(res304.status).toBe(304);
+      expect(res304.headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
       expect(s3GetCount).toBe(1);
 
       // ?refresh=1 bypasses TTL and sets Cache-Control: no-store

@@ -7,7 +7,7 @@ Governs how Novel Navigator loads, merges, caches, filters, groups, and renders 
 ## 2. Design Patterns, Algorithms & Mechanisms
 
 - **3-Bundle Split-Catalog Architecture (`server/catalogStore.ts`)**: Splits static catalog payload into `core` (novels, page counts, short overviews, Greatest Books scores), `themes` (per-novel background themes), and `auxiliary` (curated lists, unimported recommendations, queue seeds) stored as level-9 gzipped JSON in S3 (`catalog-data/*.json.gz`).
-- **In-Flight Deduplication + ETag/304 Negotiation**: `loadCatalogBundleFromS3` coalesces concurrent S3 reads via `inFlightLoads`, caches parsed + pre-compressed buffers for 5 minutes (`CATALOG_CACHE_TTL_MS`), and serves `ETag` + `Content-Encoding: gzip` + `stale-while-revalidate=86400`.
+- **In-Flight Deduplication + ETag/304 Negotiation**: `loadCatalogBundleFromS3` coalesces concurrent S3 reads via `inFlightLoads`, caches parsed + pre-compressed buffers for 5 minutes (`CATALOG_CACHE_TTL_MS`), and serves `ETag` + optional `Content-Encoding: gzip`. Core and theme responses are private and revalidated; auxiliary responses are public and revalidated.
 - **Per-Kind Serialized Write Lock**: `withCatalogBundleWriteLock(kind, fn)` chains S3 catalog mutations sequentially per bundle kind to prevent read-modify-write races during concurrent cover or theme updates.
 - **Pure Client Grouping & Merge Layer**: `src/lib/novelLandingHelpers.ts` handles deterministic era buckets, score buckets, genre extraction, premise tooltip 2-line wrapping, and status grouping; `src/lib/catalogMergeHelpers.ts` performs deduplicated base + imported + archived catalog reconciliation; `src/components/CatalogNovelCards.tsx` isolates grid and list card rendering.
 

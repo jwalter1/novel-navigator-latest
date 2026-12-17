@@ -1,7 +1,5 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
-import { execFile } from "child_process";
-import { promisify } from "util";
 import { Background, ThinkingLevel } from "@google/genai";
 import {
   analyzeChapterBackgroundTransitions,
@@ -696,7 +694,7 @@ describe("Story-aware background & action scene harness", () => {
     expect(turn2Input[0].content[0].text).toContain("move the brass lantern to the left");
   });
 
-  it("splits Nano Banana 3 outputs into background/foreground/text layers, edits single layers without degrading siblings, and losslessly composites visible layers", async () => {
+  it("splits Nano Banana 3 outputs into background/foreground/text layers, edits single layers without degrading siblings, and composites visible layers", async () => {
     expect(STAGE_IMAGE_MODEL_PRESETS.gemini_nano_banana_3.supportsLayeredOutput).toBe(true);
     expect(STAGE_IMAGE_MODEL_PRESETS.cloudflare_flux.supportsLayeredOutput).toBeFalsy();
 
@@ -806,18 +804,13 @@ describe("Story-aware background & action scene harness", () => {
     const txtEditReq = mockEditGen.mock.calls[1][0];
     expect(txtEditReq.config.imageConfig.background).toBe(Background.TRANSPARENT);
 
-    // 5. Real ImageMagick lossless compositing respects layer z-order and skips hidden layers
-    const execFileAsync = promisify(execFile);
-    const { stdout: bgPngBuf } = await execFileAsync(
-      "convert",
-      ["-size", "16x16", "xc:#0000FF", "png:-"],
-      { encoding: "buffer" },
-    );
-    const { stdout: fgPngBuf } = await execFileAsync(
-      "convert",
-      ["-size", "16x16", "xc:none", "-fill", "#FF0000", "-draw", "rectangle 0,0 15,15", "png:-"],
-      { encoding: "buffer" },
-    );
+    // 5. Compositing respects layer z-order and skips hidden layers
+    const bgPngBuf = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: "#0000FF" },
+    }).png().toBuffer();
+    const fgPngBuf = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: "#FF0000" },
+    }).png().toBuffer();
 
     const compositeAll = await compositeLayerImages([
       { base64: bgPngBuf.toString("base64"), mimeType: "image/png", visible: true },
@@ -832,6 +825,12 @@ describe("Story-aware background & action scene harness", () => {
     ]);
     expect(compositeBgOnly.mimeType).toBe("image/jpeg");
     expect(compositeBgOnly.base64).not.toBe(compositeAll.base64);
+    const allPixel = await sharp(Buffer.from(compositeAll.base64, "base64")).raw().toBuffer();
+    const bgPixel = await sharp(Buffer.from(compositeBgOnly.base64, "base64")).raw().toBuffer();
+    expect(allPixel[0]).toBeGreaterThan(240);
+    expect(allPixel[2]).toBeLessThan(15);
+    expect(bgPixel[0]).toBeLessThan(15);
+    expect(bgPixel[2]).toBeGreaterThan(240);
   });
 
   it("orchestrates progressive storyboard layering with Gemini Director, tracks zero-cost removals, generates Layer 0 bases, and runs Director Visual QA", async () => {

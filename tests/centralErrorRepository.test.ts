@@ -1,6 +1,6 @@
 import express from "express";
-import http from "http";
 import { afterEach, describe, expect, it } from "vitest";
+import { withTestServer as withServer } from "./helpers/httpTestServer.ts";
 import {
   captureRouteError,
   centralErrorExpressErrorHandler,
@@ -24,15 +24,7 @@ async function withTestServer(
   const app = express();
   app.use(express.json({ limit: "2mb" }));
   setup(app);
-  const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const addr = server.address();
-  const port = typeof addr === "object" && addr ? addr.port : 0;
-  try {
-    await fn(`http://127.0.0.1:${port}`);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  await withServer(app, fn);
 }
 
 describe("Central Error Repository", () => {
