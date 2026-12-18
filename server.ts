@@ -95,7 +95,10 @@ import {
   type AuthRequest,
 } from "./src/middleware/auth.ts";
 import { getOrCreateUser } from "./src/db/users.ts";
-import { registerBookImportRoutes } from "./server/bookImportPipeline.ts";
+import {
+  registerBookImportRoutes,
+  releaseAllActiveStepLocksForShutdown,
+} from "./server/bookImportPipeline.ts";
 import { invalidateServerCatalogManifestCache } from "./server/importedCatalogManifest.ts";
 import { registerImportErrorQueueRoutes } from "./server/importErrorQueueStore.ts";
 import { registerImportCatalogAndQueueRoutes } from "./server/importQueueRoutes.ts";
@@ -1980,7 +1983,10 @@ async function startServer() {
     }, 4500);
     forceExitTimer.unref();
     try {
-      await pauseAllActiveImportWorkersForShutdown(signal);
+      await Promise.allSettled([
+        pauseAllActiveImportWorkersForShutdown(signal),
+        releaseAllActiveStepLocksForShutdown(),
+      ]);
       await Promise.allSettled([
         ...shutdownHooks.map((hook) => Promise.resolve().then(() => hook())),
         closeSqlPool(),

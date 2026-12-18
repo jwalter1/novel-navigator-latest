@@ -2,6 +2,7 @@ import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import { withTestServer as withServer } from "./helpers/httpTestServer.ts";
 import {
+  batchUpdateCentralErrorStatus,
   captureRouteError,
   centralErrorExpressErrorHandler,
   centralErrorRequestMiddleware,
@@ -268,5 +269,81 @@ describe("Central Error Repository", () => {
       message: "Failed job imp_zzz98765 for 111e2222-e29b-41d4-a716-446655449999 at 2026-12-13T23:59:59Z",
     });
     expect(fpA).toBe(fpB);
+  });
+
+  it("batch updates multiple selected fingerprints and event IDs via POST /api/admin/error-logs/batch-status", async () => {
+    const r1 = recordCentralError({
+      source: "server",
+      module: "Book Import Pipeline",
+      message: "AUTHENTICATION_REQUIRED",
+      httpStatus: 401,
+    });
+    const r2 = recordCentralError({
+      source: "server",
+      module: "Book Import Pipeline",
+      message: "AUTHENTICATION_REQUIRED",
+      httpStatus: 401,
+    });
+    const r3 = recordCentralError({
+      source: "client",
+      module: "Reader UI",
+      message: "Network timeout while loading audio",
+      httpStatus: 504,
+    });
+    expect(r1.fingerprint).toBe(r2.fingerprint);
+    expect(r3.fingerprint).not.toBe(r1.fingerprint);
+
+    await withTestServer(
+      (app) => {
+        registerCentralErrorRepositoryRoutes(app);
+      },
+      async (baseUrl) => {
+        // 1. Validation: empty targets rejected with 400
+        const badRes = await fetch(`${baseUrl}/api/admin/error-logs/batch-status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "resolved", fingerprints: [] }),
+        });
+        expect(badRes.status).toBe(400);
+
+        // 2. Batch resolve both fingerprints (3 events across 2 issues)
+        const okRes = await fetch(`${baseUrl}/api/admin/error-logs/batch-status`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fingerprints: [r1.fingerprint, r3.fingerprint],
+            status: "resolved",
+            resolutionNote: "Fixed in commit c92c989",
+          }),
+        });
+        expect(okRes.status).toBe(200);
+        const okData = (await okRes.json()) as {
+          ok: boolean;
+          updatedCount: number;
+          matchedFingerprints: number;
+        };
+        expect(okData.ok).toBe(true);
+        expect(okData.updatedCount).toBe(3);
+        expect(okData.matchedFingerprints).toBe(2);
+
+        const d1 = await getCentralErrorById(r1.id);
+        const d2 = await getCentralErrorById(r2.id);
+        const d3 = await getCentralErrorById(r3.id);
+        expect(d1?.record.status).toBe("resolved");
+        expect(d2?.record.status).toBe("resolved");
+        expect(d3?.record.status).toBe("resolved");
+        expect(d1?.record.resolutionNote).toBe("Fixed in commit c92c989");
+
+        // 3. Batch reopen a single event ID without applyToFingerprint
+        const singleRes = await batchUpdateCentralErrorStatus({
+          ids: [r3.id],
+          status: "open",
+          applyToFingerprint: false,
+        });
+        expect(singleRes.updatedCount).toBe(1);
+        expect((await getCentralErrorById(r3.id))?.record.status).toBe("open");
+        expect((await getCentralErrorById(r1.id))?.record.status).toBe("resolved");
+      },
+    );
   });
 });

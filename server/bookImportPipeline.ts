@@ -7095,7 +7095,22 @@ async function loadCachedAnalysisEntry(token: string): Promise<CachedAnalysisEnt
 }
 
 const PIPELINE_INSTANCE_ID = `pipe_${process.env.K_REVISION || "local"}_${process.pid}_${crypto.randomBytes(3).toString("hex")}`;
-const STEP_DISTRIBUTED_LOCK_TTL_MS = 120_000;
+const STEP_DISTRIBUTED_LOCK_TTL_MS = 60_000;
+const activeStepLockOwners = new Map<string, string>();
+
+export async function releaseAllActiveStepLocksForShutdown(): Promise<void> {
+  if (!isImportNeonReady() || activeStepLockOwners.size === 0) return;
+  const entries = Array.from(activeStepLockOwners.entries());
+  activeStepLockOwners.clear();
+  await Promise.allSettled(
+    entries.map(([, ownerId]) =>
+      releaseDistributedLocksByOwnerInNeon({
+        ownerInstanceId: PIPELINE_INSTANCE_ID,
+        ownerId,
+      }).catch(() => {}),
+    ),
+  );
+}
 
 async function withDistributedJobStepLock<T>(
   jobId: string,
@@ -7119,6 +7134,7 @@ async function withDistributedJobStepLock<T>(
     if (!lockRes.acquired) {
       throw new PipelineHttpError(409, conflictMessage);
     }
+    activeStepLockOwners.set(jobId, ownerId);
   }
   activeStepLocks.add(jobId);
   const renewTimer = distributed
@@ -7128,7 +7144,7 @@ async function withDistributedJobStepLock<T>(
           ownerId,
           leaseMs: STEP_DISTRIBUTED_LOCK_TTL_MS,
         }).catch(() => {});
-      }, 30_000)
+      }, 20_000)
     : null;
   renewTimer?.unref?.();
   try {
@@ -7136,6 +7152,9 @@ async function withDistributedJobStepLock<T>(
   } finally {
     if (renewTimer) clearInterval(renewTimer);
     activeStepLocks.delete(jobId);
+    if (activeStepLockOwners.get(jobId) === ownerId) {
+      activeStepLockOwners.delete(jobId);
+    }
     if (distributed) {
       await releaseDistributedLocksByOwnerInNeon({
         ownerInstanceId: PIPELINE_INSTANCE_ID,

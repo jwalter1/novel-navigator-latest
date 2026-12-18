@@ -246,6 +246,10 @@ export function CentralErrorRepositoryDashboard({
   const [resolutionNoteDraft, setResolutionNoteDraft] = useState("");
   const [applyToFingerprint, setApplyToFingerprint] = useState(true);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [selectedBatchKeys, setSelectedBatchKeys] = useState<Set<string>>(() => new Set());
+  const [batchResolutionNote, setBatchResolutionNote] = useState("");
+  const [batchUpdating, setBatchUpdating] = useState(false);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
   const [confirmPruneScope, setConfirmPruneScope] = useState<"resolved" | "all" | null>(null);
   const [pruning, setPruning] = useState(false);
 
@@ -419,11 +423,105 @@ export function CentralErrorRepositoryDashboard({
       if (res.ok) {
         setConfirmPruneScope(null);
         setSelectedErrorId(null);
+        setSelectedBatchKeys(new Set());
         setDetail(null);
         await fetchDashboard();
       }
     } finally {
       setPruning(false);
+    }
+  };
+
+  const visibleBatchKeys = useMemo(() => {
+    if (!dashboard) return [] as string[];
+    return viewMode === "grouped"
+      ? dashboard.groups.map((g) => g.fingerprint)
+      : dashboard.events.map((e) => e.id);
+  }, [dashboard, viewMode]);
+
+  useEffect(() => {
+    setSelectedBatchKeys(new Set());
+  }, [viewMode]);
+
+  useEffect(() => {
+    const visibleSet = new Set(visibleBatchKeys);
+    setSelectedBatchKeys((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<string>();
+      for (const k of prev) {
+        if (visibleSet.has(k)) next.add(k);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleBatchKeys]);
+
+  const allVisibleSelected =
+    visibleBatchKeys.length > 0 && visibleBatchKeys.every((k) => selectedBatchKeys.has(k));
+  const someVisibleSelected =
+    selectedBatchKeys.size > 0 && !allVisibleSelected;
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedBatchKeys(new Set());
+    } else {
+      setSelectedBatchKeys(new Set(visibleBatchKeys));
+    }
+  };
+
+  const toggleSelectBatchKey = (key: string) => {
+    setSelectedBatchKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const handleBatchUpdateStatus = async (nextStatus: ErrorStatus) => {
+    if (selectedBatchKeys.size === 0 || batchUpdating) return;
+    setBatchUpdating(true);
+    setBatchNotice(null);
+    setLoadError(null);
+    try {
+      const keys = Array.from(selectedBatchKeys);
+      const body =
+        viewMode === "grouped"
+          ? {
+              fingerprints: keys,
+              status: nextStatus,
+              resolutionNote: batchResolutionNote.trim() || undefined,
+            }
+          : {
+              ids: keys,
+              applyToFingerprint,
+              status: nextStatus,
+              resolutionNote: batchResolutionNote.trim() || undefined,
+            };
+      const res = await apiFetch("/api/admin/error-logs/batch-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      setSelectedBatchKeys(new Set());
+      setBatchResolutionNote("");
+      const updatedCount = Number(data.updatedCount || 0);
+      const fpCount = Number(data.matchedFingerprints || 0);
+      setBatchNotice(
+        `Updated ${updatedCount} ${updatedCount === 1 ? "event" : "events"} across ${fpCount} ${fpCount === 1 ? "issue" : "issues"} to ${nextStatus}.`,
+      );
+      window.setTimeout(() => setBatchNotice(null), 5000);
+      if (selectedErrorId) {
+        await fetchErrorDetail(selectedErrorId);
+      }
+      await fetchDashboard();
+    } catch (err: any) {
+      setLoadError(err?.message || "Failed to batch update selected issues.");
+    } finally {
+      setBatchUpdating(false);
     }
   };
 
@@ -733,12 +831,25 @@ export function CentralErrorRepositoryDashboard({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* Left Pane: Issues / Events List */}
         <div className="lg:col-span-5 rounded-sm border border-[#b39770] dark:border-[#352c23] bg-[#efe4d0] dark:bg-[#141210] overflow-hidden flex flex-col max-h-[760px]">
-          <div className="px-3.5 py-2.5 border-b border-[#c4aa82] dark:border-[#2e261f] flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#6e5a44] dark:text-[#a89b8b]">
-            <span>
-              {viewMode === "grouped"
-                ? `Grouped Issues (${dashboard?.groups.length ?? 0})`
-                : `Events Timeline (${dashboard?.events.length ?? 0})`}
-            </span>
+          <div className="px-3.5 py-2.5 border-b border-[#c4aa82] dark:border-[#2e261f] flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-[#6e5a44] dark:text-[#a89b8b]">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none min-w-0">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = someVisibleSelected;
+                }}
+                disabled={visibleBatchKeys.length === 0 || batchUpdating}
+                onChange={toggleSelectAllVisible}
+                aria-label="Select all visible issues"
+                className="w-3.5 h-3.5 rounded accent-[#8b7355] cursor-pointer disabled:opacity-40"
+              />
+              <span className="truncate">
+                {viewMode === "grouped"
+                  ? `Grouped Issues (${dashboard?.groups.length ?? 0})`
+                  : `Events Timeline (${dashboard?.events.length ?? 0})`}
+              </span>
+            </label>
             {dashboard && dashboard.facets.novelIds.length > 0 && (
               <select
                 value={novelFilter}
@@ -755,6 +866,75 @@ export function CentralErrorRepositoryDashboard({
             )}
           </div>
 
+          {selectedBatchKeys.size > 0 && (
+            <div className="px-3 py-2.5 border-b border-[#c4aa82] dark:border-[#2e261f] bg-[#e5d5b8] dark:bg-[#1d1813] space-y-2">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-[#21150c] dark:text-[#f5efe6]">
+                  {allVisibleSelected
+                    ? `All ${selectedBatchKeys.size} ${viewMode === "grouped" ? "issues" : "events"} selected`
+                    : `${selectedBatchKeys.size} selected`}
+                </span>
+                <button
+                  type="button"
+                  disabled={batchUpdating}
+                  onClick={() => setSelectedBatchKeys(new Set())}
+                  className="text-[10px] font-semibold text-[#6e5a44] dark:text-[#a89b8b] hover:underline"
+                >
+                  Clear
+                </button>
+              </div>
+              <input
+                type="text"
+                value={batchResolutionNote}
+                onChange={(e) => setBatchResolutionNote(e.target.value)}
+                disabled={batchUpdating}
+                placeholder="Batch resolution note (optional)…"
+                className="w-full px-2 py-1 text-[11px] rounded-sm border border-[#b39770] dark:border-[#352c23] bg-white dark:bg-[#141210] text-[#21150c] dark:text-[#f5efe6] placeholder:text-[#8b7355]/70"
+              />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={batchUpdating}
+                  onClick={() => void handleBatchUpdateStatus("resolved")}
+                  className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-sm bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50"
+                >
+                  {batchUpdating ? "Updating…" : "Resolve"}
+                </button>
+                <button
+                  type="button"
+                  disabled={batchUpdating}
+                  onClick={() => void handleBatchUpdateStatus("investigating")}
+                  className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-sm bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50"
+                >
+                  Investigating
+                </button>
+                <button
+                  type="button"
+                  disabled={batchUpdating}
+                  onClick={() => void handleBatchUpdateStatus("ignored")}
+                  className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-sm bg-stone-600 hover:bg-stone-700 text-white disabled:opacity-50"
+                >
+                  Ignore
+                </button>
+                <button
+                  type="button"
+                  disabled={batchUpdating}
+                  onClick={() => void handleBatchUpdateStatus("open")}
+                  className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider rounded-sm bg-rose-700 hover:bg-rose-800 text-white disabled:opacity-50"
+                >
+                  Reopen
+                </button>
+              </div>
+            </div>
+          )}
+
+          {batchNotice && (
+            <div className="px-3 py-1.5 border-b border-emerald-500/30 bg-emerald-600/15 text-[11px] font-medium text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{batchNotice}</span>
+            </div>
+          )}
+
           <div className="overflow-y-auto divide-y divide-[#d4be98] dark:divide-[#26201a] flex-1">
             {loading && !dashboard ? (
               <div className="p-8 text-center text-xs text-[#6e5a44] dark:text-[#a89b8b]">
@@ -764,18 +944,32 @@ export function CentralErrorRepositoryDashboard({
               dashboard && dashboard.groups.length > 0 ? (
                 dashboard.groups.map((grp) => {
                   const isSelected = selectedErrorId === grp.latestId;
+                  const isChecked = selectedBatchKeys.has(grp.fingerprint);
                   return (
-                    <button
+                    <div
                       key={grp.fingerprint}
-                      type="button"
-                      onClick={() => setSelectedErrorId(grp.latestId)}
                       className={cn(
-                        "w-full text-left p-3 transition-colors space-y-1.5",
+                        "flex items-start gap-2.5 p-3 transition-colors",
                         isSelected
                           ? "bg-white dark:bg-[#231d17] border-l-2 border-l-amber-600 dark:border-l-amber-400"
-                          : "hover:bg-white/60 dark:hover:bg-[#1c1713]",
+                          : isChecked
+                            ? "bg-amber-500/10 dark:bg-amber-400/10"
+                            : "hover:bg-white/60 dark:hover:bg-[#1c1713]",
                       )}
                     >
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        disabled={batchUpdating}
+                        onChange={() => toggleSelectBatchKey(grp.fingerprint)}
+                        aria-label={`Select issue ${grp.fingerprint}`}
+                        className="mt-1 w-3.5 h-3.5 rounded accent-[#8b7355] cursor-pointer shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setSelectedErrorId(grp.latestId)}
+                        className="flex-1 min-w-0 text-left space-y-1.5"
+                      >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                           <span
@@ -813,7 +1007,8 @@ export function CentralErrorRepositoryDashboard({
                           {formatRelativeTime(grp.lastSeen)}
                         </span>
                       </div>
-                    </button>
+                      </button>
+                    </div>
                   );
                 })
               ) : (
@@ -830,18 +1025,32 @@ export function CentralErrorRepositoryDashboard({
             ) : dashboard && dashboard.events.length > 0 ? (
               dashboard.events.map((ev) => {
                 const isSelected = selectedErrorId === ev.id;
+                const isChecked = selectedBatchKeys.has(ev.id);
                 return (
-                  <button
+                  <div
                     key={ev.id}
-                    type="button"
-                    onClick={() => setSelectedErrorId(ev.id)}
                     className={cn(
-                      "w-full text-left p-3 transition-colors space-y-1.5",
+                      "flex items-start gap-2.5 p-3 transition-colors",
                       isSelected
                         ? "bg-white dark:bg-[#231d17] border-l-2 border-l-amber-600 dark:border-l-amber-400"
-                        : "hover:bg-white/60 dark:hover:bg-[#1c1713]",
+                        : isChecked
+                          ? "bg-amber-500/10 dark:bg-amber-400/10"
+                          : "hover:bg-white/60 dark:hover:bg-[#1c1713]",
                     )}
                   >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      disabled={batchUpdating}
+                      onChange={() => toggleSelectBatchKey(ev.id)}
+                      aria-label={`Select event ${ev.id}`}
+                      className="mt-1 w-3.5 h-3.5 rounded accent-[#8b7355] cursor-pointer shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedErrorId(ev.id)}
+                      className="flex-1 min-w-0 text-left space-y-1.5"
+                    >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span
@@ -881,7 +1090,8 @@ export function CentralErrorRepositoryDashboard({
                         <span className="truncate max-w-[120px]">{novelDisplay(ev.novelId)}</span>
                       )}
                     </div>
-                  </button>
+                    </button>
+                  </div>
                 );
               })
             ) : (

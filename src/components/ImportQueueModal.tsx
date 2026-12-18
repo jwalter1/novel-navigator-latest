@@ -985,8 +985,15 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
       const matchedNovel = job.novelId ? novelsById.get(job.novelId) || null : null;
       const title = job.title || matchedNovel?.title || job.novelId;
       const author = job.author || matchedNovel?.author || 'Unknown Author';
+      const isLiveOrDirectDraft =
+        job.status === 'running' ||
+        job.status === 'awaiting_review' ||
+        headlessActiveSingleJobIds.includes(job.jobId) ||
+        (!job.queueItemId && !matchedBatch) ||
+        (Boolean(job.novelId) && !matchedNovel && !resolvedNovelIds.has(job.novelId));
       if (
         !job.isReimport &&
+        !isLiveOrDirectDraft &&
         isAlreadyImportedOrArchivedNonReimport({
           queueItemId: job.queueItemId || matchedBatch?.queueItemId || matchedBatch?.item.queueItemId,
           novelId: job.novelId,

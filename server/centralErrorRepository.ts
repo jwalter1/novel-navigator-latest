@@ -1598,6 +1598,84 @@ export async function updateCentralErrorStatus(params: {
   return { updatedCount: targets.length, record: target };
 }
 
+export async function batchUpdateCentralErrorStatus(params: {
+  ids?: string[];
+  fingerprints?: string[];
+  status: CentralErrorStatus;
+  resolutionNote?: string;
+  resolvedBy?: string;
+  applyToFingerprint?: boolean;
+}): Promise<{ updatedCount: number; matchedFingerprints: number }> {
+  await ensureCentralErrorRepoHydrated();
+
+  const idSet = new Set(
+    (params.ids || []).filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+  );
+  const fpSet = new Set(
+    (params.fingerprints || []).filter(
+      (fp): fp is string => typeof fp === "string" && fp.trim().length > 0,
+    ),
+  );
+
+  if (params.applyToFingerprint && idSet.size > 0) {
+    for (const id of idSet) {
+      const rec = recordsById.get(id);
+      if (rec?.fingerprint) fpSet.add(rec.fingerprint);
+    }
+  }
+
+  const targetsMap = new Map<string, CentralErrorRecord>();
+  for (const id of idSet) {
+    const rec = recordsById.get(id);
+    if (rec) targetsMap.set(rec.id, rec);
+  }
+  if (fpSet.size > 0) {
+    for (const rec of recordsInMemory) {
+      if (fpSet.has(rec.fingerprint)) {
+        targetsMap.set(rec.id, rec);
+      }
+    }
+  }
+
+  const targets = Array.from(targetsMap.values());
+  if (targets.length === 0) {
+    return { updatedCount: 0, matchedFingerprints: 0 };
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanNote =
+    typeof params.resolutionNote === "string"
+      ? redactSensitiveString(params.resolutionNote.trim(), 2_000)
+      : undefined;
+  const touchedFingerprints = new Set<string>();
+
+  for (const rec of targets) {
+    touchedFingerprints.add(rec.fingerprint);
+    rec.status = params.status;
+    if (params.status === "resolved" || params.status === "ignored") {
+      rec.resolvedAt = nowIso;
+      if (params.resolvedBy) rec.resolvedBy = params.resolvedBy;
+    } else {
+      delete rec.resolvedAt;
+      delete rec.resolvedBy;
+    }
+    if (cleanNote !== undefined && cleanNote.length > 0) {
+      rec.resolutionNote = cleanNote;
+    } else if (cleanNote === "" && (params.status === "open" || params.status === "investigating")) {
+      delete rec.resolutionNote;
+    }
+    void persistRecordToSql(rec);
+  }
+
+  rewriteLocalFileSnapshot();
+  scheduleS3Backup();
+
+  return {
+    updatedCount: targets.length,
+    matchedFingerprints: touchedFingerprints.size,
+  };
+}
+
 export async function pruneCentralErrors(
   scope: "resolved" | "ignored" | "all",
 ): Promise<{ removedCount: number; remainingCount: number }> {
@@ -2005,6 +2083,52 @@ export function registerCentralErrorRepositoryRoutes(app: Express): void {
       return res.status(404).json({ error: "Error record not found." });
     }
     res.json(detail);
+  });
+
+  // Admin: Batch update triage status & optional note across multiple selected issues/events
+  app.post("/api/admin/error-logs/batch-status", async (req, res) => {
+    const status = req.body?.status;
+    if (!VALID_STATUSES.has(status)) {
+      return res
+        .status(400)
+        .json({ error: "Status must be one of: open, investigating, resolved, ignored." });
+    }
+    const rawIds: unknown[] = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    const rawFingerprints: unknown[] = Array.isArray(req.body?.fingerprints)
+      ? req.body.fingerprints
+      : [];
+    const ids = Array.from(
+      new Set(
+        rawIds
+          .map((v) => (typeof v === "string" ? v.trim() : ""))
+          .filter((id) => /^err_[a-z0-9_]{6,64}$/.test(id)),
+      ),
+    ).slice(0, 500);
+    const fingerprints = Array.from(
+      new Set(
+        rawFingerprints
+          .map((v) => (typeof v === "string" ? v.trim() : ""))
+          .filter((fp) => /^fp_[a-z0-9_]{6,64}$/.test(fp)),
+      ),
+    ).slice(0, 500);
+
+    if (ids.length === 0 && fingerprints.length === 0) {
+      return res
+        .status(400)
+        .json({ error: "Select at least one valid error ID or issue fingerprint." });
+    }
+
+    const authUser = (req as Request & { authUser?: { email?: string } }).authUser;
+    const result = await batchUpdateCentralErrorStatus({
+      ids,
+      fingerprints,
+      status,
+      resolutionNote:
+        typeof req.body?.resolutionNote === "string" ? req.body.resolutionNote : undefined,
+      resolvedBy: authUser?.email,
+      applyToFingerprint: Boolean(req.body?.applyToFingerprint),
+    });
+    res.json({ ok: true, ...result });
   });
 
   // Admin: Update triage status & resolution note (optionally across all occurrences of fingerprint)

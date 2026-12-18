@@ -6486,11 +6486,32 @@ export class HeadlessImportWorker {
               }
               break;
             }
-            const { job, hasMoreSteps } = await this.runWithRetry(
-              () => this.deps.stepBookImportJob(jobId),
-              () => this.singleJobStopRequested.has(jobId) || isImportQuotaHalted(),
-              () => {},
-            );
+            const stepResult = await (async () => {
+              const lockWaitDeadline = Date.now() + 75_000;
+              while (true) {
+                try {
+                  return await this.runWithRetry(
+                    () => this.deps.stepBookImportJob(jobId),
+                    () => this.singleJobStopRequested.has(jobId) || isImportQuotaHalted(),
+                    () => {},
+                  );
+                } catch (stepErr: any) {
+                  const isStepLockConflict =
+                    stepErr?.status === 409 &&
+                    /step is already running/i.test(String(stepErr?.message || ""));
+                  if (
+                    isStepLockConflict &&
+                    Date.now() < lockWaitDeadline &&
+                    !(await getSingleJobStopReason())
+                  ) {
+                    await new Promise((r) => setTimeout(r, 3_000));
+                    continue;
+                  }
+                  throw stepErr;
+                }
+              }
+            })();
+            const { job, hasMoreSteps } = stepResult;
             if (job.status === "completed") {
               await this.detachTargetsFromBatches(
                 [
