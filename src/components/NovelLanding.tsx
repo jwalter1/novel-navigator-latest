@@ -4275,8 +4275,14 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
       {/* Novel Grid */}
       <main className="relative z-[1] w-full max-w-7xl mx-auto px-3 sm:px-4 pt-4 pb-10 md:pt-5 md:pb-12 overflow-x-clip">
-        {/* Unified View Mode Switcher: Applies to both Shelves and Available Novels */}
-        <div className="flex items-center justify-end mb-3">
+        {/* Shelves Header + Unified View Mode Switcher (applies to both Shelves and Available Novels) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
+          <div className={cn("shrink-0", !isDarkMode && "light-on-paper")}>
+            <h2 className={cn(
+              "text-base md:text-lg font-serif font-bold",
+              isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
+            )}>Shelves</h2>
+          </div>
           <div
             role="group"
             aria-label="Books view style"
