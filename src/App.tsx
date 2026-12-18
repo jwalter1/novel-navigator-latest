@@ -137,6 +137,7 @@ import { clearRecentSearchItems } from "./lib/recentSearchItems";
 import { recordBookInterest } from "./services/bookInterestService";
 import { getPromptOnExitReading } from "./services/shelfService";
 import { ExitReadingShelfModal } from "./components/ExitReadingShelfModal";
+import { TitlePageMoveToShelfMenu } from "./components/TitlePageMoveToShelfMenu";
 import { NovelLanding } from "./components/NovelLanding";
 import {
   StageTextureOverlay,
@@ -9049,74 +9050,14 @@ Keep the response concise and formatted with markdown.`;
             </Button>
 
             {selectedNovelId && (
-              <div className="flex items-center gap-2 flex-wrap justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => toggleWantToRead(selectedNovelId)}
-                  aria-pressed={wantToReadNovelIds.includes(selectedNovelId)}
-                  className={cn(
-                    "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-all cursor-pointer shrink-0",
-                    wantToReadNovelIds.includes(selectedNovelId)
-                      ? isDarkMode
-                        ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30"
-                        : "bg-emerald-700/15 border-emerald-700/50 text-emerald-900 hover:bg-emerald-700/25"
-                      : isDarkMode
-                        ? "bg-[#211c18] border-[#383027] text-[#cfc7bc] hover:bg-[#2c251f] hover:text-white"
-                        : "light-vellum-btn",
-                  )}
-                  title={
-                    wantToReadNovelIds.includes(selectedNovelId)
-                      ? "Remove from Want to Read"
-                      : "Add to Want to Read"
-                  }
-                >
-                  {wantToReadNovelIds.includes(selectedNovelId) ? (
-                    <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {wantToReadNovelIds.includes(selectedNovelId)
-                      ? "Want to Read"
-                      : "Want to Read"}
-                  </span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => toggleCurrentlyReading(selectedNovelId)}
-                  aria-pressed={currentlyReadingNovelIds.includes(selectedNovelId)}
-                  className={cn(
-                    "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-all cursor-pointer shrink-0",
-                    currentlyReadingNovelIds.includes(selectedNovelId)
-                      ? isDarkMode
-                        ? "bg-amber-500/20 border-amber-400/50 text-amber-300 hover:bg-amber-500/30"
-                        : "light-bronze-btn"
-                      : isDarkMode
-                        ? "bg-[#211c18] border-[#383027] text-[#cfc7bc] hover:bg-[#2c251f] hover:text-white"
-                        : "light-vellum-btn",
-                  )}
-                  title={
-                    currentlyReadingNovelIds.includes(selectedNovelId)
-                      ? t("removeFromCurrentlyReading")
-                      : t("addToCurrentlyReading")
-                  }
-                >
-                  {currentlyReadingNovelIds.includes(selectedNovelId) ? (
-                    <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span>
-                    {currentlyReadingNovelIds.includes(selectedNovelId)
-                      ? t("currentlyReading")
-                      : t("markCurrentlyReading")}
-                  </span>
-                </Button>
-              </div>
+              <TitlePageMoveToShelfMenu
+                novelId={selectedNovelId}
+                isDarkMode={isDarkMode}
+                currentlyReadingNovelIds={currentlyReadingNovelIds}
+                wantToReadNovelIds={wantToReadNovelIds}
+                onToggleCurrentlyReading={toggleCurrentlyReading}
+                onToggleWantToRead={toggleWantToRead}
+              />
             )}
           </div>
           {!activeTitleMetadata && isNovelLoading ? (

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ExternalLink, BookOpen, BookmarkCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { CatalogNovelCardProps } from './CatalogNovelCards';
-import { LandingCoverImage } from './CatalogNovelCards';
+import { CatalogCardOptionsMenu, LandingCoverImage } from './CatalogNovelCards';
 import { buildLocalInsideFlapData } from '../data/bookInsideFlapCurated';
 import {
   fetchBookInsideFlap,
@@ -76,6 +76,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
     isDarkMode,
     isAvailable,
     isPinned,
+    isCurrentlyReading,
     isWantToRead,
     isContextMenuOpen,
     editionVersion,
@@ -84,6 +85,9 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
     coverRefreshVersion,
     primaryGenre,
     greatestBooksScore,
+    canTogglePin,
+    canToggleCurrentlyReading,
+    canToggleWantToRead,
     importQueueNote,
     handlersRef,
     compact = false,
@@ -92,6 +96,44 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
     const trCached = useCachedTranslation();
     const [isHovered, setIsHovered] = React.useState(false);
     const [isFocusWithin, setIsFocusWithin] = React.useState(false);
+    const [isOptionsMenuOpen, setIsOptionsMenuOpen] = React.useState(false);
+    const prevContextMenuOpenRef = React.useRef(isContextMenuOpen);
+
+    const releaseFlipIfPointerOutside = React.useCallback(() => {
+      const el = cardRef.current;
+      const stillHovered = Boolean(el && typeof el.matches === 'function' && el.matches(':hover'));
+      if (!stillHovered) {
+        setIsHovered(false);
+        setIsFocusWithin(false);
+        if (
+          el &&
+          typeof document !== 'undefined' &&
+          document.activeElement instanceof HTMLElement &&
+          el.contains(document.activeElement)
+        ) {
+          document.activeElement.blur();
+        }
+      }
+    }, []);
+
+    const handleOptionsMenuOpenChange = React.useCallback(
+      (open: boolean) => {
+        setIsOptionsMenuOpen(open);
+        if (!open) {
+          window.requestAnimationFrame(() => {
+            releaseFlipIfPointerOutside();
+          });
+        }
+      },
+      [releaseFlipIfPointerOutside],
+    );
+
+    React.useEffect(() => {
+      if (prevContextMenuOpenRef.current && !isContextMenuOpen) {
+        releaseFlipIfPointerOutside();
+      }
+      prevContextMenuOpenRef.current = isContextMenuOpen;
+    }, [isContextMenuOpen, releaseFlipIfPointerOutside]);
     const [hasActivatedFlip, setHasActivatedFlip] = React.useState(false);
     const [isFlip3dActive, setIsFlip3dActive] = React.useState(false);
     const [remoteData, setRemoteData] = React.useState<BookInsideFlapResponse | null>(() =>
@@ -110,7 +152,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
     const attributionFooterRef = React.useRef<HTMLElement | null>(null);
     const factBlurbRef = React.useRef<HTMLParagraphElement | null>(null);
 
-    const isFlipped = isAvailable && (isHovered || isFocusWithin);
+    const isFlipped = isAvailable && (isHovered || isFocusWithin || isOptionsMenuOpen);
 
     // Keep 3D compositing active during hover/focus/flip and for 600ms while flipping back,
     // then demote back to a flat 2D layer so hundreds of covers don't evict GPU tiles on scroll.
@@ -549,7 +591,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
           }
           onClick={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest('a')) return;
+            if (target?.closest('a, button')) return;
             handlersRef.current.onCardClick(novel.id, isAvailable);
           }}
           onKeyDown={(e) => {
@@ -565,7 +607,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
           onBlur={handleBlur}
           onPointerDown={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest('a')) return;
+            if (target?.closest('a, button')) return;
             if (isAvailable) {
               handlersRef.current.triggerImmediatePrefetch(novel.id, editionVersion);
             }
@@ -687,19 +729,38 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
                     : 'ring-1 ring-[#9c641d]/75'),
               )}
             >
-              <div className="min-w-0">
-                <p className="font-serif font-bold text-[10px] leading-tight line-clamp-2">
-                  {displayTitle}
-                </p>
-                <p
-                  className={cn(
-                    'font-sans text-[8.5px] leading-tight truncate mt-0.5',
-                    isDarkMode ? 'text-[#c4b8a6]' : 'text-[#5b3f23]',
-                  )}
-                >
-                  {authorName}
-                  {novel.year ? ` · ${novel.year}` : ''}
-                </p>
+              <div className="relative flex items-start justify-between gap-1 min-w-0">
+                <div className="min-w-0 flex-1">
+                  <p className="font-serif font-bold text-[10px] leading-tight line-clamp-2">
+                    {displayTitle}
+                  </p>
+                  <p
+                    className={cn(
+                      'font-sans text-[8.5px] leading-tight truncate mt-0.5',
+                      isDarkMode ? 'text-[#c4b8a6]' : 'text-[#5b3f23]',
+                    )}
+                  >
+                    {authorName}
+                    {novel.year ? ` · ${novel.year}` : ''}
+                  </p>
+                </div>
+                {(canTogglePin || canToggleCurrentlyReading || canToggleWantToRead) && (
+                  <div className="shrink-0 -mt-0.5 -mr-0.5">
+                    <CatalogCardOptionsMenu
+                      novel={novel}
+                      isDarkMode={isDarkMode}
+                      isPinned={isPinned}
+                      isCurrentlyReading={isCurrentlyReading}
+                      isWantToRead={isWantToRead}
+                      canTogglePin={canTogglePin}
+                      canToggleCurrentlyReading={canToggleCurrentlyReading}
+                      canToggleWantToRead={canToggleWantToRead}
+                      handlersRef={handlersRef}
+                      size="xs"
+                      onOpenChange={handleOptionsMenuOpenChange}
+                    />
+                  </div>
+                )}
               </div>
               {displayPremiseText && (
                 <p
@@ -750,8 +811,27 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
                 )}
               />
 
+              {/* Top-Right Shelf & Pin Options (...) on Flipped Back Face */}
+              {(canTogglePin || canToggleCurrentlyReading || canToggleWantToRead) && (
+                <div className="absolute top-1 right-1 z-20">
+                  <CatalogCardOptionsMenu
+                    novel={novel}
+                    isDarkMode={isDarkMode}
+                    isPinned={isPinned}
+                    isCurrentlyReading={isCurrentlyReading}
+                    isWantToRead={isWantToRead}
+                    canTogglePin={canTogglePin}
+                    canToggleCurrentlyReading={canToggleCurrentlyReading}
+                    canToggleWantToRead={canToggleWantToRead}
+                    handlersRef={handlersRef}
+                    size="xs"
+                    onOpenChange={handleOptionsMenuOpenChange}
+                  />
+                </div>
+              )}
+
               {/* TOP: Author Portrait + Biography Link */}
-              <div className="relative z-10 flex items-center gap-1.5 min-w-0">
+              <div className="relative z-10 flex items-center gap-1.5 min-w-0 pr-5">
                 {authorBioUrl ? (
                   <a
                     href={authorBioUrl}

@@ -143,7 +143,7 @@ export interface CatalogNovelCardProps {
   handlersRef: React.RefObject<CatalogCardHandlers>;
 }
 
-interface CatalogCardOptionsMenuProps {
+export interface CatalogCardOptionsMenuProps {
   novel: NovelMetadata;
   isDarkMode: boolean;
   isPinned: boolean;
@@ -153,9 +153,11 @@ interface CatalogCardOptionsMenuProps {
   canToggleCurrentlyReading: boolean;
   canToggleWantToRead: boolean;
   handlersRef: React.RefObject<CatalogCardHandlers>;
+  size?: 'sm' | 'xs';
+  onOpenChange?: (open: boolean) => void;
 }
 
-const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
+export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
   novel,
   isDarkMode,
   isPinned,
@@ -165,8 +167,17 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
   canToggleCurrentlyReading,
   canToggleWantToRead,
   handlersRef,
+  size = 'sm',
+  onOpenChange,
 }) => {
   const [isOpen, setIsOpen] = React.useState(false);
+  const setOpen = React.useCallback(
+    (next: boolean) => {
+      setIsOpen(next);
+      onOpenChange?.(next);
+    },
+    [onOpenChange],
+  );
   const [expandedParentIds, setExpandedParentIds] = React.useState<Record<string, boolean>>({});
   const [menuPos, setMenuPos] = React.useState<{ top: number; left: number } | null>(null);
   const [, forceRender] = React.useReducer((c: number) => c + 1, 0);
@@ -182,13 +193,13 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
         !menuRef.current?.contains(target) &&
         !triggerRef.current?.contains(target)
       ) {
-        setIsOpen(false);
+        setOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsOpen(false);
+      if (e.key === 'Escape') setOpen(false);
     };
-    const handleScroll = () => setIsOpen(false);
+    const handleScroll = () => setOpen(false);
     window.addEventListener('mousedown', handlePointerDown);
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
@@ -197,12 +208,12 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('scroll', handleScroll, true);
     };
-  }, [isOpen]);
+  }, [isOpen, setOpen]);
 
   const toggleMenu = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isOpen) {
-      setIsOpen(false);
+      setOpen(false);
       return;
     }
     const rect = triggerRef.current?.getBoundingClientRect();
@@ -221,7 +232,7 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
             : Math.max(10, window.innerHeight - menuH - 10);
       setMenuPos({ top, left });
     }
-    setIsOpen(true);
+    setOpen(true);
   };
 
   const shelves = isOpen ? handlersRef.current.getShelves?.() ?? [] : [];
@@ -282,7 +293,8 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
         aria-label={`Options for ${novel.title}`}
         title="Pin & Add to Shelf options"
         className={cn(
-          'relative p-1 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+          'relative rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+          size === 'xs' ? 'p-0.5' : 'p-1',
           isOpen
             ? isDarkMode
               ? 'bg-amber-500/20 text-amber-200'
@@ -296,7 +308,7 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
                 : 'text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]',
         )}
       >
-        <MoreHorizontal className="w-4 h-4" />
+        <MoreHorizontal className={size === 'xs' ? 'w-3 h-3' : 'w-4 h-4'} />
         {hasHighlight && (
           <span
             aria-hidden="true"
@@ -329,7 +341,7 @@ const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
                 aria-checked={isPinned}
                 onClick={() => {
                   handlersRef.current.onTogglePin?.(novel.id);
-                  setIsOpen(false);
+                  setOpen(false);
                 }}
                 className={cn(
                   'w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer',
