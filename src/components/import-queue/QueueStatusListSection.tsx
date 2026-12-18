@@ -4,6 +4,7 @@ import {
   Archive,
   ArchiveRestore,
   ArrowUpRight,
+  Ban,
   BookMarked,
   Check,
   CheckCircle2,
@@ -88,11 +89,18 @@ export interface QueueStatusListSectionProps {
   selectedInProcessIds: Set<string>;
   setSelectedInProcessIds: React.Dispatch<React.SetStateAction<Set<string>>>;
   toggleSelectInProcessId: (itemId: string, shiftKey: boolean) => void;
-  busyInProcessBatchAction: null | 'pause' | 'resume' | 'reimport' | 'queued';
+  busyInProcessBatchAction: null | 'pause' | 'resume' | 'reimport' | 'queued' | 'delete_disable';
   handleBatchPauseInProcess: () => Promise<void>;
   handleBatchResumeInProcess: () => Promise<void>;
   handleBatchMoveInProcessToReimport: () => Promise<void>;
   handleBatchReturnInProcessToQueued: () => Promise<void>;
+  confirmDeleteDisableJobId: string | null;
+  setConfirmDeleteDisableJobId: React.Dispatch<React.SetStateAction<string | null>>;
+  busyDeleteDisableJobId: string | null;
+  handleDeleteAndDisableJob: (jobId: string, title: string) => Promise<void>;
+  confirmBatchDeleteDisableInProcess: boolean;
+  setConfirmBatchDeleteDisableInProcess: React.Dispatch<React.SetStateAction<boolean>>;
+  handleBatchDeleteAndDisableInProcess: () => Promise<void>;
   selectableQueuedEntries: QueueEntryMatch[];
   selectedQueuedEntries: QueueEntryMatch[];
   selectedDeletableQueuedEntries: QueueEntryMatch[];
@@ -168,6 +176,13 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
   handleBatchResumeInProcess,
   handleBatchMoveInProcessToReimport,
   handleBatchReturnInProcessToQueued,
+  confirmDeleteDisableJobId,
+  setConfirmDeleteDisableJobId,
+  busyDeleteDisableJobId,
+  handleDeleteAndDisableJob,
+  confirmBatchDeleteDisableInProcess,
+  setConfirmBatchDeleteDisableInProcess,
+  handleBatchDeleteAndDisableInProcess,
   selectableQueuedEntries,
   selectedQueuedEntries,
   selectedDeletableQueuedEntries,
@@ -575,6 +590,66 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
                   )}
                   <span>Return to Queued</span>
                 </Button>
+
+                {selectedInProcessEntries.some(
+                  (e) =>
+                    Boolean(
+                      e.activeScratchJob?.jobId ||
+                        e.activeBatchEntry?.jobId ||
+                        e.failedHistoryRef?.item.jobId,
+                    ),
+                ) && (
+                  confirmBatchDeleteDisableInProcess ? (
+                    <div className="inline-flex items-center gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={Boolean(busyInProcessBatchAction)}
+                        onClick={() => void handleBatchDeleteAndDisableInProcess()}
+                        className="h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer bg-rose-700 hover:bg-rose-800 text-white disabled:opacity-45"
+                      >
+                        {busyInProcessBatchAction === 'delete_disable' ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Ban className="w-3 h-3" />
+                        )}
+                        <span>Confirm Delete &amp; Disable</span>
+                      </Button>
+                      <button
+                        type="button"
+                        disabled={Boolean(busyInProcessBatchAction)}
+                        onClick={() => setConfirmBatchDeleteDisableInProcess(false)}
+                        className={cn(
+                          'h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer',
+                          mutedText,
+                        )}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={
+                        selectedInProcessEntries.length === 0 ||
+                        Boolean(busyInProcessBatchAction)
+                      }
+                      onClick={() => setConfirmBatchDeleteDisableInProcess(true)}
+                      title="Permanently stop, delete from In Process, mark unresumable, and archive selected jobs"
+                      className={cn(
+                        'h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer disabled:opacity-45',
+                        isDarkMode
+                          ? 'bg-rose-950/40 border-rose-800/70 text-rose-300 hover:bg-rose-950/70'
+                          : 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100',
+                      )}
+                    >
+                      <Ban className="w-3 h-3" />
+                      <span>Delete &amp; Disable</span>
+                    </Button>
+                  )
+                )}
               </div>
             </div>
           )}
@@ -1366,6 +1441,70 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
                                   <span>Move to Queued</span>
                                 </Button>
                               )}
+
+                            {(() => {
+                              const targetJobId =
+                                activeScratchJob?.jobId ||
+                                activeBatchEntry?.jobId ||
+                                failedHistoryRef?.item.jobId ||
+                                '';
+                              if (!targetJobId) return null;
+                              const isConfirmingDisable =
+                                confirmDeleteDisableJobId === targetJobId;
+                              const isBusyDisable =
+                                busyDeleteDisableJobId === targetJobId ||
+                                busyInProcessBatchAction === 'delete_disable';
+                              return isConfirmingDisable ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    disabled={isBusyDisable}
+                                    onClick={() =>
+                                      void handleDeleteAndDisableJob(targetJobId, item.title)
+                                    }
+                                    className="h-7.5 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer bg-rose-700 hover:bg-rose-800 text-white"
+                                  >
+                                    {isBusyDisable ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : (
+                                      <Ban className="w-3 h-3" />
+                                    )}
+                                    <span>Confirm</span>
+                                  </Button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusyDisable}
+                                    onClick={() => setConfirmDeleteDisableJobId(null)}
+                                    className={cn(
+                                      'h-7 px-1.5 rounded-md text-[11px] font-medium cursor-pointer',
+                                      mutedText,
+                                    )}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isBusyDisable || isBusy}
+                                  onClick={() => setConfirmDeleteDisableJobId(targetJobId)}
+                                  title="Permanently stop this job, mark it unresumable, and remove it from In Process"
+                                  aria-label={`Delete and disable ${item.title}`}
+                                  className={cn(
+                                    'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 whitespace-nowrap cursor-pointer',
+                                    isDarkMode
+                                      ? 'bg-rose-950/35 border-rose-800/60 text-rose-300 hover:bg-rose-950/65'
+                                      : 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100',
+                                  )}
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  <span>Delete &amp; Disable</span>
+                                </Button>
+                              );
+                            })()}
                           </>
                         )}
 
