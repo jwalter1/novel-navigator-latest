@@ -311,6 +311,8 @@ export interface AnalyzedBookMetrics {
   suggestedId: string;
   sourceKind: 'url' | 'file' | 'paste' | 'adaptation';
   sourceUrl?: string;
+  sourceUrls?: string[];
+  volumeCount?: number;
   detectedBookMode: ImportBookMode;
   detectedModeReason?: string;
   suggestedGreatestBooksScore?: number | null;

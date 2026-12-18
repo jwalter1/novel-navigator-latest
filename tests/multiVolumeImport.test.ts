@@ -1,0 +1,198 @@
+import { describe, expect, it } from "vitest";
+import { computeDesiredImportActivationInstances } from "../server/bookImportPipeline.ts";
+import {
+  MAX_COMBINED_SOURCE_BYTES,
+  MAX_MULTI_VOLUME_URLS,
+  MAX_SOURCE_BYTES,
+  parseMultiVolumeUrls,
+  stitchMultiVolumeChapters,
+} from "../server/importSourceFetcher.ts";
+
+describe("multi-volume omnibus source limits and stitching", () => {
+  it("raises MAX_SOURCE_BYTES above 6 MB and sets omnibus combined cap", () => {
+    expect(MAX_SOURCE_BYTES).toBe(20 * 1024 * 1024);
+    expect(MAX_COMBINED_SOURCE_BYTES).toBe(25 * 1024 * 1024);
+    expect(MAX_MULTI_VOLUME_URLS).toBe(20);
+  });
+
+  it("parses single URL, newline-separated URLs, and sourceUrls arrays in order with deduplication", () => {
+    expect(parseMultiVolumeUrls("https://example.org/vol1.epub")).toEqual([
+      "https://example.org/vol1.epub",
+    ]);
+
+    expect(
+      parseMultiVolumeUrls(
+        "  https://example.org/vol1.epub \n\n https://example.org/vol2.epub \r\n https://example.org/vol1.epub ",
+      ),
+    ).toEqual([
+      "https://example.org/vol1.epub",
+      "https://example.org/vol2.epub",
+    ]);
+
+    expect(
+      parseMultiVolumeUrls("https://example.org/vol3.epub", [
+        "https://example.org/vol1.epub",
+        "https://example.org/vol2.epub",
+      ]),
+    ).toEqual([
+      "https://example.org/vol1.epub",
+      "https://example.org/vol2.epub",
+      "https://example.org/vol3.epub",
+    ]);
+  });
+
+  it("rejects more than MAX_MULTI_VOLUME_URLS volume URLs", () => {
+    const tooMany = Array.from(
+      { length: MAX_MULTI_VOLUME_URLS + 1 },
+      (_, idx) => `https://example.org/vol-${idx + 1}.epub`,
+    );
+    expect(() => parseMultiVolumeUrls(undefined, tooMany)).toThrow(/Too many volume URLs/i);
+  });
+
+  it("stitches multi-volume chapters sequentially with volume prefixes and combined text", () => {
+    const result = stitchMultiVolumeChapters([
+      {
+        volumeIndex: 1,
+        volumeTitle: "Swann's Way",
+        sourceUrl: "https://example.org/vol1.epub",
+        cleanText: "For a long time I used to go to bed early.",
+        chapters: [
+          {
+            index: 1,
+            title: "Combray",
+            text: "For a long time I used to go to bed early.",
+            wordCount: 10,
+            charCount: 42,
+          },
+          {
+            index: 2,
+            title: "Swann in Love",
+            text: "To admit you to the little nucleus.",
+            wordCount: 7,
+            charCount: 36,
+          },
+        ],
+      },
+      {
+        volumeIndex: 2,
+        volumeTitle: "Within a Budding Grove",
+        sourceUrl: "https://example.org/vol2.epub",
+        cleanText: "My mother had been talking to M. de Norpois.",
+        chapters: [
+          {
+            index: 1,
+            title: "Madame Swann at Home",
+            text: "My mother had been talking to M. de Norpois.",
+            wordCount: 9,
+            charCount: 44,
+          },
+          {
+            index: 2,
+            title: "Vol. 2: Place-Names: The Place",
+            text: "We arrived at Balbec.",
+            wordCount: 4,
+            charCount: 21,
+          },
+        ],
+      },
+    ]);
+
+    expect(result.volumeCount).toBe(2);
+    expect(result.resolvedUrls).toEqual([
+      "https://example.org/vol1.epub",
+      "https://example.org/vol2.epub",
+    ]);
+    expect(result.chapters.map((c) => c.index)).toEqual([1, 2, 3, 4]);
+    expect(result.chapters.map((c) => c.title)).toEqual([
+      "Vol. 1: Swann's Way — Combray",
+      "Vol. 1: Swann's Way — Swann in Love",
+      "Vol. 2: Within a Budding Grove — Madame Swann at Home",
+      "Vol. 2: Place-Names: The Place",
+    ]);
+    expect(result.totalWords).toBe(30);
+    expect(result.cleanText).toBe(
+      "For a long time I used to go to bed early.\n\nMy mother had been talking to M. de Norpois.",
+    );
+  });
+});
+
+describe("parallel import instance activation target calculation", () => {
+  it("activates requested maxInstances when parallelChapters is enabled on a multi-chapter book", () => {
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: true,
+        maxInstances: 6,
+        chapterConcurrency: 4,
+        totalChapters: 20,
+        bookMode: "public_domain_prose",
+      }),
+    ).toBe(6);
+
+    // Bounded by totalChapters when book has fewer chapters than maxInstances
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: true,
+        maxInstances: 8,
+        chapterConcurrency: 4,
+        totalChapters: 3,
+        bookMode: "public_domain_prose",
+      }),
+    ).toBe(3);
+
+    // Auto (null) uses chapterConcurrency capped at 4
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: true,
+        maxInstances: null,
+        chapterConcurrency: 6,
+        totalChapters: 20,
+        bookMode: "public_domain_prose",
+      }),
+    ).toBe(4);
+  });
+
+  it("stays at 1 instance when parallelChapters is off, maxInstances is 1, or editorial_adaptation", () => {
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: false,
+        maxInstances: 4,
+        totalChapters: 20,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: true,
+        maxInstances: 1,
+        totalChapters: 20,
+      }),
+    ).toBe(1);
+
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: true,
+        maxInstances: 4,
+        totalChapters: 20,
+        bookMode: "editorial_adaptation",
+      }),
+    ).toBe(1);
+  });
+
+  it("scales multi-book headless batches up to maxInstances or item count", () => {
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: false,
+        maxInstances: 5,
+        batchItemCount: 8,
+      }),
+    ).toBe(5);
+
+    expect(
+      computeDesiredImportActivationInstances({
+        parallelChapters: false,
+        maxInstances: null,
+        batchItemCount: 3,
+      }),
+    ).toBe(3);
+  });
+});

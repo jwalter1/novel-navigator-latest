@@ -2,7 +2,9 @@ import dns from "dns";
 import net from "net";
 import type { ImportBookMode } from "../src/lib/importCostEstimator.ts";
 
-export const MAX_SOURCE_BYTES = 6 * 1024 * 1024;
+export const MAX_SOURCE_BYTES = 20 * 1024 * 1024;
+export const MAX_COMBINED_SOURCE_BYTES = 25 * 1024 * 1024;
+export const MAX_MULTI_VOLUME_URLS = 20;
 
 export interface RawSplitChapter {
   index: number;
@@ -758,4 +760,123 @@ export function normalizeBookMode(
     return raw;
   }
   return fallback;
+}
+
+/**
+ * Parses either a single `sourceUrl` (which may also contain newline-separated URLs)
+ * or an explicit `sourceUrls` array into a deduplicated, ordered list of volume URLs.
+ */
+export function parseMultiVolumeUrls(
+  sourceUrl?: unknown,
+  sourceUrls?: unknown,
+): string[] {
+  const rawList: string[] = [];
+  if (Array.isArray(sourceUrls)) {
+    for (const entry of sourceUrls) {
+      if (typeof entry === "string") {
+        for (const line of entry.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed) rawList.push(trimmed);
+        }
+      }
+    }
+  }
+  if (typeof sourceUrl === "string" && sourceUrl.trim()) {
+    for (const line of sourceUrl.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed) rawList.push(trimmed);
+    }
+  }
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const url of rawList) {
+    if (seen.has(url)) continue;
+    seen.add(url);
+    deduped.push(url);
+  }
+  if (deduped.length > MAX_MULTI_VOLUME_URLS) {
+    throw new Error(
+      `Too many volume URLs (${deduped.length}). Maximum supported is ${MAX_MULTI_VOLUME_URLS} volumes per omnibus.`,
+    );
+  }
+  return deduped;
+}
+
+export interface StitchedVolumeInput {
+  volumeIndex: number;
+  volumeTitle?: string;
+  sourceUrl: string;
+  chapters: RawSplitChapter[];
+  cleanText: string;
+}
+
+export interface StitchedMultiVolumeResult {
+  chapters: RawSplitChapter[];
+  cleanText: string;
+  volumeCount: number;
+  resolvedUrls: string[];
+  totalWords: number;
+  totalChars: number;
+}
+
+/**
+ * Stitches cleaned per-volume chapters and text into a single ordered omnibus book.
+ * Renumbers chapters sequentially (1..N) and prefixes chapter headings with their volume
+ * label when needed so duplicate headings (e.g. "Chapter I" in Vol. 1 & Vol. 2) stay distinct.
+ */
+export function stitchMultiVolumeChapters(
+  volumes: StitchedVolumeInput[],
+): StitchedMultiVolumeResult {
+  const chapters: RawSplitChapter[] = [];
+  const textParts: string[] = [];
+  const resolvedUrls: string[] = [];
+  let runningIndex = 1;
+
+  for (const vol of volumes) {
+    resolvedUrls.push(vol.sourceUrl);
+    const cleanVolTitle = (vol.volumeTitle || "").replace(/\s+/g, " ").trim().slice(0, 90);
+    const volPrefix = cleanVolTitle
+      ? `Vol. ${vol.volumeIndex}: ${cleanVolTitle}`
+      : `Volume ${vol.volumeIndex}`;
+
+    if (vol.cleanText.trim()) {
+      textParts.push(vol.cleanText.trim());
+    }
+
+    for (const ch of vol.chapters) {
+      const rawTitle = (ch.title || "").replace(/\s+/g, " ").trim();
+      const lowerTitle = rawTitle.toLowerCase();
+      const lowerVolTitle = cleanVolTitle.toLowerCase();
+      const alreadyHasVolumeLabel =
+        /^vol(?:ume)?\.?\s*\d+\b/i.test(rawTitle) ||
+        (lowerVolTitle.length >= 4 && lowerTitle.startsWith(lowerVolTitle));
+
+      const finalTitle = alreadyHasVolumeLabel
+        ? rawTitle
+        : rawTitle
+          ? `${volPrefix} — ${rawTitle}`
+          : volPrefix;
+
+      chapters.push({
+        index: runningIndex++,
+        title: finalTitle.slice(0, 180),
+        text: ch.text,
+        wordCount: ch.wordCount,
+        charCount: ch.charCount,
+      });
+    }
+  }
+
+  const cleanText = textParts.join("\n\n");
+  const totalWords = chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
+  const totalChars = cleanText.length;
+
+  return {
+    chapters,
+    cleanText,
+    volumeCount: volumes.length,
+    resolvedUrls,
+    totalWords,
+    totalChars,
+  };
 }

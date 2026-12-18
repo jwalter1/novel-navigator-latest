@@ -2165,7 +2165,7 @@ self.addEventListener("activate", (event) => {
     }
 
     const internalImportApp = express();
-    internalImportApp.use(express.json({ limit: "15mb" }));
+    internalImportApp.use(express.json({ limit: "30mb" }));
     internalImportApp.use(apiCostContextMiddleware);
     internalImportApp.post("/internal/tts/elevenlabs/search-library", handleElevenLabsSearchLibrary);
     internalImportApp.post("/internal/gemini/generate-json", async (req, res) => {

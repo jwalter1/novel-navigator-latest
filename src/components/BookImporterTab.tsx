@@ -1075,6 +1075,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
   const runAnalyze = async (payload: {
     sourceUrl?: string;
+    sourceUrls?: string[];
     rawText?: string;
     epubBase64?: string;
     fileName?: string;
@@ -1101,6 +1102,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       const activeCleaning = payload.customCleaningOptions || cleaningOptions;
       const res = await analyzeBookForImport({
         sourceUrl: payload.sourceUrl,
+        sourceUrls: payload.sourceUrls,
         rawText: payload.rawText,
         epubBase64: payload.epubBase64,
         fileName: payload.fileName,
@@ -1217,8 +1219,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     setErrorMessage(null);
-    if (file.size > 6 * 1024 * 1024) {
-      setErrorMessage("File exceeds the 6 MB maximum upload size.");
+    if (file.size > 20 * 1024 * 1024) {
+      setErrorMessage("File exceeds the 20 MB maximum upload size.");
       return;
     }
     setUploadedFileName(file.name);
@@ -3341,19 +3343,43 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                           </div>
                         )}
                       </div>
-                      <Button
-                        size="sm"
-                        disabled={isAnalyzing}
-                        onClick={() => handleSelectSearchResult(book)}
-                        className="h-8 text-xs bg-[#2c241a] dark:bg-[#a88b67] text-white dark:text-[#141210] hover:opacity-90 shrink-0"
-                      >
-                        {isAnalyzing && sourceUrl === book.textUrl ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
-                        ) : (
-                          <Calculator className="w-3.5 h-3.5 mr-1.5" />
-                        )}
-                        Fetch, Clean &amp; Estimate
-                      </Button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={isAnalyzing}
+                          title="Append this volume URL to the Direct URLs list for multi-volume omnibus stitching"
+                          onClick={() => {
+                            setSourceUrl((prev) => {
+                              const lines = prev
+                                .split(/\r?\n/)
+                                .map((l) => l.trim())
+                                .filter(Boolean);
+                              if (!lines.includes(book.textUrl)) {
+                                lines.push(book.textUrl);
+                              }
+                              return lines.join("\n");
+                            });
+                            setSourceMode("url");
+                          }}
+                          className="h-8 text-xs shrink-0"
+                        >
+                          + Volume URL
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={isAnalyzing}
+                          onClick={() => handleSelectSearchResult(book)}
+                          className="h-8 text-xs bg-[#2c241a] dark:bg-[#a88b67] text-white dark:text-[#141210] hover:opacity-90 shrink-0"
+                        >
+                          {isAnalyzing && sourceUrl === book.textUrl ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5" />
+                          ) : (
+                            <Calculator className="w-3.5 h-3.5 mr-1.5" />
+                          )}
+                          Fetch, Clean &amp; Estimate
+                        </Button>
+                      </div>
                     </div>
                   );
                 })}
@@ -3362,22 +3388,29 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
           </div>
         )}
 
-        {sourceMode === "url" && (
+        {sourceMode === "url" && (() => {
+          const parsedUrlLines = sourceUrl
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+          const isMultiVolume = parsedUrlLines.length > 1;
+          return (
           <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="url"
+            <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-start">
+              <textarea
+                rows={isMultiVolume ? Math.min(8, parsedUrlLines.length + 1) : 2}
                 value={sourceUrl}
                 onChange={(e) => setSourceUrl(e.target.value)}
-                placeholder="https://standardebooks.org/ebooks/.../downloads/....epub?source=download (supports .epub, .txt, .html)"
-                className="flex-1 h-10 px-3 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm text-[#21150c] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40"
+                placeholder={"https://standardebooks.org/ebooks/.../downloads/....epub?source=download\n(Paste one URL per line in volume order to stitch a multi-volume omnibus, up to 20 volumes / 25 MB)"}
+                className="flex-1 px-3 py-2 rounded-md bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-sm text-[#21150c] dark:text-[#f5efe6] focus:outline-none focus:ring-2 focus:ring-[#8b7355]/40 font-mono text-xs leading-relaxed"
               />
               <Button
                 type="button"
-                disabled={isAnalyzing || !sourceUrl.trim()}
+                disabled={isAnalyzing || parsedUrlLines.length === 0}
                 onClick={() =>
                   void runAnalyze({
-                    sourceUrl: sourceUrl.trim(),
+                    sourceUrl: parsedUrlLines[0],
+                    sourceUrls: isMultiVolume ? parsedUrlLines : undefined,
                     titleHint: titleHint.trim() || undefined,
                     authorHint: authorHint.trim() || undefined,
                     yearHint: yearHint.trim() || undefined,
@@ -3390,16 +3423,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 ) : (
                   <Calculator className="w-4 h-4 mr-1.5" />
                 )}
-                Analyze &amp; Estimate
+                {isMultiVolume ? `Stitch ${parsedUrlLines.length} Volumes & Estimate` : "Analyze & Estimate"}
               </Button>
             </div>
+            {isMultiVolume && (
+              <div className="text-[11px] font-medium text-[#5c4d3c] dark:text-[#d5c3a8] bg-[#e5d4b7]/70 dark:bg-[#241e18] border border-[#96784e]/40 dark:border-[#3d3328] rounded px-2.5 py-1.5">
+                Multi-volume omnibus mode: {parsedUrlLines.length} volume URLs will be fetched, cleaned independently (stripping each volume&apos;s headers/footers), and stitched in order.
+              </div>
+            )}
             <p className="text-[11px] text-[#7a6b5a] dark:text-[#9c8f7f]">
               Fetches public-domain <code>.epub</code> (Standard Ebooks semantic chapters),{" "}
-              <code>.txt</code>, or <code>.html</code> directly on the server, auto-detects Early Modern verse vs. prose, and calculates
-              exact costs before any AI call is made.
+              <code>.txt</code>, <code>.html</code>, or Wikisource URLs directly on the server (up to 20 MB per file / 25 MB stitched omnibus). Paste one URL per line to combine multi-volume works.
             </p>
           </div>
-        )}
+          );
+        })()}
 
         {sourceMode === "upload" && (
           <div className="space-y-3">

@@ -174,13 +174,17 @@ import {
   extractGutenbergHeaderHints,
   fetchSafePublicBookBuffer,
   htmlToPlainText,
+  MAX_COMBINED_SOURCE_BYTES,
   MAX_SOURCE_BYTES,
   normalizeBookMode,
+  parseMultiVolumeUrls,
   slugifyBookId,
   splitBookTextIntoChapters,
   splitBookTextIntoChaptersWithMeta,
+  stitchMultiVolumeChapters,
   stripGutenbergBoilerplate,
   type RawSplitChapter,
+  type StitchedVolumeInput,
 } from "./importSourceFetcher.ts";
 
 import {
@@ -377,6 +381,43 @@ export function normalizeImportMaxInstances(raw: unknown): number | null {
   return Math.max(1, Math.min(10, Math.floor(n)));
 }
 
+export function computeDesiredImportActivationInstances(params: {
+  parallelChapters?: boolean;
+  maxInstances?: number | null;
+  chapterConcurrency?: number | null;
+  totalChapters?: number | null;
+  bookMode?: ImportBookMode;
+  batchItemCount?: number | null;
+}): number {
+  const maxInst = normalizeImportMaxInstances(params.maxInstances);
+  if (maxInst === 1) return 1;
+
+  const batchItems =
+    typeof params.batchItemCount === "number" && params.batchItemCount > 0
+      ? Math.floor(params.batchItemCount)
+      : 0;
+  if (batchItems > 1) {
+    if (maxInst !== null) return Math.min(10, Math.max(2, maxInst));
+    return Math.min(4, batchItems);
+  }
+
+  if (!params.parallelChapters || params.bookMode === "editorial_adaptation") {
+    return 1;
+  }
+  const chapters =
+    typeof params.totalChapters === "number" && params.totalChapters > 0
+      ? Math.floor(params.totalChapters)
+      : null;
+  if (chapters !== null && chapters <= 1) return 1;
+
+  const desired =
+    maxInst !== null
+      ? maxInst
+      : Math.max(2, Math.min(4, Math.floor(params.chapterConcurrency || 4)));
+  const bounded = chapters !== null ? Math.min(desired, chapters) : desired;
+  return Math.max(1, Math.min(10, bounded));
+}
+
 export interface BookImportPipelineDeps {
   getGenAI: () => GoogleGenAI | null;
   getS3Client: () => S3Client | null;
@@ -396,6 +437,7 @@ interface CachedAnalysisEntry {
   uncleanedRawText?: string;
   epubBuffer?: Buffer;
   sourceUrl?: string;
+  sourceUrls?: string[];
   headerHints?: { title?: string; author?: string; year?: string };
   adaptationSynopsis?: string;
   chapters: RawSplitChapter[];
@@ -5237,6 +5279,7 @@ async function analyzeBookSourceInternalImpl(
 ) {
   const {
     sourceUrl,
+    sourceUrls,
     rawText,
     epubBase64,
     fileName,
@@ -5273,6 +5316,8 @@ async function analyzeBookSourceInternalImpl(
   let extractedRaw = "";
   let sourceKind: "url" | "file" | "paste" | "adaptation" = "paste";
   let resolvedUrl: string | undefined;
+  let resolvedUrls: string[] | undefined;
+  let handledMultiVolume = false;
   let cleanText = "";
   let cleaningReport: SourceCleaningReport | null = null;
   let chapters: RawSplitChapter[] = [];
@@ -5323,9 +5368,19 @@ async function analyzeBookSourceInternalImpl(
         ? await loadCachedAnalysisEntry(recleanToken.trim())
         : undefined;
 
+    let parsedUrls: string[] = [];
+    if (!cachedReclean) {
+      try {
+        parsedUrls = parseMultiVolumeUrls(sourceUrl, sourceUrls);
+      } catch (err: any) {
+        throw new PipelineHttpError(400, err?.message || "Invalid volume URL list.");
+      }
+    }
+
     if (cachedReclean && (cachedReclean.epubBuffer || cachedReclean.uncleanedRawText)) {
       sourceKind = cachedReclean.metrics.sourceKind;
       resolvedUrl = cachedReclean.sourceUrl;
+      resolvedUrls = cachedReclean.sourceUrls;
       headerHints = cachedReclean.headerHints || {};
       if (cachedReclean.epubBuffer) {
         cachedEpubBuffer = cachedReclean.epubBuffer;
@@ -5337,9 +5392,198 @@ async function analyzeBookSourceInternalImpl(
       } else {
         extractedRaw = cachedReclean.uncleanedRawText || "";
       }
-    } else if (typeof sourceUrl === "string" && sourceUrl.trim()) {
+    } else if (parsedUrls.length > 1) {
       sourceKind = "url";
-      const trimmedUrl = sourceUrl.trim();
+      handledMultiVolume = true;
+      const stitchedInputs: StitchedVolumeInput[] = [];
+      let cumulativeBytes = 0;
+      let totalOriginalChars = 0;
+      let totalFrontTrimmed = 0;
+      let totalBackTrimmed = 0;
+      let totalOcrFixes = 0;
+      let totalIllustrationTags = 0;
+      let totalRunningHeaders = 0;
+      let usedSemanticEpubCount = 0;
+
+      for (let volIdx = 0; volIdx < parsedUrls.length; volIdx++) {
+        const trimmedUrl = parsedUrls[volIdx];
+        let volResolvedUrl = trimmedUrl;
+        let volRawText = "";
+        let volParsedEpub: ParsedEpubBook | null = null;
+        let volTitleHint: string | undefined;
+        let volAuthorHint: string | undefined;
+        let volYearHint: string | undefined;
+
+        if (
+          /^wikisource:/i.test(trimmedUrl) ||
+          /^https?:\/\/en\.wikisource\.org\/wiki\//i.test(trimmedUrl)
+        ) {
+          const ws = await fetchWikisourceFullText(trimmedUrl);
+          volResolvedUrl = ws.sourceUrl;
+          volRawText = ws.text;
+          volTitleHint = ws.title || undefined;
+          cumulativeBytes += Buffer.byteLength(volRawText, "utf8");
+        } else {
+          const fetched = await fetchSafePublicBookBuffer(trimmedUrl);
+          volResolvedUrl = fetched.finalUrl;
+          cumulativeBytes += fetched.buffer.byteLength;
+          if (cumulativeBytes > MAX_COMBINED_SOURCE_BYTES) {
+            throw new PipelineHttpError(
+              413,
+              `Combined multi-volume sources exceed the ${(MAX_COMBINED_SOURCE_BYTES / (1024 * 1024)).toFixed(0)} MB omnibus limit (stopped at volume ${volIdx + 1}).`,
+            );
+          }
+          const isZip =
+            fetched.buffer.length >= 4 &&
+            fetched.buffer[0] === 0x50 &&
+            fetched.buffer[1] === 0x4b &&
+            fetched.buffer[2] === 0x03 &&
+            fetched.buffer[3] === 0x04;
+          if (
+            isZip ||
+            fetched.contentType.includes("epub") ||
+            /\.epub(?:$|\?)/i.test(volResolvedUrl)
+          ) {
+            volParsedEpub = await parseEpubBuffer(fetched.buffer, {
+              stripFrontBackMatter: normalizedCleaningOptions.stripFrontBackMatter,
+              cleanHeadingTitle: cleanNumeralFreeHeading,
+            });
+            volRawText = volParsedEpub.fullRawText;
+            volTitleHint = volParsedEpub.metadata.title;
+            volAuthorHint = volParsedEpub.metadata.author;
+            volYearHint = volParsedEpub.metadata.year;
+          } else if (
+            fetched.contentType.includes("html") ||
+            /\.html?(?:$|\?)/i.test(volResolvedUrl)
+          ) {
+            volRawText = htmlToPlainText(fetched.buffer.toString("utf8"));
+          } else {
+            volRawText = fetched.buffer.toString("utf8");
+          }
+        }
+
+        if (cumulativeBytes > MAX_COMBINED_SOURCE_BYTES) {
+          throw new PipelineHttpError(
+            413,
+            `Combined multi-volume sources exceed the ${(MAX_COMBINED_SOURCE_BYTES / (1024 * 1024)).toFixed(0)} MB omnibus limit (stopped at volume ${volIdx + 1}).`,
+          );
+        }
+
+        if (!volParsedEpub) {
+          const hints = extractGutenbergHeaderHints(volRawText);
+          volTitleHint = volTitleHint || hints.title;
+          volAuthorHint = volAuthorHint || hints.author;
+        }
+
+        if (volIdx === 0) {
+          headerHints = {
+            title: headerHints.title || volTitleHint,
+            author: headerHints.author || volAuthorHint,
+            year: headerHints.year || volYearHint,
+          };
+        } else {
+          headerHints = {
+            title: headerHints.title || volTitleHint,
+            author: headerHints.author || volAuthorHint,
+            year: headerHints.year || volYearHint,
+          };
+        }
+
+        let volChapters: RawSplitChapter[] = [];
+        let volCleanText = "";
+
+        if (volParsedEpub && volParsedEpub.usedSemanticChapters) {
+          usedSemanticEpubCount += 1;
+          volChapters = volParsedEpub.chapters.map((ch) => ({
+            index: ch.index,
+            title: ch.title,
+            text: ch.text,
+            wordCount: ch.wordCount,
+            charCount: ch.charCount,
+          }));
+          volCleanText = volParsedEpub.plainText;
+          totalOriginalChars += volParsedEpub.fullRawText.length;
+          totalFrontTrimmed += Math.max(0, volParsedEpub.fullRawText.length - volCleanText.length);
+          totalRunningHeaders += volParsedEpub.stats.skippedSpineFiles;
+        } else {
+          const textToClean =
+            volParsedEpub && normalizedCleaningOptions.stripFrontBackMatter
+              ? volParsedEpub.plainText
+              : volRawText;
+          const cleanedVol = deepCleanBookSource(textToClean, {
+            ...normalizedCleaningOptions,
+            startMarker: "",
+            endMarker: "",
+          });
+          volCleanText = cleanedVol.cleanedText;
+          totalOriginalChars += cleanedVol.report.originalCharCount;
+          totalFrontTrimmed += cleanedVol.report.frontMatterCharsTrimmed;
+          totalBackTrimmed += cleanedVol.report.backMatterCharsTrimmed;
+          totalOcrFixes += cleanedVol.report.ocrFixesApplied;
+          totalIllustrationTags += cleanedVol.report.illustrationTagsRemoved;
+          totalRunningHeaders += cleanedVol.report.runningHeadersRemoved;
+          volChapters = splitBookTextIntoChaptersWithMeta(volCleanText).chapters;
+        }
+
+        if (volCleanText.length < 300 || volChapters.length === 0) {
+          throw new PipelineHttpError(
+            400,
+            `Volume ${volIdx + 1} (${volResolvedUrl}) produced fewer than 300 characters after cleaning.`,
+          );
+        }
+
+        stitchedInputs.push({
+          volumeIndex: volIdx + 1,
+          volumeTitle: volTitleHint,
+          sourceUrl: volResolvedUrl,
+          chapters: volChapters,
+          cleanText: volCleanText,
+        });
+      }
+
+      const stitched = stitchMultiVolumeChapters(stitchedInputs);
+      chapters = stitched.chapters;
+      cleanText = stitched.cleanText;
+      extractedRaw = stitched.cleanText;
+      resolvedUrls = stitched.resolvedUrls;
+      resolvedUrl = stitched.resolvedUrls[0];
+
+      const openingCompact = cleanText.slice(0, 260).replace(/\s+/g, " ").trim();
+      const closingCompact = cleanText.slice(-260).replace(/\s+/g, " ").trim();
+      cleaningReport = {
+        originalCharCount: totalOriginalChars,
+        cleanedCharCount: cleanText.length,
+        frontMatterCharsTrimmed: totalFrontTrimmed,
+        backMatterCharsTrimmed: totalBackTrimmed,
+        ocrFixesApplied: totalOcrFixes,
+        illustrationTagsRemoved: totalIllustrationTags,
+        runningHeadersRemoved: totalRunningHeaders,
+        openingSnippet: openingCompact,
+        closingSnippet: closingCompact,
+        appliedStartMarker: null,
+        appliedEndMarker: null,
+      };
+
+      const stitchedValidation = validateSourceSplit({
+        sourceText: cleanText,
+        chapters,
+        usedSyntheticChunking: false,
+      });
+      const method: "epub_semantic" | "heuristic" =
+        usedSemanticEpubCount === stitchedInputs.length ? "epub_semantic" : "heuristic";
+      sourceParsingNotes = `Stitched ${stitched.volumeCount} volumes (${chapters.length} chapters, ${stitched.totalWords.toLocaleString()} words) from ${stitched.resolvedUrls.length} URLs.`;
+      sourceParseReport = {
+        method,
+        roundsUsed: 0,
+        maxRounds: MAX_SOURCE_PARSE_ROUNDS,
+        passed: stitchedValidation.passed,
+        score: stitchedValidation.score,
+        errors: stitchedValidation.errors,
+        warnings: stitchedValidation.warnings,
+      };
+    } else if (parsedUrls.length === 1) {
+      sourceKind = "url";
+      const trimmedUrl = parsedUrls[0];
       if (
         /^wikisource:/i.test(trimmedUrl) ||
         /^https?:\/\/en\.wikisource\.org\/wiki\//i.test(trimmedUrl)
@@ -5383,7 +5627,10 @@ async function analyzeBookSourceInternalImpl(
       sourceKind = "file";
       const buf = Buffer.from(epubBase64, "base64");
       if (buf.byteLength > MAX_SOURCE_BYTES) {
-        throw new PipelineHttpError(413, "Uploaded EPUB exceeds 6 MB size limit.");
+        throw new PipelineHttpError(
+          413,
+          `Uploaded EPUB exceeds ${(MAX_SOURCE_BYTES / (1024 * 1024)).toFixed(0)} MB size limit.`,
+        );
       }
       cachedEpubBuffer = buf;
       parsedEpub = await parseEpubBuffer(buf, {
@@ -5394,7 +5641,10 @@ async function analyzeBookSourceInternalImpl(
     } else if (typeof rawText === "string" && rawText.trim()) {
       sourceKind = fileName ? "file" : "paste";
       if (Buffer.byteLength(rawText, "utf8") > MAX_SOURCE_BYTES) {
-        throw new PipelineHttpError(413, "Uploaded text exceeds 6 MB size limit.");
+        throw new PipelineHttpError(
+          413,
+          `Uploaded text exceeds ${(MAX_SOURCE_BYTES / (1024 * 1024)).toFixed(0)} MB size limit.`,
+        );
       }
       extractedRaw =
         (typeof fileName === "string" && /\.html?$/i.test(fileName)) ||
@@ -5404,10 +5654,11 @@ async function analyzeBookSourceInternalImpl(
     } else {
       throw new PipelineHttpError(
         400,
-        "Provide a sourceUrl, uploaded file, pasted text, or use Editorial Adaptation mode.",
+        "Provide a sourceUrl, sourceUrls list, uploaded file, pasted text, or use Editorial Adaptation mode.",
       );
     }
 
+    if (!handledMultiVolume) {
     if (parsedEpub) {
       headerHints = {
         title: headerHints.title || parsedEpub.metadata.title,
@@ -5530,6 +5781,7 @@ async function analyzeBookSourceInternalImpl(
         warnings: adaptiveResult.validation.warnings,
       };
     }
+    }
   }
 
   const title =
@@ -5589,6 +5841,9 @@ async function analyzeBookSourceInternalImpl(
     suggestedId,
     sourceKind,
     sourceUrl: resolvedUrl,
+    ...(resolvedUrls && resolvedUrls.length > 1
+      ? { sourceUrls: resolvedUrls, volumeCount: resolvedUrls.length }
+      : {}),
     detectedBookMode: modeDetection.mode,
     detectedModeReason: modeDetection.reason,
     suggestedGreatestBooksScore: suggestedScores.suggestedGreatestBooksScore,
@@ -5667,6 +5922,7 @@ async function analyzeBookSourceInternalImpl(
     uncleanedRawText: sourceKind === "adaptation" ? undefined : extractedRaw,
     epubBuffer: sourceKind === "adaptation" ? undefined : cachedEpubBuffer,
     sourceUrl: resolvedUrl,
+    ...(resolvedUrls && resolvedUrls.length > 1 ? { sourceUrls: resolvedUrls } : {}),
     headerHints,
     adaptationSynopsis: sourceKind === "adaptation" ? cleanText : undefined,
     chapters,
@@ -6695,7 +6951,7 @@ async function saveCachedAnalysisEntryToNeon(entry: CachedAnalysisEntry): Promis
   try {
     const { epubBuffer, ...serializable } = entry;
     const epubBase64 =
-      epubBuffer && epubBuffer.byteLength > 0 && epubBuffer.byteLength <= 15 * 1024 * 1024
+      epubBuffer && epubBuffer.byteLength > 0 && epubBuffer.byteLength <= MAX_SOURCE_BYTES
         ? epubBuffer.toString("base64")
         : null;
     await saveAnalysisSessionInNeon({
@@ -8520,10 +8776,22 @@ export function registerBookImportRoutes(
   app.post("/api/import/jobs", requireAdminMiddleware, async (req: Request, res: Response) => {
     try {
       clearImportQuotaHalt();
+      const baseUrl = deriveServiceBaseUrl(req);
+      headlessWorker.setServiceBaseUrl(baseUrl);
       const snapshot = await createBookImportJobInternal(deps, {
         ...(req.body || {}),
         importedByUid: req.authUser?.uid,
       });
+      const desiredInstances = computeDesiredImportActivationInstances({
+        parallelChapters: snapshot.options.parallelChapters,
+        maxInstances: snapshot.options.maxInstances,
+        chapterConcurrency: snapshot.options.chapterConcurrency,
+        totalChapters: snapshot.totalChapters,
+        bookMode: snapshot.options.bookMode,
+      });
+      if (desiredInstances > 1) {
+        void activateClusterInstances(baseUrl, desiredInstances).catch(() => {});
+      }
       return res.status(201).json({ success: true, job: snapshot });
     } catch (err: any) {
       const status = err instanceof PipelineHttpError ? err.status : 500;
@@ -8541,6 +8809,7 @@ export function registerBookImportRoutes(
     async (req: Request, res: Response) => {
       const jobId = String(req.params.jobId || "").trim();
       try {
+        headlessWorker.setServiceBaseUrl(deriveServiceBaseUrl(req));
         const { job, hasMoreSteps } = await stepBookImportJobInternal(deps, jobId);
         return res.json({ success: true, job, hasMoreSteps });
       } catch (err: any) {
@@ -8563,9 +8832,21 @@ export function registerBookImportRoutes(
         return res.status(400).json({ success: false, error: "Invalid job ID" });
       }
       try {
+        const baseUrl = deriveServiceBaseUrl(req);
+        headlessWorker.setServiceBaseUrl(baseUrl);
         const autoPublish =
           typeof req.body?.autoPublish === "boolean" ? req.body.autoPublish : undefined;
         const result = await headlessWorker.startSingleJobBackground(jobId, { autoPublish });
+        const desiredInstances = computeDesiredImportActivationInstances({
+          parallelChapters: result.job?.options?.parallelChapters,
+          maxInstances: result.job?.options?.maxInstances,
+          chapterConcurrency: result.job?.options?.chapterConcurrency,
+          totalChapters: result.job?.totalChapters,
+          bookMode: result.job?.options?.bookMode,
+        });
+        if (desiredInstances > 1) {
+          void activateClusterInstances(baseUrl, desiredInstances).catch(() => {});
+        }
         return res.json({
           success: true,
           job: result.job,
@@ -9644,6 +9925,67 @@ export function registerBookImportRoutes(
     },
   );
 
+  let inFlightClusterActivation: Promise<{
+    targetInstances: number;
+    beforeCount: number;
+    availability: Awaited<ReturnType<typeof headlessWorker.getClusterAvailability>>;
+  }> | null = null;
+
+  const activateClusterInstances = async (baseUrl: string, rawTarget: number) => {
+    const targetInstances = Number.isFinite(rawTarget)
+      ? Math.max(1, Math.min(10, Math.floor(rawTarget)))
+      : 4;
+    if (baseUrl) {
+      headlessWorker.setServiceBaseUrl(baseUrl);
+    }
+    if (inFlightClusterActivation) {
+      return inFlightClusterActivation;
+    }
+    const run = (async () => {
+      await headlessWorker.runWarmupCheck();
+      let availability = await headlessWorker.getClusterAvailability();
+      const beforeCount = availability.totalInstances;
+      const token = getInternalWorkerToken();
+      const isLocalhost =
+        !baseUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(baseUrl);
+
+      if (availability.totalInstances < targetInstances && token && baseUrl && !isLocalhost) {
+        // With Cloud Run --concurrency=20, sending targetInstances * 22 concurrent probes held for 4.2s
+        // saturates existing containers and causes Cloud Run to boot new instances immediately.
+        const probesPerWave = Math.max(24, Math.min(140, targetInstances * 22));
+        for (let wave = 0; wave < 2; wave++) {
+          const waveProbes = Array.from({ length: probesPerWave }, async () => {
+            const controller = new AbortController();
+            const t = setTimeout(() => controller.abort(), 9_000);
+            try {
+              await fetch(`${baseUrl}/api/import/internal/warmup`, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-internal-worker-token": token,
+                },
+                body: JSON.stringify({ holdMs: 4_200 }),
+                signal: controller.signal,
+              });
+            } catch {
+              // individual probe timeout/abort is fine
+            } finally {
+              clearTimeout(t);
+            }
+          });
+          await Promise.allSettled(waveProbes);
+          availability = await headlessWorker.getClusterAvailability();
+          if (availability.totalInstances >= targetInstances) break;
+        }
+      }
+      return { targetInstances, beforeCount, availability };
+    })().finally(() => {
+      inFlightClusterActivation = null;
+    });
+    inFlightClusterActivation = run;
+    return run;
+  };
+
   // Admin: Explicitly wake/activate N Cloud Run worker instances by fanning out bounded
   // concurrent hold-open warmup probes so Cloud Run's autoscaler boots new containers and
   // registers their heartbeats in Neon before a batch starts.
@@ -9653,48 +9995,11 @@ export function registerBookImportRoutes(
     async (req: Request, res: Response) => {
       try {
         const baseUrl = deriveServiceBaseUrl(req);
-        headlessWorker.setServiceBaseUrl(baseUrl);
         const requestedTarget = Number(req.body?.targetInstances ?? 4);
-        const targetInstances = Number.isFinite(requestedTarget)
-          ? Math.max(1, Math.min(10, Math.floor(requestedTarget)))
-          : 4;
-
-        await headlessWorker.runWarmupCheck();
-        let availability = await headlessWorker.getClusterAvailability();
-        const beforeCount = availability.totalInstances;
-        const token = getInternalWorkerToken();
-        const isLocalhost = !baseUrl || /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(baseUrl);
-
-        if (availability.totalInstances < targetInstances && token && baseUrl && !isLocalhost) {
-          // With Cloud Run --concurrency=20, sending targetInstances * 22 concurrent probes held for 4.2s
-          // saturates existing containers and causes Cloud Run to boot new instances immediately.
-          const probesPerWave = Math.max(24, Math.min(140, targetInstances * 22));
-          for (let wave = 0; wave < 2; wave++) {
-            const waveProbes = Array.from({ length: probesPerWave }, async () => {
-              const controller = new AbortController();
-              const t = setTimeout(() => controller.abort(), 9_000);
-              try {
-                await fetch(`${baseUrl}/api/import/internal/warmup`, {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "x-internal-worker-token": token,
-                  },
-                  body: JSON.stringify({ holdMs: 4_200 }),
-                  signal: controller.signal,
-                });
-              } catch {
-                // individual probe timeout/abort is fine
-              } finally {
-                clearTimeout(t);
-              }
-            });
-            await Promise.allSettled(waveProbes);
-            availability = await headlessWorker.getClusterAvailability();
-            if (availability.totalInstances >= targetInstances) break;
-          }
-        }
-
+        const { targetInstances, beforeCount, availability } = await activateClusterInstances(
+          baseUrl,
+          requestedTarget,
+        );
         const status = await headlessWorker.getStatus();
         return res.json({
           success: true,
@@ -9735,15 +10040,26 @@ export function registerBookImportRoutes(
     requireAdminMiddleware,
     async (req: Request, res: Response) => {
       try {
-        headlessWorker.setServiceBaseUrl(deriveServiceBaseUrl(req));
+        const baseUrl = deriveServiceBaseUrl(req);
+        headlessWorker.setServiceBaseUrl(baseUrl);
         const { mode, items, settings, append } = req.body || {};
+        const itemList = Array.isArray(items) ? items : [];
         const status = await headlessWorker.startBatch({
           mode: mode === "reimport" ? "reimport" : "import",
-          items: Array.isArray(items) ? items : [],
+          items: itemList,
           settings: settings && typeof settings === "object" ? settings : undefined,
           startedByUid: req.authUser?.uid,
           append: Boolean(append),
         });
+        const desiredInstances = computeDesiredImportActivationInstances({
+          parallelChapters: Boolean(status.state?.settings?.parallelChapters),
+          maxInstances: status.state?.settings?.maxInstances ?? null,
+          chapterConcurrency: status.state?.settings?.chapterConcurrency ?? 4,
+          batchItemCount: status.state?.items?.length ?? itemList.length,
+        });
+        if (desiredInstances > 1) {
+          void activateClusterInstances(baseUrl, desiredInstances).catch(() => {});
+        }
         invalidateOverviewCache();
         return res.json({ success: true, ...status });
       } catch (err: any) {

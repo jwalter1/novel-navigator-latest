@@ -375,6 +375,7 @@ export interface ReimportSnapshotSummary {
 
 export interface AnalyzeBookRequest {
   sourceUrl?: string;
+  sourceUrls?: string[];
   rawText?: string;
   epubBase64?: string;
   fileName?: string;
