@@ -362,6 +362,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [isStepping, setIsStepping] = useState(false);
   const [isStartingJob, setIsStartingJob] = useState(false);
   const [isSkippingOriginalLanguage, setIsSkippingOriginalLanguage] = useState(false);
+  const [skipOriginalLanguageNotice, setSkipOriginalLanguageNotice] = useState<string | null>(null);
   const [isPausingJob, setIsPausingJob] = useState(false);
   const [showJobLogs, setShowJobLogs] = useState(true);
   const [firestoreSaveStatus, setFirestoreSaveStatus] = useState<
@@ -1394,9 +1395,17 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     if (!activeJob || isSkippingOriginalLanguage) return;
     setIsSkippingOriginalLanguage(true);
     setErrorMessage(null);
+    setSkipOriginalLanguageNotice(null);
     try {
       const res = await skipOriginalLanguageImportJob(activeJob.jobId);
       setActiveJob(res.job);
+      setSkipOriginalLanguageNotice(
+        res.deferredUntilStepFinishes
+          ? "Skip requested — native-language alignment will be skipped as soon as the current in-flight batch finishes."
+          : res.advancedStage
+            ? `Native-language alignment skipped — advanced to "${res.job.stage}".`
+            : "Native-language alignment disabled for this import.",
+      );
       void refreshScratchJobs();
     } catch (err: any) {
       setErrorMessage(err?.message || "Failed to skip native-language alignment.");
@@ -2376,7 +2385,6 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 {activeJob.options.importOriginalLanguageText &&
                   !activeJob.nativeLanguageOnly &&
                   activeJob.status !== "completed" &&
-                  activeJob.status !== "cancelled" &&
                   activeJob.status !== "awaiting_review" &&
                   activeJob.originalLanguageStatus !== "imported" &&
                   activeJob.originalLanguageStatus !== "skipped_english" &&
@@ -2411,6 +2419,19 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     </a>
                   )}
               </div>
+            </div>
+          )}
+
+          {skipOriginalLanguageNotice && (
+            <div className="px-2.5 py-1.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span>{skipOriginalLanguageNotice}</span>
+              <button
+                type="button"
+                onClick={() => setSkipOriginalLanguageNotice(null)}
+                className="text-[11px] underline shrink-0"
+              >
+                Dismiss
+              </button>
             </div>
           )}
 

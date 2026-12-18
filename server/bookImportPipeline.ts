@@ -4308,6 +4308,14 @@ ${summaryInput}`,
           `Fetched verbatim ${originalDoc.languageName} source (${originalDoc.wordCount.toLocaleString()} words, ${originalDoc.chapters.length} sections) from ${originalDoc.sourceLabel}.`,
         );
         plan.stageLabel = `Aligning verbatim ${originalDoc.languageName} passages (0/${plan.totalChapters})`;
+        const skipMarkerStep0 = await s3ReadJson<{ skippedAt?: number }>(
+          s3Client,
+          bucket,
+          SKIP_ORIG_LANG_KEY,
+        ).catch(() => null);
+        if (skipMarkerStep0) {
+          applySkipOriginalLanguageToPlan(plan);
+        }
         await saveScratchPlan(s3Client, bucket, plan);
         return {
           job: await buildSnapshotFromPlan(s3Client, bucket, plan),
@@ -8945,7 +8953,7 @@ export function registerBookImportRoutes(
         if (!plan) {
           return res.status(404).json({ success: false, error: "Import job not found in S3 scratch." });
         }
-        if (plan.status === "completed" || plan.status === "cancelled" || plan.unresumable) {
+        if (plan.status === "completed" || plan.unresumable) {
           return res.status(409).json({
             success: false,
             error: `Cannot skip native-language alignment on a ${plan.status} job.`,
@@ -8964,8 +8972,12 @@ export function registerBookImportRoutes(
           { skippedAt: Date.now(), skippedByUid: req.authUser?.uid || "admin" },
           plan,
         );
-        const deferredUntilStepFinishes = activeStepLocks.has(jobId);
-        if (!deferredUntilStepFinishes) {
+        const stepInFlight =
+          activeStepLocks.has(jobId) ||
+          (isImportNeonReady()
+            ? await hasActiveDistributedLockForJobInNeon(jobId).catch(() => false)
+            : false);
+        if (!stepInFlight) {
           await saveScratchPlan(s3Client, bucket, plan);
         }
         invalidateOverviewCache();
@@ -8974,7 +8986,7 @@ export function registerBookImportRoutes(
           success: true,
           job,
           advancedStage: applied.advancedStage,
-          deferredUntilStepFinishes,
+          deferredUntilStepFinishes: stepInFlight,
         });
       } catch (err: any) {
         const status = err instanceof PipelineHttpError ? err.status : 500;
@@ -9150,6 +9162,25 @@ export function registerBookImportRoutes(
     try {
       const snap = await getBookImportJobInternal(deps, jobId, true);
       if (snap) {
+        const s3ClientForSkip = deps.getS3Client();
+        const bucketForSkip = deps.getS3Bucket();
+        if (
+          s3ClientForSkip &&
+          bucketForSkip &&
+          snap.options.importOriginalLanguageText &&
+          snap.originalLanguageStatus !== "skipped_by_admin" &&
+          snap.originalLanguageStatus !== "imported" &&
+          snap.originalLanguageStatus !== "skipped_english"
+        ) {
+          const skipMarker = await s3ReadJson<{ skippedAt?: number }>(
+            s3ClientForSkip,
+            bucketForSkip,
+            scratchKey(jobId, "skip-original-language.json"),
+          ).catch(() => null);
+          if (skipMarker) {
+            snap.originalLanguageStatus = "skipped_by_admin";
+          }
+        }
         const localRunning =
           headlessWorker.isJobBackgroundRunning(jobId) || activeStepLocks.has(jobId);
         const distributedRunning =
