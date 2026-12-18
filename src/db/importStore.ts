@@ -78,6 +78,10 @@ const IMPORT_STORE_DDL_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS import_queue_items_status_idx ON import_queue_items (status, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS import_queue_items_imported_novel_idx ON import_queue_items (imported_novel_id)`,
+  `CREATE TABLE IF NOT EXISTS import_queue_deleted_ids (
+    id TEXT PRIMARY KEY,
+    deleted_at BIGINT NOT NULL
+  )`,
 
   `CREATE TABLE IF NOT EXISTS imported_novels (
     id TEXT PRIMARY KEY,
@@ -508,8 +512,39 @@ export async function batchUpsertImportQueueItemsInNeon(
   });
 }
 
+export async function hasAnyImportQueueItemsInNeon(): Promise<boolean> {
+  if (!(await ensureImportNeonSchema())) return false;
+  const res = await queryWithRetry(`SELECT 1 FROM import_queue_items LIMIT 1`);
+  return res.rows.length > 0;
+}
+
+export async function isImportQueueIdDeletedInNeon(id: string): Promise<boolean> {
+  if (!id || !(await ensureImportNeonSchema())) return false;
+  const res = await queryWithRetry(
+    `SELECT 1 FROM import_queue_deleted_ids WHERE id = $1 LIMIT 1`,
+    [id],
+  );
+  return res.rows.length > 0;
+}
+
+export async function getDeletedImportQueueIdsFromNeon(ids: string[]): Promise<Set<string>> {
+  if (ids.length === 0 || !(await ensureImportNeonSchema())) return new Set();
+  const res = await queryWithRetry<{ id: string }>(
+    `SELECT id FROM import_queue_deleted_ids WHERE id = ANY($1::text[])`,
+    [ids],
+  );
+  return new Set(res.rows.map((r) => r.id));
+}
+
 export async function deleteImportQueueItemFromNeon(id: string): Promise<boolean> {
   if (!(await ensureImportNeonSchema())) return false;
+  const now = Date.now();
+  await queryWithRetry(
+    `INSERT INTO import_queue_deleted_ids (id, deleted_at)
+     VALUES ($1, $2)
+     ON CONFLICT (id) DO UPDATE SET deleted_at = GREATEST(import_queue_deleted_ids.deleted_at, EXCLUDED.deleted_at)`,
+    [id, now],
+  );
   const res = await queryWithRetry(`DELETE FROM import_queue_items WHERE id = $1`, [id]);
   return (res.rowCount || 0) > 0;
 }
@@ -517,6 +552,13 @@ export async function deleteImportQueueItemFromNeon(id: string): Promise<boolean
 export async function batchDeleteImportQueueItemsFromNeon(ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];
   if (!(await ensureImportNeonSchema())) return [];
+  const now = Date.now();
+  await queryWithRetry(
+    `INSERT INTO import_queue_deleted_ids (id, deleted_at)
+     SELECT UNNEST($1::text[]), $2
+     ON CONFLICT (id) DO UPDATE SET deleted_at = GREATEST(import_queue_deleted_ids.deleted_at, EXCLUDED.deleted_at)`,
+    [ids, now],
+  );
   const res = await queryWithRetry<{ id: string }>(
     `DELETE FROM import_queue_items WHERE id = ANY($1::text[]) RETURNING id`,
     [ids],

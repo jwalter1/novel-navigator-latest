@@ -20,8 +20,11 @@ import {
   batchUpsertImportQueueItemsInNeon,
   bulkUpsertImportedNovelsInNeon,
   deleteImportQueueItemFromNeon,
+  getDeletedImportQueueIdsFromNeon,
   getImportQueueItemFromNeon,
+  hasAnyImportQueueItemsInNeon,
   isImportNeonReady,
+  isImportQueueIdDeletedInNeon,
   listImportQueueItemsFromNeon,
   upsertImportQueueItemInNeon,
   type NeonImportQueueRow,
@@ -57,11 +60,25 @@ import {
   type ReimportAndArchiveNeonStore,
 } from "./reimportAndArchiveStore.ts";
 
+export interface ImportQueueNeonStore {
+  isImportNeonReady: () => boolean;
+  listImportQueueItemsFromNeon: (limitCount?: number) => Promise<NeonImportQueueRow[]>;
+  getImportQueueItemFromNeon: (id: string) => Promise<NeonImportQueueRow | null>;
+  upsertImportQueueItemInNeon: (item: NeonImportQueueRow) => Promise<NeonImportQueueRow>;
+  batchUpsertImportQueueItemsInNeon: (items: NeonImportQueueRow[]) => Promise<NeonImportQueueRow[]>;
+  deleteImportQueueItemFromNeon: (id: string) => Promise<boolean>;
+  batchDeleteImportQueueItemsFromNeon: (ids: string[]) => Promise<string[]>;
+  hasAnyImportQueueItemsInNeon: () => Promise<boolean>;
+  isImportQueueIdDeletedInNeon: (id: string) => Promise<boolean>;
+  getDeletedImportQueueIdsFromNeon: (ids: string[]) => Promise<Set<string>>;
+}
+
 export interface ImportQueueRoutesDeps {
   getS3Client: () => S3Client | null;
   getS3Bucket: () => string | undefined;
   neonStore?: ReimportAndArchiveNeonStore;
   manifestNeonStore?: ImportedCatalogManifestNeonStore;
+  importQueueNeonStore?: ImportQueueNeonStore;
 }
 
 const SAFE_QUEUE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -201,6 +218,18 @@ export function registerImportCatalogAndQueueRoutes(
     getS3Client: deps.getS3Client,
     getS3Bucket: deps.getS3Bucket,
     neonStore: deps.manifestNeonStore,
+  };
+  const queueNeon: ImportQueueNeonStore = deps.importQueueNeonStore ?? {
+    isImportNeonReady,
+    listImportQueueItemsFromNeon,
+    getImportQueueItemFromNeon,
+    upsertImportQueueItemInNeon,
+    batchUpsertImportQueueItemsInNeon,
+    deleteImportQueueItemFromNeon,
+    batchDeleteImportQueueItemsFromNeon,
+    hasAnyImportQueueItemsInNeon,
+    isImportQueueIdDeletedInNeon,
+    getDeletedImportQueueIdsFromNeon,
   };
 
   const prepareImportedRecordsForCaller = (
@@ -393,10 +422,10 @@ export function registerImportCatalogAndQueueRoutes(
   app.get("/api/import-queue", async (_req: Request, res: Response) => {
     try {
       res.setHeader("Cache-Control", "no-store");
-      if (!isImportNeonReady()) {
+      if (!queueNeon.isImportNeonReady()) {
         return res.json({ success: true, backend: "unconfigured", items: [] });
       }
-      const items = await listImportQueueItemsFromNeon(2500);
+      const items = await queueNeon.listImportQueueItemsFromNeon(2500);
       return res.json({ success: true, backend: "neon", items });
     } catch (err: any) {
       return res.status(500).json({
@@ -411,7 +440,7 @@ export function registerImportCatalogAndQueueRoutes(
     requireVerifiedAuthMiddleware,
     async (req: Request, res: Response) => {
       try {
-        if (!isImportNeonReady()) {
+        if (!queueNeon.isImportNeonReady()) {
           return res.status(503).json({ success: false, error: "Neon database is not configured." });
         }
         const authUser = req.authUser!;
@@ -420,7 +449,10 @@ export function registerImportCatalogAndQueueRoutes(
         if (!SAFE_QUEUE_ID_RE.test(id)) {
           return res.status(400).json({ success: false, error: "Invalid queue item ID." });
         }
-        const existing = await getImportQueueItemFromNeon(id);
+        const existing = await queueNeon.getImportQueueItemFromNeon(id);
+        if (!existing && (await queueNeon.isImportQueueIdDeletedInNeon(id))) {
+          return res.json({ success: true, skippedDeleted: true, item: null });
+        }
         const sanitized = sanitizeIncomingImportQueueItem(raw, authUser, existing, false);
         if (!sanitized) {
           return res.status(400).json({ success: false, error: "Valid title and author are required." });
@@ -431,7 +463,7 @@ export function registerImportCatalogAndQueueRoutes(
             error: "You do not have permission to modify this queued book.",
           });
         }
-        const saved = await upsertImportQueueItemInNeon(sanitized);
+        const saved = await queueNeon.upsertImportQueueItemInNeon(sanitized);
         return res.json({ success: true, item: saved });
       } catch (err: any) {
         return res.status(500).json({
@@ -447,7 +479,7 @@ export function registerImportCatalogAndQueueRoutes(
     requireVerifiedAuthMiddleware,
     async (req: Request, res: Response) => {
       try {
-        if (!isImportNeonReady()) {
+        if (!queueNeon.isImportNeonReady()) {
           return res.status(503).json({ success: false, error: "Neon database is not configured." });
         }
         const authUser = req.authUser!;
@@ -455,17 +487,27 @@ export function registerImportCatalogAndQueueRoutes(
         if (rawItems.length === 0) {
           return res.json({ success: true, items: [] });
         }
+        const slice = rawItems.slice(0, 500);
+        const candidateIds = Array.from(
+          new Set(
+            slice
+              .map((raw) => String((raw as any)?.id || "").trim())
+              .filter((id) => SAFE_QUEUE_ID_RE.test(id)),
+          ),
+        );
+        const deletedIds = await queueNeon.getDeletedImportQueueIdsFromNeon(candidateIds);
         const toSave: NeonImportQueueRow[] = [];
-        for (const raw of rawItems.slice(0, 500)) {
+        for (const raw of slice) {
           const id = String((raw as any)?.id || "").trim();
           if (!SAFE_QUEUE_ID_RE.test(id)) continue;
-          const existing = await getImportQueueItemFromNeon(id);
+          const existing = await queueNeon.getImportQueueItemFromNeon(id);
+          if (!existing && deletedIds.has(id)) continue;
           const sanitized = sanitizeIncomingImportQueueItem(raw, authUser, existing, false);
           if (!sanitized) continue;
           if (existing && !canUserUpdateQueueItem(existing, sanitized, authUser)) continue;
           toSave.push(sanitized);
         }
-        const saved = await batchUpsertImportQueueItemsInNeon(toSave);
+        const saved = await queueNeon.batchUpsertImportQueueItemsInNeon(toSave);
         return res.json({ success: true, items: saved });
       } catch (err: any) {
         return res.status(500).json({
@@ -481,7 +523,7 @@ export function registerImportCatalogAndQueueRoutes(
     requireVerifiedAuthMiddleware,
     async (req: Request, res: Response) => {
       try {
-        if (!isImportNeonReady()) {
+        if (!queueNeon.isImportNeonReady()) {
           return res.status(503).json({ success: false, error: "Neon database is not configured." });
         }
         const authUser = req.authUser!;
@@ -489,7 +531,7 @@ export function registerImportCatalogAndQueueRoutes(
         if (!SAFE_QUEUE_ID_RE.test(id)) {
           return res.status(400).json({ success: false, error: "Invalid queue item ID." });
         }
-        const existing = await getImportQueueItemFromNeon(id);
+        const existing = await queueNeon.getImportQueueItemFromNeon(id);
         if (!existing) {
           return res.status(404).json({ success: false, error: "Queue item not found." });
         }
@@ -511,7 +553,7 @@ export function registerImportCatalogAndQueueRoutes(
             error: "You do not have permission to update this queued book.",
           });
         }
-        const saved = await upsertImportQueueItemInNeon(sanitized);
+        const saved = await queueNeon.upsertImportQueueItemInNeon(sanitized);
         return res.json({ success: true, item: saved });
       } catch (err: any) {
         return res.status(500).json({
@@ -527,7 +569,7 @@ export function registerImportCatalogAndQueueRoutes(
     requireVerifiedAuthMiddleware,
     async (req: Request, res: Response) => {
       try {
-        if (!isImportNeonReady()) {
+        if (!queueNeon.isImportNeonReady()) {
           return res.status(503).json({ success: false, error: "Neon database is not configured." });
         }
         const authUser = req.authUser!;
@@ -535,8 +577,11 @@ export function registerImportCatalogAndQueueRoutes(
         if (!SAFE_QUEUE_ID_RE.test(id)) {
           return res.status(400).json({ success: false, error: "Invalid queue item ID." });
         }
-        const existing = await getImportQueueItemFromNeon(id);
+        const existing = await queueNeon.getImportQueueItemFromNeon(id);
         if (!existing) {
+          if (authUser.isAdmin) {
+            await queueNeon.deleteImportQueueItemFromNeon(id);
+          }
           return res.json({ success: true, deleted: false, id });
         }
         if (!authUser.isAdmin && existing.createdByUid !== authUser.uid) {
@@ -545,7 +590,7 @@ export function registerImportCatalogAndQueueRoutes(
             error: "You do not have permission to delete this queued book.",
           });
         }
-        const deleted = await deleteImportQueueItemFromNeon(id);
+        const deleted = await queueNeon.deleteImportQueueItemFromNeon(id);
         return res.json({ success: true, deleted, id });
       } catch (err: any) {
         return res.status(500).json({
@@ -561,7 +606,7 @@ export function registerImportCatalogAndQueueRoutes(
     requireVerifiedAuthMiddleware,
     async (req: Request, res: Response) => {
       try {
-        if (!isImportNeonReady()) {
+        if (!queueNeon.isImportNeonReady()) {
           return res.status(503).json({ success: false, error: "Neon database is not configured." });
         }
         const authUser = req.authUser!;
@@ -580,7 +625,7 @@ export function registerImportCatalogAndQueueRoutes(
         if (!authUser.isAdmin) {
           const permitted: string[] = [];
           for (const id of ids) {
-            const existing = await getImportQueueItemFromNeon(id);
+            const existing = await queueNeon.getImportQueueItemFromNeon(id);
             if (!existing) continue;
             if (existing.createdByUid !== authUser.uid) {
               return res.status(403).json({
@@ -592,7 +637,7 @@ export function registerImportCatalogAndQueueRoutes(
           }
           allowedIds = permitted;
         }
-        const removedIds = await batchDeleteImportQueueItemsFromNeon(allowedIds);
+        const removedIds = await queueNeon.batchDeleteImportQueueItemsFromNeon(allowedIds);
         return res.json({ success: true, removedIds });
       } catch (err: any) {
         return res.status(500).json({
@@ -609,17 +654,34 @@ export function registerImportCatalogAndQueueRoutes(
     requireAdminMiddleware,
     async (req: Request, res: Response) => {
       try {
-        if (!isImportNeonReady()) {
+        if (!queueNeon.isImportNeonReady()) {
           return res.status(503).json({ success: false, error: "Neon database is not configured." });
+        }
+        // Once Neon holds any import queue rows, the one-time Firestore -> Neon migration
+        // has already completed — never allow older clients or cached apps to resurrect
+        // deleted Firestore queue documents back into Neon.
+        if (await queueNeon.hasAnyImportQueueItemsInNeon()) {
+          return res.json({ success: true, migratedCount: 0, alreadyMigrated: true });
         }
         const authUser = req.authUser!;
         const rawItems: unknown[] = Array.isArray(req.body?.items) ? req.body.items : [];
+        const slice = rawItems.slice(0, 2000);
+        const candidateIds = Array.from(
+          new Set(
+            slice
+              .map((raw) => String((raw as any)?.id || "").trim())
+              .filter((id) => SAFE_QUEUE_ID_RE.test(id)),
+          ),
+        );
+        const deletedIds = await queueNeon.getDeletedImportQueueIdsFromNeon(candidateIds);
         const valid: NeonImportQueueRow[] = [];
-        for (const raw of rawItems.slice(0, 2000)) {
+        for (const raw of slice) {
+          const id = String((raw as any)?.id || "").trim();
+          if (deletedIds.has(id)) continue;
           const sanitized = sanitizeIncomingImportQueueItem(raw, authUser, null, true);
           if (sanitized) valid.push(sanitized);
         }
-        const saved = await batchUpsertImportQueueItemsInNeon(valid);
+        const saved = await queueNeon.batchUpsertImportQueueItemsInNeon(valid);
         return res.json({ success: true, migratedCount: saved.length });
       } catch (err: any) {
         return res.status(500).json({

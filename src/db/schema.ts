@@ -450,6 +450,11 @@ export const importQueueItems = pgTable(
   ],
 );
 
+export const importQueueDeletedIds = pgTable('import_queue_deleted_ids', {
+  id: text('id').primaryKey(),
+  deletedAt: bigint('deleted_at', { mode: 'number' }).notNull(),
+});
+
 export const importedNovels = pgTable(
   'imported_novels',
   {

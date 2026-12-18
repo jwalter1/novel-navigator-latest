@@ -1176,11 +1176,26 @@ async function pushItemToFirestore(
   const payload = toFirestorePayload(item, ownerUid);
 
   try {
-    const res = await apiFetch('/api/import-queue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item: payload }),
-    });
+    const isUpdate = operation === 'update';
+    const res = await apiFetch(
+      isUpdate ? `/api/import-queue/${encodeURIComponent(item.id)}` : '/api/import-queue',
+      {
+        method: isUpdate ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item: payload }),
+      },
+    );
+    if (isUpdate && res.status === 404) {
+      // Item was already deleted on the server — drop it locally instead of resurrecting it
+      addDeletedId(item.id);
+      writeLocalItems(readLocalItems().filter((entry) => entry.id !== item.id));
+      if (lastCloudItems) {
+        lastCloudItems = lastCloudItems.filter((entry) => entry.id !== item.id);
+      }
+      notifyQueueChange();
+      cloudSyncError = null;
+      return false;
+    }
     if (!res.ok) {
       const errData = await res.json().catch(() => null);
       const message = errData?.error || `Unable to save to cloud queue (${res.status}).`;
