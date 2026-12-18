@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useRef,
   useMemo,
+  useTransition,
   lazy,
   Suspense,
 } from "react";
@@ -1009,16 +1010,31 @@ export default function App() {
   });
 
   const [exitReadingShelfNovel, setExitReadingShelfNovel] = useState<NovelMetadata | null>(null);
+  const pendingAfterExitShelfRef = useRef<(() => void) | null>(null);
+  const suppressNextExitShelfPromptRef = useRef(false);
+  const [isNavigatingToLanding, setIsNavigatingToLanding] = useState(false);
+  const [isLandingTransitionPending, startLandingTransition] = useTransition();
+  const landingNavRafRef = useRef<number | null>(null);
   const prevReadingStateRef = useRef<{ novelId: string | null; inReader: boolean }>({
     novelId: null,
     inReader: false,
   });
 
   useEffect(() => {
+    return () => {
+      if (landingNavRafRef.current !== null) {
+        cancelAnimationFrame(landingNavRafRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const nowInReader = Boolean(selectedNovelId && !isMenuOpen);
     const prev = prevReadingStateRef.current;
     if (prev.inReader && prev.novelId && (!nowInReader || prev.novelId !== selectedNovelId)) {
-      if (getPromptOnExitReading()) {
+      if (suppressNextExitShelfPromptRef.current) {
+        suppressNextExitShelfPromptRef.current = false;
+      } else if (getPromptOnExitReading()) {
         const exitedNovel =
           allMetadata.find((m) => m.id === prev.novelId) ||
           (novel?.metadata?.id === prev.novelId ? novel.metadata : null);
@@ -8011,14 +8027,46 @@ Keep the response concise and formatted with markdown.`;
     novel,
   ]);
 
-  const returnToLandingPage = useCallback(() => {
+  const performReturnToLandingPage = useCallback(() => {
     handleStopAudio();
     pendingJumpRef.current = null;
     pendingAutoStartRef.current = null;
     skipProgressRestoreNovelRef.current = null;
-    setIsMenuOpen(true);
-    setSelectedNovelId(null);
+    setIsNavigatingToLanding(true);
+    if (landingNavRafRef.current !== null) {
+      cancelAnimationFrame(landingNavRafRef.current);
+    }
+    landingNavRafRef.current = requestAnimationFrame(() => {
+      landingNavRafRef.current = null;
+      startLandingTransition(() => {
+        setIsMenuOpen(true);
+        setSelectedNovelId(null);
+      });
+    });
   }, [handleStopAudio, setIsMenuOpen, setSelectedNovelId]);
+
+  const returnToLandingPage = useCallback(() => {
+    const currentlyInReader = Boolean(selectedNovelId && !isMenuOpen);
+    if (currentlyInReader && getPromptOnExitReading()) {
+      const exitedNovel =
+        allMetadata.find((m) => m.id === selectedNovelId) ||
+        (novel?.metadata?.id === selectedNovelId ? novel.metadata : null);
+      if (exitedNovel) {
+        handleStopAudio();
+        pendingAfterExitShelfRef.current = performReturnToLandingPage;
+        setExitReadingShelfNovel(exitedNovel);
+        return;
+      }
+    }
+    performReturnToLandingPage();
+  }, [
+    selectedNovelId,
+    isMenuOpen,
+    allMetadata,
+    novel,
+    handleStopAudio,
+    performReturnToLandingPage,
+  ]);
 
   // Hydrate initial SPA URL deep-link (/book/:novelId or /read/:novelId/:chapter/:scene/:dialogue)
   const pendingInitialRouteNovelRef = useRef<string | null>(
@@ -8920,6 +8968,16 @@ Keep the response concise and formatted with markdown.`;
   const isLandingVisible = !selectedNovelId || !novel;
   const shouldKeepLandingMounted = MEMORY_BUDGET.keepLandingMounted;
 
+  useEffect(() => {
+    if (!isNavigatingToLanding) return;
+    if (isLandingVisible && !isLandingTransitionPending) {
+      const raf = requestAnimationFrame(() => {
+        setIsNavigatingToLanding(false);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [isNavigatingToLanding, isLandingVisible, isLandingTransitionPending]);
+
   useLayoutEffect(() => {
     const isBookHomepageOpen = Boolean(selectedNovelId && novel && isMenuOpen);
     const isLibraryHomepageOpen = isLandingVisible;
@@ -9039,10 +9097,7 @@ Keep the response concise and formatted with markdown.`;
                   : "text-[#3d2817] hover:bg-[#8c5a2b]/12 hover:text-[#1b1109]",
               )}
               onClick={() => {
-                handleStopAudio();
-                pendingJumpRef.current = null;
-                skipProgressRestoreNovelRef.current = null;
-                setSelectedNovelId(null);
+                performReturnToLandingPage();
               }}
             >
               <ChevronLeft className="w-4 h-4 shrink-0" />
@@ -10597,6 +10652,28 @@ Keep the response concise and formatted with markdown.`;
         handleSelectBookmarkFromSearch={handleSelectBookmarkFromSearch}
         handleSelectChatFromSearch={handleSelectChatFromSearch}
       />
+      {(isNavigatingToLanding || isLandingTransitionPending) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={cn(
+            "fixed inset-0 z-[220] flex flex-col items-center justify-center gap-3 backdrop-blur-sm transition-opacity",
+            isDarkMode
+              ? "bg-[#0f0d0b]/85 text-[#ece6dd]"
+              : "bg-[#f3e6cf]/85 text-[#1b1109]",
+          )}
+        >
+          <Loader2 className="w-9 h-9 animate-spin text-amber-500" />
+          <p
+            className={cn(
+              "text-xs font-serif italic uppercase tracking-widest",
+              isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
+            )}
+          >
+            {t("backToLibraryFull")}…
+          </p>
+        </div>
+      )}
       <ExitReadingShelfModal
         novel={exitReadingShelfNovel}
         isDarkMode={isDarkMode}
@@ -10604,7 +10681,15 @@ Keep the response concise and formatted with markdown.`;
         wantToReadNovelIds={wantToReadNovelIds}
         onToggleCurrentlyReading={toggleCurrentlyReading}
         onToggleWantToRead={toggleWantToRead}
-        onClose={() => setExitReadingShelfNovel(null)}
+        onClose={() => {
+          setExitReadingShelfNovel(null);
+          const pendingAction = pendingAfterExitShelfRef.current;
+          pendingAfterExitShelfRef.current = null;
+          if (pendingAction) {
+            suppressNextExitShelfPromptRef.current = true;
+            pendingAction();
+          }
+        }}
       />
     </AppDomainProvider>
   );

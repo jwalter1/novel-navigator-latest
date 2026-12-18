@@ -592,6 +592,27 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 <X className={compact ? "w-2.5 h-2.5" : "w-3.5 h-3.5"} />
               </button>
             )}
+            {!isDraggingThis && (
+              <button
+                type="button"
+                draggable={false}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelect(shelfNovel.id);
+                }}
+                aria-label={`Open ${shelfNovel.title}`}
+                title={`Open ${displayTitle}`}
+                className={cn(
+                  "absolute inset-x-0 z-10 flex items-center justify-center gap-1 font-sans font-semibold text-white bg-black/75 hover:bg-amber-600/95 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all cursor-pointer",
+                  percent > 0 ? "bottom-1" : "bottom-0",
+                  compact ? "py-1 text-[9.5px]" : "py-1.5 text-[11px]"
+                )}
+              >
+                <BookOpen className={compact ? "w-2.5 h-2.5 shrink-0" : "w-3 h-3 shrink-0"} />
+                <span>Open</span>
+              </button>
+            )}
             {percent > 0 && !isDraggingThis && (
               <div
                 aria-hidden="true"
