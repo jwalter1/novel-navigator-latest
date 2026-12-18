@@ -4274,10 +4274,102 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       </header>
 
       {/* Novel Grid */}
-      <main className="relative z-[1] w-full max-w-7xl mx-auto px-3 sm:px-4 pt-5 pb-10 md:pt-6 md:pb-12 overflow-x-clip">
+      <main className="relative z-[1] w-full max-w-7xl mx-auto px-3 sm:px-4 pt-4 pb-10 md:pt-5 md:pb-12 overflow-x-clip">
+        {/* Unified View Mode Switcher: Applies to both Shelves and Available Novels */}
+        <div className="flex items-center justify-end mb-3">
+          <div
+            role="group"
+            aria-label="Books view style"
+            className={cn(
+              "inline-flex items-center p-0.5 rounded-lg border h-8 font-sans text-xs shrink-0",
+              isDarkMode
+                ? "bg-[#110f0c] border-[#2c2620]"
+                : "light-vellum-inset"
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => setCatalogViewMode('cards')}
+              aria-pressed={catalogViewMode === 'cards'}
+              title={t('viewCards')}
+              className={cn(
+                "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                catalogViewMode === 'cards'
+                  ? isDarkMode
+                    ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                    : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                  : isDarkMode
+                    ? "text-[#9c9284] hover:text-[#ece6dd]"
+                    : "text-[#3d2817] hover:text-[#1b1109]"
+              )}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('viewCards')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCatalogViewMode('list')}
+              aria-pressed={catalogViewMode === 'list'}
+              title={t('viewList')}
+              className={cn(
+                "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                catalogViewMode === 'list'
+                  ? isDarkMode
+                    ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                    : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                  : isDarkMode
+                    ? "text-[#9c9284] hover:text-[#ece6dd]"
+                    : "text-[#3d2817] hover:text-[#1b1109]"
+              )}
+            >
+              <List className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('viewList')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCatalogViewMode('covers')}
+              aria-pressed={catalogViewMode === 'covers'}
+              title={t('viewCovers')}
+              className={cn(
+                "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                catalogViewMode === 'covers'
+                  ? isDarkMode
+                    ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                    : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                  : isDarkMode
+                    ? "text-[#9c9284] hover:text-[#ece6dd]"
+                    : "text-[#3d2817] hover:text-[#1b1109]"
+              )}
+            >
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('viewCovers')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCatalogViewMode('small-covers')}
+              aria-pressed={catalogViewMode === 'small-covers'}
+              title={t('viewSmallCovers')}
+              className={cn(
+                "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                catalogViewMode === 'small-covers'
+                  ? isDarkMode
+                    ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                    : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                  : isDarkMode
+                    ? "text-[#9c9284] hover:text-[#ece6dd]"
+                    : "text-[#3d2817] hover:text-[#1b1109]"
+              )}
+            >
+              <Grid3x3 className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('viewSmallCovers')}</span>
+            </button>
+          </div>
+        </div>
+
         {/* Currently Reading, Want to Read, Done Reading, Did not Finish & Custom Shelves */}
         <CurrentlyReadingShelf
           isDarkMode={isDarkMode}
+          viewMode={catalogViewMode}
           shelves={shelfStoreState.shelves}
           allCatalogNovels={catalogNovels}
           activeShelfTab={activeShelfTab}
@@ -4361,7 +4453,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             (selectedGroupFilter !== null ? 1 : 0);
           return (
             <>
-              {/* Non-sticky Available Novels Header Row: Title + Count + Display Style Switcher */}
+              {/* Non-sticky Available Novels Header Row: Title + Count */}
               <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
                 <div className={cn("shrink-0", !isDarkMode && "light-on-paper")}>
                   <h2 className={cn(
@@ -4376,95 +4468,6 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                       ? t('offlineBooksAvailable', { count: catalogNovels.length })
                       : t('availableBooksCount', { count: filteredNovels.length })}
                   </p>
-                </div>
-
-                {/* View Mode Switcher: Cards vs List vs Covers vs Small Covers (scrolls away, excluded from frozen row) */}
-                <div
-                  role="group"
-                  aria-label="Available novels view style"
-                  className={cn(
-                    "inline-flex items-center p-0.5 rounded-lg border h-8 font-sans text-xs shrink-0",
-                    isDarkMode
-                      ? "bg-[#110f0c] border-[#2c2620]"
-                      : "light-vellum-inset"
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setCatalogViewMode('cards')}
-                    aria-pressed={catalogViewMode === 'cards'}
-                    title={t('viewCards')}
-                    className={cn(
-                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                      catalogViewMode === 'cards'
-                        ? isDarkMode
-                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                        : isDarkMode
-                          ? "text-[#9c9284] hover:text-[#ece6dd]"
-                          : "text-[#3d2817] hover:text-[#1b1109]"
-                    )}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('viewCards')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCatalogViewMode('list')}
-                    aria-pressed={catalogViewMode === 'list'}
-                    title={t('viewList')}
-                    className={cn(
-                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                      catalogViewMode === 'list'
-                        ? isDarkMode
-                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                        : isDarkMode
-                          ? "text-[#9c9284] hover:text-[#ece6dd]"
-                          : "text-[#3d2817] hover:text-[#1b1109]"
-                    )}
-                  >
-                    <List className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('viewList')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCatalogViewMode('covers')}
-                    aria-pressed={catalogViewMode === 'covers'}
-                    title={t('viewCovers')}
-                    className={cn(
-                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                      catalogViewMode === 'covers'
-                        ? isDarkMode
-                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                        : isDarkMode
-                          ? "text-[#9c9284] hover:text-[#ece6dd]"
-                          : "text-[#3d2817] hover:text-[#1b1109]"
-                    )}
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('viewCovers')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setCatalogViewMode('small-covers')}
-                    aria-pressed={catalogViewMode === 'small-covers'}
-                    title={t('viewSmallCovers')}
-                    className={cn(
-                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                      catalogViewMode === 'small-covers'
-                        ? isDarkMode
-                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                        : isDarkMode
-                          ? "text-[#9c9284] hover:text-[#ece6dd]"
-                          : "text-[#3d2817] hover:text-[#1b1109]"
-                    )}
-                  >
-                    <Grid3x3 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('viewSmallCovers')}</span>
-                  </button>
                 </div>
               </div>
 
