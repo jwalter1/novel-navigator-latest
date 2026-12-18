@@ -215,7 +215,11 @@ import {
   splitChapterIntoChunks,
   type RecoverableScratchMatchCriteria,
 } from "./importJobMatchingAndChunking.ts";
-import { publishScratchJobAtomically as publishScratchJobAtomicallyImpl } from "./importPublishing.ts";
+import {
+  assertNewImportDoesNotOverwriteExistingBook,
+  findExistingLibraryNovelById,
+  publishScratchJobAtomically as publishScratchJobAtomicallyImpl,
+} from "./importPublishing.ts";
 import {
   alignVerbatimOriginalLanguageChapter,
   detectOriginalAuthoredLanguage,
@@ -6023,6 +6027,16 @@ async function createBookImportJobInternal(
       400,
       "Book ID must be 2–80 lowercase letters, numbers, or hyphens.",
     );
+  }
+
+  if (!reimportMode) {
+    const existingBook = await findExistingLibraryNovelById(deps, novelId, false);
+    assertNewImportDoesNotOverwriteExistingBook(existingBook, {
+      novelId,
+      isReimport: reimportMode,
+      phase: "create",
+      createHttpError: (status, message) => new PipelineHttpError(status, message),
+    });
   }
 
   const inflightCreate = activeBookCreateLocks.get(novelId);

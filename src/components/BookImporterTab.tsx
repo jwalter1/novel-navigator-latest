@@ -69,6 +69,7 @@ import {
 } from "../services/importService";
 import { saveImportedCatalogRecord } from "../services/novelService";
 import { invalidateClientNovelCache } from "../data/bookData";
+import { NOVELS_METADATA } from "../data/novels/metadata";
 import type { ImportedCatalogRecord } from "../lib/dynamicCatalog";
 import {
   ADAPTATION_BOUNDS,
@@ -1301,6 +1302,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
       setIsSearchingOrigLang(false);
     }
   };
+
+  const existingLibraryConflict = useMemo(() => {
+    if (isReimportMode) return null;
+    const slug = novelIdInput.trim().toLowerCase();
+    if (!slug) return null;
+    return NOVELS_METADATA.find((n) => n.id.toLowerCase() === slug) || null;
+  }, [isReimportMode, novelIdInput]);
 
   const handleStartImport = async () => {
     const isNativeOnlyReimport = Boolean(isReimportMode && reimportOptions.nativeLanguageOnly);
@@ -4000,10 +4008,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                   setNovelIdInput(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""));
                 }}
                 className={cn(
-                  "w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border border-[#96784e] dark:border-[#352c23] text-xs font-mono",
+                  "w-full h-9 px-2.5 rounded bg-[#decaa9] dark:bg-[#191613] border text-xs font-mono",
+                  existingLibraryConflict
+                    ? "border-red-500 dark:border-red-400"
+                    : "border-[#96784e] dark:border-[#352c23]",
                   isReimportMode && "opacity-75 cursor-not-allowed",
                 )}
               />
+              {existingLibraryConflict && (
+                <p className="mt-1 text-[11px] font-medium text-red-700 dark:text-red-400 flex items-start gap-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    &ldquo;{existingLibraryConflict.title}&rdquo; already exists in the library under this ID. Start a Reimport to replace it safely, or use a different Book Slug ID.
+                  </span>
+                </p>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
@@ -4870,7 +4889,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 isStepping ||
                 !analysis.capabilities.s3Ready ||
                 !analysis.capabilities.geminiReady ||
-                !novelIdInput.trim()
+                !novelIdInput.trim() ||
+                Boolean(existingLibraryConflict)
               }
               onClick={handleStartImport}
               className="h-10 px-5 bg-[#8b7355] hover:bg-[#735e44] text-white font-semibold shrink-0"

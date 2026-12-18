@@ -54,7 +54,10 @@ import {
   normalizeReimportPreservationOptions,
 } from "./reimportHarness.ts";
 import { countWords, formatReadingEstimate, slugifyBookId } from "./importSourceFetcher.ts";
-import { upsertCatalogManifestRecord } from "./importedCatalogManifest.ts";
+import {
+  loadCatalogManifestFromS3,
+  upsertCatalogManifestRecord,
+} from "./importedCatalogManifest.ts";
 import { markReimportCompletedInS3 } from "./reimportAndArchiveStore.ts";
 import { countRuntimeDialogs, doesScratchPlanMatchBook } from "./importJobMatchingAndChunking.ts";
 import type {
@@ -354,6 +357,79 @@ export interface ImportPublishingContext {
   createHttpError: (status: number, message: string) => Error;
 }
 
+export interface ExistingLibraryBookMatch {
+  id: string;
+  title: string;
+  author: string;
+}
+
+/**
+ * Checks both the S3 core catalog bundle and the dynamic imported catalog manifest
+ * to determine whether a book with `novelId` already exists in the library.
+ */
+export async function findExistingLibraryNovelById(
+  deps: Pick<BookImportPipelineDeps, "getS3Client" | "getS3Bucket" | "catalogDeps">,
+  novelId: string,
+  forceRefresh = false,
+): Promise<ExistingLibraryBookMatch | null> {
+  const cleanId = slugifyBookId(novelId || "");
+  if (!cleanId) return null;
+  const effectiveCatalogDeps: CatalogStoreDeps = deps.catalogDeps || {
+    getS3Client: deps.getS3Client,
+    getS3Bucket: deps.getS3Bucket,
+  };
+  const [coreEntry, manifest] = await Promise.all([
+    loadCatalogBundleFromS3("core", effectiveCatalogDeps, Boolean(forceRefresh)).catch(() => null),
+    loadCatalogManifestFromS3(deps, Boolean(forceRefresh)).catch(() => null),
+  ]);
+  for (const rec of manifest?.payload?.records || []) {
+    const id = rec?.metadata?.id || rec?.id;
+    if (id === cleanId) {
+      return {
+        id,
+        title: String(rec?.metadata?.title || cleanId),
+        author: String(rec?.metadata?.author || ""),
+      };
+    }
+  }
+  for (const novel of coreEntry?.payload?.novelsMetadata || []) {
+    if (novel?.id === cleanId) {
+      return {
+        id: novel.id,
+        title: String(novel.title || cleanId),
+        author: String(novel.author || ""),
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Throws a 409 BOOK_ALREADY_IN_LIBRARY error if a non-reimport job targets a
+ * `novelId` that already exists in the library catalog.
+ */
+export function assertNewImportDoesNotOverwriteExistingBook(
+  existingBook: ExistingLibraryBookMatch | null,
+  options: {
+    novelId: string;
+    isReimport?: boolean;
+    phase: "create" | "publish";
+    createHttpError: (status: number, message: string) => Error;
+  },
+): void {
+  if (options.isReimport || !existingBook) return;
+  const label = existingBook.title
+    ? `"${existingBook.title}" (ID: "${existingBook.id}")`
+    : `"${options.novelId}"`;
+  const msg =
+    options.phase === "publish"
+      ? `Cannot publish as a new import: ${label} already exists in the library. Use Reimport mode to replace an existing book safely.`
+      : `Book ${label} already exists in the library. Start a Reimport instead to replace it safely (preserving covers, sprites, voices, and cleaning stale audio), or choose a different Book Slug ID.`;
+  const err: any = options.createHttpError(409, msg);
+  err.code = "BOOK_ALREADY_IN_LIBRARY";
+  throw err;
+}
+
 export async function publishScratchJobAtomically(
   deps: BookImportPipelineDeps,
   jobId: string,
@@ -377,6 +453,16 @@ export async function publishScratchJobAtomically(
   }
   if (!SAFE_NOVEL_ID_RE.test(plan.novelId)) {
     throw new Error("Invalid novelId.");
+  }
+
+  if (!plan.isReimport) {
+    const existingBook = await findExistingLibraryNovelById(deps, plan.novelId, false);
+    assertNewImportDoesNotOverwriteExistingBook(existingBook, {
+      novelId: plan.novelId,
+      isReimport: plan.isReimport,
+      phase: "publish",
+      createHttpError: ctx.createHttpError,
+    });
   }
 
   const publishBookLockKey = slugifyBookId(plan.novelId || "");

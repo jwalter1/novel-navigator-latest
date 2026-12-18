@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { computeDesiredImportActivationInstances } from "../server/bookImportPipeline.ts";
+import { assertNewImportDoesNotOverwriteExistingBook } from "../server/importPublishing.ts";
 import {
   MAX_COMBINED_SOURCE_BYTES,
   MAX_MULTI_VOLUME_URLS,
@@ -194,5 +195,70 @@ describe("parallel import instance activation target calculation", () => {
         batchItemCount: 3,
       }),
     ).toBe(3);
+  });
+});
+
+describe("existing-book overwrite protection for new imports", () => {
+  const makeErr = (status: number, message: string) => {
+    const err: any = new Error(message);
+    err.status = status;
+    return err;
+  };
+
+  it("blocks new import creation and publishing when novelId already exists in the library", () => {
+    const existing = {
+      id: "in-search-of-lost-time",
+      title: "In Search of Lost Time",
+      author: "Marcel Proust",
+    };
+
+    expect(() =>
+      assertNewImportDoesNotOverwriteExistingBook(existing, {
+        novelId: "in-search-of-lost-time",
+        isReimport: false,
+        phase: "create",
+        createHttpError: makeErr,
+      }),
+    ).toThrow(/already exists in the library/i);
+
+    try {
+      assertNewImportDoesNotOverwriteExistingBook(existing, {
+        novelId: "in-search-of-lost-time",
+        isReimport: false,
+        phase: "publish",
+        createHttpError: makeErr,
+      });
+      throw new Error("Expected publish guard to throw");
+    } catch (err: any) {
+      expect(err.status).toBe(409);
+      expect(err.code).toBe("BOOK_ALREADY_IN_LIBRARY");
+      expect(err.message).toMatch(/Cannot publish as a new import/i);
+    }
+  });
+
+  it("allows Reimport mode and non-colliding new book IDs", () => {
+    const existing = {
+      id: "in-search-of-lost-time",
+      title: "In Search of Lost Time",
+      author: "Marcel Proust",
+    };
+
+    expect(() =>
+      assertNewImportDoesNotOverwriteExistingBook(existing, {
+        novelId: "in-search-of-lost-time",
+        isReimport: true,
+        phase: "create",
+        createHttpError: makeErr,
+      }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertNewImportDoesNotOverwriteExistingBook(null, {
+        novelId: "brand-new-novel",
+        isReimport: false,
+        phase: "publish",
+        createHttpError: makeErr,
+      }),
+    ).not.toThrow();
   });
 });
