@@ -186,7 +186,12 @@ export function hasOpenAiTextApiKey(): boolean {
 }
 
 export function getMetaApiKey(): string {
-  return String(process.env.META_MUSE_TOKEN || "").trim() || String(process.env.META_API_KEY || "").trim();
+  return (
+    String(process.env.META_MUSE_TOKEN || "").trim() ||
+    String(process.env.META_API_KEY || "").trim() ||
+    String(process.env.MODEL_API_KEY || "").trim() ||
+    String(process.env.meta_muse_token || "").trim()
+  );
 }
 
 export function hasGeminiTextApiKey(): boolean {

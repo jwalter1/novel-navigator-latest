@@ -321,6 +321,16 @@ export function AdminPromptsTab({
             >
               OPENAI_API_KEY: {hasOpenAiKey ? "Ready" : "Not Set"}
             </span>
+            <span
+              className={cn(
+                "px-2 py-0.5 rounded border",
+                hasMetaKey
+                  ? "bg-emerald-100/80 dark:bg-emerald-950/50 border-emerald-500/40 text-emerald-800 dark:text-emerald-300"
+                  : "bg-amber-100 dark:bg-amber-950/50 border-amber-500/40 text-amber-800 dark:text-amber-300",
+              )}
+            >
+              META_MUSE_TOKEN / META_API_KEY: {hasMetaKey ? "Ready" : "Not Set"}
+            </span>
           </div>
         </div>
 

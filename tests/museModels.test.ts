@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   callOpenAiTextModel,
+  getMetaApiKey,
   resolveEffectiveTextModel,
   setTextAiModelSettingsInMemory,
   streamOpenAiTextModel,
@@ -45,8 +46,14 @@ describe("Meta Muse models", () => {
   it("fails explicitly when a selected Muse model lacks credentials", async () => {
     vi.stubEnv("META_MUSE_TOKEN", "");
     vi.stubEnv("META_API_KEY", "");
+    vi.stubEnv("MODEL_API_KEY", "");
+    vi.stubEnv("meta_muse_token", "");
     await expect(callOpenAiTextModel({ contents: "hello" }, "muse-ember-1.1", "meta"))
       .rejects.toThrow("META_MUSE_TOKEN or META_API_KEY is not configured");
+    vi.stubEnv("meta_muse_token", "lower-token");
+    expect(getMetaApiKey()).toBe("lower-token");
+    vi.stubEnv("MODEL_API_KEY", "model-token");
+    expect(getMetaApiKey()).toBe("model-token");
   });
 
   it("streams Muse text and usage from the Meta endpoint", async () => {

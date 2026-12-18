@@ -141,7 +141,7 @@ import {
 
 // Load environment variables
 config(); // Load .env
-config({ path: '.env.local' }); // Overlay .env.local if available
+config({ path: '.env.local', override: true }); // Overlay .env.local if available
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

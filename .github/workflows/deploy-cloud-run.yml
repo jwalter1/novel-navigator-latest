@@ -80,6 +80,8 @@ jobs:
           AWS_S3_BUCKET_NAME: ${{ vars.AWS_S3_BUCKET_NAME || secrets.AWS_S3_BUCKET_NAME }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          META_API_KEY: ${{ secrets.META_API_KEY }}
+          META_MUSE_TOKEN: ${{ secrets.META_MUSE_TOKEN }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
           NEON_DATABASE_URL_UNPOOLED: ${{ secrets.NEON_DATABASE_URL_UNPOOLED }}
@@ -121,6 +123,8 @@ jobs:
           add_env "AWS_S3_BUCKET_NAME" "$AWS_S3_BUCKET_NAME"
           add_env "GEMINI_API_KEY" "$GEMINI_API_KEY"
           add_env "OPENAI_API_KEY" "$OPENAI_API_KEY"
+          add_env "META_API_KEY" "$META_API_KEY"
+          add_env "META_MUSE_TOKEN" "$META_MUSE_TOKEN"
           add_env "ELEVENLABS_API_KEY" "$ELEVENLABS_API_KEY"
           add_env "NEON_DATABASE_URL" "$NEON_DATABASE_URL"
           add_env "NEON_DATABASE_URL_UNPOOLED" "$NEON_DATABASE_URL_UNPOOLED"
