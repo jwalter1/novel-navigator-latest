@@ -13,11 +13,13 @@ import {
   BookmarkPlus,
   BookmarkCheck,
   Highlighter,
+  Sparkles,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { BookVersion, NovelMetadata } from '../../types';
 import type { ActiveReadingEditionInfo } from '../../services/progressService';
+import type { WantToReadRecommendation } from '../../services/bookInterestService';
 import { getNovelBookPageCount } from '../../data/novelPageCounts';
 import {
   buildCoverPremiseTooltip,
@@ -44,6 +46,7 @@ export interface CurrentlyReadingShelfProps {
   toggleCurrentlyReadingCollapsed: () => void;
   currentlyReadingNovels: NovelMetadata[];
   wantToReadNovels: NovelMetadata[];
+  wantToReadRecommendations?: WantToReadRecommendation[];
   isOffline?: boolean;
   hiddenOfflineCount?: number;
   hiddenOfflineWantToReadCount?: number;
@@ -57,6 +60,8 @@ export interface CurrentlyReadingShelfProps {
   onRemoveCurrentlyReading?: (id: string) => void;
   onClearWantToRead?: () => void;
   onRemoveWantToRead?: (id: string) => void;
+  onAddWantToRead?: (id: string) => void;
+  onDismissWantToReadRecommendation?: (id: string) => void;
   crGridRef: React.RefObject<HTMLDivElement | null>;
   crSuppressClickUntilRef: React.MutableRefObject<number>;
   crFloatingOverlayRef: React.RefObject<HTMLDivElement | null>;
@@ -99,6 +104,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
   toggleCurrentlyReadingCollapsed,
   currentlyReadingNovels,
   wantToReadNovels,
+  wantToReadRecommendations = [],
   isOffline = false,
   hiddenOfflineCount = 0,
   hiddenOfflineWantToReadCount = 0,
@@ -112,6 +118,8 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
   onRemoveCurrentlyReading,
   onClearWantToRead,
   onRemoveWantToRead,
+  onAddWantToRead,
+  onDismissWantToReadRecommendation,
   crGridRef,
   crSuppressClickUntilRef,
   crFloatingOverlayRef,
@@ -275,7 +283,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
               <span className="text-sm sm:text-base md:text-lg font-serif font-bold leading-none">
                 Want to Read
               </span>
-              {wantToReadNovels.length > 0 && (
+              {wantToReadNovels.length > 0 ? (
                 <span className={cn(
                   "text-xs font-sans tabular-nums",
                   activeShelfTab === 'want-to-read'
@@ -284,7 +292,17 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 )}>
                   · {wantToReadNovels.length}
                 </span>
-              )}
+              ) : wantToReadRecommendations.length > 0 ? (
+                <span className={cn(
+                  "inline-flex items-center gap-1 text-[11px] font-sans",
+                  activeShelfTab === 'want-to-read'
+                    ? isDarkMode ? "text-emerald-300/90" : "text-emerald-800 font-semibold"
+                    : isDarkMode ? "text-amber-300/80" : "text-[#7a4107] font-medium"
+                )}>
+                  · <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>{wantToReadRecommendations.length}</span>
+                </span>
+              ) : null}
             </button>
           </div>
         </div>
@@ -434,23 +452,146 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
         >
           {activeShelfTab === 'want-to-read' ? (
             wantToReadNovels.length === 0 ? (
-              <div className={cn(
-                "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
-                isDarkMode
-                  ? "bg-[#16181d] border-[#292d36] text-slate-400"
-                  : "light-vellum-card text-[#2b1a0c]"
-              )}>
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <BookmarkPlus className="w-4 h-4 text-emerald-800 dark:text-emerald-400/80 shrink-0" />
-                  <span>
-                    {isOffline
-                      ? hiddenOfflineWantToReadCount > 0
-                        ? t('offlineHiddenShelfNote', { count: hiddenOfflineWantToReadCount })
-                        : t('noBooksOfflineTitle')
-                      : 'No books marked Want to Read yet. Click the bookmark icon on any book card or title page to save it for later.'}
-                  </span>
+              wantToReadRecommendations.length > 0 ? (
+                <div
+                  data-testid="want-to-read-recommendations"
+                  className={cn(
+                    "rounded-xl border px-4 py-3 font-sans text-xs",
+                    isDarkMode
+                      ? "bg-[#16181d] border-[#292d36] text-slate-300"
+                      : "light-vellum-card text-[#2b1a0c]"
+                  )}
+                >
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                    <span className={cn("font-semibold", isDarkMode ? "text-slate-100" : "text-[#140b04]")}>
+                      Suggested for Want to Read
+                    </span>
+                    <span className={cn("text-[11px]", isDarkMode ? "text-slate-400" : "text-[#5a3d22]")}>
+                      · Based on covers you&apos;ve flipped, title pages you&apos;ve viewed, and books you&apos;ve opened
+                    </span>
+                  </div>
+
+                  <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-5 gap-y-1">
+                    {wantToReadRecommendations.map((rec) => {
+                      const recNovel = rec.novel;
+                      const defaultVersion: BookVersion =
+                        recNovel.allowedVersions && !recNovel.allowedVersions.includes('unabridged')
+                          ? 'abridged'
+                          : 'unabridged';
+                      const displayRecTitle = tr(recNovel.title);
+
+                      return (
+                        <li
+                          key={recNovel.id}
+                          onMouseEnter={() => schedulePrefetch(recNovel.id, defaultVersion)}
+                          onMouseLeave={cancelScheduledPrefetch}
+                          onContextMenu={(e) => handleCardContextMenu(e, recNovel)}
+                          className={cn(
+                            "group flex items-center justify-between gap-2 py-1 px-2 -mx-2 rounded-lg transition-colors",
+                            isDarkMode
+                              ? "hover:bg-white/[0.04]"
+                              : "hover:bg-[#5c3d1e]/[0.07]"
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSelect(recNovel.id)}
+                            onPointerDown={() => triggerImmediatePrefetch(recNovel.id, defaultVersion)}
+                            title={buildCoverPremiseTooltip(
+                              recNovel,
+                              importQueueNotesByNovelId[recNovel.id],
+                              recNovel.available !== false,
+                            )}
+                            className="flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600 rounded-sm"
+                          >
+                            <div className="flex items-baseline gap-1.5 min-w-0">
+                              <span
+                                className={cn(
+                                  "font-serif font-semibold text-[13px] truncate underline-offset-2 group-hover:underline",
+                                  isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
+                                )}
+                              >
+                                {displayRecTitle}
+                              </span>
+                              <span
+                                className={cn(
+                                  "text-[11px] truncate shrink-0 max-w-[42%]",
+                                  isDarkMode ? "text-slate-400" : "text-[#4e3621]"
+                                )}
+                              >
+                                by {recNovel.author}
+                              </span>
+                            </div>
+                            <p
+                              className={cn(
+                                "text-[10.5px] truncate leading-snug",
+                                isDarkMode ? "text-amber-300/80" : "text-[#7a4107]"
+                              )}
+                            >
+                              {rec.sourceLabel} · {rec.reason}
+                            </p>
+                          </button>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onAddWantToRead && (
+                              <button
+                                type="button"
+                                onClick={() => onAddWantToRead(recNovel.id)}
+                                aria-label={`Add ${recNovel.title} to Want to Read`}
+                                title="Add to Want to Read"
+                                className={cn(
+                                  "inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-medium border transition-colors cursor-pointer",
+                                  isDarkMode
+                                    ? "bg-emerald-600/15 border-emerald-500/35 text-emerald-200 hover:bg-emerald-600/25"
+                                    : "bg-emerald-800/10 border-emerald-800/30 text-emerald-900 hover:bg-emerald-800/20"
+                                )}
+                              >
+                                <BookmarkPlus className="w-3 h-3 shrink-0" />
+                                <span>Add</span>
+                              </button>
+                            )}
+                            {onDismissWantToReadRecommendation && (
+                              <button
+                                type="button"
+                                onClick={() => onDismissWantToReadRecommendation(recNovel.id)}
+                                aria-label={`Dismiss recommendation for ${recNovel.title}`}
+                                title="Dismiss suggestion"
+                                className={cn(
+                                  "p-1 rounded-md transition-colors cursor-pointer",
+                                  isDarkMode
+                                    ? "text-slate-500 hover:text-slate-200 hover:bg-white/10"
+                                    : "text-[#6e4f2d] hover:text-[#1b1109] hover:bg-[#5c3d1e]/10"
+                                )}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 </div>
-              </div>
+              ) : (
+                <div className={cn(
+                  "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
+                  isDarkMode
+                    ? "bg-[#16181d] border-[#292d36] text-slate-400"
+                    : "light-vellum-card text-[#2b1a0c]"
+                )}>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <BookmarkPlus className="w-4 h-4 text-emerald-800 dark:text-emerald-400/80 shrink-0" />
+                    <span>
+                      {isOffline
+                        ? hiddenOfflineWantToReadCount > 0
+                          ? t('offlineHiddenShelfNote', { count: hiddenOfflineWantToReadCount })
+                          : t('noBooksOfflineTitle')
+                        : 'No books marked Want to Read yet. Bookmark any book — or flip covers, view title pages, or start reading to get personalized recommendations here.'}
+                    </span>
+                  </div>
+                </div>
+              )
             ) : (
               <div
                 className={cn(

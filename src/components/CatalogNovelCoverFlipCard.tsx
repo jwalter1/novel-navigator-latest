@@ -10,6 +10,7 @@ import {
   getCachedBookInsideFlap,
   type BookInsideFlapResponse,
 } from '../services/bookInsideFlapService';
+import { recordBookInterest } from '../services/bookInterestService';
 import { TruncatedBlurbTooltip } from './TruncatedBlurbTooltip';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useCachedTranslation, useTranslatedTexts } from '../hooks/useTranslatedTexts';
@@ -63,7 +64,11 @@ function applyDynamicLineClamp(el: HTMLElement, lines: number | null): void {
   }
 }
 
-export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.memo(
+export interface CatalogNovelCoverFlipCardProps extends CatalogNovelCardProps {
+  compact?: boolean;
+}
+
+export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps> = React.memo(
   ({
     novel,
     cardIndex,
@@ -73,12 +78,14 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
     isWantToRead,
     isContextMenuOpen,
     editionVersion,
+    percent,
     showCoverImage,
     coverRefreshVersion,
     primaryGenre,
     greatestBooksScore,
     importQueueNote,
     handlersRef,
+    compact = false,
   }) => {
     const { t } = useLanguage();
     const trCached = useCachedTranslation();
@@ -169,9 +176,18 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
       };
     }, []);
 
+    // Record intentional 3D cover flips (>= 450ms dwell) as a Want-to-Read recommendation signal
+    React.useEffect(() => {
+      if (!isFlipped) return;
+      const timerId = window.setTimeout(() => {
+        recordBookInterest(novel.id, 'card-flip');
+      }, 450);
+      return () => window.clearTimeout(timerId);
+    }, [isFlipped, novel.id]);
+
     // Lazily enrich with public-domain Wikipedia author photo, bio link, & reception quotes on first flip
     React.useEffect(() => {
-      if (!isFlipped || hasRequestedRemoteRef.current) return;
+      if (!isFlipped || compact || hasRequestedRemoteRef.current) return;
       hasRequestedRemoteRef.current = true;
       let cancelled = false;
 
@@ -555,8 +571,10 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
           }}
           onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
           data-flip-3d={isFlip3dActive ? 'true' : 'false'}
+          data-compact-cover={compact ? 'true' : undefined}
           className={cn(
-            'book-cover-flip-scene group relative block w-full aspect-[2/3] rounded-lg text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2',
+            'book-cover-flip-scene group relative block w-full aspect-[2/3] text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2',
+            compact ? 'rounded-md' : 'rounded-lg',
             isDarkMode
               ? 'focus-visible:ring-offset-[#0f0d0b]'
               : 'focus-visible:ring-offset-[#d0ba97]',
@@ -573,7 +591,8 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
             <div
               style={{ backgroundColor: novel.accentColor }}
               className={cn(
-                'book-cover-flip-face book-cover-flip-front rounded-lg overflow-hidden shadow-sm transition-shadow duration-200',
+                'book-cover-flip-face book-cover-flip-front overflow-hidden shadow-sm transition-shadow duration-200',
+                compact ? 'rounded-md' : 'rounded-lg',
                 isDarkMode ? 'ring-1 ring-white/10' : 'ring-1 ring-black/15',
                 isAvailable && 'group-hover:shadow-xl',
                 isAvailable &&
@@ -583,11 +602,26 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
                     : 'ring-2 ring-[#9c641d]/85'),
               )}
             >
-              <div className="w-full h-full flex flex-col items-center justify-center p-2.5 text-center">
-                <span className="text-[8px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+              <div
+                className={cn(
+                  'w-full h-full flex flex-col items-center justify-center text-center',
+                  compact ? 'p-1.5' : 'p-2.5',
+                )}
+              >
+                <span
+                  className={cn(
+                    'uppercase tracking-wider text-white/75 line-clamp-1 font-sans',
+                    compact ? 'text-[6.5px]' : 'text-[8px]',
+                  )}
+                >
                   {novel.author}
                 </span>
-                <span className="mt-1 text-[11px] font-serif font-bold text-white leading-snug line-clamp-4">
+                <span
+                  className={cn(
+                    'mt-0.5 font-serif font-bold text-white leading-snug',
+                    compact ? 'text-[9.5px] line-clamp-3' : 'mt-1 text-[11px] line-clamp-4',
+                  )}
+                >
                   {displayTitle}
                 </span>
               </div>
@@ -595,25 +629,96 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
                 <LandingCoverImage
                   src={novel.coverImage}
                   alt={displayTitle}
-                  priority={cardIndex < 32}
+                  priority={cardIndex < (compact ? 48 : 32)}
                   coverRefreshVersion={coverRefreshVersion}
                   className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
                   onError={handleCoverError}
                 />
               )}
-              <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+              <div
+                className={cn(
+                  'absolute inset-y-0 left-0 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none',
+                  compact ? 'w-1.5' : 'w-2',
+                )}
+              />
               {isWantToRead && (
                 <span
                   title="Want to Read"
-                  className="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center rounded-md bg-emerald-700/90 text-white p-1 shadow-sm ring-1 ring-white/25 pointer-events-none"
+                  className={cn(
+                    'absolute z-10 inline-flex items-center justify-center bg-emerald-700/90 text-white shadow-sm ring-1 ring-white/25 pointer-events-none',
+                    compact ? 'top-1 right-1 rounded p-0.5' : 'top-1.5 right-1.5 rounded-md p-1',
+                  )}
                 >
-                  <BookmarkCheck className="w-3 h-3" />
+                  <BookmarkCheck className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
                 </span>
+              )}
+              {compact && percent > 0 && (
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-x-0 bottom-0 h-1 bg-black/45 pointer-events-none"
+                >
+                  <div
+                    className="h-full bg-amber-400"
+                    style={{ width: `${Math.min(100, Math.max(4, percent))}%` }}
+                  />
+                </div>
               )}
             </div>
 
             {/* BACK FACE: Hardcover Dust-Jacket Inside Fold (lazily mounted on first hover/focus) */}
-            {shouldRenderBackFace && localData && (
+            {shouldRenderBackFace && localData && compact ? (
+            <div
+              aria-hidden={!isFlipped}
+              className={cn(
+                'book-cover-flip-face book-cover-flip-back rounded-md overflow-hidden border flex flex-col justify-between gap-1 p-1.5 shadow-lg',
+                isDarkMode
+                  ? 'bg-gradient-to-b from-[#1e1a16] via-[#171310] to-[#120f0d] border-[#3d342b] text-[#f2eadc]'
+                  : 'bg-gradient-to-b from-[#faf4e8] via-[#f3e9d6] to-[#eadbc1] border-[#b79668]/75 text-[#1f140b]',
+                isPinned &&
+                  (isDarkMode
+                    ? 'ring-1 ring-amber-500/60'
+                    : 'ring-1 ring-[#9c641d]/75'),
+              )}
+            >
+              <div className="min-w-0">
+                <p className="font-serif font-bold text-[10px] leading-tight line-clamp-2">
+                  {displayTitle}
+                </p>
+                <p
+                  className={cn(
+                    'font-sans text-[8.5px] leading-tight truncate mt-0.5',
+                    isDarkMode ? 'text-[#c4b8a6]' : 'text-[#5b3f23]',
+                  )}
+                >
+                  {authorName}
+                  {novel.year ? ` · ${novel.year}` : ''}
+                </p>
+              </div>
+              {displayPremiseText && (
+                <p
+                  className={cn(
+                    'font-sans text-[8.5px] leading-snug line-clamp-4 flex-1 overflow-hidden',
+                    isDarkMode ? 'text-[#d8cfc2]' : 'text-[#342111]',
+                  )}
+                >
+                  {displayPremiseText}
+                </p>
+              )}
+              <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-current/10 font-sans text-[8px] leading-none">
+                <span
+                  className={cn(
+                    'truncate',
+                    isDarkMode ? 'text-amber-300/85' : 'text-[#7a4107] font-medium',
+                  )}
+                >
+                  {primaryGenre || (greatestBooksScore ? `Score ${greatestBooksScore}` : '')}
+                </span>
+                {percent > 0 && (
+                  <span className="shrink-0 tabular-nums opacity-85">{percent}%</span>
+                )}
+              </div>
+            </div>
+            ) : shouldRenderBackFace && localData && (
             <div
               aria-hidden={!isFlipped}
               className={cn(

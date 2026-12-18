@@ -134,6 +134,7 @@ import {
   clearSignedInUserCache,
 } from "./services/cacheService";
 import { clearRecentSearchItems } from "./lib/recentSearchItems";
+import { recordBookInterest } from "./services/bookInterestService";
 import { NovelLanding } from "./components/NovelLanding";
 import {
   StageTextureOverlay,
@@ -929,6 +930,7 @@ export default function App() {
   const {
     userRef,
     isAdmin,
+    isAuthResolved,
     isGlobalSettingsLoaded,
     registeredUsers,
     newDetectedUsers,
@@ -1002,6 +1004,11 @@ export default function App() {
     user,
     currentDialogueTextRef,
   });
+
+  useEffect(() => {
+    if (!selectedNovelId) return;
+    recordBookInterest(selectedNovelId, isMenuOpen ? "title-open" : "reading-open");
+  }, [selectedNovelId, isMenuOpen]);
 
   const { readPages, totalPages: novelTotalPages, completionPercent } = useMemo(() => {
     if (!selectedNovelId || !isMenuOpen) {
@@ -10359,6 +10366,7 @@ Keep the response concise and formatted with markdown.`;
             availableNovelsFilters={availableNovelsFilters}
             onChangeAvailableNovelsFilters={handleChangeAvailableNovelsFilters}
             user={user}
+            isAuthResolved={isAuthResolved}
             onLogin={(anchorEl) => handleLogin(anchorEl ?? null)}
             onLogout={handleLogout}
             onManageAccount={(anchorEl) => handleManageAccount("account", anchorEl ?? null)}

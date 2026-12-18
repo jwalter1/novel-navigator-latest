@@ -44,6 +44,7 @@ import {
   setActiveReadingHistoryUser,
   syncReadingHistoryFromCloud,
 } from "../services/readingHistoryService";
+import { setActiveBookInterestUser } from "../services/bookInterestService";
 import { setActiveSyncOutboxUser } from "../services/syncOutboxService";
 import {
   setActiveImportQueueUser,
@@ -170,6 +171,7 @@ export function useAuthAndCloudSync({
   const authModalAnchorEl = useUIStore((s) => s.authModalAnchorEl);
 
   const isAdmin = useMemo(() => isAdminUser(user), [user]);
+  const [isAuthResolved, setIsAuthResolved] = useState(false);
 
   useEffect(() => {
     void import("../lib/nativeAuth")
@@ -188,10 +190,12 @@ export function useAuthAndCloudSync({
       const prevUid = lastCacheUidRef.current;
 
       setUser(currentUser);
+      setIsAuthResolved(true);
       setActiveUserCacheScope(nextUid);
       setActiveReadingStatsUser(nextUid);
       setActiveReadingSessionsUser(nextUid);
       setActiveReadingHistoryUser(nextUid);
+      setActiveBookInterestUser(nextUid);
       setActiveSyncOutboxUser(nextUid);
       setActiveImportQueueUser(currentUser ?? null);
 
@@ -911,6 +915,7 @@ export function useAuthAndCloudSync({
     user,
     userRef,
     isAdmin,
+    isAuthResolved,
     isGlobalSettingsLoaded,
     registeredUsers,
     newDetectedUsers,

@@ -18,6 +18,9 @@ import {
   FilePenLine,
   Download,
   Trash2,
+  BookOpen,
+  BookmarkPlus,
+  BookmarkCheck,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AdminTab } from '../AdminPanel';
@@ -54,6 +57,8 @@ export interface BookContextMenuProps {
   contextMenuRef: React.RefObject<HTMLDivElement | null>;
   submenuRef: React.RefObject<HTMLDivElement | null>;
   completedNovelIds: string[];
+  currentlyReadingNovelIds?: string[];
+  wantToReadNovelIds?: string[];
   novelPageProgress: Record<string, { read: number; total: number }>;
   novelCompletions: Record<string, number>;
   selectedGenre: string | null;
@@ -75,6 +80,8 @@ export interface BookContextMenuProps {
   onOpenProgress?: (novelId: string) => void;
   onOpenDramatisPersonae?: (novelId: string) => void;
   onOpenRelationshipMap?: (novelId: string) => void;
+  onToggleCurrentlyReading?: (novelId: string) => void;
+  onToggleWantToRead?: (novelId: string) => void;
   isConfirmingMarkComplete: boolean;
   setIsConfirmingMarkComplete: React.Dispatch<React.SetStateAction<boolean>>;
   isMarkingComplete: boolean;
@@ -97,6 +104,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   contextMenuRef,
   submenuRef,
   completedNovelIds,
+  currentlyReadingNovelIds = [],
+  wantToReadNovelIds = [],
   novelPageProgress,
   novelCompletions,
   selectedGenre,
@@ -118,6 +127,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   onOpenProgress,
   onOpenDramatisPersonae,
   onOpenRelationshipMap,
+  onToggleCurrentlyReading,
+  onToggleWantToRead,
   isConfirmingMarkComplete,
   setIsConfirmingMarkComplete,
   isMarkingComplete,
@@ -141,6 +152,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   const offlineRecord = offlineBooks.find((b) => b.novelId === targetNovel.id) ?? null;
   const isAvailable = targetNovel.available !== false;
   const isCompleted = completedNovelIds.includes(targetNovel.id);
+  const isCurrentlyReading = currentlyReadingNovelIds.includes(targetNovel.id);
+  const isWantToRead = wantToReadNovelIds.includes(targetNovel.id);
   const pageInfo = novelPageProgress[targetNovel.id];
   const totalPages = (pageInfo && pageInfo.total > 0)
     ? pageInfo.total
@@ -599,8 +612,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
           </div>
         )}
 
-        {/* Area 3: Progress Status & Admin Archive Mutations */}
-        {((isAvailable && (!isCompleted || hasProgress)) || isAdmin) && (
+        {/* Area 3: Shelves, Progress Status & Admin Archive Mutations */}
+        {((isAvailable && (!isCompleted || hasProgress || onToggleCurrentlyReading || onToggleWantToRead)) || isAdmin) && (
           <div
             onMouseEnter={closeBeginReadingMenus}
             className={cn(
@@ -608,6 +621,76 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
               isDarkMode ? "border-[#2e2822]" : "border-[#e7e0d4]"
             )}
           >
+            {isAvailable && onToggleCurrentlyReading && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isCurrentlyReading}
+                onClick={() => {
+                  closeBeginReadingMenus();
+                  onToggleCurrentlyReading(targetNovel.id);
+                  setContextMenu(null);
+                }}
+                className={cn(
+                  "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
+                  isCurrentlyReading
+                    ? isDarkMode
+                      ? "bg-amber-500/12 text-amber-200 hover:bg-amber-500/20"
+                      : "bg-amber-100/80 text-[#6e3a06] hover:bg-amber-200/70"
+                    : isDarkMode
+                      ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                      : "hover:bg-[#e6d7be] text-[#1b1109]"
+                )}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span className="truncate">
+                    {isCurrentlyReading ? 'Currently Reading' : 'Add to Currently Reading'}
+                  </span>
+                </span>
+                {isCurrentlyReading && (
+                  <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                )}
+              </button>
+            )}
+
+            {isAvailable && onToggleWantToRead && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isWantToRead}
+                onClick={() => {
+                  closeBeginReadingMenus();
+                  onToggleWantToRead(targetNovel.id);
+                  setContextMenu(null);
+                }}
+                className={cn(
+                  "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
+                  isWantToRead
+                    ? isDarkMode
+                      ? "bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
+                      : "bg-emerald-100/80 text-emerald-900 hover:bg-emerald-200/70"
+                    : isDarkMode
+                      ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                      : "hover:bg-[#e6d7be] text-[#1b1109]"
+                )}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  {isWantToRead ? (
+                    <BookmarkCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  ) : (
+                    <BookmarkPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {isWantToRead ? 'Want to Read' : 'Add to Want to Read'}
+                  </span>
+                </span>
+                {isWantToRead && (
+                  <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                )}
+              </button>
+            )}
+
             {isAvailable && !isCompleted && (
               <button
                 type="button"
