@@ -416,6 +416,18 @@ export const MODEL_PRICING_CATALOG: ModelPricingEntry[] = [
     per1KChars: 0,
     notes: "Multi-reference storyboard consistency ($0.01 flat per generated or edited image).",
   },
+  ...([
+    ["muse-wonder-1.0", "Muse Wonder 1.0", 4, 0.2, 20],
+    ["muse-spark-1.3", "Muse Spark 1.3", 1.25, 0.15, 4.25],
+    ["muse-spark-1.2", "Muse Spark 1.2", 1.25, 0.15, 4.25],
+    ["muse-spark-1.1", "Muse Spark 1.1", 1.25, 0.15, 4.25],
+    ["muse-ember-1.1", "Muse Ember 1.1", 0.07, 0.002, 0.35],
+    ["muse-ember-1.0", "Muse Ember 1.0", 0.1, 0.004, 0.5],
+  ] as const).map(([model, tierLabel, inputPer1M, cachedInputPer1M, outputPer1M]): ModelPricingEntry => ({
+    model, provider: "meta", tierLabel, inputPer1M, cachedInputPer1M, outputPer1M,
+    perImage: 0, perVideoSecond: 0, per1KChars: 0,
+    notes: "Meta Model API standard pricing; Ember 1.0 has a long-context tier.",
+  })),
   {
     model: "gpt-6-luna",
     provider: "openai",
@@ -590,7 +602,10 @@ export function calculateApiCost(params: {
   totalCostUsd: number;
 } {
   // Failed calls without reported tokens/media incur $0
-  const pricing = resolveModelPricing(params.model, params.provider);
+  let pricing = resolveModelPricing(params.model, params.provider);
+  if (params.provider === "meta" && params.model === "muse-ember-1.0" && params.inputTokens > 200_000) {
+    pricing = { ...pricing, inputPer1M: 0.3, cachedInputPer1M: 0.012, outputPer1M: 1.5 };
+  }
   const safe = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0);
 
   const inputTokens = safe(params.inputTokens);
@@ -1602,15 +1617,15 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                   }
                 : params;
 
-            if (resolvedRoute.provider === "openai") {
+            if (resolvedRoute.provider === "openai" || resolvedRoute.provider === "meta") {
               try {
-                const rawPromise = callOpenAiTextModel(effectiveParams, model);
+                const rawPromise = callOpenAiTextModel(effectiveParams, model, resolvedRoute.provider);
                 const openAiResult = inImport
                   ? await raceWithImportAbort(rawPromise)
                   : await rawPromise;
                 const durationMs = Date.now() - startedAt;
                 recordApiCostEvent({
-                  provider: "openai",
+                  provider: resolvedRoute.provider,
                   model,
                   callType,
                   inputTokens: openAiResult.inputTokens,
@@ -1627,7 +1642,7 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
               } catch (err: any) {
                 if (!isImportQuotaHaltError(err)) {
                   recordApiCostEvent({
-                    provider: "openai",
+                    provider: resolvedRoute.provider,
                     model,
                     callType,
                     searchGrounded: false,
@@ -1636,7 +1651,7 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                     errorMessage: err?.message || String(err),
                   });
                   if (inImport && isCreditOrQuotaError(err)) {
-                    const evt = tripImportQuotaHalt({ provider: "OpenAI", err });
+                    const evt = tripImportQuotaHalt({ provider: resolvedRoute.provider === "meta" ? "Meta" : "OpenAI", err });
                     throw new ImportQuotaHaltError(evt);
                   }
                 }
@@ -1756,8 +1771,8 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
 
             try {
               const stream =
-                activeProvider === "openai"
-                  ? streamOpenAiTextModel(effectiveParams, model)
+                activeProvider === "openai" || activeProvider === "meta"
+                  ? streamOpenAiTextModel(effectiveParams, model, activeProvider)
                   : await (inImport
                       ? raceWithImportAbort(value.call(target, effectiveParams, ...rest))
                       : value.call(target, effectiveParams, ...rest));
@@ -1822,7 +1837,7 @@ export function instrumentGenAI(ai: GoogleGenAI): GoogleGenAI {
                       });
                       if (inImport && isCreditOrQuotaError(streamErr)) {
                         const evt = tripImportQuotaHalt({
-                          provider: activeProvider === "openai" ? "OpenAI" : "Gemini",
+                          provider: activeProvider === "openai" ? "OpenAI" : activeProvider === "meta" ? "Meta" : "Gemini",
                           err: streamErr,
                         });
                         throw new ImportQuotaHaltError(evt);

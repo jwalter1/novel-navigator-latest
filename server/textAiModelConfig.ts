@@ -8,13 +8,19 @@ export type TextAiModelId =
   | "gemini-3.5-flash-lite"
   | "gpt-6-luna"
   | "gpt-6.1-terra"
-  | "gpt-6.2-sol";
+  | "gpt-6.2-sol"
+  | "muse-wonder-1.0"
+  | "muse-spark-1.3"
+  | "muse-spark-1.2"
+  | "muse-spark-1.1"
+  | "muse-ember-1.1"
+  | "muse-ember-1.0";
 
 export type ImportPipelineTextModelId = "inherit" | TextAiModelId;
 
 export interface TextAiModelOption {
   id: TextAiModelId;
-  provider: "gemini" | "openai";
+  provider: "gemini" | "openai" | "meta";
   label: string;
   shortLabel: string;
   priceLabel: string;
@@ -97,16 +103,28 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
     summary:
       "Flagship OpenAI text & reasoning model via OPENAI_API_KEY. Top-tier literary nuance and complex adaptation quality.",
   },
+  ...([
+    ["muse-wonder-1.0", "Muse Wonder 1.0", 4, 20],
+    ["muse-spark-1.3", "Muse Spark 1.3", 1.25, 4.25],
+    ["muse-spark-1.2", "Muse Spark 1.2", 1.25, 4.25],
+    ["muse-spark-1.1", "Muse Spark 1.1", 1.25, 4.25],
+    ["muse-ember-1.1", "Muse Ember 1.1 Max", 0.07, 0.35],
+    ["muse-ember-1.0", "Muse Ember 1.0", 0.1, 0.5],
+  ] as const).map(([id, name, inputPer1M, outputPer1M]): TextAiModelOption => ({
+    id,
+    provider: "meta",
+    label: `${name} ($${inputPer1M} / $${outputPer1M} per 1M)`,
+    shortLabel: name,
+    priceLabel: `$${inputPer1M} in / $${outputPer1M} out`,
+    inputPer1M,
+    outputPer1M,
+    summary: id === "muse-ember-1.0"
+      ? "Meta Model API text model. Requests over 200K input tokens have higher rates."
+      : "Meta Model API text model. Uses META_MUSE_TOKEN or META_API_KEY.",
+  })),
 ];
 
-const VALID_TEXT_MODELS = new Set<TextAiModelId>([
-  "gemini-4-hydrogen",
-  "gemini-4-neon",
-  "gemini-3.5-flash-lite",
-  "gpt-6-luna",
-  "gpt-6.1-terra",
-  "gpt-6.2-sol",
-]);
+const VALID_TEXT_MODELS = new Set<TextAiModelId>(TEXT_AI_MODEL_OPTIONS.map((option) => option.id));
 
 const OPENAI_TEXT_MODELS = new Set<TextAiModelId>([
   "gpt-6-luna",
@@ -165,6 +183,10 @@ export function setTextAiModelSettingsInMemory(next: Partial<TextAiModelSettings
 
 export function hasOpenAiTextApiKey(): boolean {
   return Boolean(String(process.env.OPENAI_API_KEY || "").trim());
+}
+
+export function getMetaApiKey(): string {
+  return String(process.env.META_MUSE_TOKEN || "").trim() || String(process.env.META_API_KEY || "").trim();
 }
 
 export function hasGeminiTextApiKey(): boolean {
@@ -298,7 +320,7 @@ export function isStandardTextGeminiModel(modelName: string): boolean {
 }
 
 export interface ResolvedTextModelRoute {
-  provider: "gemini" | "openai";
+  provider: "gemini" | "openai" | "meta";
   model: string;
   overridden: boolean;
 }
@@ -360,6 +382,10 @@ export function resolveEffectiveTextModel(params: {
       return { provider: "gemini", model: requestedModel, overridden: false };
     }
     return { provider: "openai", model: targetModel, overridden: true };
+  }
+
+  if (targetModel.startsWith("muse-")) {
+    return { provider: "meta", model: targetModel, overridden: true };
   }
 
   if (targetModel !== requestedModel) {
@@ -598,15 +624,18 @@ export interface OpenAiTextCallResult {
 export async function callOpenAiTextModel(
   params: any,
   openAiModel: string,
+  provider: "openai" | "meta" = "openai",
 ): Promise<OpenAiTextCallResult> {
-  const apiKey = String(process.env.OPENAI_API_KEY || "").trim();
+  const apiKey = provider === "meta" ? getMetaApiKey() : String(process.env.OPENAI_API_KEY || "").trim();
+  const providerName = provider === "meta" ? "Meta" : "OpenAI";
   if (!apiKey) {
     throw new Error(
-      `OpenAI model "${openAiModel}" is selected, but OPENAI_API_KEY is not configured on the server.`,
+      `${providerName} model "${openAiModel}" is selected, but ${provider === "meta" ? "META_MUSE_TOKEN or META_API_KEY" : "OPENAI_API_KEY"} is not configured on the server.`,
     );
   }
 
   const payload = convertGeminiParamsToOpenAiPayload(params, openAiModel, false);
+  if (provider === "meta" && openAiModel === "muse-ember-1.1") payload.reasoning_effort = "max";
   const controller = new AbortController();
   const externalSignal: AbortSignal | undefined = params?.config?.abortSignal;
   const onExternalAbort = () => controller.abort(externalSignal?.reason);
@@ -623,7 +652,7 @@ export async function callOpenAiTextModel(
   );
 
   try {
-    const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+    const resp = await fetch(`https://api.${provider === "meta" ? "meta.ai" : "openai.com"}/v1/chat/completions`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -644,7 +673,7 @@ export async function callOpenAiTextModel(
       } catch {
         // keep raw
       }
-      const err: any = new Error(`OpenAI ${openAiModel} failed (HTTP ${resp.status}): ${detail}`);
+      const err: any = new Error(`${providerName} ${openAiModel} failed (HTTP ${resp.status}): ${detail}`);
       err.status = resp.status;
       throw err;
     }
@@ -692,6 +721,7 @@ export async function callOpenAiTextModel(
 export async function* streamOpenAiTextModel(
   params: any,
   openAiModel: string,
+  provider: "openai" | "meta" = "openai",
 ): AsyncGenerator<{
   text: string;
   usageMetadata?: {
@@ -702,15 +732,17 @@ export async function* streamOpenAiTextModel(
     totalTokenCount: number;
   };
 }> {
-  const apiKey = String(process.env.OPENAI_API_KEY || "").trim();
+  const apiKey = provider === "meta" ? getMetaApiKey() : String(process.env.OPENAI_API_KEY || "").trim();
+  const providerName = provider === "meta" ? "Meta" : "OpenAI";
   if (!apiKey) {
     throw new Error(
-      `OpenAI model "${openAiModel}" is selected, but OPENAI_API_KEY is not configured on the server.`,
+      `${providerName} model "${openAiModel}" is selected, but ${provider === "meta" ? "META_MUSE_TOKEN or META_API_KEY" : "OPENAI_API_KEY"} is not configured on the server.`,
     );
   }
 
   const payload = convertGeminiParamsToOpenAiPayload(params, openAiModel, true);
-  const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+  if (provider === "meta" && openAiModel === "muse-ember-1.1") payload.reasoning_effort = "max";
+  const resp = await fetch(`https://api.${provider === "meta" ? "meta.ai" : "openai.com"}/v1/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -723,7 +755,7 @@ export async function* streamOpenAiTextModel(
   if (!resp.ok || !resp.body) {
     const errText = await resp.text().catch(() => `HTTP ${resp.status}`);
     const err: any = new Error(
-      `OpenAI ${openAiModel} stream failed (HTTP ${resp.status}): ${errText.slice(0, 320)}`,
+      `${providerName} ${openAiModel} stream failed (HTTP ${resp.status}): ${errText.slice(0, 320)}`,
     );
     err.status = resp.status;
     throw err;
@@ -793,6 +825,7 @@ export function registerTextAiModelSettingsRoutes(
         credentials: {
           hasGeminiApiKey: hasGeminiTextApiKey(),
           hasOpenAiApiKey: hasOpenAiTextApiKey(),
+          hasMetaApiKey: Boolean(getMetaApiKey()),
         },
       });
     },
@@ -809,8 +842,7 @@ export function registerTextAiModelSettingsRoutes(
 
       if (nextDefault !== undefined && !VALID_TEXT_MODELS.has(nextDefault)) {
         return res.status(400).json({
-          error:
-            "Invalid defaultTextModel. Must be gemini-4-hydrogen, gemini-4-neon, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
+          error: "Invalid defaultTextModel.",
         });
       }
       if (
@@ -819,8 +851,7 @@ export function registerTextAiModelSettingsRoutes(
         !VALID_TEXT_MODELS.has(nextImport)
       ) {
         return res.status(400).json({
-          error:
-            "Invalid importPipelineTextModel. Must be inherit, gemini-4-hydrogen, gemini-4-neon, gemini-3.5-flash-lite, gpt-6-luna, gpt-6.1-terra, or gpt-6.2-sol.",
+          error: "Invalid importPipelineTextModel.",
         });
       }
 
@@ -844,6 +875,7 @@ export function registerTextAiModelSettingsRoutes(
         credentials: {
           hasGeminiApiKey: hasGeminiTextApiKey(),
           hasOpenAiApiKey: hasOpenAiTextApiKey(),
+          hasMetaApiKey: Boolean(getMetaApiKey()),
         },
       });
     },
@@ -875,7 +907,7 @@ export function registerTextAiModelSettingsRoutes(
 
 export interface TextAiModelPingResult {
   model: TextAiModelId;
-  provider: "gemini" | "openai";
+  provider: "gemini" | "openai" | "meta";
   status: "ok" | "blocked" | "unconfigured";
   httpStatus?: number;
   latencyMs: number;
@@ -885,24 +917,25 @@ export interface TextAiModelPingResult {
 export async function pingTextAiModel(model: TextAiModelId): Promise<TextAiModelPingResult> {
   const startedAt = Date.now();
   const isOpenAi = OPENAI_TEXT_MODELS.has(model);
-  const provider: "gemini" | "openai" = isOpenAi ? "openai" : "gemini";
+  const isMeta = model.startsWith("muse-");
+  const provider = isOpenAi ? "openai" : isMeta ? "meta" : "gemini";
   const timeoutMs = 12_000;
 
-  if (isOpenAi) {
-    const apiKey = String(process.env.OPENAI_API_KEY || "").trim();
+  if (isOpenAi || isMeta) {
+    const apiKey = isMeta ? getMetaApiKey() : String(process.env.OPENAI_API_KEY || "").trim();
     if (!apiKey) {
       return {
         model,
         provider,
         status: "unconfigured",
         latencyMs: 0,
-        message: "OPENAI_API_KEY not configured on server",
+        message: isMeta ? "META_MUSE_TOKEN or META_API_KEY not configured on server" : "OPENAI_API_KEY not configured on server",
       };
     }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const resp = await fetch("https://api.openai.com/v1/chat/completions", {
+      const resp = await fetch(`https://api.${isMeta ? "meta.ai" : "openai.com"}/v1/chat/completions`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${apiKey}`,

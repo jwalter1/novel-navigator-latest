@@ -32,6 +32,7 @@ export type BackgroundVisualKind = "environment" | "action_illustration";
 export type StageImageModelPreset =
   | "cloudflare_flux"
   | "meta_muse_image"
+  | "meta_muse_image_2"
   | "gemini_nano_banana_2"
   | "gemini_flash_image"
   | "openai_gpt_image_flare"
@@ -78,10 +79,10 @@ export const STAGE_IMAGE_MODEL_PRESETS: Record<
   },
   meta_muse_image: {
     id: "meta_muse_image",
-    label: "Meta Muse Image (~$0.01/img · Multi-Ref Storyboard)",
-    shortLabel: "Meta Muse Image",
+    label: "Meta Muse Image 1 (~$0.01/img · Multi-Ref Storyboard)",
+    shortLabel: "Meta Muse Image 1",
     provider: "meta",
-    model: "muse-image",
+    model: "muse-image-1.0",
     costPerImageUsd: 0.01,
     supportsReferenceGrounding: true,
     maxStyleRefs: 4,
@@ -92,6 +93,22 @@ export const STAGE_IMAGE_MODEL_PRESETS: Record<
     supportsLayeredOutput: false,
     summary:
       "Multi-reference storyboard consistency at ~$0.01/img: up to 4 style guide assets + up to 2 prior storyboard frames + up to 5 character likeness sprites.",
+  },
+  meta_muse_image_2: {
+    id: "meta_muse_image_2",
+    label: "Meta Muse Image 2 (~$0.01/img · Multi-Ref)",
+    shortLabel: "Meta Muse Image 2",
+    provider: "meta",
+    model: "muse-image-2.0",
+    costPerImageUsd: 0.01,
+    supportsReferenceGrounding: true,
+    maxStyleRefs: 4,
+    maxCharacterRefs: 4,
+    supportsContinuityRef: true,
+    maxContinuityRefs: 2,
+    supportsConversationalRefinement: false,
+    supportsLayeredOutput: false,
+    summary: "Image generation and edits with up to 10 reference images.",
   },
   gemini_nano_banana_2: {
     id: "gemini_nano_banana_2",

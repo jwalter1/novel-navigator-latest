@@ -185,6 +185,7 @@ export function SmartBackgroundHarnessPanel({
       if (
         saved === "cloudflare_flux" ||
         saved === "meta_muse_image" ||
+        saved === "meta_muse_image_2" ||
         saved === "gemini_nano_banana_2" ||
         saved === "gemini_flash_image" ||
         saved === "openai_gpt_image_flare" ||
@@ -1923,7 +1924,13 @@ export function SmartBackgroundHarnessPanel({
                 value="meta_muse_image"
                 className="bg-[#f6efe2] dark:bg-[#1e1915] text-[#1a1109] dark:text-[#faf4ec]"
               >
-                Meta Muse Image (~$0.01/img · Multi-Ref Storyboard)
+                Meta Muse Image 1 (~$0.01/img · Multi-Ref Storyboard)
+              </option>
+              <option
+                value="meta_muse_image_2"
+                className="bg-[#f6efe2] dark:bg-[#1e1915] text-[#1a1109] dark:text-[#faf4ec]"
+              >
+                Meta Muse Image 2 (~$0.01/img · Multi-Ref)
               </option>
               <option
                 value="gemini_nano_banana_2"

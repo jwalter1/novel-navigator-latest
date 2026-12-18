@@ -9,11 +9,17 @@ export type ImportTextModelId =
   | 'gemini-3.5-flash-lite'
   | 'gpt-6-luna'
   | 'gpt-6.1-terra'
-  | 'gpt-6.2-sol';
+  | 'gpt-6.2-sol'
+  | 'muse-wonder-1.0'
+  | 'muse-spark-1.3'
+  | 'muse-spark-1.2'
+  | 'muse-spark-1.1'
+  | 'muse-ember-1.1'
+  | 'muse-ember-1.0';
 
 export interface ImportTextModelOption {
   id: ImportTextModelId;
-  provider: 'Gemini' | 'OpenAI';
+  provider: 'Gemini' | 'OpenAI' | 'Meta';
   label: string;
   shortLabel: string;
   inputPer1M: number;
@@ -69,6 +75,17 @@ export const IMPORT_TEXT_MODEL_OPTIONS: ImportTextModelOption[] = [
     inputPer1M: 2.0,
     outputPer1M: 10.0,
   },
+  ...([
+    ['muse-wonder-1.0', 'Muse Wonder 1.0', 4, 20],
+    ['muse-spark-1.3', 'Muse Spark 1.3', 1.25, 4.25],
+    ['muse-spark-1.2', 'Muse Spark 1.2', 1.25, 4.25],
+    ['muse-spark-1.1', 'Muse Spark 1.1', 1.25, 4.25],
+    ['muse-ember-1.1', 'Muse Ember 1.1 Max', 0.07, 0.35],
+    ['muse-ember-1.0', 'Muse Ember 1.0', 0.1, 0.5],
+  ] as const).map(([id, shortLabel, inputPer1M, outputPer1M]): ImportTextModelOption => ({
+    id, shortLabel, provider: 'Meta', inputPer1M, outputPer1M,
+    label: `${shortLabel} ($${inputPer1M} / $${outputPer1M} per 1M)`,
+  })),
 ];
 
 export function resolveImportTextModelOption(
@@ -316,7 +333,7 @@ export interface AnalyzedBookMetrics {
 export interface CostLineItem {
   id: string;
   label: string;
-  provider: 'Gemini' | 'OpenAI' | 'AWS S3' | 'Firebase' | 'ElevenLabs';
+  provider: 'Gemini' | 'OpenAI' | 'Meta' | 'AWS S3' | 'Firebase' | 'ElevenLabs';
   modelOrResource: string;
   enabled: boolean;
   inputTokens?: number;
@@ -849,7 +866,7 @@ export function estimateImportCost(
     effectiveChapterCount,
     effectiveWordCount,
     lineItems,
-    pricingDisclaimer: `Estimates use ${activeTextModel.shortLabel} ($${activeTextModel.inputPer1M.toFixed(2)} in / $${activeTextModel.outputPer1M.toFixed(2)} out per 1M tokens) plus Gemini Image, Embedding, AWS S3, and Firestore reference rates. Actual spend is tracked live from API token telemetry.`,
+    pricingDisclaimer: `Estimates use ${activeTextModel.shortLabel} ($${activeTextModel.inputPer1M.toFixed(2)} in / $${activeTextModel.outputPer1M.toFixed(2)} out per 1M tokens) plus Gemini Image, Embedding, AWS S3, and Firestore reference rates.${activeTextModel.id === 'muse-ember-1.0' ? ' Ember 1.0 requests over 200K input tokens cost more.' : ''} Actual spend is tracked live from API token telemetry.`,
   };
 }
 

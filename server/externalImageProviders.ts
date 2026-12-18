@@ -4,8 +4,9 @@ import {
   recordApiCostEvent,
 } from "./apiCostTracker.ts";
 import type { ResolvedGeminiReferenceImage } from "./geminiImageHelper.ts";
+import { getMetaApiKey } from "./textAiModelConfig.ts";
 
-export const DEFAULT_META_MUSE_MODEL = "muse-image";
+export const DEFAULT_META_MUSE_MODEL = "muse-image-1.0";
 export const DEFAULT_OPENAI_IMAGE_FLARE_MODEL = "gpt-image-2.5-flare";
 export const DEFAULT_OPENAI_RESPONSES_MODEL = "gpt-4o";
 
@@ -68,7 +69,7 @@ async function downloadAllowedImageAsBase64(
 }
 
 export function isMetaMuseConfigured(): boolean {
-  return Boolean(String(process.env.META_API_KEY || "").trim());
+  return Boolean(getMetaApiKey());
 }
 
 export function isOpenAiImageConfigured(): boolean {
@@ -277,10 +278,10 @@ export interface ExternalImageGenerationResult {
 export async function generateMetaMuseImage(
   params: MetaMuseImageParams,
 ): Promise<ExternalImageGenerationResult> {
-  const apiKey = String(process.env.META_API_KEY || "").trim();
+  const apiKey = getMetaApiKey();
   if (!apiKey) {
     throw new Error(
-      "Meta Muse Image is not configured. Add META_API_KEY in Settings > Secrets to use Meta Muse Image.",
+      "Meta Muse Image is not configured. Add META_MUSE_TOKEN or META_API_KEY to use Meta Muse Image.",
     );
   }
 
@@ -304,99 +305,162 @@ export async function generateMetaMuseImage(
     let extracted: { base64?: string; imageUrl?: string; responseId?: string } = {};
     let lastErrorText = "";
 
-    // Primary path: Meta Model API Responses endpoint (natively supports multi-reference data URIs + turn chaining)
-    const responsesBody: Record<string, any> = {
-      model,
-      input: buildResponsesMultimodalInput({
-        prompt: params.prompt,
-        referenceImages: validRefs,
-        isIterativeRefinement: Boolean(previousResponseId),
-        providerLabel: "Meta Muse Image",
-      }),
-      size: aspectRatio,
-      output_format: "jpeg",
-      n: 1,
-    };
-    if (previousResponseId) {
-      responsesBody.previous_response_id = previousResponseId;
-    }
-
-    const resp = await fetch("https://api.meta.ai/v1/responses", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(responsesBody),
-      signal: controller.signal,
-    });
-
-    if (resp.ok) {
-      const json = await resp.json();
-      extracted = extractImageFromResponsesPayload(json);
-    } else {
-      lastErrorText = await resp.text().catch(() => `HTTP ${resp.status}`);
-      // Fallback to OpenAI-compatible `/v1/images/edits` (when refs present) or `/v1/images/generations`
-      if (resp.status === 404 || resp.status === 405 || resp.status === 400) {
-        if (validRefs.length > 0) {
-          const form = new FormData();
-          form.append("model", model);
-          form.append(
-            "prompt",
-            `${sanitizeVisualPrompt(params.prompt)}\nMaintain consistent art style, storyboard continuity, and character likeness from the attached reference images. Zero text or borders.`,
-          );
-          form.append("size", aspectRatio);
-          form.append("n", "1");
-          validRefs.forEach((ref, idx) => {
-            const bytes = Buffer.from(ref.base64, "base64");
-            const ext = ref.mimeType.includes("png") ? "png" : "jpg";
-            form.append(
-              "image[]",
-              new Blob([bytes], { type: ref.mimeType || "image/jpeg" }),
-              `ref_${idx}_${ref.role}.${ext}`,
-            );
-          });
-          const editResp = await fetch("https://api.meta.ai/v1/images/edits", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${apiKey}` },
-            body: form,
-            signal: controller.signal,
-          });
-          if (!editResp.ok) {
-            const editErr = await editResp.text().catch(() => `HTTP ${editResp.status}`);
-            throw new Error(
-              `Meta Muse Image failed (HTTP ${editResp.status}): ${editErr.slice(0, 260)}`,
-            );
-          }
-          extracted = extractImageFromResponsesPayload(await editResp.json());
-        } else {
-          const genResp = await fetch("https://api.meta.ai/v1/images/generations", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model,
-              prompt: sanitizeVisualPrompt(params.prompt),
-              size: aspectRatio,
-              n: 1,
-            }),
-            signal: controller.signal,
-          });
-          if (!genResp.ok) {
-            const genErr = await genResp.text().catch(() => `HTTP ${genResp.status}`);
-            throw new Error(
-              `Meta Muse Image failed (HTTP ${genResp.status}): ${genErr.slice(0, 260)}`,
-            );
-          }
-          extracted = extractImageFromResponsesPayload(await genResp.json());
-        }
-      } else {
-        throw new Error(
-          `Meta Muse Image failed (HTTP ${resp.status}): ${lastErrorText.slice(0, 260)}`,
-        );
+    if (model === "muse-image-2.0" || (model === "muse-image-1.0" && !previousResponseId)) {
+      if (model === "muse-image-2.0" && previousResponseId) {
+        throw new Error("Muse Image 2 does not support previous response IDs; provide the previous image as a reference instead.");
       }
+      const size = ({
+        "1:1": "1024x1024",
+        "3:4": "960x1280",
+        "2:3": "1024x1536",
+        "9:16": "720x1280",
+        "4:3": "1280x960",
+        "3:2": "1536x1024",
+        "16:9": "1280x720",
+        "21:9": "1680x720",
+      } as Record<string, string>)[aspectRatio] || "1280x720";
+      const body: Record<string, unknown> = {
+        model,
+        prompt: [
+          sanitizeVisualPrompt(params.prompt),
+          ...validRefs.map((ref, index) =>
+            model === "muse-image-2.0"
+              ? `@Image${index + 1} is a ${ref.role} reference${ref.label ? ` for ${ref.label}` : ""}${ref.description ? `: ${ref.description}` : "."}`
+              : `Reference image ${index + 1} is a ${ref.role} reference${ref.label ? ` for ${ref.label}` : ""}${ref.description ? `: ${ref.description}` : "."}`,
+          ),
+        ].join("\n"),
+        size,
+        output_format: "jpeg",
+        n: 1,
+      };
+      if (model === "muse-image-1.0") {
+        body.tool_enablement = {
+          enable_web_search: false,
+          enable_image_search: false,
+          enable_shell: false,
+        };
+      }
+      if (validRefs.length) {
+        body.images = validRefs.map((ref) => ({
+          image_url: `data:${ref.mimeType || "image/jpeg"};base64,${ref.base64}`,
+        }));
+      }
+      const endpoint = validRefs.length ? "edits" : "generations";
+      const resp = await fetch(`https://api.meta.ai/v1/images/${endpoint}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        const detail = await resp.text();
+        throw new Error(`Meta Muse Image failed (HTTP ${resp.status}): ${detail.slice(0, 260)}`);
+      }
+      extracted = extractImageFromResponsesPayload(await resp.json());
+    } else {
+      // Primary path: Meta Model API Responses endpoint (natively supports multi-reference data URIs + turn chaining)
+      const responsesBody: Record<string, any> = {
+        model,
+        input: buildResponsesMultimodalInput({
+          prompt: params.prompt,
+          referenceImages: validRefs,
+          isIterativeRefinement: Boolean(previousResponseId),
+          providerLabel: "Meta Muse Image",
+        }),
+        size: aspectRatio,
+        output_format: "jpeg",
+        n: 1,
+      };
+      if (previousResponseId) {
+        responsesBody.previous_response_id = previousResponseId;
+      }
+      if (model === "muse-image-1.0") {
+        responsesBody.tools = [{
+          type: "image_generation",
+          enable_web_search: false,
+          enable_image_search: false,
+          enable_shell: false,
+        }];
+      }
+
+      const resp = await fetch("https://api.meta.ai/v1/responses", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(responsesBody),
+        signal: controller.signal,
+      });
+
+      if (resp.ok) {
+        const json = await resp.json();
+        extracted = extractImageFromResponsesPayload(json);
+      } else {
+        lastErrorText = await resp.text().catch(() => `HTTP ${resp.status}`);
+        // Fallback to OpenAI-compatible `/v1/images/edits` (when refs present) or `/v1/images/generations`
+        if (!previousResponseId && (resp.status === 404 || resp.status === 405 || resp.status === 400)) {
+          if (validRefs.length > 0) {
+            const form = new FormData();
+            form.append("model", model);
+            form.append(
+              "prompt",
+              `${sanitizeVisualPrompt(params.prompt)}\nMaintain consistent art style, storyboard continuity, and character likeness from the attached reference images. Zero text or borders.`,
+            );
+            form.append("size", aspectRatio);
+            form.append("n", "1");
+            validRefs.forEach((ref, idx) => {
+              const bytes = Buffer.from(ref.base64, "base64");
+              const ext = ref.mimeType.includes("png") ? "png" : "jpg";
+              form.append(
+                "image[]",
+                new Blob([bytes], { type: ref.mimeType || "image/jpeg" }),
+                `ref_${idx}_${ref.role}.${ext}`,
+              );
+            });
+            const editResp = await fetch("https://api.meta.ai/v1/images/edits", {
+              method: "POST",
+              headers: { Authorization: `Bearer ${apiKey}` },
+              body: form,
+              signal: controller.signal,
+            });
+            if (!editResp.ok) {
+              const editErr = await editResp.text().catch(() => `HTTP ${editResp.status}`);
+              throw new Error(
+                `Meta Muse Image failed (HTTP ${editResp.status}): ${editErr.slice(0, 260)}`,
+              );
+            }
+            extracted = extractImageFromResponsesPayload(await editResp.json());
+          } else {
+            const genResp = await fetch("https://api.meta.ai/v1/images/generations", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model,
+                prompt: sanitizeVisualPrompt(params.prompt),
+                size: aspectRatio,
+                n: 1,
+              }),
+              signal: controller.signal,
+            });
+            if (!genResp.ok) {
+              const genErr = await genResp.text().catch(() => `HTTP ${genResp.status}`);
+              throw new Error(
+                `Meta Muse Image failed (HTTP ${genResp.status}): ${genErr.slice(0, 260)}`,
+              );
+            }
+            extracted = extractImageFromResponsesPayload(await genResp.json());
+          }
+        } else {
+          throw new Error(
+            `Meta Muse Image failed (HTTP ${resp.status}): ${lastErrorText.slice(0, 260)}`,
+          );
+        }
+      }
+
     }
 
     let base64 = extracted.base64;

@@ -27,12 +27,18 @@ type TextAiModelId =
   | "gemini-3.5-flash-lite"
   | "gpt-6-luna"
   | "gpt-6.1-terra"
-  | "gpt-6.2-sol";
+  | "gpt-6.2-sol"
+  | "muse-wonder-1.0"
+  | "muse-spark-1.3"
+  | "muse-spark-1.2"
+  | "muse-spark-1.1"
+  | "muse-ember-1.1"
+  | "muse-ember-1.0";
 type ImportPipelineTextModelId = "inherit" | TextAiModelId;
 
 interface TextAiModelOptionItem {
   id: TextAiModelId;
-  provider: "gemini" | "openai";
+  provider: "gemini" | "openai" | "meta";
   label: string;
   shortLabel: string;
   priceLabel: string;
@@ -133,6 +139,7 @@ export function AdminPromptsTab({
     FALLBACK_TEXT_AI_OPTIONS,
   );
   const [hasOpenAiKey, setHasOpenAiKey] = useState<boolean>(false);
+  const [hasMetaKey, setHasMetaKey] = useState<boolean>(false);
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(true);
   const [isLoadingModels, setIsLoadingModels] = useState<boolean>(true);
   const [isSavingModels, setIsSavingModels] = useState<boolean>(false);
@@ -143,7 +150,7 @@ export function AdminPromptsTab({
       string,
       {
         model: string;
-        provider: "gemini" | "openai";
+        provider: "gemini" | "openai" | "meta";
         status: "ok" | "blocked" | "unconfigured";
         httpStatus?: number;
         latencyMs: number;
@@ -156,13 +163,13 @@ export function AdminPromptsTab({
     text: string;
   } | null>(null);
 
-  const handlePingModels = async () => {
+  const handlePingModels = async (includeMuse = true) => {
     setIsPingingModels(true);
     try {
       const res = await apiFetch("/api/admin/ai-model-settings/ping", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
+        body: JSON.stringify(includeMuse ? {} : { models: FALLBACK_TEXT_AI_OPTIONS.map((o) => o.id) }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.results) {
@@ -198,6 +205,7 @@ export function AdminPromptsTab({
         if (data.credentials) {
           setHasOpenAiKey(Boolean(data.credentials.hasOpenAiApiKey));
           setHasGeminiKey(Boolean(data.credentials.hasGeminiApiKey));
+          setHasMetaKey(Boolean(data.credentials.hasMetaApiKey));
         }
       })
       .catch(() => {
@@ -208,7 +216,7 @@ export function AdminPromptsTab({
       });
 
     // Automatically ping APIs on open to confirm live availability and detect blocks/503s
-    void handlePingModels();
+    void handlePingModels(false);
 
     return () => {
       active = false;
@@ -234,6 +242,7 @@ export function AdminPromptsTab({
       if (data.credentials) {
         setHasOpenAiKey(Boolean(data.credentials.hasOpenAiApiKey));
         setHasGeminiKey(Boolean(data.credentials.hasGeminiApiKey));
+        setHasMetaKey(Boolean(data.credentials.hasMetaApiKey));
       }
       setModelSaveMessage({
         type: "success",
@@ -254,6 +263,9 @@ export function AdminPromptsTab({
     modelOptions.some((opt) => opt.id === id && opt.provider === "openai");
   const usesOpenAi =
     isOpenAiModel(defaultTextModel) || isOpenAiModel(importPipelineTextModel);
+  const usesMeta = [defaultTextModel, importPipelineTextModel].some(
+    (id) => modelOptions.some((opt) => opt.id === id && opt.provider === "meta"),
+  );
 
   const sceneOptions = useMemo<SearchableSelectOption[]>(() => {
     if (!novelData) return [];
@@ -479,6 +491,11 @@ export function AdminPromptsTab({
             <span>
               <strong>OPENAI_API_KEY</strong> is not set on this Cloud Run service yet. Until you add <code className="font-mono">OPENAI_API_KEY</code> to your Cloud Run environment variables, calls will safely fall back to Gemini.
             </span>
+          </div>
+        )}
+        {usesMeta && !hasMetaKey && (
+          <div className="p-2.5 rounded border border-amber-600/50 text-xs text-amber-900 dark:text-amber-200">
+            META_MUSE_TOKEN or META_API_KEY is required for Muse models.
           </div>
         )}
 

@@ -16,6 +16,8 @@ Interactive visual-novel literary reader and curated library built with React, V
 3. Run the app:
    `npm run dev`
 
+Muse text and image models require `META_MUSE_TOKEN` (or `META_API_KEY`) in `.env.local` or the server environment. Muse Ember 1.1 uses maximum reasoning. Muse Image 2 supports image references but not response-ID-based refinement.
+
 ## Verification & Maintenance
 
 - `npm run check` — Runs TypeScript check (`npm run lint`), automated unit/contract/invariant tests (`npm test`), and refreshes `CODE_INDEX.md` (`npm run index:code`).

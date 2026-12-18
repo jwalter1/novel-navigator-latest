@@ -317,6 +317,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [serverDefaultImportModel, setServerDefaultImportModel] =
     useState<ImportTextModelId>("gemini-4-hydrogen");
   const [hasOpenAiKey, setHasOpenAiKey] = useState<boolean>(true);
+  const [hasMetaKey, setHasMetaKey] = useState<boolean>(true);
 
   useEffect(() => {
     let active = true;
@@ -334,6 +335,9 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
         }
         if (data.credentials && typeof data.credentials.hasOpenAiApiKey === "boolean") {
           setHasOpenAiKey(data.credentials.hasOpenAiApiKey);
+        }
+        if (data.credentials && typeof data.credentials.hasMetaApiKey === "boolean") {
+          setHasMetaKey(data.credentials.hasMetaApiKey);
         }
       })
       .catch(() => {});
@@ -4704,6 +4708,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                     return (
                       <span className="text-[10px] text-amber-800 dark:text-amber-300">
                         OPENAI_API_KEY is not configured on the server; calls will fall back to Gemini.
+                      </span>
+                    );
+                  }
+                  if (chosen.provider === "Meta" && !hasMetaKey) {
+                    return (
+                      <span className="text-[10px] text-amber-800 dark:text-amber-300">
+                        META_MUSE_TOKEN or META_API_KEY is not configured on the server.
                       </span>
                     );
                   }
