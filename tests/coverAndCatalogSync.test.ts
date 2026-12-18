@@ -111,6 +111,34 @@ describe('catalogMergeHelpers', () => {
     expect(merged[1].id).toBe('odyssey');
   });
 
+  it('lets a newer imported book supersede a legacy base entry with the same title & author under a different slug ID', () => {
+    const base = [
+      makeMeta({
+        id: 'lost-time',
+        title: 'In Search of Lost Time',
+        author: 'Marcel Proust',
+        coverImage: '/images/covers/lost-time.jpg',
+        goodreadsRating: 4.35,
+      }),
+    ];
+    const merged = mergeCatalogMetadata(base, [
+      {
+        metadata: makeMeta({
+          id: 'in-search-of-lost-time',
+          title: 'In Search of Lost Time',
+          author: 'Marcel Proust',
+          coverImage: '/images/covers/in-search-of-lost-time.jpg?v=1797572363958',
+          importedAt: '2026-12-18T05:39:26.192Z',
+        }),
+      },
+    ]);
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0].id).toBe('in-search-of-lost-time');
+    expect(merged[0].coverImage).toBe('/images/covers/in-search-of-lost-time.jpg?v=1797572363958');
+    expect(merged[0].goodreadsRating).toBe(4.35);
+  });
+
   it('updates coverImage immutably on matching metadata and active novel only', () => {
     const list = [makeMeta({ id: 'a' }), makeMeta({ id: 'b' })];
     const updatedList = applyCoverUpdateToMetadataList(list, 'b', '/api/s3/get?key=covers%2Fb.jpg&v=9');

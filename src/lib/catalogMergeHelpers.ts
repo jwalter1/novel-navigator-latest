@@ -65,11 +65,37 @@ export function mergeCatalogMetadata(
       return;
     }
 
-    const isDuplicateTitle = combined.some(
-      (c) => c.title.toLowerCase() === title.toLowerCase(),
+    const existingByTitleIdx = combined.findIndex(
+      (c) =>
+        c.title.toLowerCase() === title.toLowerCase() &&
+        (!c.author ||
+          !meta.author ||
+          c.author.trim().toLowerCase() === meta.author.trim().toLowerCase()),
     );
-    if (!isDuplicateTitle) {
+    if (existingByTitleIdx === -1) {
       combined.push(meta);
+      return;
+    }
+
+    // If a newer imported record (with a different slug ID, e.g. `in-search-of-lost-time`
+    // replacing legacy `lost-time`) has a strictly newer `importedAt`, let it supersede
+    // the older entry instead of silently dropping the new import.
+    const prev = combined[existingByTitleIdx];
+    const incomingTs = meta.importedAt ? Date.parse(meta.importedAt) : 0;
+    const existingTs = prev.importedAt ? Date.parse(prev.importedAt) : 0;
+    if (Number.isFinite(incomingTs) && incomingTs > (Number.isFinite(existingTs) ? existingTs : 0)) {
+      combined[existingByTitleIdx] = {
+        ...prev,
+        ...meta,
+        coverImage: pickPreferredCoverImage(meta.coverImage, prev.coverImage),
+        translatedBy: meta.translatedBy || prev.translatedBy,
+        originalPageLength: meta.originalPageLength ?? prev.originalPageLength,
+        wikidataId: meta.wikidataId || prev.wikidataId,
+        openLibraryWorkId: meta.openLibraryWorkId || prev.openLibraryWorkId,
+        wikipediaUrl: meta.wikipediaUrl || prev.wikipediaUrl,
+        goodreadsRating: meta.goodreadsRating ?? prev.goodreadsRating,
+        goodreadsUrl: meta.goodreadsUrl || prev.goodreadsUrl,
+      };
     }
   });
   return combined;
