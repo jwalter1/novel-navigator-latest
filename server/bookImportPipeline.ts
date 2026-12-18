@@ -422,6 +422,65 @@ export function computeDesiredImportActivationInstances(params: {
   return Math.max(1, Math.min(10, bounded));
 }
 
+export function applySkipOriginalLanguageToPlan(
+  plan: Pick<
+    ScratchPlanState,
+    | "isReimport"
+    | "reimportOptions"
+    | "options"
+    | "stage"
+    | "stageLabel"
+    | "status"
+    | "error"
+    | "originalLanguageStatus"
+    | "originalLanguageNotes"
+    | "stageHistory"
+    | "logs"
+  >,
+): { ok: true; advancedStage: boolean } | { ok: false; error: string } {
+  if (plan.isReimport && plan.reimportOptions?.nativeLanguageOnly) {
+    return {
+      ok: false,
+      error: "Cannot skip native language on a native-language-only reimport. Stop or discard the job instead.",
+    };
+  }
+  plan.options.importOriginalLanguageText = false;
+  plan.options.castOriginalLanguageVoices = false;
+  plan.originalLanguageStatus = "skipped_by_admin";
+  plan.originalLanguageNotes = "Skipped by admin during import.";
+
+  let advancedStage = false;
+  if (plan.stage === "original_language") {
+    recordStageTransition(plan as ScratchPlanState, "original_language", "completed");
+    const nextStage = resolveNextStageAfter("original_language", plan.options);
+    plan.stage = nextStage;
+    plan.stageLabel =
+      nextStage === "validate"
+        ? "Running validation & auto-repair harness"
+        : nextStage === "cover"
+          ? "Generating book cover"
+          : nextStage === "voices"
+            ? "Matching ElevenLabs voices"
+            : nextStage === "awaiting_review"
+              ? "Preparing pre-publish review"
+              : nextStage === "publishing"
+                ? "Publishing book to S3"
+                : "Advancing past skipped native-language stage";
+    if (plan.status === "failed") {
+      plan.status = "running";
+      plan.error = null;
+    }
+    advancedStage = true;
+  }
+  appendPlanLog(
+    plan as ScratchPlanState,
+    advancedStage
+      ? `Native-language alignment skipped by admin; advancing directly to "${plan.stage}".`
+      : "Native-language alignment disabled by admin for this in-flight import.",
+  );
+  return { ok: true, advancedStage };
+}
+
 export interface BookImportPipelineDeps {
   getGenAI: () => GoogleGenAI | null;
   getS3Client: () => S3Client | null;
@@ -503,7 +562,7 @@ export interface ImportReviewDraft {
   originalLanguageCode?: string;
   originalLanguageSourceUrl?: string;
   originalLanguageSourceLabel?: string;
-  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "skipped_by_admin" | "source_not_found" | "failed";
   originalLanguageAlignedLines?: number;
   originalLanguageTotalLines?: number;
   originalLanguageNotes?: string;
@@ -542,7 +601,7 @@ export interface ImportJobSnapshot {
   originalLanguageCode?: string;
   originalLanguageSourceUrl?: string;
   originalLanguageSourceLabel?: string;
-  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "skipped_by_admin" | "source_not_found" | "failed";
   originalLanguageAlignedLines?: number;
   originalLanguageTotalLines?: number;
   originalLanguageVoicesAssigned?: number;
@@ -651,7 +710,7 @@ export interface ScratchPlanState {
   originalLanguageCode?: string;
   originalLanguageSourceUrl?: string;
   originalLanguageSourceLabel?: string;
-  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "skipped_by_admin" | "source_not_found" | "failed";
   originalLanguageAlignedLines?: number;
   originalLanguageTotalLines?: number;
   originalLanguageNotes?: string;
@@ -4076,6 +4135,21 @@ ${summaryInput}`,
     // STAGE 4B: Optional Original Authored Language Verbatim Text Import & Alignment
     // ------------------------------------------------------------------
     if (plan.stage === "original_language") {
+      const SKIP_ORIG_LANG_KEY = scratchKey(jobId, "skip-original-language.json");
+      const skipMarkerBefore = await s3ReadJson<{ skippedAt?: number }>(
+        s3Client,
+        bucket,
+        SKIP_ORIG_LANG_KEY,
+      ).catch(() => null);
+      if (skipMarkerBefore || !plan.options.importOriginalLanguageText) {
+        applySkipOriginalLanguageToPlan(plan);
+        await saveScratchPlan(s3Client, bucket, plan);
+        return {
+          job: await buildSnapshotFromPlan(s3Client, bucket, plan),
+          hasMoreSteps: true,
+        };
+      }
+
       const ORIG_LANG_KEY = scratchKey(jobId, "original-language-source.json.gz");
       let originalDoc = await s3ReadGzipJson<FetchedOriginalLanguageDocument>(
         s3Client,
@@ -4331,6 +4405,18 @@ ${summaryInput}`,
                   : "Advancing to cover & voice stages";
       } else {
         plan.stageLabel = `Aligning verbatim ${originalDoc.languageName} passages (${plan.originalLanguageCompletedIndices.length}/${plan.totalChapters})`;
+      }
+
+      // Re-check durable skip marker in case admin clicked Skip while this batch was in flight
+      if (plan.stage === "original_language") {
+        const skipMarkerAfter = await s3ReadJson<{ skippedAt?: number }>(
+          s3Client,
+          bucket,
+          SKIP_ORIG_LANG_KEY,
+        ).catch(() => null);
+        if (skipMarkerAfter) {
+          applySkipOriginalLanguageToPlan(plan);
+        }
       }
 
       await saveScratchPlan(s3Client, bucket, plan);
@@ -8816,6 +8902,66 @@ export function registerBookImportRoutes(
     }
   });
 
+  // Admin: Skip aligning native-language text for an in-flight import job
+  app.post(
+    "/api/import/jobs/:jobId/skip-original-language",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      const jobId = String(req.params.jobId || "").trim();
+      if (!SAFE_JOB_ID_RE.test(jobId)) {
+        return res.status(400).json({ success: false, error: "Invalid job ID" });
+      }
+      const s3Client = deps.getS3Client();
+      const bucket = deps.getS3Bucket();
+      if (!s3Client || !bucket) {
+        return res.status(503).json({ success: false, error: "AWS S3 is not configured on the server." });
+      }
+      try {
+        const plan = await loadScratchPlan(s3Client, bucket, jobId);
+        if (!plan) {
+          return res.status(404).json({ success: false, error: "Import job not found in S3 scratch." });
+        }
+        if (plan.status === "completed" || plan.status === "cancelled" || plan.unresumable) {
+          return res.status(409).json({
+            success: false,
+            error: `Cannot skip native-language alignment on a ${plan.status} job.`,
+          });
+        }
+        const applied = applySkipOriginalLanguageToPlan(plan);
+        if ("error" in applied) {
+          return res.status(400).json({ success: false, error: applied.error });
+        }
+        // Always persist a durable marker so any in-flight step on this or another Cloud Run
+        // instance honors the skip even if it finishes saving plan.json moments later.
+        await s3WriteJson(
+          s3Client,
+          bucket,
+          scratchKey(jobId, "skip-original-language.json"),
+          { skippedAt: Date.now(), skippedByUid: req.authUser?.uid || "admin" },
+          plan,
+        );
+        const deferredUntilStepFinishes = activeStepLocks.has(jobId);
+        if (!deferredUntilStepFinishes) {
+          await saveScratchPlan(s3Client, bucket, plan);
+        }
+        invalidateOverviewCache();
+        const job = await buildSnapshotFromPlan(s3Client, bucket, plan);
+        return res.json({
+          success: true,
+          job,
+          advancedStage: applied.advancedStage,
+          deferredUntilStepFinishes,
+        });
+      } catch (err: any) {
+        const status = err instanceof PipelineHttpError ? err.status : 500;
+        return res.status(status).json({
+          success: false,
+          error: err?.message || "Failed to skip native-language alignment",
+        });
+      }
+    },
+  );
+
   // Admin: Execute ONE bounded resumable step on an S3 scratch job
   app.post(
     "/api/import/jobs/:jobId/step",
@@ -9766,7 +9912,7 @@ export function registerBookImportRoutes(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 300_000);
     try {
-      const resp = await fetch(`${baseUrl}/api/import/internal/execute-chapter`, {
+      const resp = await fetch(`${baseUrl}/api/internal/import/execute-chapter`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -9797,7 +9943,7 @@ export function registerBookImportRoutes(
   };
 
   // Internal worker-to-worker warmup probe (used by activate-instances fan-out to trigger Cloud Run scale-out)
-  app.post("/api/import/internal/warmup", async (req: Request, res: Response) => {
+  app.post("/api/internal/import/warmup", async (req: Request, res: Response) => {
     if (!isValidInternalWorkerToken(req)) {
       return res.status(403).json({ success: false, error: "Forbidden" });
     }
@@ -9817,7 +9963,7 @@ export function registerBookImportRoutes(
   });
 
   // Internal worker-to-worker distributed chapter executor (processes a single chapter of a parallel book batch)
-  app.post("/api/import/internal/execute-chapter", async (req: Request, res: Response) => {
+  app.post("/api/internal/import/execute-chapter", async (req: Request, res: Response) => {
     if (!isValidInternalWorkerToken(req)) {
       return res.status(403).json({ success: false, error: "Forbidden" });
     }
@@ -9972,7 +10118,7 @@ export function registerBookImportRoutes(
             const controller = new AbortController();
             const t = setTimeout(() => controller.abort(), 9_000);
             try {
-              await fetch(`${baseUrl}/api/import/internal/warmup`, {
+              await fetch(`${baseUrl}/api/internal/import/warmup`, {
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { computeDesiredImportActivationInstances } from "../server/bookImportPipeline.ts";
+import {
+  applySkipOriginalLanguageToPlan,
+  computeDesiredImportActivationInstances,
+} from "../server/bookImportPipeline.ts";
 import { assertNewImportDoesNotOverwriteExistingBook } from "../server/importPublishing.ts";
 import {
   MAX_COMBINED_SOURCE_BYTES,
@@ -260,5 +263,76 @@ describe("existing-book overwrite protection for new imports", () => {
         createHttpError: makeErr,
       }),
     ).not.toThrow();
+  });
+});
+
+describe("skip aligning native-language text for in-flight import", () => {
+  const makePlan = (overrides: Partial<Parameters<typeof applySkipOriginalLanguageToPlan>[0]> = {}) => ({
+    isReimport: false,
+    reimportOptions: undefined,
+    options: {
+      bookMode: "public_domain_prose" as const,
+      includeAbridged: true,
+      importOriginalLanguageText: true,
+      castOriginalLanguageVoices: true,
+      generateCover: true,
+      runCoverCritic: true,
+      generateSprites: true,
+      autoAssignVoices: true,
+      runValidationHarness: true,
+      pauseForReview: true,
+      indexForSearch: true,
+      generateEmbeddings: false,
+      maxChapters: null,
+    },
+    stage: "original_language" as const,
+    stageLabel: "Aligning verbatim French passages (2/10)",
+    status: "running" as const,
+    error: null,
+    originalLanguageStatus: "pending" as const,
+    originalLanguageNotes: undefined,
+    stageHistory: {},
+    logs: [],
+    ...overrides,
+  });
+
+  it("advances past original_language immediately when currently in that stage", () => {
+    const plan = makePlan({ status: "failed", error: "Temporary alignment error" });
+    const res = applySkipOriginalLanguageToPlan(plan);
+    expect(res).toEqual({ ok: true, advancedStage: true });
+    expect(plan.options.importOriginalLanguageText).toBe(false);
+    expect(plan.options.castOriginalLanguageVoices).toBe(false);
+    expect(plan.originalLanguageStatus).toBe("skipped_by_admin");
+    expect(plan.stage).toBe("validate");
+    expect(plan.status).toBe("running");
+    expect(plan.error).toBeNull();
+  });
+
+  it("disables native-language stage ahead of time when still in chapters stage", () => {
+    const plan = makePlan({ stage: "chapters", stageLabel: "Structuring chapters" });
+    const res = applySkipOriginalLanguageToPlan(plan);
+    expect(res).toEqual({ ok: true, advancedStage: false });
+    expect(plan.options.importOriginalLanguageText).toBe(false);
+    expect(plan.options.castOriginalLanguageVoices).toBe(false);
+    expect(plan.originalLanguageStatus).toBe("skipped_by_admin");
+    expect(plan.stage).toBe("chapters");
+  });
+
+  it("rejects skipping on a native-language-only reimport", () => {
+    const plan = makePlan({
+      isReimport: true,
+      reimportOptions: {
+        preserveCover: true,
+        preserveThematicBackgrounds: true,
+        preserveSpritesAndCharacterIds: true,
+        preserveVoices: true,
+        cleanStaleAudio: false,
+        cleanStaleSceneBackgrounds: false,
+        useAdaptiveSourceParser: false,
+        nativeLanguageOnly: true,
+      },
+    });
+    const res = applySkipOriginalLanguageToPlan(plan);
+    expect(res.ok).toBe(false);
   });
 });

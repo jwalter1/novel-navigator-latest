@@ -63,6 +63,7 @@ import {
   runBookImportJobInBackground,
   searchMultiArchiveBookSources,
   searchOriginalLanguageSources,
+  skipOriginalLanguageImportJob,
   type SourceCleaningOptions,
   startBookImportJob,
   updateImportReview,
@@ -360,6 +361,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
   const [scratchDrafts, setScratchDrafts] = useState<ClientImportJobSnapshot[]>([]);
   const [isStepping, setIsStepping] = useState(false);
   const [isStartingJob, setIsStartingJob] = useState(false);
+  const [isSkippingOriginalLanguage, setIsSkippingOriginalLanguage] = useState(false);
   const [isPausingJob, setIsPausingJob] = useState(false);
   const [showJobLogs, setShowJobLogs] = useState(true);
   const [firestoreSaveStatus, setFirestoreSaveStatus] = useState<
@@ -1383,6 +1385,21 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
     }
   };
 
+  const handleSkipOriginalLanguage = async () => {
+    if (!activeJob || isSkippingOriginalLanguage) return;
+    setIsSkippingOriginalLanguage(true);
+    setErrorMessage(null);
+    try {
+      const res = await skipOriginalLanguageImportJob(activeJob.jobId);
+      setActiveJob(res.job);
+      void refreshScratchJobs();
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Failed to skip native-language alignment.");
+    } finally {
+      setIsSkippingOriginalLanguage(false);
+    }
+  };
+
   const handleSaveReviewEdits = async (): Promise<ClientImportJobSnapshot | null> => {
     if (!activeJob) return null;
     setIsSavingReview(true);
@@ -2325,7 +2342,8 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
             </div>
           </div>
 
-          {activeJob.options.importOriginalLanguageText && (
+          {(activeJob.options.importOriginalLanguageText ||
+            activeJob.originalLanguageStatus === "skipped_by_admin") && (
             <div className="p-2.5 rounded-md bg-[#decaa9]/80 dark:bg-[#191613] border border-[#c5b095] dark:border-[#352c23] text-xs flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Globe className="w-3.5 h-3.5 text-[#8b7355] shrink-0" />
@@ -2335,30 +2353,59 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
                 <span className="text-[#5c4d3c] dark:text-[#b8afa2]">
                   {activeJob.originalLanguageStatus === "skipped_english"
                     ? "Skipped (originally authored in English)"
-                    : activeJob.originalLanguageStatus === "source_not_found"
-                      ? `Unavailable (${activeJob.originalLanguage || "source not found"})`
-                      : activeJob.originalLanguageStatus === "imported"
-                        ? `${activeJob.originalLanguage || "Original"} · ${activeJob.originalLanguageAlignedLines ?? 0}/${activeJob.originalLanguageTotalLines ?? 0} passages aligned`
-                        : activeJob.originalLanguage
-                          ? `${activeJob.originalLanguage} (${activeJob.originalLanguageCompletedChapters ?? 0}/${activeJob.totalChapters} ch)`
-                          : "Queued for authoritative source lookup"}
+                    : activeJob.originalLanguageStatus === "skipped_by_admin"
+                      ? "Skipped by admin"
+                      : activeJob.originalLanguageStatus === "source_not_found"
+                        ? `Unavailable (${activeJob.originalLanguage || "source not found"})`
+                        : activeJob.originalLanguageStatus === "imported"
+                          ? `${activeJob.originalLanguage || "Original"} · ${activeJob.originalLanguageAlignedLines ?? 0}/${activeJob.originalLanguageTotalLines ?? 0} passages aligned`
+                          : activeJob.originalLanguage
+                            ? `${activeJob.originalLanguage} (${activeJob.originalLanguageCompletedChapters ?? 0}/${activeJob.totalChapters} ch)`
+                            : "Queued for authoritative source lookup"}
                   {(activeJob.originalLanguageVoicesAssigned || 0) > 0
                     ? ` · ${activeJob.originalLanguageVoicesAssigned} ${activeJob.originalLanguage || activeJob.originalLanguageCode} voices cast`
                     : ""}
                 </span>
               </div>
-              {activeJob.originalLanguageSourceUrl &&
-                /^https?:\/\//i.test(activeJob.originalLanguageSourceUrl) && (
-                  <a
-                    href={activeJob.originalLanguageSourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8b7355] dark:text-[#d4b88c] hover:underline shrink-0"
-                  >
-                    <span>{activeJob.originalLanguageSourceLabel || "Authoritative Source"}</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
+              <div className="flex items-center gap-2 shrink-0">
+                {activeJob.options.importOriginalLanguageText &&
+                  !activeJob.nativeLanguageOnly &&
+                  activeJob.status !== "completed" &&
+                  activeJob.status !== "cancelled" &&
+                  activeJob.status !== "awaiting_review" &&
+                  activeJob.originalLanguageStatus !== "imported" &&
+                  activeJob.originalLanguageStatus !== "skipped_english" &&
+                  activeJob.originalLanguageStatus !== "skipped_by_admin" &&
+                  activeJob.originalLanguageStatus !== "source_not_found" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={isSkippingOriginalLanguage}
+                      onClick={() => void handleSkipOriginalLanguage()}
+                      className="h-7 px-2.5 text-[11px] border-[#96784e] dark:border-[#4b3e31] hover:bg-[#d5bf9b] dark:hover:bg-[#2a231c]"
+                    >
+                      {isSkippingOriginalLanguage ? (
+                        <Loader2 className="w-3 h-3 animate-spin mr-1" />
+                      ) : (
+                        <Ban className="w-3 h-3 mr-1" />
+                      )}
+                      Skip Native Alignment
+                    </Button>
+                  )}
+                {activeJob.originalLanguageSourceUrl &&
+                  /^https?:\/\//i.test(activeJob.originalLanguageSourceUrl) && (
+                    <a
+                      href={activeJob.originalLanguageSourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8b7355] dark:text-[#d4b88c] hover:underline shrink-0"
+                    >
+                      <span>{activeJob.originalLanguageSourceLabel || "Authoritative Source"}</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+              </div>
             </div>
           )}
 

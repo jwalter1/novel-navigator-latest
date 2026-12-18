@@ -571,7 +571,7 @@ export interface ImportReviewDraft {
   originalLanguageCode?: string;
   originalLanguageSourceUrl?: string;
   originalLanguageSourceLabel?: string;
-  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "skipped_by_admin" | "source_not_found" | "failed";
   originalLanguageAlignedLines?: number;
   originalLanguageTotalLines?: number;
   originalLanguageNotes?: string;
@@ -610,7 +610,7 @@ export interface ClientImportJobSnapshot {
   originalLanguageCode?: string;
   originalLanguageSourceUrl?: string;
   originalLanguageSourceLabel?: string;
-  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "source_not_found" | "failed";
+  originalLanguageStatus?: "pending" | "imported" | "skipped_english" | "skipped_by_admin" | "source_not_found" | "failed";
   originalLanguageAlignedLines?: number;
   originalLanguageTotalLines?: number;
   originalLanguageVoicesAssigned?: number;
@@ -753,6 +753,29 @@ export async function analyzeBookForImport(
     sourceParseReport: data.sourceParseReport || null,
     capabilities: data.capabilities,
     limits: data.limits || undefined,
+  };
+}
+
+export async function skipOriginalLanguageImportJob(jobId: string): Promise<{
+  job: ClientImportJobSnapshot;
+  advancedStage: boolean;
+  deferredUntilStepFinishes: boolean;
+}> {
+  const res = await fetch(
+    `/api/import/jobs/${encodeURIComponent(jobId)}/skip-original-language`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    },
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || "Failed to skip native-language alignment");
+  }
+  return {
+    job: data.job as ClientImportJobSnapshot,
+    advancedStage: Boolean(data.advancedStage),
+    deferredUntilStepFinishes: Boolean(data.deferredUntilStepFinishes),
   };
 }
 
