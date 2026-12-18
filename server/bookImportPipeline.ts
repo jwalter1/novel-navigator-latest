@@ -7189,6 +7189,8 @@ async function stepBookImportJobInternal(
   );
 }
 
+const inFlightPublishes = new Map<string, Promise<ImportJobSnapshot>>();
+
 async function publishBookImportJobInternal(
   deps: BookImportPipelineDeps,
   jobId: string,
@@ -7196,7 +7198,15 @@ async function publishBookImportJobInternal(
   if (!SAFE_JOB_ID_RE.test(jobId)) {
     throw new PipelineHttpError(400, "Invalid job ID");
   }
-  return withDistributedJobStepLock(
+  const existingPublish = inFlightPublishes.get(jobId);
+  if (existingPublish) {
+    return existingPublish;
+  }
+  const alreadyCompleted = recentCompletedJobs.get(jobId);
+  if (alreadyCompleted && alreadyCompleted.status === "completed") {
+    return alreadyCompleted;
+  }
+  const publishPromise = withDistributedJobStepLock(
     jobId,
     "This import job is currently busy.",
     async () => {
@@ -7274,7 +7284,13 @@ async function publishBookImportJobInternal(
         throw err;
       }
     },
-  );
+  ).finally(() => {
+    if (inFlightPublishes.get(jobId) === publishPromise) {
+      inFlightPublishes.delete(jobId);
+    }
+  });
+  inFlightPublishes.set(jobId, publishPromise);
+  return publishPromise;
 }
 
 async function cancelBookImportJobInternal(
