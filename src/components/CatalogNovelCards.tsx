@@ -179,10 +179,59 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
     [onOpenChange],
   );
   const [expandedParentIds, setExpandedParentIds] = React.useState<Record<string, boolean>>({});
-  const [menuPos, setMenuPos] = React.useState<{ top: number; left: number } | null>(null);
+  const [menuPos, setMenuPos] = React.useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    maxHeight: number;
+  } | null>(null);
   const [, forceRender] = React.useReducer((c: number) => c + 1, 0);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
+
+  const computeMenuPosition = React.useCallback((requiredHeight: number) => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const menuW = 224;
+    const gap = 6;
+    const margin = 10;
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    const left = Math.max(margin, Math.min(rect.right - menuW, vw - menuW - margin));
+    const spaceBelow = Math.max(0, vh - rect.bottom - gap - margin);
+    const spaceAbove = Math.max(0, rect.top - gap - margin);
+    const capHeight = Math.round(vh * 0.65);
+
+    if (spaceBelow >= requiredHeight || spaceBelow >= spaceAbove) {
+      return {
+        left,
+        top: rect.bottom + gap,
+        maxHeight: Math.max(120, Math.min(capHeight, spaceBelow)),
+      };
+    }
+    return {
+      left,
+      bottom: vh - rect.top + gap,
+      maxHeight: Math.max(120, Math.min(capHeight, spaceAbove)),
+    };
+  }, []);
+
+  React.useLayoutEffect(() => {
+    if (!isOpen || !menuRef.current) return;
+    const measuredHeight = menuRef.current.offsetHeight;
+    if (measuredHeight <= 0) return;
+    const next = computeMenuPosition(measuredHeight);
+    if (!next) return;
+    setMenuPos((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.bottom === next.bottom &&
+      prev.maxHeight === next.maxHeight
+        ? prev
+        : next,
+    );
+  }, [isOpen, computeMenuPosition]);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -216,21 +265,9 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
       setOpen(false);
       return;
     }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) {
-      const menuW = 220;
-      const menuH = 270;
-      const left = Math.max(
-        10,
-        Math.min(rect.right - menuW, window.innerWidth - menuW - 10),
-      );
-      const top =
-        rect.bottom + 6 + menuH <= window.innerHeight - 10
-          ? rect.bottom + 6
-          : rect.top - menuH - 6 >= 10
-            ? rect.top - menuH - 6
-            : Math.max(10, window.innerHeight - menuH - 10);
-      setMenuPos({ top, left });
+    const pos = computeMenuPosition(240);
+    if (pos) {
+      setMenuPos(pos);
     }
     setOpen(true);
   };
@@ -326,9 +363,14 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
             role="menu"
             aria-label={`Shelf and quick options for ${novel.title}`}
             onClick={(e) => e.stopPropagation()}
-            style={{ top: menuPos.top, left: menuPos.left }}
+            style={{
+              left: menuPos.left,
+              ...(menuPos.top !== undefined ? { top: menuPos.top } : {}),
+              ...(menuPos.bottom !== undefined ? { bottom: menuPos.bottom } : {}),
+              maxHeight: menuPos.maxHeight,
+            }}
             className={cn(
-              'fixed z-[240] w-56 max-h-[65vh] overflow-y-auto rounded-xl border shadow-2xl font-sans text-xs p-1.5 space-y-0.5 backdrop-blur-xl select-none',
+              'fixed z-[240] w-56 overflow-y-auto rounded-xl border shadow-2xl font-sans text-xs p-1.5 space-y-0.5 backdrop-blur-xl select-none',
               isDarkMode
                 ? 'bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]'
                 : 'bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1b1109]',

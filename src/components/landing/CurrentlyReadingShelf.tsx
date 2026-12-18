@@ -461,8 +461,23 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
     shelfId: string,
     shelfNovels: NovelMetadata[],
     shelfName: string,
-  ) => (
-    <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 xl:grid-cols-12 gap-1.5 sm:gap-2">
+  ) => {
+    const isCurrentlyReadingGrid = shelfId === 'currently-reading';
+    return (
+    <div
+      ref={isCurrentlyReadingGrid ? crGridRef : undefined}
+      onClickCapture={
+        isCurrentlyReadingGrid
+          ? (e) => {
+              if (Date.now() < crSuppressClickUntilRef.current) {
+                e.preventDefault();
+                e.stopPropagation();
+              }
+            }
+          : undefined
+      }
+      className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 xl:grid-cols-12 gap-1.5 sm:gap-2"
+    >
       {shelfNovels.map((shelfNovel) => {
         const activeEdition = novelActiveEdition[shelfNovel.id];
         const defaultVersion: BookVersion =
@@ -473,6 +488,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
         const percent = activeEdition?.percent ?? novelCompletions[shelfNovel.id] ?? 0;
         const displayTitle = tr(shelfNovel.title);
         const showCoverImage = Boolean(shelfNovel.coverImage && !coverErrorIds[shelfNovel.id]);
+        const isDraggingThis = isCurrentlyReadingGrid && draggingCrId === shelfNovel.id;
         const handleRemove =
           shelfId === 'currently-reading'
             ? onRemoveCurrentlyReading
@@ -482,25 +498,47 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 ? (id: string) => onRemoveBookFromShelf(shelfId, id)
                 : undefined;
 
-        return (
+        const coverCard = (
           <div
-            key={shelfNovel.id}
-            draggable
-            onDragStart={(e) => startBookHtmlDrag(e, shelfNovel.id, shelfId)}
-            onDragEnd={endBookHtmlDrag}
+            draggable={!isCurrentlyReadingGrid}
+            onDragStart={
+              !isCurrentlyReadingGrid
+                ? (e) => startBookHtmlDrag(e, shelfNovel.id, shelfId)
+                : undefined
+            }
+            onDragEnd={!isCurrentlyReadingGrid ? endBookHtmlDrag : undefined}
             onClick={() => onSelect(shelfNovel.id)}
             onMouseEnter={() => schedulePrefetch(shelfNovel.id, editionVersion)}
             onMouseLeave={cancelScheduledPrefetch}
-            onPointerDown={() => triggerImmediatePrefetch(shelfNovel.id, editionVersion)}
+            onPointerDown={(e) => {
+              triggerImmediatePrefetch(shelfNovel.id, editionVersion);
+              if (isCurrentlyReadingGrid) {
+                startCrPointerDrag(e, shelfNovel.id, false);
+              }
+            }}
             onContextMenu={(e) => handleCardContextMenu(e, shelfNovel)}
-            title={`${displayTitle} by ${shelfNovel.author} — drag to move or drop off shelf to remove`}
+            title={
+              isCurrentlyReadingGrid
+                ? `${displayTitle} by ${shelfNovel.author} — drag to reorder, move to another shelf, or drop off shelf to remove`
+                : `${displayTitle} by ${shelfNovel.author} — drag to move or drop off shelf to remove`
+            }
             className={cn(
-              "group relative aspect-[2/3] rounded-md overflow-hidden shadow-sm transition-all duration-150 cursor-grab active:cursor-grabbing hover:shadow-lg hover:-translate-y-0.5",
-              isDarkMode ? "ring-1 ring-white/10" : "ring-1 ring-black/15"
+              "group relative aspect-[2/3] rounded-md overflow-hidden shadow-sm transition-all duration-150 select-none",
+              isDraggingThis
+                ? cn(
+                    "border-2 border-dashed cursor-grabbing",
+                    isDarkMode
+                      ? "bg-amber-500/[0.10] border-amber-400/80 shadow-[inset_0_0_18px_rgba(245,158,11,0.16)]"
+                      : "bg-[#e3cfa9]/85 border-[#8c5319]/80 shadow-[inset_0_0_16px_rgba(124,70,18,0.14)]"
+                  )
+                : cn(
+                    "cursor-grab active:cursor-grabbing hover:shadow-lg hover:-translate-y-0.5",
+                    isDarkMode ? "ring-1 ring-white/10" : "ring-1 ring-black/15"
+                  )
             )}
-            style={{ backgroundColor: shelfNovel.accentColor }}
+            style={isDraggingThis ? undefined : { backgroundColor: shelfNovel.accentColor }}
           >
-            <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
+            <div className={cn("w-full h-full flex flex-col items-center justify-center p-1.5 text-center", isDraggingThis && "opacity-20")}>
               <span className="text-[6.5px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
                 {shelfNovel.author}
               </span>
@@ -514,7 +552,10 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 alt={displayTitle}
                 priority
                 coverRefreshVersion={coverRefreshVersion}
-                className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+                className={cn(
+                  "absolute inset-0 w-full h-full object-cover pointer-events-none select-none transition-opacity",
+                  isDraggingThis && "opacity-15"
+                )}
                 onError={() =>
                   setCoverErrorIds((prev) =>
                     prev[shelfNovel.id] ? prev : { ...prev, [shelfNovel.id]: true }
@@ -522,14 +563,28 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 }
               />
             )}
-            <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
-            <span
-              aria-hidden="true"
-              className="absolute top-1 left-1 p-0.5 rounded bg-black/55 text-white/90 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
-            >
-              <GripVertical className="w-2.5 h-2.5" />
-            </span>
-            {handleRemove && (
+            {!isDraggingThis && (
+              <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+            )}
+            {!isDraggingThis && (
+              <span
+                aria-hidden={!isCurrentlyReadingGrid}
+                onPointerDown={
+                  isCurrentlyReadingGrid
+                    ? (e) => startCrPointerDrag(e, shelfNovel.id, true)
+                    : undefined
+                }
+                className={cn(
+                  "absolute top-1 left-1 p-0.5 rounded bg-black/55 text-white/90 opacity-0 group-hover:opacity-100 transition-opacity",
+                  isCurrentlyReadingGrid
+                    ? "cursor-grab active:cursor-grabbing touch-none"
+                    : "pointer-events-none"
+                )}
+              >
+                <GripVertical className="w-2.5 h-2.5" />
+              </span>
+            )}
+            {handleRemove && !isDraggingThis && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -543,7 +598,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 <X className="w-2.5 h-2.5" />
               </button>
             )}
-            {percent > 0 && (
+            {percent > 0 && !isDraggingThis && (
               <div
                 aria-hidden="true"
                 className="absolute inset-x-0 bottom-0 h-1 bg-black/45 pointer-events-none"
@@ -556,9 +611,25 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
             )}
           </div>
         );
+
+        if (isCurrentlyReadingGrid) {
+          return (
+            <motion.div
+              key={shelfNovel.id}
+              layout="position"
+              transition={{ type: 'spring', stiffness: 460, damping: 35, mass: 0.7 }}
+              data-cr-card-id={shelfNovel.id}
+            >
+              {coverCard}
+            </motion.div>
+          );
+        }
+
+        return <React.Fragment key={shelfNovel.id}>{coverCard}</React.Fragment>;
       })}
     </div>
-  );
+    );
+  };
 
   const renderGenericShelfCardsGrid = (
     shelfId: string,
@@ -976,7 +1047,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
               </button>
             </div>
 
-            {effectiveDisplayShelfId === 'currently-reading' && shelfViewMode === 'cards' && canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
+            {effectiveDisplayShelfId === 'currently-reading' && canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
               <span className={cn(
                 "inline-flex items-center gap-1.5 text-[11px] font-sans select-none transition-colors",
                 draggingCrId
@@ -2210,6 +2281,31 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
               transform: `translate3d(${crLatestOverlayPosRef.current.x}px, ${crLatestOverlayPosRef.current.y}px, 0)`,
             }}
           >
+            {shelfViewMode === 'small-covers' ? (
+              <div
+                className="relative h-full w-full rounded-md overflow-hidden scale-[1.06] -rotate-[1.5deg] shadow-2xl ring-2 ring-amber-500/80 transition-transform duration-150 opacity-75"
+                style={{ backgroundColor: draggedNovel.accentColor }}
+              >
+                <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
+                  <span className="text-[6.5px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+                    {draggedNovel.author}
+                  </span>
+                  <span className="mt-0.5 text-[9.5px] font-serif font-bold text-white leading-snug line-clamp-3">
+                    {tr(draggedNovel.title)}
+                  </span>
+                </div>
+                {showCoverImage && (
+                  <LandingCoverImage
+                    src={draggedNovel.coverImage}
+                    alt={tr(draggedNovel.title)}
+                    priority
+                    coverRefreshVersion={coverRefreshVersion}
+                    className="absolute inset-0 w-full h-full object-cover"
+                  />
+                )}
+                <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent" />
+              </div>
+            ) : (
             <div
               className={cn(
                 "relative h-full w-full rounded-xl border p-2.5 flex items-center gap-2.5 sm:gap-3 scale-[1.03] -rotate-[0.6deg] shadow-2xl ring-2 ring-amber-500/75 transition-transform duration-150 opacity-75 backdrop-blur-sm",
@@ -2326,6 +2422,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 </div>
               </div>
             </div>
+            )}
           </div>,
           document.body
         );
