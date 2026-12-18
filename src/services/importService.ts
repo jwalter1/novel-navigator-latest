@@ -2430,3 +2430,34 @@ export async function batchReturnInProcessBooksToQueued(
     activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
   };
 }
+
+export interface BatchDeleteDisableInProcessResponseDto {
+  disabledCount: number;
+  detachedFromBatchIds: string[];
+  state: HeadlessWorkerStateDto;
+  activeLoopRunning: boolean;
+  activeSingleJobIds: string[];
+}
+
+export async function batchDeleteAndDisableInProcessBooks(
+  targets: InProcessTargetDto[],
+): Promise<BatchDeleteDisableInProcessResponseDto> {
+  const res = await fetch("/api/import/in-process/batch-delete-disable", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ targets }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.success || !data.state) {
+    throw new Error(data?.error || "Failed to delete and disable selected in-process entries");
+  }
+  return {
+    disabledCount: typeof data.disabledCount === "number" ? data.disabledCount : targets.length,
+    detachedFromBatchIds: Array.isArray(data.detachedFromBatchIds)
+      ? data.detachedFromBatchIds
+      : [],
+    state: data.state as HeadlessWorkerStateDto,
+    activeLoopRunning: Boolean(data.activeLoopRunning),
+    activeSingleJobIds: Array.isArray(data.activeSingleJobIds) ? data.activeSingleJobIds : [],
+  };
+}

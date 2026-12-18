@@ -97,7 +97,7 @@ export interface QueueStatusListSectionProps {
   confirmDeleteDisableJobId: string | null;
   setConfirmDeleteDisableJobId: React.Dispatch<React.SetStateAction<string | null>>;
   busyDeleteDisableJobId: string | null;
-  handleDeleteAndDisableJob: (jobId: string, title: string) => Promise<void>;
+  handleDeleteAndDisableEntry: (entryId: string) => Promise<void>;
   confirmBatchDeleteDisableInProcess: boolean;
   setConfirmBatchDeleteDisableInProcess: React.Dispatch<React.SetStateAction<boolean>>;
   handleBatchDeleteAndDisableInProcess: () => Promise<void>;
@@ -179,7 +179,7 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
   confirmDeleteDisableJobId,
   setConfirmDeleteDisableJobId,
   busyDeleteDisableJobId,
-  handleDeleteAndDisableJob,
+  handleDeleteAndDisableEntry,
   confirmBatchDeleteDisableInProcess,
   setConfirmBatchDeleteDisableInProcess,
   handleBatchDeleteAndDisableInProcess,
@@ -591,64 +591,58 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
                   <span>Return to Queued</span>
                 </Button>
 
-                {selectedInProcessEntries.some(
-                  (e) =>
-                    Boolean(
-                      e.activeScratchJob?.jobId ||
-                        e.activeBatchEntry?.jobId ||
-                        e.failedHistoryRef?.item.jobId,
-                    ),
-                ) && (
-                  confirmBatchDeleteDisableInProcess ? (
-                    <div className="inline-flex items-center gap-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={Boolean(busyInProcessBatchAction)}
-                        onClick={() => void handleBatchDeleteAndDisableInProcess()}
-                        className="h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer bg-rose-700 hover:bg-rose-800 text-white disabled:opacity-45"
-                      >
-                        {busyInProcessBatchAction === 'delete_disable' ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Ban className="w-3 h-3" />
-                        )}
-                        <span>Confirm Delete &amp; Disable</span>
-                      </Button>
-                      <button
-                        type="button"
-                        disabled={Boolean(busyInProcessBatchAction)}
-                        onClick={() => setConfirmBatchDeleteDisableInProcess(false)}
-                        className={cn(
-                          'h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer',
-                          mutedText,
-                        )}
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
+                {confirmBatchDeleteDisableInProcess ? (
+                  <div className="inline-flex items-center gap-1">
                     <Button
                       type="button"
                       size="sm"
-                      variant="outline"
                       disabled={
                         selectedInProcessEntries.length === 0 ||
                         Boolean(busyInProcessBatchAction)
                       }
-                      onClick={() => setConfirmBatchDeleteDisableInProcess(true)}
-                      title="Permanently stop, delete from In Process, mark unresumable, and archive selected jobs"
+                      onClick={() => void handleBatchDeleteAndDisableInProcess()}
+                      className="h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer bg-rose-700 hover:bg-rose-800 text-white disabled:opacity-45"
+                    >
+                      {busyInProcessBatchAction === 'delete_disable' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Ban className="w-3 h-3" />
+                      )}
+                      <span>Confirm Delete &amp; Disable</span>
+                    </Button>
+                    <button
+                      type="button"
+                      disabled={Boolean(busyInProcessBatchAction)}
+                      onClick={() => setConfirmBatchDeleteDisableInProcess(false)}
                       className={cn(
-                        'h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer disabled:opacity-45',
-                        isDarkMode
-                          ? 'bg-rose-950/40 border-rose-800/70 text-rose-300 hover:bg-rose-950/70'
-                          : 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100',
+                        'h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer',
+                        mutedText,
                       )}
                     >
-                      <Ban className="w-3 h-3" />
-                      <span>Delete &amp; Disable</span>
-                    </Button>
-                  )
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      selectedInProcessEntries.length === 0 ||
+                      Boolean(busyInProcessBatchAction)
+                    }
+                    onClick={() => setConfirmBatchDeleteDisableInProcess(true)}
+                    title="Permanently stop, detach from batches/history, mark unresumable, and remove selected entries from In Process"
+                    className={cn(
+                      'h-7 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer disabled:opacity-45',
+                      isDarkMode
+                        ? 'bg-rose-950/40 border-rose-800/70 text-rose-300 hover:bg-rose-950/70'
+                        : 'bg-rose-50 border-rose-300 text-rose-700 hover:bg-rose-100',
+                    )}
+                  >
+                    <Ban className="w-3 h-3" />
+                    <span>Delete &amp; Disable</span>
+                  </Button>
                 )}
               </div>
             </div>
@@ -1443,16 +1437,11 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
                               )}
 
                             {(() => {
-                              const targetJobId =
-                                activeScratchJob?.jobId ||
-                                activeBatchEntry?.jobId ||
-                                failedHistoryRef?.item.jobId ||
-                                '';
-                              if (!targetJobId) return null;
+                              const entryKey = item.id;
                               const isConfirmingDisable =
-                                confirmDeleteDisableJobId === targetJobId;
+                                confirmDeleteDisableJobId === entryKey;
                               const isBusyDisable =
-                                busyDeleteDisableJobId === targetJobId ||
+                                busyDeleteDisableJobId === entryKey ||
                                 busyInProcessBatchAction === 'delete_disable';
                               return isConfirmingDisable ? (
                                 <div className="inline-flex items-center gap-1">
@@ -1461,7 +1450,7 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
                                     size="sm"
                                     disabled={isBusyDisable}
                                     onClick={() =>
-                                      void handleDeleteAndDisableJob(targetJobId, item.title)
+                                      void handleDeleteAndDisableEntry(entryKey)
                                     }
                                     className="h-7.5 px-2.5 text-[11px] font-semibold rounded-lg gap-1 whitespace-nowrap cursor-pointer bg-rose-700 hover:bg-rose-800 text-white"
                                   >
@@ -1490,8 +1479,8 @@ export const QueueStatusListSection: React.FC<QueueStatusListSectionProps> = ({
                                   size="sm"
                                   variant="outline"
                                   disabled={isBusyDisable || isBusy}
-                                  onClick={() => setConfirmDeleteDisableJobId(targetJobId)}
-                                  title="Permanently stop this job, mark it unresumable, and remove it from In Process"
+                                  onClick={() => setConfirmDeleteDisableJobId(entryKey)}
+                                  title="Permanently stop, detach from batches/history, mark unresumable, and remove from In Process"
                                   aria-label={`Delete and disable ${item.title}`}
                                   className={cn(
                                     'h-7.5 px-2.5 text-[11px] font-medium rounded-lg gap-1 whitespace-nowrap cursor-pointer',

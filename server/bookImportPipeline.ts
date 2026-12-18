@@ -71,6 +71,7 @@ import {
   acquireDistributedLocksInNeon,
   archiveAssociatedQueueItemsForImportedBooksInNeon,
   deleteImportJobFromNeon,
+  deleteImportQueueItemFromNeon,
   ensureImportNeonSchema,
   getAnalysisSessionFromNeon,
   hasActiveDistributedLockForJobInNeon,
@@ -10797,6 +10798,65 @@ export function registerBookImportRoutes(
         return res.status(statusCode).json({
           success: false,
           error: err?.message || "Failed to return selected books to Queued",
+        });
+      }
+    },
+  );
+
+  // Admin: Permanently stop, disable (unresumable), detach from batches/history,
+  // and remove selected In Process entries (works for both scratch jobs AND jobless
+  // Source-Not-Found / failed batch history entries without re-adding to Queued).
+  app.post(
+    "/api/import/in-process/batch-delete-disable",
+    requireAdminMiddleware,
+    async (req: Request, res: Response) => {
+      try {
+        const targets = sanitizeInProcessTargets(req.body?.targets);
+        if (targets.length === 0) {
+          return res.status(400).json({
+            success: false,
+            error: "Select at least one in-process entry to delete and disable.",
+          });
+        }
+
+        await headlessWorker.pauseSelectedItems(targets).catch(() => {});
+        const detachRes = await headlessWorker.detachTargetsFromBatches(targets, {
+          reason: "Deleted and disabled by admin",
+        });
+
+        let disabledCount = 0;
+        for (const t of targets) {
+          if (t.jobId) {
+            await stopAndArchiveUnresumableJobInternal(
+              deps,
+              t.jobId,
+              "Deleted and disabled by admin from In Process tab.",
+            ).catch(() => {});
+          }
+          if (
+            t.queueItemId &&
+            !t.queueItemId.startsWith("inproc_") &&
+            !t.queueItemId.startsWith("reimported_") &&
+            !t.queueItemId.startsWith("archived_lib_")
+          ) {
+            await deleteImportQueueItemFromNeon(t.queueItemId).catch(() => {});
+          }
+          disabledCount += 1;
+        }
+
+        invalidateOverviewCache();
+        const status = await headlessWorker.getStatus();
+        return res.json({
+          success: true,
+          disabledCount,
+          detachedFromBatchIds: detachRes.detachedFromBatchIds,
+          ...status,
+        });
+      } catch (err: any) {
+        const statusCode = typeof err?.status === "number" ? err.status : 500;
+        return res.status(statusCode).json({
+          success: false,
+          error: err?.message || "Failed to delete and disable selected in-process entries",
         });
       }
     },

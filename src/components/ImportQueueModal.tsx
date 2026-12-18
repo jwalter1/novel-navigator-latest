@@ -68,6 +68,7 @@ import {
   addBookToReimportQueue,
   archiveImportedBookAssociatedRecords,
   archiveLibraryBook,
+  batchDeleteAndDisableInProcessBooks,
   batchMoveInProcessBooksToReimport,
   batchPauseInProcessBooks,
   batchResumeInProcessBooks,
@@ -81,7 +82,6 @@ import {
   removeBookFromReimportQueue,
   removeBooksFromReimportQueue,
   searchBooksForImportQueue,
-  stopAndArchiveBookImportJob,
   unarchiveLibraryBook,
   type ClientImportJobSnapshot,
   type HeadlessBatchHistoryEntryDto,
@@ -2565,26 +2565,35 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
     }
   };
 
-  const handleDeleteAndDisableJob = async (jobId: string, title: string) => {
-    if (!jobId || busyDeleteDisableJobId || busyInProcessBatchAction) return;
+  const handleDeleteAndDisableEntry = async (entryId: string) => {
+    if (!entryId || busyDeleteDisableJobId || busyInProcessBatchAction) return;
+    const entry = itemsWithMatch.find((e) => e.item.id === entryId);
+    if (!entry) return;
+    const key = entry.item.id;
     setFeedbackError(null);
-    setBusyDeleteDisableJobId(jobId);
+    setBusyDeleteDisableJobId(key);
     try {
-      await stopAndArchiveBookImportJob(
-        jobId,
-        'Deleted and disabled by admin from In Process tab.',
-      );
+      const targets = buildInProcessTargets([entry]);
+      const res = await batchDeleteAndDisableInProcessBooks(targets);
+      setHeadlessServerBatch(res.state);
+      setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
       setConfirmDeleteDisableJobId(null);
+      setSelectedInProcessIds((prev) => {
+        if (!prev.has(key)) return prev;
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
       await Promise.all([
         refreshLiveWorkerData(true),
         syncImportQueueFromCloud({ force: true }),
       ]);
       showTransientNotice(
-        `Deleted & disabled "${title}" (marked unresumable and archived).`,
+        `Deleted & disabled "${entry.item.title}" from In Process.`,
       );
     } catch (err) {
       setFeedbackError(
-        err instanceof Error ? err.message : 'Unable to delete and disable import job.',
+        err instanceof Error ? err.message : 'Unable to delete and disable in-process entry.',
       );
     } finally {
       setBusyDeleteDisableJobId(null);
@@ -2593,52 +2602,25 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
 
   const handleBatchDeleteAndDisableInProcess = async () => {
     if (busyInProcessBatchAction || selectedInProcessEntries.length === 0) return;
-    const jobIds = Array.from(
-      new Set(
-        selectedInProcessEntries
-          .map(
-            (e) =>
-              e.activeScratchJob?.jobId ||
-              e.activeBatchEntry?.jobId ||
-              e.failedHistoryRef?.item.jobId ||
-              '',
-          )
-          .filter(Boolean),
-      ),
-    );
-    if (jobIds.length === 0) return;
     setFeedbackError(null);
     setBusyInProcessBatchAction('delete_disable');
     try {
-      let stoppedCount = 0;
-      const errors: string[] = [];
-      for (const jobId of jobIds) {
-        try {
-          await stopAndArchiveBookImportJob(
-            jobId,
-            'Batch deleted and disabled by admin from In Process tab.',
-          );
-          stoppedCount += 1;
-        } catch (err: any) {
-          errors.push(err?.message || `Failed for ${jobId}`);
-        }
-      }
+      const targets = buildInProcessTargets(selectedInProcessEntries);
+      const res = await batchDeleteAndDisableInProcessBooks(targets);
+      setHeadlessServerBatch(res.state);
+      setHeadlessActiveSingleJobIds(res.activeSingleJobIds || []);
       setConfirmBatchDeleteDisableInProcess(false);
       setSelectedInProcessIds(new Set());
       await Promise.all([
         refreshLiveWorkerData(true),
         syncImportQueueFromCloud({ force: true }),
       ]);
-      if (errors.length > 0 && stoppedCount === 0) {
-        setFeedbackError(errors[0]);
-      } else {
-        showTransientNotice(
-          `Deleted & disabled ${stoppedCount} ${stoppedCount === 1 ? 'job' : 'jobs'} (marked unresumable and archived).`,
-        );
-      }
+      showTransientNotice(
+        `Deleted & disabled ${res.disabledCount} ${res.disabledCount === 1 ? 'entry' : 'entries'} from In Process.`,
+      );
     } catch (err) {
       setFeedbackError(
-        err instanceof Error ? err.message : 'Unable to delete and disable selected jobs.',
+        err instanceof Error ? err.message : 'Unable to delete and disable selected entries.',
       );
     } finally {
       setBusyInProcessBatchAction(null);
@@ -3967,7 +3949,7 @@ export const ImportQueueModal: React.FC<ImportQueueModalProps> = ({
                 confirmDeleteDisableJobId={confirmDeleteDisableJobId}
                 setConfirmDeleteDisableJobId={setConfirmDeleteDisableJobId}
                 busyDeleteDisableJobId={busyDeleteDisableJobId}
-                handleDeleteAndDisableJob={handleDeleteAndDisableJob}
+                handleDeleteAndDisableEntry={handleDeleteAndDisableEntry}
                 confirmBatchDeleteDisableInProcess={confirmBatchDeleteDisableInProcess}
                 setConfirmBatchDeleteDisableInProcess={setConfirmBatchDeleteDisableInProcess}
                 handleBatchDeleteAndDisableInProcess={handleBatchDeleteAndDisableInProcess}
