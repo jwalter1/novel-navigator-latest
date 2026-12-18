@@ -66,6 +66,7 @@ export interface ReaderStoreState {
   currentlyReadingNovelIds: string[];
   currentlyReadingDismissedIds: string[];
   currentlyReadingInitialized: boolean;
+  wantToReadNovelIds: string[];
 
   // Audio & Reading Pacing
   isAudioEnabled: boolean;
@@ -111,6 +112,7 @@ export interface ReaderStoreState {
   setCurrentlyReadingNovelIds: Dispatch<SetStateAction<string[]>>;
   setCurrentlyReadingDismissedIds: Dispatch<SetStateAction<string[]>>;
   setCurrentlyReadingInitialized: Dispatch<SetStateAction<boolean>>;
+  setWantToReadNovelIds: Dispatch<SetStateAction<string[]>>;
 
   setIsAudioEnabled: Dispatch<SetStateAction<boolean>>;
   setIsAudioLoading: Dispatch<SetStateAction<boolean>>;
@@ -167,6 +169,7 @@ export const useReaderStore = create<ReaderStoreState>((set) => ({
         return false;
       }
     })(),
+  wantToReadNovelIds: readJsonStorage<string[]>("wantToReadNovelIds", []),
 
   isAudioEnabled: readBooleanStorage("isAudioEnabled", true),
   isAudioLoading: false,
@@ -237,6 +240,10 @@ export const useReaderStore = create<ReaderStoreState>((set) => ({
   setCurrentlyReadingInitialized: (v) =>
     set((s) => ({
       currentlyReadingInitialized: resolveUpdater(s.currentlyReadingInitialized, v),
+    })),
+  setWantToReadNovelIds: (v) =>
+    set((s) => ({
+      wantToReadNovelIds: resolveUpdater(s.wantToReadNovelIds, v),
     })),
 
   setIsAudioEnabled: (v) =>

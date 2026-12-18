@@ -102,7 +102,7 @@ const LibrarySearchModal = lazyWithRetry(() =>
 const TodayReadingTimeline = lazyWithRetry(() =>
   import('./ReadingTimeline').then((m) => ({ default: m.TodayReadingTimeline })),
 );
-import { CurrentlyReadingShelf } from './landing/CurrentlyReadingShelf';
+import { CurrentlyReadingShelf, type ReadingShelfTab } from './landing/CurrentlyReadingShelf';
 import { LandingActivityPopovers } from './landing/LandingActivityPopovers';
 import { BookContextMenu } from './landing/BookContextMenu';
 import { LanguageSelector } from './LanguageSelector';
@@ -152,6 +152,11 @@ interface NovelLandingProps {
   onReorderCurrentlyReading?: (orderedIds: string[]) => void;
   currentlyReadingInitialized?: boolean;
   onSeedCurrentlyReading?: (ids: string[]) => void;
+  wantToReadNovelIds?: string[];
+  onToggleWantToRead?: (id: string) => void;
+  onRemoveWantToRead?: (id: string) => void;
+  onClearWantToRead?: () => void;
+  onReorderWantToRead?: (orderedIds: string[]) => void;
   user: User | null;
   onLogin: (anchorEl?: HTMLElement | null) => void;
   onLogout: () => void;
@@ -219,6 +224,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   onReorderCurrentlyReading,
   currentlyReadingInitialized = true,
   onSeedCurrentlyReading,
+  wantToReadNovelIds = EMPTY_STRING_ARRAY,
+  onToggleWantToRead,
+  onRemoveWantToRead,
+  onClearWantToRead,
+  onReorderWantToRead: _onReorderWantToRead,
   user, 
   onLogin, 
   onLogout,
@@ -1287,6 +1297,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     () => new Set(currentlyReadingNovelIds),
     [currentlyReadingNovelIds],
   );
+  const wantToReadIdSet = React.useMemo(
+    () => new Set(wantToReadNovelIds),
+    [wantToReadNovelIds],
+  );
   const completedIdSet = React.useMemo(
     () => new Set(completedNovelIds),
     [completedNovelIds],
@@ -1298,6 +1312,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     onBeginReading,
     onTogglePin,
     onToggleCurrentlyReading,
+    onToggleWantToRead,
     onOpenProgress,
     onOpenBookmarksForNovel,
     schedulePrefetch,
@@ -1321,6 +1336,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     onBeginReading,
     onTogglePin,
     onToggleCurrentlyReading,
+    onToggleWantToRead,
     onOpenProgress,
     onOpenBookmarksForNovel,
     schedulePrefetch,
@@ -1481,6 +1497,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     const nextStatusCounts: Record<NovelStatusFilterOption, number> = {
       all: 0,
       'currently-reading': 0,
+      'want-to-read': 0,
       'not-started': 0,
       'in-progress': 0,
       'not-completed': 0,
@@ -1517,6 +1534,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       }
 
       const isCurrentlyReading = currentlyReadingIdSet.has(n.id);
+      const isWantToRead = wantToReadIdSet.has(n.id);
       const st = novelStatuses[n.id] || 'not-started';
       const sourceKey: NovelSourceKey = entry?.sourceKey ?? getNovelSourceKey(n);
 
@@ -1529,6 +1547,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       let matchesStatus = true;
       if (statusFilter === 'currently-reading') {
         matchesStatus = isCurrentlyReading;
+      } else if (statusFilter === 'want-to-read') {
+        matchesStatus = isWantToRead;
       } else if (statusFilter === 'not-completed') {
         matchesStatus = st !== 'completed';
       } else if (statusFilter === 'offline-ready') {
@@ -1541,6 +1561,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         nextStatusCounts.all += 1;
         if (isCurrentlyReading) {
           nextStatusCounts['currently-reading'] += 1;
+        }
+        if (isWantToRead) {
+          nextStatusCounts['want-to-read'] += 1;
         }
         if (st !== 'completed') {
           nextStatusCounts['not-completed'] += 1;
@@ -1605,6 +1628,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     statusFilter,
     novelStatuses,
     currentlyReadingIdSet,
+    wantToReadIdSet,
     offlineNovelIdSet,
   ]);
 
@@ -1846,9 +1870,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             ? 'status-completed'
             : currentlyReadingIdSet.has(novel.id)
               ? 'status-currently-reading'
-              : st === 'in-progress'
-                ? 'status-in-progress'
-                : 'status-not-started';
+              : wantToReadIdSet.has(novel.id)
+                ? 'status-want-to-read'
+                : st === 'in-progress'
+                  ? 'status-in-progress'
+                  : 'status-not-started';
         const list = statusMap.get(bucketId);
         if (list) {
           list.push(novel);
@@ -2053,7 +2079,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
       }));
 
     return [...pinnedGroup, ...genreGroups];
-  }, [groupBy, sortedNovels, pinnedNovelIds, sortBy, selectedGenre, novelStatuses, currentlyReadingIdSet, novelSearchIndex, formatDate, t]);
+  }, [groupBy, sortedNovels, pinnedNovelIds, sortBy, selectedGenre, novelStatuses, currentlyReadingIdSet, wantToReadIdSet, novelSearchIndex, formatDate, t]);
 
   const activeFilteredGroup = React.useMemo(() => {
     if (!groupedNovels || !selectedGroupFilter) return null;
@@ -2142,6 +2168,42 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     }
     return count;
   }, [isOffline, currentlyReadingNovelIds, offlineNovelIdSet, novels]);
+
+  const wantToReadNovels = React.useMemo(() => {
+    return wantToReadNovelIds
+      .map((id) => catalogNovels.find((n) => n.id === id))
+      .filter((n): n is NovelMetadata => Boolean(n && n.available !== false));
+  }, [wantToReadNovelIds, catalogNovels]);
+
+  const hiddenOfflineWantToReadCount = React.useMemo(() => {
+    if (!isOffline) return 0;
+    let count = 0;
+    for (const id of wantToReadNovelIds) {
+      if (offlineNovelIdSet.has(id)) continue;
+      const match = novels.find((n) => n.id === id);
+      if (match && match.available !== false) count += 1;
+    }
+    return count;
+  }, [isOffline, wantToReadNovelIds, offlineNovelIdSet, novels]);
+
+  const [activeShelfTab, setActiveShelfTab] = React.useState<ReadingShelfTab>(() => {
+    try {
+      return localStorage.getItem('novelNavigator.activeShelfTab') === 'want-to-read'
+        ? 'want-to-read'
+        : 'currently-reading';
+    } catch {
+      return 'currently-reading';
+    }
+  });
+
+  const handleSelectShelfTab = React.useCallback((tab: ReadingShelfTab) => {
+    setActiveShelfTab(tab);
+    try {
+      localStorage.setItem('novelNavigator.activeShelfTab', tab);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const mostRecentReadings = React.useMemo(() => {
     const availableById = new Map<string, NovelMetadata>();
@@ -3792,14 +3854,18 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
       {/* Novel Grid */}
       <main className="relative z-[1] w-full max-w-7xl mx-auto px-3 sm:px-4 pt-5 pb-10 md:pt-6 md:pb-12 overflow-x-clip">
-        {/* Currently Reading Shelf */}
+        {/* Currently Reading & Want to Read Shelf */}
         <CurrentlyReadingShelf
           isDarkMode={isDarkMode}
+          activeShelfTab={activeShelfTab}
+          onSelectShelfTab={handleSelectShelfTab}
           isCurrentlyReadingCollapsed={isCurrentlyReadingCollapsed}
           toggleCurrentlyReadingCollapsed={toggleCurrentlyReadingCollapsed}
           currentlyReadingNovels={currentlyReadingNovels}
+          wantToReadNovels={wantToReadNovels}
           isOffline={isOffline}
           hiddenOfflineCount={hiddenOfflineCurrentlyReadingCount}
+          hiddenOfflineWantToReadCount={hiddenOfflineWantToReadCount}
           canReorderCurrentlyReading={canReorderCurrentlyReading}
           draggingCrId={draggingCrId}
           draggingCrPreviewIndex={draggingCrPreviewIndex}
@@ -3808,6 +3874,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           handleClearCurrentlyReading={handleClearCurrentlyReading}
           onClearCurrentlyReading={onClearCurrentlyReading}
           onRemoveCurrentlyReading={onRemoveCurrentlyReading}
+          onClearWantToRead={onClearWantToRead}
+          onRemoveWantToRead={onRemoveWantToRead}
           crGridRef={crGridRef}
           crSuppressClickUntilRef={crSuppressClickUntilRef}
           crFloatingOverlayRef={crFloatingOverlayRef}
@@ -3922,18 +3990,20 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   : "light-vellum-btn"
               )}>
                   <SelectValue>
-                    {statusFilter === 'all' ? `${t('allStatuses')} (${statusCounts.all})` : 
+                    {statusFilter === 'all' ? `${t('allStatuses')} (7)` : 
                      statusFilter === 'currently-reading' ? `${t('statusCurrentlyReading')} (${statusCounts['currently-reading']})` :
+                     statusFilter === 'want-to-read' ? `Want to Read (${statusCounts['want-to-read']})` :
                      statusFilter === 'not-started' ? `${t('statusNotStarted')} (${statusCounts['not-started']})` : 
                      statusFilter === 'in-progress' ? `${t('statusInProgress')} (${statusCounts['in-progress']})` : 
                      statusFilter === 'not-completed' ? `${t('statusInProgress')} (${statusCounts['not-completed']})` :
                      statusFilter === 'completed' ? `${t('statusCompleted')} (${statusCounts.completed})` :
-                     statusFilter === 'offline-ready' ? `${t('savedOffline')} (${statusCounts['offline-ready']})` : `${t('allStatuses')} (${statusCounts.all})`}
+                     statusFilter === 'offline-ready' ? `${t('savedOffline')} (${statusCounts['offline-ready']})` : `${t('allStatuses')} (7)`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[184px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
-                  <SelectItem value="all">{t('allStatuses')} ({statusCounts.all})</SelectItem>
+                  <SelectItem value="all">{t('allStatuses')} (7)</SelectItem>
                   <SelectItem value="currently-reading">{t('statusCurrentlyReading')} ({statusCounts['currently-reading']})</SelectItem>
+                  <SelectItem value="want-to-read">Want to Read ({statusCounts['want-to-read']})</SelectItem>
                   <SelectItem value="not-started">{t('statusNotStarted')} ({statusCounts['not-started']})</SelectItem>
                   <SelectItem value="in-progress">{t('statusInProgress')} ({statusCounts['in-progress']})</SelectItem>
                   <SelectItem value="not-completed">{t('statusNotStarted')} / {t('statusInProgress')} ({statusCounts['not-completed']})</SelectItem>
@@ -3942,6 +4012,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 </SelectContent>
               </Select>
 
+              {(() => {
+                const selectableGenres = genres.filter((genre) => (genreCounts.byGenre[genre] || 0) > 0);
+                return (
               <Select
                 value={selectedGenre || "All Genres"}
                 onValueChange={(value) => setSelectedGenre(value === "All Genres" ? null : value)}
@@ -3952,23 +4025,23 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     ? "bg-[#1a1714] border-[#2e2822] text-[#ece6dd] shadow-xs"
                     : "light-vellum-btn"
                 )}>
-                  <SelectValue placeholder={`${t('allGenres')} (${genreCounts.all})`}>
+                  <SelectValue placeholder={`${t('allGenres')} (${selectableGenres.length})`}>
                     {selectedGenre
                       ? `${selectedGenre} (${genreCounts.byGenre[selectedGenre] || 0})`
-                      : `${t('allGenres')} (${genreCounts.all})`}
+                      : `${t('allGenres')} (${selectableGenres.length})`}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[185px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
-                  <SelectItem value="All Genres">{t('allGenres')} ({genreCounts.all})</SelectItem>
-                  {genres
-                    .filter((genre) => (genreCounts.byGenre[genre] || 0) > 0)
-                    .map((genre) => (
+                  <SelectItem value="All Genres">{t('allGenres')} ({selectableGenres.length})</SelectItem>
+                  {selectableGenres.map((genre) => (
                       <SelectItem key={genre} value={genre}>
                         {genre} ({genreCounts.byGenre[genre] || 0})
                       </SelectItem>
                     ))}
                 </SelectContent>
               </Select>
+                );
+              })()}
 
               <AuthorFilterDropdown
                 authors={authors}
@@ -4274,6 +4347,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             const isAvailable = novel.available !== false;
             const isPinned = pinnedIdSet.has(novel.id);
             const isCurrentlyReading = currentlyReadingIdSet.has(novel.id);
+            const isWantToRead = wantToReadIdSet.has(novel.id);
             const editionVersion: BookVersion =
               novel.allowedVersions && !novel.allowedVersions.includes('unabridged')
                 ? 'abridged'
@@ -4324,6 +4398,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               isAvailable,
               isPinned,
               isCurrentlyReading,
+              isWantToRead,
               isCompleted,
               isContextMenuOpen: contextMenu?.novel.id === novel.id,
               editionVersion,
@@ -4338,6 +4413,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
               greatestBooksScore,
               canTogglePin: Boolean(onTogglePin),
               canToggleCurrentlyReading: Boolean(onToggleCurrentlyReading),
+              canToggleWantToRead: Boolean(onToggleWantToRead),
               canOpenProgress: Boolean(onOpenProgress),
               canOpenBookmarks: Boolean(onOpenBookmarksForNovel),
               importQueueNote: importQueueNotesByNovelId[novel.id],

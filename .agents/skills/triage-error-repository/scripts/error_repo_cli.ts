@@ -78,8 +78,16 @@ function getApiTransport(flags: Record<string, string | boolean>): {
   baseUrl: string;
   token: string;
 } | null {
-  const baseUrl = (strFlag(flags, "url") || process.env.ERROR_REPO_URL || "").replace(/\/+$/, "");
-  const token = strFlag(flags, "token") || process.env.ERROR_REPO_TOKEN || "";
+  const token =
+    strFlag(flags, "token") ||
+    process.env.ERROR_REPO_TOKEN ||
+    process.env.ADMIN_SERVICE_TOKEN ||
+    "";
+  const rawBaseUrl =
+    strFlag(flags, "url") ||
+    process.env.ERROR_REPO_URL ||
+    (token ? "https://www.novelnavigator.app" : "");
+  const baseUrl = rawBaseUrl.replace(/\/+$/, "");
   if (baseUrl && token) {
     return { baseUrl, token };
   }

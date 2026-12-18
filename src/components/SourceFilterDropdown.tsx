@@ -151,7 +151,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
 
   const triggerLabel = useMemo(() => {
     if (!hasActiveFilter) {
-      return `${t('allSources')} (${sourceCounts.all})`;
+      return `${t('allSources')} (${activeCatalogKeys.length})`;
     }
     if (isAllPdSelected && !isAdaptationSelected) {
       return `${t('publicDomain')} (${sourceCounts.publicDomain})`;
@@ -163,6 +163,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
     return `${t('sourcesCount', { count: selectedSources.length })} (${selectedMatchTotal})`;
   }, [
     hasActiveFilter,
+    activeCatalogKeys.length,
     isAllPdSelected,
     isAdaptationSelected,
     selectedSources,
@@ -310,7 +311,7 @@ export const SourceFilterDropdown: React.FC<SourceFilterDropdownProps> = ({
                   isDarkMode ? 'text-[#9c9284]' : 'text-[#5b4027]',
                 )}
               >
-                ({sourceCounts.all})
+                ({activeCatalogKeys.length})
               </span>
             </button>
 

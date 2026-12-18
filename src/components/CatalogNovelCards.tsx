@@ -6,6 +6,8 @@ import {
   Play,
   BarChart3,
   Bookmark as BookmarkIcon,
+  BookmarkPlus,
+  BookmarkCheck,
   Highlighter,
 } from 'lucide-react';
 import type { BookVersion, NovelMetadata } from '../types';
@@ -86,6 +88,7 @@ export interface CatalogCardHandlers {
   onBeginReading?: (novelId: string, version: BookVersion, viewMode?: 'visual' | 'stacked') => void;
   onTogglePin?: (novelId: string) => void;
   onToggleCurrentlyReading?: (novelId: string) => void;
+  onToggleWantToRead?: (novelId: string) => void;
   onOpenProgress?: (novelId: string) => void;
   onOpenBookmarksForNovel?: (novelId: string, tab: 'bookmarks' | 'highlights') => void;
   schedulePrefetch: (novelId: string, version: BookVersion) => void;
@@ -102,6 +105,7 @@ export interface CatalogNovelCardProps {
   isAvailable: boolean;
   isPinned: boolean;
   isCurrentlyReading: boolean;
+  isWantToRead: boolean;
   isCompleted: boolean;
   isContextMenuOpen: boolean;
   editionVersion: BookVersion;
@@ -116,6 +120,7 @@ export interface CatalogNovelCardProps {
   greatestBooksScore: number | null;
   canTogglePin: boolean;
   canToggleCurrentlyReading: boolean;
+  canToggleWantToRead: boolean;
   canOpenProgress: boolean;
   canOpenBookmarks: boolean;
   importQueueNote?: string;
@@ -130,6 +135,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
     isAvailable,
     isPinned,
     isCurrentlyReading,
+    isWantToRead,
     isCompleted,
     isContextMenuOpen,
     editionVersion,
@@ -143,6 +149,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
     greatestBooksScore,
     canTogglePin,
     canToggleCurrentlyReading,
+    canToggleWantToRead,
     canOpenProgress,
     canOpenBookmarks,
     importQueueNote,
@@ -211,8 +218,8 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
               )
           )}
         >
-          {/* Top-Right Quick Actions (Pin & Currently Reading Toggle) */}
-          {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
+          {/* Top-Right Quick Actions (Pin, Want to Read & Currently Reading Toggle) */}
+          {isAvailable && (canTogglePin || canToggleWantToRead || canToggleCurrentlyReading) && (
             <div className="absolute top-1.5 right-2 flex items-center gap-0.5 z-10">
               {canTogglePin && (
                 <button
@@ -236,6 +243,42 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
                   )}
                 >
                   <Pin className={cn("w-3.5 h-3.5", isPinned && "fill-current")} />
+                </button>
+              )}
+              {canToggleWantToRead && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handlersRef.current.onToggleWantToRead?.(novel.id);
+                  }}
+                  aria-label={
+                    isWantToRead
+                      ? `Remove ${novel.title} from Want to Read`
+                      : `Add ${novel.title} to Want to Read`
+                  }
+                  aria-pressed={isWantToRead}
+                  title={
+                    isWantToRead
+                      ? 'Want to Read (click to remove)'
+                      : 'Add to Want to Read'
+                  }
+                  className={cn(
+                    "p-1 rounded-md transition-colors cursor-pointer",
+                    isWantToRead
+                      ? isDarkMode
+                        ? "text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25"
+                        : "text-emerald-800 bg-emerald-100/90 hover:bg-emerald-200/80"
+                      : isDarkMode
+                        ? "text-slate-400 hover:text-white hover:bg-white/10"
+                        : "text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]"
+                  )}
+                >
+                  {isWantToRead ? (
+                    <BookmarkCheck className="w-3.5 h-3.5" />
+                  ) : (
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                  )}
                 </button>
               )}
               {canToggleCurrentlyReading && (
@@ -318,7 +361,7 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
           {/* Book Metadata, Progress & Quick Actions */}
           <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
             <div className="min-w-0">
-              <div className="pr-14 flex items-center gap-1.5 min-w-0">
+              <div className="pr-20 flex items-center gap-1.5 min-w-0">
                 <h3 className="font-serif font-bold text-sm leading-tight truncate">
                   {displayTitle}
                 </h3>
@@ -519,6 +562,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
     isAvailable,
     isPinned,
     isCurrentlyReading,
+    isWantToRead,
     isCompleted,
     isContextMenuOpen,
     editionVersion,
@@ -530,6 +574,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
     highlightCount,
     canTogglePin,
     canToggleCurrentlyReading,
+    canToggleWantToRead,
     canOpenProgress,
     canOpenBookmarks,
     importQueueNote,
@@ -641,7 +686,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
               {displayTitle}
             </h3>
 
-            {isAvailable && (canTogglePin || canToggleCurrentlyReading) && (
+            {isAvailable && (canTogglePin || canToggleWantToRead || canToggleCurrentlyReading) && (
               <div className="flex items-center gap-0.5 shrink-0 -mr-1">
                 {canTogglePin && (
                   <button
@@ -665,6 +710,43 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     )}
                   >
                     <Pin className={cn('w-3.5 h-3.5', isPinned && 'fill-current')} />
+                  </button>
+                )}
+
+                {canToggleWantToRead && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlersRef.current.onToggleWantToRead?.(novel.id);
+                    }}
+                    aria-label={
+                      isWantToRead
+                        ? `Remove ${novel.title} from Want to Read`
+                        : `Add ${novel.title} to Want to Read`
+                    }
+                    aria-pressed={isWantToRead}
+                    title={
+                      isWantToRead
+                        ? 'Want to Read (click to remove)'
+                        : 'Add to Want to Read'
+                    }
+                    className={cn(
+                      'p-1 rounded-md transition-colors cursor-pointer',
+                      isWantToRead
+                        ? isDarkMode
+                          ? 'text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25'
+                          : 'text-emerald-800 bg-emerald-100/80 hover:bg-emerald-200/80'
+                        : isDarkMode
+                          ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
+                          : 'text-[#422f1d] hover:text-[#1b1109] hover:bg-black/5',
+                    )}
+                  >
+                    {isWantToRead ? (
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                    ) : (
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                    )}
                   </button>
                 )}
 
@@ -886,6 +968,7 @@ export const CatalogNovelCoverItem: React.FC<CatalogNovelCardProps> = React.memo
     isDarkMode,
     isAvailable,
     isPinned,
+    isWantToRead,
     isContextMenuOpen,
     editionVersion,
     showCoverImage,
@@ -967,6 +1050,14 @@ export const CatalogNovelCoverItem: React.FC<CatalogNovelCardProps> = React.memo
             />
           )}
           <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+          {isWantToRead && (
+            <span
+              title="Want to Read"
+              className="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center rounded-md bg-emerald-700/90 text-white p-1 shadow-sm ring-1 ring-white/25 pointer-events-none"
+            >
+              <BookmarkCheck className="w-3 h-3" />
+            </span>
+          )}
         </button>
       </div>
     );

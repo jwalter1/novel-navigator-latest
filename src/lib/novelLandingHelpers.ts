@@ -155,6 +155,7 @@ export function getGreatestBooksScoreBucket(score: number | null): GreatestBooks
 
 export const STATUS_GROUP_BUCKETS = [
   { id: 'status-currently-reading', label: 'Currently Reading' },
+  { id: 'status-want-to-read', label: 'Want to Read' },
   { id: 'status-in-progress', label: 'In Progress' },
   { id: 'status-not-started', label: 'Not Started' },
   { id: 'status-completed', label: 'Completed' },

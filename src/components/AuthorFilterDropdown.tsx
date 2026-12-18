@@ -157,13 +157,18 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
     }
   };
 
+  const selectableAuthorCount = useMemo(
+    () => authors.filter((author) => (authorCounts.byAuthor[author] ?? 0) > 0).length,
+    [authors, authorCounts.byAuthor],
+  );
+
   const selectedCount = selectedAuthor
     ? authorCounts.byAuthor[selectedAuthor] ?? 0
-    : authorCounts.all;
+    : selectableAuthorCount;
 
   const triggerLabel = selectedAuthor
     ? `${selectedAuthor} (${selectedCount})`
-    : `${t('allAuthors')} (${authorCounts.all})`;
+    : `${t('allAuthors')} (${selectableAuthorCount})`;
 
   return (
     <div
@@ -312,7 +317,7 @@ export const AuthorFilterDropdown: React.FC<AuthorFilterDropdownProps> = ({
                 const label = option ?? t('allAuthors');
                 const count =
                   option === null
-                    ? authorCounts.all
+                    ? selectableAuthorCount
                     : authorCounts.byAuthor[option] ?? 0;
 
                 return (

@@ -24,6 +24,8 @@ import {
   VolumeX,
   ChevronDown,
   Bookmark as BookmarkIcon,
+  BookmarkPlus,
+  BookmarkCheck,
   History,
   Image as ImageIcon,
   RefreshCw,
@@ -542,6 +544,8 @@ export default function App() {
     setCurrentlyReadingDismissedIds,
     currentlyReadingInitialized,
     setCurrentlyReadingInitialized,
+    wantToReadNovelIds,
+    setWantToReadNovelIds,
     isAudioEnabled,
     setIsAudioEnabled,
     isAudioLoading,
@@ -915,6 +919,7 @@ export default function App() {
     setCurrentlyReadingNovelIds,
     setCurrentlyReadingInitialized,
     setCurrentlyReadingDismissedIds,
+    setWantToReadNovelIds,
     setBookmarks,
     setHighlights,
     setProgressRefreshKey,
@@ -1623,6 +1628,17 @@ export default function App() {
       // Ignore storage write errors
     }
   }, [currentlyReadingInitialized]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "wantToReadNovelIds",
+        JSON.stringify(wantToReadNovelIds),
+      );
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [wantToReadNovelIds]);
 
   useEffect(() => {
     if (novel) {
@@ -8826,6 +8842,34 @@ Keep the response concise and formatted with markdown.`;
     });
   }, []);
 
+  const toggleWantToRead = useCallback((id: string) => {
+    setWantToReadNovelIds((prev) =>
+      prev.includes(id)
+        ? prev.filter((item) => item !== id)
+        : [id, ...prev.filter((item) => item !== id)].slice(0, 100),
+    );
+  }, []);
+
+  const removeFromWantToRead = useCallback((id: string) => {
+    setWantToReadNovelIds((prev) => prev.filter((item) => item !== id));
+  }, []);
+
+  const clearWantToRead = useCallback(() => {
+    setWantToReadNovelIds([]);
+  }, []);
+
+  const reorderWantToRead = useCallback((orderedIds: string[]) => {
+    setWantToReadNovelIds((prev) => {
+      const unique = Array.from(new Set(orderedIds));
+      const remaining = prev.filter((id) => !unique.includes(id));
+      const next = [...unique, ...remaining].slice(0, 100);
+      if (next.length === prev.length && next.every((id, i) => id === prev[i])) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
   const startGame = (options?: { skipAudioReset?: boolean }) => {
     if (!options?.skipAudioReset) {
       handleStopAudio();
@@ -8974,38 +9018,74 @@ Keep the response concise and formatted with markdown.`;
             </Button>
 
             {selectedNovelId && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => toggleCurrentlyReading(selectedNovelId)}
-                className={cn(
-                  "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-all cursor-pointer shrink-0",
-                  currentlyReadingNovelIds.includes(selectedNovelId)
-                    ? isDarkMode
-                      ? "bg-amber-500/20 border-amber-400/50 text-amber-300 hover:bg-amber-500/30"
-                      : "light-bronze-btn"
-                    : isDarkMode
-                      ? "bg-[#211c18] border-[#383027] text-[#cfc7bc] hover:bg-[#2c251f] hover:text-white"
-                      : "light-vellum-btn",
-                )}
-                title={
-                  currentlyReadingNovelIds.includes(selectedNovelId)
-                    ? t("removeFromCurrentlyReading")
-                    : t("addToCurrentlyReading")
-                }
-              >
-                {currentlyReadingNovelIds.includes(selectedNovelId) ? (
-                  <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                )}
-                <span>
-                  {currentlyReadingNovelIds.includes(selectedNovelId)
-                    ? t("currentlyReading")
-                    : t("markCurrentlyReading")}
-                </span>
-              </Button>
+              <div className="flex items-center gap-2 flex-wrap justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => toggleWantToRead(selectedNovelId)}
+                  aria-pressed={wantToReadNovelIds.includes(selectedNovelId)}
+                  className={cn(
+                    "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-all cursor-pointer shrink-0",
+                    wantToReadNovelIds.includes(selectedNovelId)
+                      ? isDarkMode
+                        ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-300 hover:bg-emerald-500/30"
+                        : "bg-emerald-700/15 border-emerald-700/50 text-emerald-900 hover:bg-emerald-700/25"
+                      : isDarkMode
+                        ? "bg-[#211c18] border-[#383027] text-[#cfc7bc] hover:bg-[#2c251f] hover:text-white"
+                        : "light-vellum-btn",
+                  )}
+                  title={
+                    wantToReadNovelIds.includes(selectedNovelId)
+                      ? "Remove from Want to Read"
+                      : "Add to Want to Read"
+                  }
+                >
+                  {wantToReadNovelIds.includes(selectedNovelId) ? (
+                    <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <BookmarkPlus className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {wantToReadNovelIds.includes(selectedNovelId)
+                      ? "Want to Read"
+                      : "Want to Read"}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => toggleCurrentlyReading(selectedNovelId)}
+                  aria-pressed={currentlyReadingNovelIds.includes(selectedNovelId)}
+                  className={cn(
+                    "h-8 px-3 text-[11px] font-sans font-semibold rounded-full flex items-center gap-1.5 transition-all cursor-pointer shrink-0",
+                    currentlyReadingNovelIds.includes(selectedNovelId)
+                      ? isDarkMode
+                        ? "bg-amber-500/20 border-amber-400/50 text-amber-300 hover:bg-amber-500/30"
+                        : "light-bronze-btn"
+                      : isDarkMode
+                        ? "bg-[#211c18] border-[#383027] text-[#cfc7bc] hover:bg-[#2c251f] hover:text-white"
+                        : "light-vellum-btn",
+                  )}
+                  title={
+                    currentlyReadingNovelIds.includes(selectedNovelId)
+                      ? t("removeFromCurrentlyReading")
+                      : t("addToCurrentlyReading")
+                  }
+                >
+                  {currentlyReadingNovelIds.includes(selectedNovelId) ? (
+                    <BookOpenCheck className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>
+                    {currentlyReadingNovelIds.includes(selectedNovelId)
+                      ? t("currentlyReading")
+                      : t("markCurrentlyReading")}
+                  </span>
+                </Button>
+              </div>
             )}
           </div>
           {!activeTitleMetadata && isNovelLoading ? (
@@ -10271,6 +10351,11 @@ Keep the response concise and formatted with markdown.`;
             onRemoveCurrentlyReading={removeFromCurrentlyReading}
             onClearCurrentlyReading={clearCurrentlyReading}
             onReorderCurrentlyReading={reorderCurrentlyReading}
+            wantToReadNovelIds={wantToReadNovelIds}
+            onToggleWantToRead={toggleWantToRead}
+            onRemoveWantToRead={removeFromWantToRead}
+            onClearWantToRead={clearWantToRead}
+            onReorderWantToRead={reorderWantToRead}
             availableNovelsFilters={availableNovelsFilters}
             onChangeAvailableNovelsFilters={handleChangeAvailableNovelsFilters}
             user={user}

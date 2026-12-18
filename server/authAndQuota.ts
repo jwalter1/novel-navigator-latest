@@ -5,6 +5,37 @@ import path from "path";
 import type { NextFunction, Request, Response } from "express";
 
 export const ADMIN_EMAIL = "jwalter1@gmail.com";
+export const ADMIN_SERVICE_EMAIL = "agent-service@novelnavigator.app";
+const MIN_ADMIN_SERVICE_TOKEN_LENGTH = 32;
+
+function extractAdminServiceTokenCandidate(req: Request): string | null {
+  const headerToken = req.headers["x-admin-service-token"];
+  if (typeof headerToken === "string" && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  return extractBearerToken(req);
+}
+
+/**
+ * Verifies a dedicated high-entropy admin service token (`ADMIN_SERVICE_TOKEN`)
+ * using constant-time SHA-256 digest comparison. Intended exclusively for
+ * server-to-server / automation CLI access to admin endpoints.
+ */
+export function verifyAdminServiceToken(req: Request): VerifiedAuthUser | null {
+  const expected = (process.env.ADMIN_SERVICE_TOKEN || "").trim();
+  if (expected.length < MIN_ADMIN_SERVICE_TOKEN_LENGTH) return null;
+  const candidate = extractAdminServiceTokenCandidate(req);
+  if (!candidate) return null;
+  const expectedDigest = crypto.createHash("sha256").update(expected).digest();
+  const candidateDigest = crypto.createHash("sha256").update(candidate).digest();
+  if (!crypto.timingSafeEqual(expectedDigest, candidateDigest)) return null;
+  return {
+    uid: "service-admin",
+    email: ADMIN_SERVICE_EMAIL,
+    emailVerified: true,
+    isAdmin: true,
+  };
+}
 
 export interface VerifiedAuthUser {
   uid: string;
@@ -247,6 +278,12 @@ export async function attachAuthUserMiddleware(
     return;
   }
   const token = extractBearerToken(req);
+  const serviceAdmin = verifyAdminServiceToken(req);
+  if (serviceAdmin) {
+    req.authUser = serviceAdmin;
+    next();
+    return;
+  }
   if (!token) {
     req.authUser = null;
     next();
@@ -269,8 +306,13 @@ export async function requireAdminMiddleware(
   next: NextFunction,
 ): Promise<void> {
   if (req.authUser === undefined) {
-    const token = extractBearerToken(req);
-    req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    const serviceAdmin = verifyAdminServiceToken(req);
+    if (serviceAdmin) {
+      req.authUser = serviceAdmin;
+    } else {
+      const token = extractBearerToken(req);
+      req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    }
   }
 
   if (!req.authUser) {
@@ -301,8 +343,13 @@ export async function requireVerifiedAuthMiddleware(
   next: NextFunction,
 ): Promise<void> {
   if (req.authUser === undefined) {
-    const token = extractBearerToken(req);
-    req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    const serviceAdmin = verifyAdminServiceToken(req);
+    if (serviceAdmin) {
+      req.authUser = serviceAdmin;
+    } else {
+      const token = extractBearerToken(req);
+      req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    }
   }
 
   if (!req.authUser) {
@@ -352,8 +399,13 @@ export async function guardS3AccessMiddleware(
   next: NextFunction,
 ): Promise<void> {
   if (req.authUser === undefined) {
-    const token = extractBearerToken(req);
-    req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    const serviceAdmin = verifyAdminServiceToken(req);
+    if (serviceAdmin) {
+      req.authUser = serviceAdmin;
+    } else {
+      const token = extractBearerToken(req);
+      req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    }
   }
 
   const fullPath = `${req.baseUrl || ""}${req.path}`.replace(/\/+$/, "");
@@ -649,8 +701,13 @@ export async function handleQuotaStatusRequest(
   res: Response,
 ): Promise<void> {
   if (req.authUser === undefined) {
-    const token = extractBearerToken(req);
-    req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    const serviceAdmin = verifyAdminServiceToken(req);
+    if (serviceAdmin) {
+      req.authUser = serviceAdmin;
+    } else {
+      const token = extractBearerToken(req);
+      req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
+    }
   }
 
   const now = new Date();

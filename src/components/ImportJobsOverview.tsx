@@ -32,6 +32,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  batchDeleteAndDisableInProcessBooks,
   clearHeadlessImportBatch,
   discardBookImportJob,
   fetchUnifiedImportOverview,
@@ -314,6 +315,9 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
   const [isRollingBackRectify, setIsRollingBackRectify] = useState(false);
   const [confirmDiscardJobId, setConfirmDiscardJobId] = useState<string | null>(null);
   const [confirmStopArchiveJobId, setConfirmStopArchiveJobId] = useState<string | null>(null);
+  const [confirmDeleteDisableKey, setConfirmDeleteDisableKey] = useState<string | null>(null);
+  const [confirmDeleteAllFailed, setConfirmDeleteAllFailed] = useState(false);
+  const [isDeletingAllFailed, setIsDeletingAllFailed] = useState(false);
   const [isBatchNoticeExpanded, setIsBatchNoticeExpanded] = useState(false);
   const [showInstanceBreakdown, setShowInstanceBreakdown] = useState(false);
   const [jobsPage, setJobsPage] = useState(1);
@@ -693,6 +697,62 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
       setErrorBanner(err?.message || `Failed to stop and archive "${job.title}".`);
     } finally {
       if (mountedRef.current) setJobBusy(stableKey, false);
+    }
+  };
+
+  const handleDeleteAndDisableJob = async (job: UnifiedImportJobDto) => {
+    const stableKey = getStableJobKey(job);
+    if (busyJobIds.has(stableKey)) return;
+    setJobBusy(stableKey, true);
+    setConfirmDeleteDisableKey(null);
+    setErrorBanner(null);
+    setNoticeBanner(null);
+    try {
+      await batchDeleteAndDisableInProcessBooks([
+        {
+          jobId: job.jobId,
+          novelId: job.novelId,
+          title: job.title,
+          author: job.author,
+        },
+      ]);
+      setNoticeBanner(
+        `Deleted and disabled "${job.title}" — removed from batch/history and marked unresumable.`,
+      );
+      void syncImportQueueFromCloud({ force: true });
+      await loadOverview(true, false);
+    } catch (err: any) {
+      setErrorBanner(err?.message || `Failed to delete and disable "${job.title}".`);
+    } finally {
+      if (mountedRef.current) setJobBusy(stableKey, false);
+    }
+  };
+
+  const handleDeleteAndDisableAllFailed = async () => {
+    const targets = filteredJobs
+      .filter((j) => j.status === "failed" || j.status === "cancelled")
+      .map((j) => ({
+        jobId: j.jobId,
+        novelId: j.novelId,
+        title: j.title,
+        author: j.author,
+      }));
+    if (targets.length === 0 || isDeletingAllFailed) return;
+    setIsDeletingAllFailed(true);
+    setConfirmDeleteAllFailed(false);
+    setErrorBanner(null);
+    setNoticeBanner(null);
+    try {
+      await batchDeleteAndDisableInProcessBooks(targets);
+      setNoticeBanner(
+        `Deleted and disabled ${targets.length} failed/stopped ${targets.length === 1 ? "job" : "jobs"} — removed from batch/history and marked unresumable.`,
+      );
+      void syncImportQueueFromCloud({ force: true });
+      await loadOverview(true, false);
+    } catch (err: any) {
+      setErrorBanner(err?.message || "Failed to delete and disable failed/stopped jobs.");
+    } finally {
+      if (mountedRef.current) setIsDeletingAllFailed(false);
     }
   };
 
@@ -1659,6 +1719,49 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
               </button>
             )}
           </div>
+          {statusFilter === "failed" && filteredJobs.length > 0 && (
+            confirmDeleteAllFailed ? (
+              <div className="inline-flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isDeletingAllFailed}
+                  onClick={() => void handleDeleteAndDisableAllFailed()}
+                  className="h-8 px-2.5 text-xs font-semibold rounded-lg bg-rose-700 hover:bg-rose-800 text-white whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {isDeletingAllFailed ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin mr-1" />
+                  ) : null}
+                  Confirm Delete &amp; Disable ({filteredJobs.length})
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAllFailed(false)}
+                  className={cn("text-xs px-1.5 py-1 cursor-pointer", mutedText)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isDeletingAllFailed || isRefreshing}
+                onClick={() => setConfirmDeleteAllFailed(true)}
+                title="Delete and disable all failed/stopped jobs shown in this tab so they are removed and never resumed"
+                className={cn(
+                  "h-8 px-2.5 text-xs rounded-lg gap-1.5 whitespace-nowrap shrink-0 cursor-pointer",
+                  isDarkMode
+                    ? "bg-rose-950/35 border-rose-800/50 text-rose-300 hover:bg-rose-950/60"
+                    : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100",
+                )}
+              >
+                <Ban className="w-3.5 h-3.5" />
+                <span>Delete &amp; Disable All ({filteredJobs.length})</span>
+              </Button>
+            )
+          )}
           <Button
             type="button"
             size="sm"
@@ -2052,7 +2155,13 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
               !currentBatchRunning &&
               (job.status === "failed" || job.status === "skipped");
 
+            const isFailedOrStopped =
+              job.status === "failed" || job.status === "cancelled";
+
+            const canDeleteAndDisable = isFailedOrStopped;
+
             const canStopAndArchive =
+              !isFailedOrStopped &&
               Boolean(job.jobId) &&
               !job.unresumable &&
               job.status !== "completed";
@@ -2311,6 +2420,53 @@ export const ImportJobsOverview: React.FC<ImportJobsOverviewProps> = ({
                         )}
                       </button>
                     )}
+
+                    {canDeleteAndDisable &&
+                      (confirmDeleteDisableKey === stableKey ? (
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteAndDisableJob(job)}
+                            className="h-7 px-2 text-[11px] font-semibold rounded-md bg-rose-700 hover:bg-rose-800 text-white whitespace-nowrap cursor-pointer"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="w-3 h-3 animate-spin mr-1" />
+                            ) : null}
+                            Confirm Delete &amp; Disable
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDisableKey(null)}
+                            className={cn("text-[11px] px-1.5 py-1 cursor-pointer", mutedText)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setConfirmDiscardJobId(null);
+                            setConfirmStopArchiveJobId(null);
+                            setConfirmDeleteDisableKey(stableKey);
+                          }}
+                          title="Delete this failed/stopped job from history & batches, mark it unresumable, and do not re-queue it"
+                          className={cn(
+                            "h-7 px-2 text-[11px] font-medium rounded-md gap-1 whitespace-nowrap shrink-0 cursor-pointer",
+                            isDarkMode
+                              ? "bg-rose-950/30 border-rose-800/50 text-rose-300 hover:bg-rose-950/60"
+                              : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100",
+                          )}
+                        >
+                          <Ban className="w-3 h-3" />
+                          <span>Delete &amp; Disable</span>
+                        </Button>
+                      ))}
 
                     {canStopAndArchive &&
                       (confirmStopArchiveJobId === job.jobId ? (

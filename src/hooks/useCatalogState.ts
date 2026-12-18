@@ -62,6 +62,7 @@ export interface UseCatalogStateOptions {
   setCurrentlyReadingNovelIds: Dispatch<SetStateAction<string[]>>;
   setCurrentlyReadingInitialized: Dispatch<SetStateAction<boolean>>;
   setCurrentlyReadingDismissedIds: Dispatch<SetStateAction<string[]>>;
+  setWantToReadNovelIds: Dispatch<SetStateAction<string[]>>;
   setBookmarks: Dispatch<SetStateAction<Bookmark[]>>;
   setHighlights: Dispatch<SetStateAction<Highlight[]>>;
   setProgressRefreshKey: Dispatch<SetStateAction<number>>;
@@ -79,6 +80,7 @@ export function useCatalogState({
   setCurrentlyReadingNovelIds,
   setCurrentlyReadingInitialized,
   setCurrentlyReadingDismissedIds,
+  setWantToReadNovelIds,
   setBookmarks,
   setHighlights,
   setProgressRefreshKey,
@@ -392,6 +394,9 @@ export function useCatalogState({
               setCurrentlyReadingDismissedIds(
                 globalSettings.currentlyReadingDismissedIds,
               );
+            }
+            if (Array.isArray(globalSettings?.wantToReadNovelIds)) {
+              setWantToReadNovelIds(globalSettings.wantToReadNovelIds);
             }
             if (Array.isArray(globalSettings?.pinnedElevenLabsVoices)) {
               replacePinnedElevenLabsVoices(globalSettings.pinnedElevenLabsVoices);

@@ -10,6 +10,8 @@ import {
   Play,
   BarChart3,
   Bookmark as BookmarkIcon,
+  BookmarkPlus,
+  BookmarkCheck,
   Highlighter,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -32,13 +34,19 @@ export interface CrDragOverlayMetrics {
   initialY: number;
 }
 
+export type ReadingShelfTab = 'currently-reading' | 'want-to-read';
+
 export interface CurrentlyReadingShelfProps {
   isDarkMode: boolean;
+  activeShelfTab: ReadingShelfTab;
+  onSelectShelfTab: (tab: ReadingShelfTab) => void;
   isCurrentlyReadingCollapsed: boolean;
   toggleCurrentlyReadingCollapsed: () => void;
   currentlyReadingNovels: NovelMetadata[];
+  wantToReadNovels: NovelMetadata[];
   isOffline?: boolean;
   hiddenOfflineCount?: number;
+  hiddenOfflineWantToReadCount?: number;
   canReorderCurrentlyReading: boolean;
   draggingCrId: string | null;
   draggingCrPreviewIndex: number;
@@ -47,6 +55,8 @@ export interface CurrentlyReadingShelfProps {
   handleClearCurrentlyReading: () => void;
   onClearCurrentlyReading?: () => void;
   onRemoveCurrentlyReading?: (id: string) => void;
+  onClearWantToRead?: () => void;
+  onRemoveWantToRead?: (id: string) => void;
   crGridRef: React.RefObject<HTMLDivElement | null>;
   crSuppressClickUntilRef: React.MutableRefObject<number>;
   crFloatingOverlayRef: React.RefObject<HTMLDivElement | null>;
@@ -83,11 +93,15 @@ export interface CurrentlyReadingShelfProps {
 
 export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
   isDarkMode,
+  activeShelfTab,
+  onSelectShelfTab,
   isCurrentlyReadingCollapsed,
   toggleCurrentlyReadingCollapsed,
   currentlyReadingNovels,
+  wantToReadNovels,
   isOffline = false,
   hiddenOfflineCount = 0,
+  hiddenOfflineWantToReadCount = 0,
   canReorderCurrentlyReading,
   draggingCrId,
   draggingCrPreviewIndex,
@@ -96,6 +110,8 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
   handleClearCurrentlyReading,
   onClearCurrentlyReading,
   onRemoveCurrentlyReading,
+  onClearWantToRead,
+  onRemoveWantToRead,
   crGridRef,
   crSuppressClickUntilRef,
   crFloatingOverlayRef,
@@ -127,57 +143,154 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
 }) => {
   const { t } = useLanguage();
   const tr = useCachedTranslation();
+  const [confirmClearWantToRead, setConfirmClearWantToRead] = React.useState(false);
+
+  React.useEffect(() => {
+    setConfirmClearWantToRead(false);
+    setConfirmClearCurrentlyReading(false);
+  }, [activeShelfTab, setConfirmClearCurrentlyReading]);
+
+  const handleClearWantToRead = React.useCallback(() => {
+    setConfirmClearWantToRead(false);
+    if (onClearWantToRead) {
+      onClearWantToRead();
+    } else if (onRemoveWantToRead) {
+      for (const n of wantToReadNovels) {
+        onRemoveWantToRead(n.id);
+      }
+    }
+  }, [onClearWantToRead, onRemoveWantToRead, wantToReadNovels]);
+
+  const handleTabClick = (tab: ReadingShelfTab) => {
+    if (activeShelfTab === tab) {
+      toggleCurrentlyReadingCollapsed();
+    } else {
+      onSelectShelfTab(tab);
+      if (isCurrentlyReadingCollapsed) {
+        toggleCurrentlyReadingCollapsed();
+      }
+    }
+  };
+
   return (
     <section
-      aria-label={t('currentlyReading')}
+      aria-label={activeShelfTab === 'want-to-read' ? 'Want to Read' : t('currentlyReading')}
       className={cn(isCurrentlyReadingCollapsed ? "mb-7 md:mb-8" : "mb-9 md:mb-11")}
     >
       <div className={cn(
-        "flex items-center justify-between gap-2",
+        "flex items-center justify-between gap-2 flex-wrap",
         isCurrentlyReadingCollapsed ? "mb-0" : "mb-3.5",
         !isDarkMode && "light-on-paper"
       )}>
-        <button
-          type="button"
-          onClick={toggleCurrentlyReadingCollapsed}
-          aria-expanded={!isCurrentlyReadingCollapsed}
-          aria-controls="currently-reading-shelf-content"
-          title={isCurrentlyReadingCollapsed ? t('expand') : t('collapse')}
-          className={cn(
-            "group inline-flex items-center gap-2 -ml-1.5 px-1.5 py-0.5 rounded-md text-left transition-colors cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60",
-            isDarkMode
-              ? "hover:bg-white/[0.05]"
-              : "hover:bg-[#f4e8d2]/60"
-          )}
-        >
-          <ChevronRight
+        <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-wrap">
+          <button
+            type="button"
+            onClick={toggleCurrentlyReadingCollapsed}
+            aria-expanded={!isCurrentlyReadingCollapsed}
+            aria-controls="currently-reading-shelf-content"
+            title={isCurrentlyReadingCollapsed ? t('expand') : t('collapse')}
             className={cn(
-              "w-4 h-4 shrink-0 transition-transform duration-200",
-              !isCurrentlyReadingCollapsed && "rotate-90",
+              "inline-flex items-center justify-center p-1 -ml-1 rounded-md transition-colors cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60",
               isDarkMode
-                ? "text-slate-400 group-hover:text-amber-400"
-                : "text-[#382413] group-hover:text-[#7a4107]"
+                ? "text-slate-400 hover:text-amber-400 hover:bg-white/[0.05]"
+                : "text-[#382413] hover:text-[#7a4107] hover:bg-[#f4e8d2]/60"
             )}
-          />
-          <BookOpenCheck className="w-4 h-4 text-[#7c4308] dark:text-amber-400 shrink-0" />
-          <h2 className={cn(
-            "text-base md:text-lg font-serif font-bold",
-            isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
-          )}>
-            {t('currentlyReading')}
-          </h2>
-          {currentlyReadingNovels.length > 0 && (
-            <span className={cn(
-              "text-xs font-sans tabular-nums",
-              isDarkMode ? "text-slate-400" : "text-[#382413] font-medium"
-            )}>
-              · {currentlyReadingNovels.length}
-            </span>
-          )}
-        </button>
+          >
+            <ChevronRight
+              className={cn(
+                "w-4 h-4 shrink-0 transition-transform duration-200",
+                !isCurrentlyReadingCollapsed && "rotate-90"
+              )}
+            />
+          </button>
+
+          <div role="tablist" aria-label="Reading shelves" className="inline-flex items-center gap-1 sm:gap-2">
+            <button
+              type="button"
+              role="tab"
+              id="shelf-tab-currently-reading"
+              aria-selected={activeShelfTab === 'currently-reading'}
+              aria-controls="currently-reading-shelf-content"
+              onClick={() => handleTabClick('currently-reading')}
+              className={cn(
+                "group inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-left transition-all cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 border",
+                activeShelfTab === 'currently-reading'
+                  ? isDarkMode
+                    ? "bg-amber-500/12 border-amber-500/35 text-[#ece6dd]"
+                    : "bg-[#f4e8d2]/85 border-[#9c641d]/45 text-[#140b04] shadow-xs"
+                  : isDarkMode
+                    ? "border-transparent text-slate-400 hover:text-[#ece6dd] hover:bg-white/[0.05]"
+                    : "border-transparent text-[#5a3d22] hover:text-[#140b04] hover:bg-[#f4e8d2]/55"
+              )}
+            >
+              <BookOpenCheck
+                className={cn(
+                  "w-4 h-4 shrink-0",
+                  activeShelfTab === 'currently-reading'
+                    ? "text-[#7c4308] dark:text-amber-400"
+                    : "opacity-75"
+                )}
+              />
+              <span className="text-sm sm:text-base md:text-lg font-serif font-bold leading-none">
+                {t('currentlyReading')}
+              </span>
+              {currentlyReadingNovels.length > 0 && (
+                <span className={cn(
+                  "text-xs font-sans tabular-nums",
+                  activeShelfTab === 'currently-reading'
+                    ? isDarkMode ? "text-amber-300/90" : "text-[#7a4107] font-semibold"
+                    : isDarkMode ? "text-slate-500" : "text-[#5a3d22]"
+                )}>
+                  · {currentlyReadingNovels.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              id="shelf-tab-want-to-read"
+              aria-selected={activeShelfTab === 'want-to-read'}
+              aria-controls="currently-reading-shelf-content"
+              onClick={() => handleTabClick('want-to-read')}
+              className={cn(
+                "group inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-left transition-all cursor-pointer select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 border",
+                activeShelfTab === 'want-to-read'
+                  ? isDarkMode
+                    ? "bg-emerald-500/12 border-emerald-500/35 text-[#ece6dd]"
+                    : "bg-emerald-100/80 border-emerald-700/40 text-[#140b04] shadow-xs"
+                  : isDarkMode
+                    ? "border-transparent text-slate-400 hover:text-[#ece6dd] hover:bg-white/[0.05]"
+                    : "border-transparent text-[#5a3d22] hover:text-[#140b04] hover:bg-[#f4e8d2]/55"
+              )}
+            >
+              <BookmarkCheck
+                className={cn(
+                  "w-4 h-4 shrink-0",
+                  activeShelfTab === 'want-to-read'
+                    ? "text-emerald-800 dark:text-emerald-400"
+                    : "opacity-75"
+                )}
+              />
+              <span className="text-sm sm:text-base md:text-lg font-serif font-bold leading-none">
+                Want to Read
+              </span>
+              {wantToReadNovels.length > 0 && (
+                <span className={cn(
+                  "text-xs font-sans tabular-nums",
+                  activeShelfTab === 'want-to-read'
+                    ? isDarkMode ? "text-emerald-300/90" : "text-emerald-800 font-semibold"
+                    : isDarkMode ? "text-slate-500" : "text-[#5a3d22]"
+                )}>
+                  · {wantToReadNovels.length}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
         {!isCurrentlyReadingCollapsed && (
           <div className="flex items-center gap-2.5 flex-wrap justify-end">
-            {canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
+            {activeShelfTab === 'currently-reading' && canReorderCurrentlyReading && !confirmClearCurrentlyReading && (
               <span className={cn(
                 "inline-flex items-center gap-1.5 text-[11px] font-sans select-none transition-colors",
                 draggingCrId
@@ -194,7 +307,8 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                 </span>
               </span>
             )}
-            {currentlyReadingNovels.length > 0 &&
+            {activeShelfTab === 'currently-reading' &&
+              currentlyReadingNovels.length > 0 &&
               !draggingCrId &&
               (onClearCurrentlyReading || onRemoveCurrentlyReading) && (
                 confirmClearCurrentlyReading ? (
@@ -249,13 +363,273 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                   </button>
                 )
               )}
+            {activeShelfTab === 'want-to-read' &&
+              wantToReadNovels.length > 0 &&
+              (onClearWantToRead || onRemoveWantToRead) && (
+                confirmClearWantToRead ? (
+                  <div className="inline-flex items-center gap-1.5 font-sans text-xs">
+                    <span className={cn(
+                      "font-semibold",
+                      isDarkMode ? "text-red-400" : "text-red-800"
+                    )}>
+                      {t('confirmClear')} ({wantToReadNovels.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleClearWantToRead}
+                      className="px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {t('clearShelf')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearWantToRead(false)}
+                      className={cn(
+                        "px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                        isDarkMode
+                          ? "text-slate-300 hover:bg-white/10"
+                          : "light-vellum-btn border"
+                      )}
+                    >
+                      {t('cancel')}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (wantToReadNovels.length > 1) {
+                        setConfirmClearWantToRead(true);
+                      } else {
+                        handleClearWantToRead();
+                      }
+                    }}
+                    className={cn(
+                      "inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-sans font-medium border transition-colors cursor-pointer whitespace-nowrap",
+                      isDarkMode
+                        ? "border-[#2a2e38] bg-[#16181d] text-slate-400 hover:text-red-400 hover:border-red-500/40 hover:bg-red-500/10"
+                        : "light-vellum-btn hover:text-red-800 hover:border-red-400"
+                    )}
+                    aria-label={t('clearShelf')}
+                    title={t('clearShelf')}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>{t('clearShelf')}</span>
+                  </button>
+                )
+              )}
           </div>
         )}
       </div>
 
       {!isCurrentlyReadingCollapsed && (
-        <div id="currently-reading-shelf-content">
-          {currentlyReadingNovels.length === 0 ? (
+        <div
+          id="currently-reading-shelf-content"
+          role="tabpanel"
+          aria-labelledby={
+            activeShelfTab === 'want-to-read'
+              ? 'shelf-tab-want-to-read'
+              : 'shelf-tab-currently-reading'
+          }
+        >
+          {activeShelfTab === 'want-to-read' ? (
+            wantToReadNovels.length === 0 ? (
+              <div className={cn(
+                "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
+                isDarkMode
+                  ? "bg-[#16181d] border-[#292d36] text-slate-400"
+                  : "light-vellum-card text-[#2b1a0c]"
+              )}>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BookmarkPlus className="w-4 h-4 text-emerald-800 dark:text-emerald-400/80 shrink-0" />
+                  <span>
+                    {isOffline
+                      ? hiddenOfflineWantToReadCount > 0
+                        ? t('offlineHiddenShelfNote', { count: hiddenOfflineWantToReadCount })
+                        : t('noBooksOfflineTitle')
+                      : 'No books marked Want to Read yet. Click the bookmark icon on any book card or title page to save it for later.'}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  "grid gap-2.5",
+                  wantToReadNovels.length === 1
+                    ? "grid-cols-1 max-w-xl"
+                    : wantToReadNovels.length === 2
+                      ? "grid-cols-1 md:grid-cols-2"
+                      : "grid-cols-1 md:grid-cols-2 lg:grid-cols-3"
+                )}
+              >
+                {wantToReadNovels.map((wtrNovel) => {
+                  const activeEdition = novelActiveEdition[wtrNovel.id];
+                  const defaultVersion: BookVersion =
+                    wtrNovel.allowedVersions && !wtrNovel.allowedVersions.includes('unabridged')
+                      ? 'abridged'
+                      : 'unabridged';
+                  const editionVersion: BookVersion = activeEdition?.version || defaultVersion;
+                  const totalPages = activeEdition?.total && activeEdition.total > 0
+                    ? activeEdition.total
+                    : (novelPageProgress[wtrNovel.id]?.total || getNovelBookPageCount(wtrNovel.id, editionVersion));
+                  const readPages = activeEdition?.read ?? novelPageProgress[wtrNovel.id]?.read ?? 0;
+                  const percent = activeEdition?.percent ?? novelCompletions[wtrNovel.id] ?? 0;
+                  const isWtrCompleted = percent >= 100 || completedIdSet.has(wtrNovel.id);
+                  const displayWtrTitle = tr(wtrNovel.title);
+                  const showCoverImage = Boolean(wtrNovel.coverImage && !coverErrorIds[wtrNovel.id]);
+
+                  return (
+                    <div
+                      key={wtrNovel.id}
+                      onClick={() => onSelect(wtrNovel.id)}
+                      onMouseEnter={() => schedulePrefetch(wtrNovel.id, editionVersion)}
+                      onMouseLeave={cancelScheduledPrefetch}
+                      onPointerDown={() => triggerImmediatePrefetch(wtrNovel.id, editionVersion)}
+                      onContextMenu={(e) => handleCardContextMenu(e, wtrNovel)}
+                      className={cn(
+                        "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 border cursor-pointer transition-[box-shadow,border-color,background-color] duration-150",
+                        isDarkMode
+                          ? "bg-[#17191e] border-[#2a2e38] text-slate-100 shadow-xs hover:shadow-md hover:border-emerald-500/40"
+                          : "light-vellum-card-interactive text-[#1b1109]"
+                      )}
+                    >
+                      {onRemoveWantToRead && (
+                        <div className="absolute top-2 right-2 flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveWantToRead(wtrNovel.id);
+                            }}
+                            aria-label={`Remove ${wtrNovel.title} from Want to Read`}
+                            title="Remove from Want to Read"
+                            className={cn(
+                              "p-1 rounded-md transition-colors cursor-pointer",
+                              isDarkMode
+                                ? "text-slate-400 hover:text-white hover:bg-white/10"
+                                : "text-[#5c4126] hover:text-[#1b1109] hover:bg-[#5c3d1e]/10"
+                            )}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Mini Cover */}
+                      <button
+                        type="button"
+                        draggable={false}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelect(wtrNovel.id);
+                        }}
+                        className="relative w-14 sm:w-16 aspect-[2/3] rounded-lg overflow-hidden shrink-0 shadow-sm ring-1 ring-black/10 dark:ring-white/10 cursor-pointer text-left"
+                        style={{ backgroundColor: wtrNovel.accentColor }}
+                        aria-label={`Open ${wtrNovel.title}`}
+                        title={buildCoverPremiseTooltip(
+                          wtrNovel,
+                          importQueueNotesByNovelId[wtrNovel.id],
+                          wtrNovel.available !== false,
+                        )}
+                      >
+                        <div className="w-full h-full flex flex-col items-center justify-center p-1.5 text-center">
+                          <span className="text-[6px] uppercase tracking-wider text-white/75 line-clamp-1 font-sans">
+                            {wtrNovel.author}
+                          </span>
+                          <span className="mt-0.5 text-[8.5px] font-serif font-bold text-white leading-tight line-clamp-3">
+                            {displayWtrTitle}
+                          </span>
+                        </div>
+                        {showCoverImage && (
+                          <LandingCoverImage
+                            src={wtrNovel.coverImage}
+                            alt={displayWtrTitle}
+                            priority
+                            coverRefreshVersion={coverRefreshVersion}
+                            className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 pointer-events-none select-none"
+                            onError={() =>
+                              setCoverErrorIds((prev) =>
+                                prev[wtrNovel.id] ? prev : { ...prev, [wtrNovel.id]: true }
+                              )
+                            }
+                          />
+                        )}
+                        <div className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+                      </button>
+
+                      {/* Book Details & Quick Actions */}
+                      <div className="flex-1 min-w-0 flex flex-col justify-between gap-1.5">
+                        <div className="pr-7 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h3 className="font-serif font-bold text-sm leading-tight truncate">
+                              {displayWtrTitle}
+                            </h3>
+                            <span className={cn(
+                              "shrink-0 text-[9px] uppercase tracking-wider font-semibold font-sans px-1.5 py-px rounded border leading-tight",
+                              isDarkMode
+                                ? "bg-[#111318] border-[#2c313b] text-slate-300"
+                                : "light-vellum-inset text-[#3d2817]"
+                            )}>
+                              {editionVersion === 'abridged' ? t('abridged') : t('unabridged')}
+                            </span>
+                          </div>
+                          <p className={cn(
+                            "text-[11px] font-sans truncate mt-0.5",
+                            isDarkMode ? "text-slate-400" : "text-[#4e3621]"
+                          )}>
+                            {wtrNovel.author}
+                            {wtrNovel.year ? ` · ${wtrNovel.year}` : ''}
+                            {totalPages > 0 ? ` · ${totalPages.toLocaleString()} ${totalPages === 1 ? t('page') : t('pages')}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center flex-wrap gap-1.5 font-sans">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onBeginReading) {
+                                onBeginReading(wtrNovel.id, editionVersion, 'stacked');
+                              } else {
+                                onSelect(wtrNovel.id);
+                              }
+                            }}
+                            className={cn(
+                              "h-6.5 px-2.5 text-[11px] font-semibold rounded-md gap-1 cursor-pointer border transition-all",
+                              isDarkMode
+                                ? "bg-amber-600 hover:bg-amber-700 border-transparent text-[#fffdf9]"
+                                : "light-bronze-btn"
+                            )}
+                          >
+                            <Play className="w-2.5 h-2.5 fill-current shrink-0" />
+                            <span>{isWtrCompleted ? t('readAgain') : readPages > 0 ? t('continueReading') : t('read')}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelect(wtrNovel.id);
+                            }}
+                            className={cn(
+                              "h-6.5 px-2 text-[11px] font-medium rounded-md cursor-pointer",
+                              isDarkMode
+                                ? "bg-[#1f2229] border-[#323744] text-slate-200 hover:bg-[#2a2f39]"
+                                : "light-vellum-btn"
+                            )}
+                          >
+                            {t('details')}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          ) : currentlyReadingNovels.length === 0 ? (
             <div className={cn(
               "rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 font-sans text-xs",
               isDarkMode

@@ -1,4 +1,5 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -766,15 +767,17 @@ Synopsis: ${description.slice(0, 500) || "Classic literary work."}`,
       const bucket = getS3Bucket();
       const rawBuffer = Buffer.from(generated.base64, "base64");
 
-      // Always write optimized progressive JPEG + compact thumbnail to local static-media for instant loading
-      const coversDir = path.join(staticMediaDir, "images", "covers");
-      const thumbsDir = path.join(coversDir, "thumbs");
-      fs.mkdirSync(thumbsDir, { recursive: true });
-      const tmpInPath = path.join(coversDir, `.tmp-${novelId}-${Date.now()}.img`);
-      const localJpgPath = path.join(coversDir, `${novelId}.jpg`);
-      const localThumbPath = path.join(thumbsDir, `${novelId}.jpg`);
+      // Optimize progressive JPEG + compact thumbnail in os.tmpdir() so read-only
+      // container mounts (e.g. /app/static-media on Cloud Run) never fail with EACCES.
       const coverVersion = Date.now();
       const coverUrl = `/images/covers/${novelId}.jpg?v=${coverVersion}`;
+      const tmpPrefix = path.join(os.tmpdir(), `cover-${novelId}-${coverVersion}`);
+      const tmpInPath = `${tmpPrefix}.in.img`;
+      const tmpOutJpgPath = `${tmpPrefix}.out.jpg`;
+      const tmpOutThumbPath = `${tmpPrefix}.thumb.jpg`;
+
+      let jpgBuffer: Buffer = rawBuffer;
+      let thumbBuffer: Buffer | null = null;
 
       try {
         fs.writeFileSync(tmpInPath, rawBuffer);
@@ -789,10 +792,13 @@ Synopsis: ${description.slice(0, 500) || "Classic literary work."}`,
           "Plane",
           "-quality",
           "78",
-          localJpgPath,
+          tmpOutJpgPath,
         ]);
+        if (fs.existsSync(tmpOutJpgPath)) {
+          jpgBuffer = fs.readFileSync(tmpOutJpgPath);
+        }
         await execFileAsync("convert", [
-          localJpgPath,
+          tmpOutJpgPath,
           "-resize",
           "180x270>",
           "-strip",
@@ -802,53 +808,75 @@ Synopsis: ${description.slice(0, 500) || "Classic literary work."}`,
           "Plane",
           "-quality",
           "72",
-          localThumbPath,
+          tmpOutThumbPath,
         ]);
+        if (fs.existsSync(tmpOutThumbPath)) {
+          thumbBuffer = fs.readFileSync(tmpOutThumbPath);
+        }
       } catch (optErr) {
         console.warn(
-          `[Cover Gen] ImageMagick optimize failed for ${novelId}, writing raw JPEG fallback:`,
+          `[Cover Gen] ImageMagick optimize failed for ${novelId}, using raw JPEG fallback:`,
           optErr,
         );
-        fs.writeFileSync(localJpgPath, rawBuffer);
+        jpgBuffer = rawBuffer;
+        thumbBuffer = null;
       } finally {
-        try {
-          if (fs.existsSync(tmpInPath)) fs.unlinkSync(tmpInPath);
-        } catch {
-          // Ignore cleanup errors
+        for (const p of [tmpInPath, tmpOutJpgPath, tmpOutThumbPath]) {
+          try {
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+          } catch {
+            // Ignore cleanup errors
+          }
         }
       }
 
+      // Best-effort local static-media mirror (writable in local dev; read-only in Cloud Run container)
+      const coversDir = path.join(staticMediaDir, "images", "covers");
+      const thumbsDir = path.join(coversDir, "thumbs");
+      const localJpgPath = path.join(coversDir, `${novelId}.jpg`);
+      const localThumbPath = path.join(thumbsDir, `${novelId}.jpg`);
+      let localWriteSucceeded = false;
+      try {
+        fs.mkdirSync(thumbsDir, { recursive: true });
+        fs.writeFileSync(localJpgPath, jpgBuffer);
+        fs.writeFileSync(localThumbPath, thumbBuffer ?? jpgBuffer);
+        localWriteSucceeded = true;
+      } catch (localErr) {
+        if (!client || !bucket) {
+          throw localErr;
+        }
+        console.warn(
+          `[Cover Gen] Local static-media mirror skipped for ${novelId} (using S3):`,
+          localErr instanceof Error ? localErr.message : String(localErr),
+        );
+      }
+
       if (client && bucket) {
-        const uploads: Promise<unknown>[] = [];
-        if (fs.existsSync(localJpgPath)) {
-          uploads.push(
-            client.send(
-              new PutObjectCommand({
-                Bucket: bucket,
-                Key: `covers/${novelId}.jpg`,
-                Body: fs.readFileSync(localJpgPath),
-                ContentType: "image/jpeg",
-                CacheControl: "public, max-age=2592000",
-              }),
-            ),
-          );
-        }
-        if (fs.existsSync(localThumbPath)) {
-          uploads.push(
-            client.send(
-              new PutObjectCommand({
-                Bucket: bucket,
-                Key: `covers/thumbs/${novelId}.jpg`,
-                Body: fs.readFileSync(localThumbPath),
-                ContentType: "image/jpeg",
-                CacheControl: "public, max-age=2592000",
-              }),
-            ),
-          );
-        }
+        const uploads: Promise<unknown>[] = [
+          client.send(
+            new PutObjectCommand({
+              Bucket: bucket,
+              Key: `covers/${novelId}.jpg`,
+              Body: jpgBuffer,
+              ContentType: "image/jpeg",
+              CacheControl: "public, max-age=2592000",
+            }),
+          ),
+          client.send(
+            new PutObjectCommand({
+              Bucket: bucket,
+              Key: `covers/thumbs/${novelId}.jpg`,
+              Body: thumbBuffer ?? jpgBuffer,
+              ContentType: "image/jpeg",
+              CacheControl: "public, max-age=2592000",
+            }),
+          ),
+        ];
         await Promise.all(uploads);
         invalidateS3CoverCache(`covers/${novelId}`);
         invalidateS3CoverCache(`covers/thumbs/${novelId}`);
+      } else if (!localWriteSucceeded) {
+        throw new Error("Cover could not be persisted to S3 or local disk.");
       }
 
       try {

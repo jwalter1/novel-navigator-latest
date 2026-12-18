@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, BookOpen } from 'lucide-react';
+import { ExternalLink, BookOpen, BookmarkCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { CatalogNovelCardProps } from './CatalogNovelCards';
 import { LandingCoverImage } from './CatalogNovelCards';
@@ -70,6 +70,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
     isDarkMode,
     isAvailable,
     isPinned,
+    isWantToRead,
     isContextMenuOpen,
     editionVersion,
     showCoverImage,
@@ -601,6 +602,14 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCardProps> = React.
                 />
               )}
               <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
+              {isWantToRead && (
+                <span
+                  title="Want to Read"
+                  className="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center rounded-md bg-emerald-700/90 text-white p-1 shadow-sm ring-1 ring-white/25 pointer-events-none"
+                >
+                  <BookmarkCheck className="w-3 h-3" />
+                </span>
+              )}
             </div>
 
             {/* BACK FACE: Hardcover Dust-Jacket Inside Fold (lazily mounted on first hover/focus) */}

@@ -32,6 +32,7 @@ export interface UserSettings {
 export type NovelStatusFilterOption =
   | 'all'
   | 'currently-reading'
+  | 'want-to-read'
   | 'not-started'
   | 'in-progress'
   | 'not-completed'
@@ -81,6 +82,7 @@ export const DEFAULT_AVAILABLE_NOVELS_FILTERS: AvailableNovelsFilters = {
 const VALID_STATUS_FILTERS = new Set<string>([
   'all',
   'currently-reading',
+  'want-to-read',
   'not-started',
   'in-progress',
   'not-completed',
@@ -202,6 +204,7 @@ export interface GlobalSettings {
   currentlyReadingNovelIds?: string[];
   currentlyReadingDismissedIds?: string[];
   currentlyReadingInitialized?: boolean;
+  wantToReadNovelIds?: string[];
   pinnedElevenLabsVoices?: PinnedElevenLabsVoice[];
   elevenLabsVoiceTags?: VoiceTagsMap;
   typography?: 'serif' | 'sans';

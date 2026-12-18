@@ -7329,6 +7329,7 @@ async function stopAndArchiveUnresumableJobInternal(
   deps: BookImportPipelineDeps,
   jobId: string,
   reasonMessage?: string,
+  options?: { skipRequeue?: boolean },
 ): Promise<{ job: ImportJobSnapshot; archived: boolean; unresumable: boolean }> {
   if (!SAFE_JOB_ID_RE.test(jobId)) {
     throw new PipelineHttpError(400, "Invalid job ID");
@@ -7463,7 +7464,17 @@ async function stopAndArchiveUnresumableJobInternal(
   ).catch(() => {});
 
   // Return non-reimport queue item back to "queued" so it isn't left stranded in "In Process"
-  if (!plan.isReimport) {
+  // unless the caller explicitly deleted & disabled the entry (skipRequeue: true).
+  if (options?.skipRequeue) {
+    if (
+      plan.queueItemId &&
+      !plan.queueItemId.startsWith("inproc_") &&
+      !plan.queueItemId.startsWith("reimported_") &&
+      !plan.queueItemId.startsWith("archived_lib_")
+    ) {
+      await deleteImportQueueItemFromNeon(plan.queueItemId).catch(() => {});
+    }
+  } else if (!plan.isReimport) {
     await markImportQueueMatchingBookQueuedInNeon({
       queueItemId: plan.queueItemId,
       title: plan.title,
@@ -10830,7 +10841,8 @@ export function registerBookImportRoutes(
             await stopAndArchiveUnresumableJobInternal(
               deps,
               t.jobId,
-              "Deleted and disabled by admin from In Process tab.",
+              "Deleted and disabled by admin.",
+              { skipRequeue: true },
             ).catch(() => {});
           }
           if (

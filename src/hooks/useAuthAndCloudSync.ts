@@ -150,6 +150,7 @@ export function useAuthAndCloudSync({
   const currentlyReadingInitialized = useReaderStore(
     (s) => s.currentlyReadingInitialized,
   );
+  const wantToReadNovelIds = useReaderStore((s) => s.wantToReadNovelIds);
   const readingSpeed = useReaderStore((s) => s.readingSpeed);
   const isAudioEnabled = useReaderStore((s) => s.isAudioEnabled);
   const isAutoAdvance = useReaderStore((s) => s.isAutoAdvance);
@@ -296,6 +297,9 @@ export function useAuthAndCloudSync({
             readerStore.setCurrentlyReadingDismissedIds(
               globalSettings.currentlyReadingDismissedIds,
             );
+          }
+          if (Array.isArray(globalSettings.wantToReadNovelIds)) {
+            readerStore.setWantToReadNovelIds(globalSettings.wantToReadNovelIds);
           }
           if (Array.isArray(globalSettings.pinnedElevenLabsVoices)) {
             replacePinnedElevenLabsVoices(globalSettings.pinnedElevenLabsVoices);
@@ -829,6 +833,7 @@ export function useAuthAndCloudSync({
         currentlyReadingNovelIds: currentlyReadingNovelIds.slice(0, 50),
         currentlyReadingDismissedIds: currentlyReadingDismissedIds.slice(0, 50),
         currentlyReadingInitialized,
+        wantToReadNovelIds: wantToReadNovelIds.slice(0, 100),
         pinnedElevenLabsVoices: pinnedElevenLabsVoices.slice(0, 50),
         elevenLabsVoiceTags,
         typography: readerTypography,
@@ -847,6 +852,7 @@ export function useAuthAndCloudSync({
     currentlyReadingNovelIds,
     currentlyReadingDismissedIds,
     currentlyReadingInitialized,
+    wantToReadNovelIds,
     pinnedElevenLabsVoices,
     elevenLabsVoiceTags,
     readerTypography,
