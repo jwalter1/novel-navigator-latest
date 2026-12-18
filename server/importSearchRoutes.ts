@@ -448,7 +448,7 @@ export function registerImportSearchRoutes(
             try {
               const aiRes = await Promise.race([
                 gAI.models.generateContent({
-                  model: "gemini-4-hydrogen",
+                  model: "gemini-helium",
                   contents: `A user searched for a book title or author in a library catalog and may have misspelled it: "${rawQuery}".
 Return the single most likely correctly spelled book title (just the title, no extra commentary).`,
                   config: {

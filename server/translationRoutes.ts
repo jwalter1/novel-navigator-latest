@@ -162,7 +162,7 @@ export function registerTranslationRoutes(
 
       const response = await deps.withGeminiRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: [
             `Translate every entry in the JSON array below into natural, literary ${languageName}.`,
             contextLine,

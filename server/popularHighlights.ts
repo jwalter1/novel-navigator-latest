@@ -561,7 +561,7 @@ CRITICAL RULES:
 
       try {
         const response = await ai.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: prompt,
           config: {
             tools: [{ googleSearch: {} }],
@@ -590,7 +590,7 @@ CRITICAL RULES:
         // If grounded response wasn't valid JSON (rare formatting drift), convert it cleanly to JSON
         if (parsedItems.length === 0 && rawText.trim().length > 20) {
           const repairRes = await ai.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: `Extract the verbatim book quotes from the text below into a JSON array matching the schema.\n\n${rawText.slice(0, 24000)}`,
             config: {
               responseMimeType: "application/json",
@@ -746,7 +746,7 @@ ${passageDigest}`;
 
       try {
         const response = await ai.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: prompt,
           config: {
             responseMimeType: "application/json",

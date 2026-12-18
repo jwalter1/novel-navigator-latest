@@ -4129,7 +4129,7 @@ export async function executeBackgroundStoryboardPlan(params: {
 
 /**
  * Hands-free Straight-Through Storyboard Pipeline:
- * 1. Directs the chapter/novel storyboard with Gemini (`gemini-4-hydrogen`),
+ * 1. Directs the chapter/novel storyboard with Gemini (`gemini-helium`),
  *    optionally orchestrating progressive Nano Banana 3 Layer 0 + transparent overlays.
  * 2. Immediately persists the directed plan as a resumable checkpoint.
  * 3. Executes the directed storyboard end-to-end with circuit-breaker protection,

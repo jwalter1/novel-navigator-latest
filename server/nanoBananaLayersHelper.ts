@@ -685,7 +685,7 @@ const DIRECTOR_QA_RESPONSE_SCHEMA = {
 };
 
 /**
- * Multimodal Gemini Director Visual QA pass (`gemini-4-hydrogen`): inspects a composited
+ * Multimodal Gemini Director Visual QA pass (`gemini-helium`): inspects a composited
  * stage image against the intended story beat and active layer stack, returning either
  * approval (`passed: true`) or a surgical single-layer repair instruction.
  */
@@ -733,7 +733,7 @@ export async function reviewCompositeWithGeminiDirector(options: {
 
   const response = await withGeminiRetry(() =>
     gAI.models.generateContent({
-      model: "gemini-4-hydrogen",
+      model: "gemini-helium",
       contents: {
         parts: [
           {

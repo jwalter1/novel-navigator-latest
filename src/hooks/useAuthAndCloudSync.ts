@@ -45,6 +45,12 @@ import {
   syncReadingHistoryFromCloud,
 } from "../services/readingHistoryService";
 import { setActiveBookInterestUser } from "../services/bookInterestService";
+import {
+  applyCloudShelfStoreState,
+  getShelfStoreState,
+  setActiveShelfUser,
+  subscribeToShelves,
+} from "../services/shelfService";
 import { setActiveSyncOutboxUser } from "../services/syncOutboxService";
 import {
   setActiveImportQueueUser,
@@ -172,6 +178,13 @@ export function useAuthAndCloudSync({
 
   const isAdmin = useMemo(() => isAdminUser(user), [user]);
   const [isAuthResolved, setIsAuthResolved] = useState(false);
+  const [shelvesStateVersion, setShelvesStateVersion] = useState(0);
+
+  useEffect(() => {
+    return subscribeToShelves(() => {
+      setShelvesStateVersion((v) => v + 1);
+    });
+  }, []);
 
   useEffect(() => {
     void import("../lib/nativeAuth")
@@ -196,6 +209,7 @@ export function useAuthAndCloudSync({
       setActiveReadingSessionsUser(nextUid);
       setActiveReadingHistoryUser(nextUid);
       setActiveBookInterestUser(nextUid);
+      setActiveShelfUser(nextUid);
       setActiveSyncOutboxUser(nextUid);
       setActiveImportQueueUser(currentUser ?? null);
 
@@ -304,6 +318,9 @@ export function useAuthAndCloudSync({
           }
           if (Array.isArray(globalSettings.wantToReadNovelIds)) {
             readerStore.setWantToReadNovelIds(globalSettings.wantToReadNovelIds);
+          }
+          if (globalSettings.shelvesState && typeof globalSettings.shelvesState === "object") {
+            applyCloudShelfStoreState(globalSettings.shelvesState);
           }
           if (Array.isArray(globalSettings.pinnedElevenLabsVoices)) {
             replacePinnedElevenLabsVoices(globalSettings.pinnedElevenLabsVoices);
@@ -838,6 +855,7 @@ export function useAuthAndCloudSync({
         currentlyReadingDismissedIds: currentlyReadingDismissedIds.slice(0, 50),
         currentlyReadingInitialized,
         wantToReadNovelIds: wantToReadNovelIds.slice(0, 100),
+        shelvesState: getShelfStoreState(),
         pinnedElevenLabsVoices: pinnedElevenLabsVoices.slice(0, 50),
         elevenLabsVoiceTags,
         typography: readerTypography,
@@ -857,6 +875,7 @@ export function useAuthAndCloudSync({
     currentlyReadingDismissedIds,
     currentlyReadingInitialized,
     wantToReadNovelIds,
+    shelvesStateVersion,
     pinnedElevenLabsVoices,
     elevenLabsVoiceTags,
     readerTypography,

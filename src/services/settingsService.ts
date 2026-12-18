@@ -2,6 +2,7 @@ import { apiFetch } from '../lib/apiAuthFetch';
 import { isAppOffline } from './offlineModeService';
 import type { PinnedElevenLabsVoice } from './pinnedVoicesService';
 import type { VoiceTagsMap } from './voiceTagsService';
+import type { ShelfStoreState } from './shelfService';
 import {
   ALL_NOVEL_SOURCE_KEYS,
   VALID_NOVEL_SOURCE_KEYS,
@@ -205,6 +206,7 @@ export interface GlobalSettings {
   currentlyReadingDismissedIds?: string[];
   currentlyReadingInitialized?: boolean;
   wantToReadNovelIds?: string[];
+  shelvesState?: ShelfStoreState;
   pinnedElevenLabsVoices?: PinnedElevenLabsVoice[];
   elevenLabsVoiceTags?: VoiceTagsMap;
   typography?: 'serif' | 'sans';

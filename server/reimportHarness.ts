@@ -9,7 +9,7 @@
  *     character sprites (`novels/<id>/sprites/<charId>.jpg`), existing characters & valid
  *     ElevenLabs voice assignments, curated metadata/premise/scores, and stale asset counts.
  *  2. `parseSourceWithAdaptiveValidation()` — spec-driven API source-structure parser:
- *     evaluates the heuristic split, and if needed calls `gemini-4-hydrogen` to emit a
+ *     evaluates the heuristic split, and if needed calls `gemini-helium` to emit a
  *     deterministic line-indexed chapter/body spec, slices the original text verbatim,
  *     validates word retention / empty chapters / mega-chapters / boilerplate, and retries
  *     up to `MAX_SOURCE_PARSE_ROUNDS` (2) times with targeted failure feedback.
@@ -962,7 +962,7 @@ function sliceLinesWithSpec(
  * Adaptive source-structure parse -> validate -> reparse loop.
  *
  * Evaluates the fast heuristic split first; if validation fails (or synthetic chunking was
- * triggered on a long book), invokes `gemini-4-hydrogen` to produce a deterministic
+ * triggered on a long book), invokes `gemini-helium` to produce a deterministic
  * line-number parsing spec, slices the original text verbatim, validates the split, and
  * retries up to `MAX_SOURCE_PARSE_ROUNDS` (2) times with exact failure feedback.
  * Always returns the highest-scoring split so it can never degrade a clean heuristic split.
@@ -1060,7 +1060,7 @@ ${outline}`;
         },
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: prompt,
             config: {
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   Pin,
   BookOpen,
@@ -9,6 +10,12 @@ import {
   BookmarkPlus,
   BookmarkCheck,
   Highlighter,
+  MoreHorizontal,
+  Check,
+  ChevronRight,
+  CheckCircle2,
+  Ban,
+  Folder,
 } from 'lucide-react';
 import type { BookVersion, NovelMetadata } from '../types';
 import { Button } from '@/components/ui/button';
@@ -20,6 +27,12 @@ import { buildCoverPremiseTooltip } from '../lib/novelLandingHelpers';
 import { TruncatedBlurbTooltip, textEndsWithEllipsis } from './TruncatedBlurbTooltip';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useCachedTranslation } from '../hooks/useTranslatedTexts';
+import {
+  getSubShelves,
+  getTopLevelShelves,
+  type ShelfDefinition,
+} from '../services/shelfService';
+import { endBookHtmlDrag, startBookHtmlDrag } from '../lib/shelfDragDrop';
 
 // Retained for backwards compatibility with callers that check loaded cover URLs.
 export const LOADED_LANDING_COVER_URLS = new Set<string>();
@@ -89,6 +102,9 @@ export interface CatalogCardHandlers {
   onTogglePin?: (novelId: string) => void;
   onToggleCurrentlyReading?: (novelId: string) => void;
   onToggleWantToRead?: (novelId: string) => void;
+  onToggleBookInShelf?: (shelfId: string, novelId: string) => void;
+  getShelves?: () => ShelfDefinition[];
+  isBookOnShelf?: (shelfId: string, novelId: string) => boolean;
   onOpenProgress?: (novelId: string) => void;
   onOpenBookmarksForNovel?: (novelId: string, tab: 'bookmarks' | 'highlights') => void;
   schedulePrefetch: (novelId: string, version: BookVersion) => void;
@@ -126,6 +142,333 @@ export interface CatalogNovelCardProps {
   importQueueNote?: string;
   handlersRef: React.RefObject<CatalogCardHandlers>;
 }
+
+interface CatalogCardOptionsMenuProps {
+  novel: NovelMetadata;
+  isDarkMode: boolean;
+  isPinned: boolean;
+  isCurrentlyReading: boolean;
+  isWantToRead: boolean;
+  canTogglePin: boolean;
+  canToggleCurrentlyReading: boolean;
+  canToggleWantToRead: boolean;
+  handlersRef: React.RefObject<CatalogCardHandlers>;
+}
+
+const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
+  novel,
+  isDarkMode,
+  isPinned,
+  isCurrentlyReading,
+  isWantToRead,
+  canTogglePin,
+  canToggleCurrentlyReading,
+  canToggleWantToRead,
+  handlersRef,
+}) => {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const [expandedParentIds, setExpandedParentIds] = React.useState<Record<string, boolean>>({});
+  const [menuPos, setMenuPos] = React.useState<{ top: number; left: number } | null>(null);
+  const [, forceRender] = React.useReducer((c: number) => c + 1, 0);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !menuRef.current?.contains(target) &&
+        !triggerRef.current?.contains(target)
+      ) {
+        setIsOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    const handleScroll = () => setIsOpen(false);
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScroll, true);
+    };
+  }, [isOpen]);
+
+  const toggleMenu = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isOpen) {
+      setIsOpen(false);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const menuW = 220;
+      const menuH = 270;
+      const left = Math.max(
+        10,
+        Math.min(rect.right - menuW, window.innerWidth - menuW - 10),
+      );
+      const top =
+        rect.bottom + 6 + menuH <= window.innerHeight - 10
+          ? rect.bottom + 6
+          : rect.top - menuH - 6 >= 10
+            ? rect.top - menuH - 6
+            : Math.max(10, window.innerHeight - menuH - 10);
+      setMenuPos({ top, left });
+    }
+    setIsOpen(true);
+  };
+
+  const shelves = isOpen ? handlersRef.current.getShelves?.() ?? [] : [];
+  const visibleTopShelves = getTopLevelShelves(shelves, false);
+  const hasHighlight = isPinned || isCurrentlyReading || isWantToRead;
+
+  const checkOnShelf = (shelfId: string): boolean => {
+    if (handlersRef.current.isBookOnShelf) {
+      return handlersRef.current.isBookOnShelf(shelfId, novel.id);
+    }
+    if (shelfId === 'currently-reading') return isCurrentlyReading;
+    if (shelfId === 'want-to-read') return isWantToRead;
+    return shelves.find((s) => s.id === shelfId)?.novelIds.includes(novel.id) ?? false;
+  };
+
+  const handleToggleShelf = (shelfId: string) => {
+    if (handlersRef.current.onToggleBookInShelf) {
+      handlersRef.current.onToggleBookInShelf(shelfId, novel.id);
+    } else if (shelfId === 'currently-reading') {
+      handlersRef.current.onToggleCurrentlyReading?.(novel.id);
+    } else if (shelfId === 'want-to-read') {
+      handlersRef.current.onToggleWantToRead?.(novel.id);
+    }
+    forceRender();
+  };
+
+  const renderIcon = (shelfId: string, active: boolean) => {
+    switch (shelfId) {
+      case 'currently-reading':
+        return active ? (
+          <BookOpenCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+        ) : (
+          <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+        );
+      case 'want-to-read':
+        return active ? (
+          <BookmarkCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+        ) : (
+          <BookmarkPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+        );
+      case 'done-reading':
+        return <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />;
+      case 'did-not-finish':
+        return <Ban className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
+      default:
+        return <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={toggleMenu}
+        aria-haspopup="menu"
+        aria-expanded={isOpen}
+        aria-label={`Options for ${novel.title}`}
+        title="Pin & Add to Shelf options"
+        className={cn(
+          'relative p-1 rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
+          isOpen
+            ? isDarkMode
+              ? 'bg-amber-500/20 text-amber-200'
+              : 'bg-[#e6d2b0] text-[#1b1109]'
+            : hasHighlight
+              ? isDarkMode
+                ? 'text-amber-300 bg-amber-500/12 hover:bg-amber-500/22'
+                : 'text-[#7a4107] bg-amber-100/80 hover:bg-amber-200/80'
+              : isDarkMode
+                ? 'text-slate-400 hover:text-white hover:bg-white/10'
+                : 'text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]',
+        )}
+      >
+        <MoreHorizontal className="w-4 h-4" />
+        {hasHighlight && (
+          <span
+            aria-hidden="true"
+            className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-amber-500"
+          />
+        )}
+      </button>
+
+      {isOpen &&
+        menuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={`Shelf and quick options for ${novel.title}`}
+            onClick={(e) => e.stopPropagation()}
+            style={{ top: menuPos.top, left: menuPos.left }}
+            className={cn(
+              'fixed z-[240] w-56 max-h-[65vh] overflow-y-auto rounded-xl border shadow-2xl font-sans text-xs p-1.5 space-y-0.5 backdrop-blur-xl select-none',
+              isDarkMode
+                ? 'bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]'
+                : 'bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1b1109]',
+            )}
+          >
+            {canTogglePin && (
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={isPinned}
+                onClick={() => {
+                  handlersRef.current.onTogglePin?.(novel.id);
+                  setIsOpen(false);
+                }}
+                className={cn(
+                  'w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer',
+                  isDarkMode
+                    ? 'hover:bg-[#2a231c] text-[#ece6dd]'
+                    : 'hover:bg-[#e6d7be] text-[#1b1109]',
+                )}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Pin className={cn('w-3.5 h-3.5 text-amber-500 shrink-0', isPinned && 'fill-current')} />
+                  <span className="truncate">{isPinned ? 'Unpin from Top' : 'Pin to Top'}</span>
+                </span>
+                {isPinned && <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
+              </button>
+            )}
+
+            {(canToggleCurrentlyReading || canToggleWantToRead || visibleTopShelves.length > 0) && (
+              <>
+                {canTogglePin && (
+                  <div
+                    className={cn(
+                      'my-1 border-t',
+                      isDarkMode ? 'border-[#2e2822]' : 'border-[#e7e0d4]',
+                    )}
+                  />
+                )}
+                <div
+                  className={cn(
+                    'px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-widest',
+                    isDarkMode ? 'text-[#8c8173]' : 'text-[#7a7062]',
+                  )}
+                >
+                  Add to Shelf
+                </div>
+                {(visibleTopShelves.length > 0
+                  ? visibleTopShelves
+                  : [
+                      ...(canToggleCurrentlyReading
+                        ? [{ id: 'currently-reading', name: 'Currently Reading' }]
+                        : []),
+                      ...(canToggleWantToRead
+                        ? [{ id: 'want-to-read', name: 'Want to Read' }]
+                        : []),
+                    ]
+                ).map((shelf) => {
+                  const active = checkOnShelf(shelf.id);
+                  const subShelves =
+                    visibleTopShelves.length > 0
+                      ? getSubShelves(shelves, shelf.id, false)
+                      : [];
+                  const isSubExpanded = Boolean(expandedParentIds[shelf.id]);
+                  return (
+                    <div key={shelf.id}>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={active}
+                          onClick={() => handleToggleShelf(shelf.id)}
+                          className={cn(
+                            'flex-1 px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer min-w-0',
+                            isDarkMode
+                              ? 'hover:bg-[#2a231c] text-[#ece6dd]'
+                              : 'hover:bg-[#e6d7be] text-[#1b1109]',
+                          )}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            {renderIcon(shelf.id, active)}
+                            <span className="truncate">{shelf.name}</span>
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
+                        </button>
+                        {subShelves.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedParentIds((prev) => ({
+                                ...prev,
+                                [shelf.id]: !prev[shelf.id],
+                              }))
+                            }
+                            aria-label={`Toggle sub-shelves for ${shelf.name}`}
+                            className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+                          >
+                            <ChevronRight
+                              className={cn(
+                                'w-3.5 h-3.5 opacity-65 transition-transform',
+                                isSubExpanded && 'rotate-90',
+                              )}
+                            />
+                          </button>
+                        )}
+                      </div>
+                      {subShelves.length > 0 && isSubExpanded && (
+                        <div
+                          className={cn(
+                            'ml-4 pl-2 border-l space-y-0.5 my-0.5',
+                            isDarkMode ? 'border-[#383027]' : 'border-[#ddd5c8]',
+                          )}
+                        >
+                          {subShelves.map((sub) => {
+                            const subActive = checkOnShelf(sub.id);
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={subActive}
+                                onClick={() => handleToggleShelf(sub.id)}
+                                className={cn(
+                                  'w-full px-2 py-1 rounded-md flex items-center justify-between gap-2 text-left text-[11px] font-medium transition-colors cursor-pointer',
+                                  isDarkMode
+                                    ? 'hover:bg-[#2a231c] text-[#ece6dd]'
+                                    : 'hover:bg-[#e6d7be] text-[#1b1109]',
+                                )}
+                              >
+                                <span className="flex items-center gap-1.5 min-w-0">
+                                  <Folder className="w-3 h-3 text-amber-500/80 shrink-0" />
+                                  <span className="truncate">{sub.name}</span>
+                                </span>
+                                {subActive && (
+                                  <Check className="w-3 h-3 text-amber-500 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+};
 
 export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
   ({
@@ -192,6 +535,12 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
             if (isAvailable) handlersRef.current.triggerImmediatePrefetch(novel.id, editionVersion);
           }}
           onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+          draggable={isAvailable}
+          onDragStart={(e) => {
+            if (!isAvailable) return;
+            startBookHtmlDrag(e, novel.id, null);
+          }}
+          onDragEnd={endBookHtmlDrag}
           className={cn(
             "group relative h-full rounded-xl p-2.5 flex items-center gap-2.5 sm:gap-3 border transition-[box-shadow,border-color,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-700/80 focus-visible:ring-offset-2",
             isDarkMode
@@ -218,105 +567,20 @@ export const CatalogNovelCard: React.FC<CatalogNovelCardProps> = React.memo(
               )
           )}
         >
-          {/* Top-Right Quick Actions (Pin, Want to Read & Currently Reading Toggle) */}
+          {/* Top-Right Consolidated Expandable Options (Pin & Shelves) */}
           {isAvailable && (canTogglePin || canToggleWantToRead || canToggleCurrentlyReading) && (
             <div className="absolute top-1.5 right-2 flex items-center gap-0.5 z-10">
-              {canTogglePin && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handlersRef.current.onTogglePin?.(novel.id);
-                  }}
-                  aria-label={isPinned ? `Unpin ${novel.title}` : `Pin ${novel.title}`}
-                  aria-pressed={isPinned}
-                  title={isPinned ? 'Unpin from Top' : 'Pin to Top'}
-                  className={cn(
-                    "p-1 rounded-md transition-colors cursor-pointer",
-                    isPinned
-                      ? isDarkMode
-                        ? "text-amber-300 bg-amber-500/15 hover:bg-amber-500/25"
-                        : "text-amber-800 bg-amber-100/90 hover:bg-amber-200/80"
-                      : isDarkMode
-                        ? "text-slate-400 hover:text-white hover:bg-white/10"
-                        : "text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]"
-                  )}
-                >
-                  <Pin className={cn("w-3.5 h-3.5", isPinned && "fill-current")} />
-                </button>
-              )}
-              {canToggleWantToRead && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handlersRef.current.onToggleWantToRead?.(novel.id);
-                  }}
-                  aria-label={
-                    isWantToRead
-                      ? `Remove ${novel.title} from Want to Read`
-                      : `Add ${novel.title} to Want to Read`
-                  }
-                  aria-pressed={isWantToRead}
-                  title={
-                    isWantToRead
-                      ? 'Want to Read (click to remove)'
-                      : 'Add to Want to Read'
-                  }
-                  className={cn(
-                    "p-1 rounded-md transition-colors cursor-pointer",
-                    isWantToRead
-                      ? isDarkMode
-                        ? "text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25"
-                        : "text-emerald-800 bg-emerald-100/90 hover:bg-emerald-200/80"
-                      : isDarkMode
-                        ? "text-slate-400 hover:text-white hover:bg-white/10"
-                        : "text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]"
-                  )}
-                >
-                  {isWantToRead ? (
-                    <BookmarkCheck className="w-3.5 h-3.5" />
-                  ) : (
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              )}
-              {canToggleCurrentlyReading && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handlersRef.current.onToggleCurrentlyReading?.(novel.id);
-                  }}
-                  aria-label={
-                    isCurrentlyReading
-                      ? `Remove ${novel.title} from Currently Reading`
-                      : `Add ${novel.title} to Currently Reading`
-                  }
-                  aria-pressed={isCurrentlyReading}
-                  title={
-                    isCurrentlyReading
-                      ? 'Currently Reading (click to remove)'
-                      : 'Add to Currently Reading'
-                  }
-                  className={cn(
-                    "p-1 rounded-md transition-colors cursor-pointer",
-                    isCurrentlyReading
-                      ? isDarkMode
-                        ? "text-amber-300 bg-amber-500/15 hover:bg-amber-500/25"
-                        : "text-amber-800 bg-amber-100/90 hover:bg-amber-200/80"
-                      : isDarkMode
-                        ? "text-slate-400 hover:text-white hover:bg-white/10"
-                        : "text-[#4e3621] hover:text-[#241910] hover:bg-[#d9c6a8]"
-                  )}
-                >
-                  {isCurrentlyReading ? (
-                    <BookOpenCheck className="w-3.5 h-3.5" />
-                  ) : (
-                    <BookOpen className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              )}
+              <CatalogCardOptionsMenu
+                novel={novel}
+                isDarkMode={isDarkMode}
+                isPinned={isPinned}
+                isCurrentlyReading={isCurrentlyReading}
+                isWantToRead={isWantToRead}
+                canTogglePin={canTogglePin}
+                canToggleCurrentlyReading={canToggleCurrentlyReading}
+                canToggleWantToRead={canToggleWantToRead}
+                handlersRef={handlersRef}
+              />
             </div>
           )}
 
@@ -657,8 +921,14 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
           if (isAvailable) handlersRef.current.triggerImmediatePrefetch(novel.id, editionVersion);
         }}
         onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+        draggable={isAvailable}
+        onDragStart={(e) => {
+          if (!isAvailable) return;
+          startBookHtmlDrag(e, novel.id, null);
+        }}
+        onDragEnd={endBookHtmlDrag}
         className={cn(
-          'relative h-full p-4 border-r border-b flex flex-col justify-between gap-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-600/80 [content-visibility:auto] [contain-intrinsic-size:auto_148px]',
+          'relative h-full px-3 py-2 border-r border-b flex flex-col justify-between gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-amber-600/80 [content-visibility:auto] [contain-intrinsic-size:auto_96px]',
           isDarkMode ? 'border-[#26211c]' : 'border-[#8f6d43]/30',
           !isAvailable
             ? 'opacity-60 grayscale cursor-not-allowed'
@@ -679,7 +949,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
             <h3
               title={displayTitle}
               className={cn(
-                'font-serif font-bold text-[15px] leading-snug truncate whitespace-nowrap min-w-0 flex-1',
+                'font-serif font-bold text-[13.5px] leading-tight truncate whitespace-nowrap min-w-0 flex-1',
                 isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]',
               )}
             >
@@ -688,104 +958,17 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
 
             {isAvailable && (canTogglePin || canToggleWantToRead || canToggleCurrentlyReading) && (
               <div className="flex items-center gap-0.5 shrink-0 -mr-1">
-                {canTogglePin && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handlersRef.current.onTogglePin?.(novel.id);
-                    }}
-                    aria-label={isPinned ? `Unpin ${novel.title}` : `Pin ${novel.title}`}
-                    aria-pressed={isPinned}
-                    title={isPinned ? 'Unpin from Top' : 'Pin to Top'}
-                    className={cn(
-                      'p-1 rounded-md transition-colors cursor-pointer',
-                      isPinned
-                        ? isDarkMode
-                          ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
-                          : 'text-amber-700 bg-amber-100/80 hover:bg-amber-200/80'
-                        : isDarkMode
-                          ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                          : 'text-[#422f1d] hover:text-[#1b1109] hover:bg-black/5',
-                    )}
-                  >
-                    <Pin className={cn('w-3.5 h-3.5', isPinned && 'fill-current')} />
-                  </button>
-                )}
-
-                {canToggleWantToRead && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handlersRef.current.onToggleWantToRead?.(novel.id);
-                    }}
-                    aria-label={
-                      isWantToRead
-                        ? `Remove ${novel.title} from Want to Read`
-                        : `Add ${novel.title} to Want to Read`
-                    }
-                    aria-pressed={isWantToRead}
-                    title={
-                      isWantToRead
-                        ? 'Want to Read (click to remove)'
-                        : 'Add to Want to Read'
-                    }
-                    className={cn(
-                      'p-1 rounded-md transition-colors cursor-pointer',
-                      isWantToRead
-                        ? isDarkMode
-                          ? 'text-emerald-300 bg-emerald-500/15 hover:bg-emerald-500/25'
-                          : 'text-emerald-800 bg-emerald-100/80 hover:bg-emerald-200/80'
-                        : isDarkMode
-                          ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                          : 'text-[#422f1d] hover:text-[#1b1109] hover:bg-black/5',
-                    )}
-                  >
-                    {isWantToRead ? (
-                      <BookmarkCheck className="w-3.5 h-3.5" />
-                    ) : (
-                      <BookmarkPlus className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                )}
-
-                {canToggleCurrentlyReading && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handlersRef.current.onToggleCurrentlyReading?.(novel.id);
-                    }}
-                    aria-label={
-                      isCurrentlyReading
-                        ? `Remove ${novel.title} from Currently Reading`
-                        : `Add ${novel.title} to Currently Reading`
-                    }
-                    aria-pressed={isCurrentlyReading}
-                    title={
-                      isCurrentlyReading
-                        ? 'Currently Reading (click to remove)'
-                        : 'Add to Currently Reading'
-                    }
-                    className={cn(
-                      'p-1 rounded-md transition-colors cursor-pointer',
-                      isCurrentlyReading
-                        ? isDarkMode
-                          ? 'text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
-                          : 'text-amber-800 bg-amber-100/80 hover:bg-amber-200/80'
-                        : isDarkMode
-                          ? 'text-[#9c9284] hover:text-[#ece6dd] hover:bg-white/10'
-                          : 'text-[#422f1d] hover:text-[#1b1109] hover:bg-black/5',
-                    )}
-                  >
-                    {isCurrentlyReading ? (
-                      <BookOpenCheck className="w-3.5 h-3.5" />
-                    ) : (
-                      <BookOpen className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                )}
+                <CatalogCardOptionsMenu
+                  novel={novel}
+                  isDarkMode={isDarkMode}
+                  isPinned={isPinned}
+                  isCurrentlyReading={isCurrentlyReading}
+                  isWantToRead={isWantToRead}
+                  canTogglePin={canTogglePin}
+                  canToggleCurrentlyReading={canToggleCurrentlyReading}
+                  canToggleWantToRead={canToggleWantToRead}
+                  handlersRef={handlersRef}
+                />
               </div>
             )}
           </div>
@@ -793,7 +976,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
           <p
             title={[novel.author, novel.year, displayGenre].filter(Boolean).join(' · ')}
             className={cn(
-              'text-xs font-sans font-normal truncate mt-0.5 leading-snug tabular-nums',
+              'text-[11px] font-sans font-normal truncate mt-0.5 leading-tight tabular-nums',
               mutedText,
             )}
           >
@@ -808,7 +991,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
               isDarkMode={isDarkMode}
               as="p"
               className={cn(
-                'text-xs font-sans mt-1.5 leading-relaxed',
+                'text-[11px] font-sans mt-1 leading-snug line-clamp-1',
                 isDarkMode ? 'text-[#b5aba0]' : 'text-[#362415]',
               )}
             >
@@ -817,9 +1000,9 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
           )}
         </div>
 
-        <div className="flex items-end justify-between flex-wrap gap-x-3 gap-y-2 font-sans pt-0.5">
+        <div className="flex items-center justify-between flex-wrap gap-x-2 gap-y-1 font-sans">
           {isAvailable && (
-            <div className="flex items-center flex-wrap gap-1.5">
+            <div className="flex items-center flex-wrap gap-1">
               <Button
                 type="button"
                 size="sm"
@@ -831,7 +1014,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                     handlersRef.current.onSelect(novel.id);
                   }
                 }}
-                className="h-7 px-2.5 text-[11px] font-semibold bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-700 text-[#fffdf9] rounded-lg gap-1 cursor-pointer whitespace-nowrap"
+                className="h-6 px-2 text-[10.5px] font-semibold bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-700 text-[#fffdf9] rounded-md gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Play className="w-2.5 h-2.5 fill-current shrink-0" />
                 <span>
@@ -848,7 +1031,7 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                   handlersRef.current.onSelect(novel.id);
                 }}
                 className={cn(
-                  'h-7 px-2.5 text-[11px] font-medium rounded-lg cursor-pointer whitespace-nowrap',
+                  'h-6 px-2 text-[10.5px] font-medium rounded-md cursor-pointer whitespace-nowrap',
                   isDarkMode
                     ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
                     : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
@@ -868,13 +1051,13 @@ export const CatalogNovelListItem: React.FC<CatalogNovelCardProps> = React.memo(
                   }}
                   title={`${t('progress')} · ${displayTitle}`}
                   className={cn(
-                    'h-7 px-2.5 text-[11px] font-medium rounded-lg gap-1 cursor-pointer whitespace-nowrap',
+                    'h-6 px-2 text-[10.5px] font-medium rounded-md gap-1 cursor-pointer whitespace-nowrap',
                     isDarkMode
                       ? 'bg-[#1f1b17] border-[#342d26] text-[#ece6dd] hover:bg-[#2a241e]'
                       : 'bg-[#c5ac85] border-[#9b7d53] text-[#21150c] hover:bg-[#b2956a]',
                   )}
                 >
-                  <BarChart3 className="w-3 h-3 text-amber-700 dark:text-amber-500 shrink-0" />
+                  <BarChart3 className="w-2.5 h-2.5 text-amber-700 dark:text-amber-500 shrink-0" />
                   <span>{t('progress')}</span>
                 </Button>
               )}

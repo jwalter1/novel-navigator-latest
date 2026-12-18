@@ -2587,7 +2587,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
     const blueprintResp = await callGeminiWithRetry(
       () =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: blueprintPrompt,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -2706,7 +2706,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
       const draftResp = await callGeminiWithRetry(
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: draftPrompt,
             config: {
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -2827,7 +2827,7 @@ ${repairFeedback ? `\nTARGETED REPAIR REQUIREMENTS (fix ALL of these issues):\n$
 
       const chResp = await callGeminiWithRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Convert this literary chapter excerpt from "${plan.title}" into visual-novel scenes JSON.
 STRICT RULES:
 1. Preserve 100% of the verbatim prose/verse without summarizing, rewriting, or omitting sentences.
@@ -3310,7 +3310,7 @@ async function executeOneImportStep(
   // immediately (even across separate Cloud Run instances).
   await refreshTextAiModelSettingsIfStale({ force: true });
   const effectiveTextRoute = resolveEffectiveTextModel({
-    requestedModel: "gemini-4-hydrogen",
+    requestedModel: "gemini-helium",
     inImport: true,
     searchGrounded: false,
     imageCall: false,
@@ -3380,7 +3380,7 @@ async function executeOneImportStep(
 
       const metaResp = await callGeminiWithRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Produce rich literary catalog metadata as JSON for this book.
 Known hints: Title="${plan.title}", Author="${plan.author}", Year="${plan.year || ""}", Mode="${plan.options.bookMode}".
 ${existingPremise ? `Preserved Premise (keep consistent with this): "${existingPremise}"\n` : ""}Rules:
@@ -3602,7 +3602,7 @@ ${metaSample ? `Excerpt / Notes:\n${metaSample}` : "Use accurate literary knowle
 
       const charResp = await callGeminiWithRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Identify the main and recurring speaking characters in "${plan.title}" by ${plan.author} and return a Dramatis Personae JSON array (up to 22 characters).
 For each character provide:
 - id: lowercase snake_case slug (e.g. "captain_ahab")
@@ -4002,7 +4002,7 @@ ${charExcerpt ? `Excerpts / Notes:\n${charExcerpt}` : "Use canonical literary kn
           const abResp = await callGeminiWithRetry(
             () =>
               gAI.models.generateContent({
-                model: "gemini-4-hydrogen",
+                model: "gemini-helium",
                 contents: `Condense this chapter from "${plan.title}" into 1 concise visual-novel highlight scene (6 to 12 dialogue/narration entries) preserving iconic lines and tone.
 Allowed characterIds: [${charListText}].
 Scene title MUST be vivid and numeral-free.

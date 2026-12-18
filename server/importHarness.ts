@@ -1081,7 +1081,7 @@ export async function critiqueCoverWithVision(
       },
       () =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
       contents: [
         {
           role: "user",
@@ -1853,7 +1853,7 @@ export async function matchAndAuditElevenLabsVoices(
         },
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
         contents: `Audit the assigned ElevenLabs voices for "${context.title}" by ${context.author} (accent preference: ${preferredAccent}).
 Keep strong existing assignments (especially narrator "${DEFAULT_NARRATOR_VOICE.voiceName}" unless unsuitable). ONLY propose a replacement in "replacements" if an assigned voice has a novelty/gimmick name (e.g. cartoon, vampire, wizard, kids teacher, sleep/ASMR, ad promo), wrong gender, or clear age mismatch (e.g. old voice on young character). Every replacement voiceId MUST come from "Available Replacement Voices" and MUST be unique across the cast.
 
@@ -2450,7 +2450,7 @@ export async function matchAndAuditOriginalLanguageVoices(
           },
           () =>
             gAI.models.generateContent({
-              model: "gemini-4-hydrogen",
+              model: "gemini-helium",
               contents: `Audit the assigned ${langName} (${langCode}) ElevenLabs voice cast for "${context.title}" by ${context.author}.
 Keep strong native-language literary assignments. ONLY propose a replacement in "replacements" if an assigned voice has a novelty/gimmick name, wrong gender, clear age mismatch, or is clearly non-native when a better ${langName} voice exists in "Available Replacement Voices". Every replacement voiceId MUST come from "Available Replacement Voices" and MUST be unique across the ${langName} cast.
 

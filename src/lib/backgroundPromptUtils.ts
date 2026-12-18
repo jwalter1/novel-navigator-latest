@@ -162,7 +162,7 @@ export function buildTextGroundedImagePrompt(params: ScenePromptParams): string 
 }
 
 /**
- * Uses server-side Gemini (`gemini-4-hydrogen`) to translate literal scene/page prose
+ * Uses server-side Gemini (`gemini-helium`) to translate literal scene/page prose
  * and setting description into a focused, vivid visual prompt grounded in the exact text.
  * Falls back cleanly to `buildTextGroundedImagePrompt` on any error.
  */

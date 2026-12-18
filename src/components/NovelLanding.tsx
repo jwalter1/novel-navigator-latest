@@ -68,6 +68,20 @@ import {
   type BookInterestEvent,
   type SemanticSeedRecommendation,
 } from '../services/bookInterestService';
+import {
+  addBookToCustomShelf,
+  clearCustomShelfBooks,
+  createShelf,
+  deleteShelf,
+  getShelfStoreState,
+  removeBookFromCustomShelf,
+  reorderShelves,
+  setPromptOnExitReading,
+  setShelfHidden,
+  subscribeToShelves,
+  toggleBookInCustomShelf,
+  type ShelfStoreState,
+} from '../services/shelfService';
 import { PWAInstallButton } from './PWAInstallButton';
 
 import type { LibraryPassageJumpTarget, UnifiedSearchTab } from './LibrarySearchModal';
@@ -448,7 +462,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
   const INITIAL_VISIBLE_GROUPS = 6;
   const VISIBLE_GROUPS_BATCH = 6;
   const GROUP_GRID_PREVIEW_COUNT = 3;
-  const GROUP_LIST_PREVIEW_COUNT = 6;
+  const GROUP_LIST_PREVIEW_COUNT = 8;
   const GROUP_COVERS_PREVIEW_COUNT = 8;
   const GROUP_SMALL_COVERS_PREVIEW_COUNT = 12;
   const [visibleCardLimit, setVisibleCardLimit] = React.useState(INITIAL_VISIBLE_CARDS);
@@ -1027,13 +1041,21 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
     let left = contextMenu.x;
     if (left + menuWidth + margin > vw) {
-      left = Math.max(margin, contextMenu.x - menuWidth);
+      if (contextMenu.x - menuWidth >= margin) {
+        left = contextMenu.x - menuWidth;
+      } else {
+        left = Math.max(margin, vw - menuWidth - margin);
+      }
     }
     if (left < margin) left = margin;
 
     let top = contextMenu.y;
     if (top + menuHeight + margin > vh) {
-      top = Math.max(margin, contextMenu.y - menuHeight);
+      if (contextMenu.y - menuHeight >= margin) {
+        top = contextMenu.y - menuHeight;
+      } else {
+        top = Math.max(margin, vh - menuHeight - margin);
+      }
     }
     if (top < margin) top = margin;
 
@@ -1176,10 +1198,19 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     setIsArchivingBook(false);
     setBeginReadingSubmenu(null);
     setExpandedTouchVersion(null);
+    let x = e.clientX;
+    let y = e.clientY;
+    if (x === 0 && y === 0) {
+      const rect = (e.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+      if (rect) {
+        x = Math.round(rect.left + rect.width / 2);
+        y = Math.round(rect.top + Math.min(rect.height / 2, 48));
+      }
+    }
     setContextMenu({
       novel,
-      x: e.clientX,
-      y: e.clientY,
+      x,
+      y,
     });
   };
 
@@ -1387,6 +1418,132 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     [completedNovelIds],
   );
 
+  const [shelfStoreState, setShelfStoreState] = React.useState<ShelfStoreState>(() =>
+    getShelfStoreState(),
+  );
+  React.useEffect(() => {
+    setShelfStoreState(getShelfStoreState());
+    return subscribeToShelves(() => {
+      setShelfStoreState(getShelfStoreState());
+    });
+  }, [user?.uid]);
+
+  const isBookOnShelf = React.useCallback(
+    (shelfId: string, novelId: string): boolean => {
+      if (shelfId === 'currently-reading') return currentlyReadingNovelIds.includes(novelId);
+      if (shelfId === 'want-to-read') return wantToReadNovelIds.includes(novelId);
+      return (
+        shelfStoreState.shelves.find((s) => s.id === shelfId)?.novelIds.includes(novelId) ??
+        false
+      );
+    },
+    [currentlyReadingNovelIds, wantToReadNovelIds, shelfStoreState.shelves],
+  );
+
+  const handleRemoveBookFromShelf = React.useCallback(
+    (shelfId: string, novelId: string) => {
+      if (shelfId === 'currently-reading') {
+        if (onRemoveCurrentlyReading) {
+          onRemoveCurrentlyReading(novelId);
+        } else if (currentlyReadingNovelIds.includes(novelId)) {
+          onToggleCurrentlyReading?.(novelId);
+        }
+        return;
+      }
+      if (shelfId === 'want-to-read') {
+        if (onRemoveWantToRead) {
+          onRemoveWantToRead(novelId);
+        } else if (wantToReadNovelIds.includes(novelId)) {
+          onToggleWantToRead?.(novelId);
+        }
+        return;
+      }
+      removeBookFromCustomShelf(shelfId, novelId);
+    },
+    [
+      onRemoveCurrentlyReading,
+      onToggleCurrentlyReading,
+      currentlyReadingNovelIds,
+      onRemoveWantToRead,
+      onToggleWantToRead,
+      wantToReadNovelIds,
+    ],
+  );
+
+  const handleAddBookToShelf = React.useCallback(
+    (shelfId: string, novelId: string) => {
+      const targetDef = shelfStoreState.shelves.find((s) => s.id === shelfId);
+      // Prevent a book from being listed in both a parent shelf and one of its sub-shelves
+      if (targetDef?.parentId) {
+        handleRemoveBookFromShelf(targetDef.parentId, novelId);
+      } else if (targetDef && targetDef.parentId === null) {
+        for (const child of shelfStoreState.shelves) {
+          if (child.parentId === shelfId && child.novelIds.includes(novelId)) {
+            removeBookFromCustomShelf(child.id, novelId);
+          }
+        }
+      }
+
+      if (shelfId === 'currently-reading') {
+        if (!currentlyReadingNovelIds.includes(novelId)) {
+          onToggleCurrentlyReading?.(novelId);
+        }
+        return;
+      }
+      if (shelfId === 'want-to-read') {
+        if (!wantToReadNovelIds.includes(novelId)) {
+          onToggleWantToRead?.(novelId);
+        }
+        return;
+      }
+      addBookToCustomShelf(shelfId, novelId);
+    },
+    [
+      shelfStoreState.shelves,
+      handleRemoveBookFromShelf,
+      currentlyReadingNovelIds,
+      wantToReadNovelIds,
+      onToggleCurrentlyReading,
+      onToggleWantToRead,
+    ],
+  );
+
+  const handleToggleBookInShelf = React.useCallback(
+    (shelfId: string, novelId: string) => {
+      if (isBookOnShelf(shelfId, novelId)) {
+        handleRemoveBookFromShelf(shelfId, novelId);
+      } else {
+        handleAddBookToShelf(shelfId, novelId);
+      }
+    },
+    [isBookOnShelf, handleRemoveBookFromShelf, handleAddBookToShelf],
+  );
+
+  const handleDropBookOnShelf = React.useCallback(
+    (novelId: string, targetShelfId: string, sourceShelfId: string | null) => {
+      handleAddBookToShelf(targetShelfId, novelId);
+      if (sourceShelfId && sourceShelfId !== targetShelfId) {
+        handleRemoveBookFromShelf(sourceShelfId, novelId);
+      }
+    },
+    [handleAddBookToShelf, handleRemoveBookFromShelf],
+  );
+
+  const handleClearShelf = React.useCallback(
+    (shelfId: string) => {
+      if (shelfId === 'currently-reading') {
+        onClearCurrentlyReading?.();
+        return;
+      }
+      if (shelfId === 'want-to-read') {
+        onClearWantToRead?.();
+        return;
+      }
+      clearCustomShelfBooks(shelfId);
+    },
+    [onClearCurrentlyReading, onClearWantToRead],
+  );
+
   const catalogCardHandlersRef = React.useRef<CatalogCardHandlers>({
     onCardClick: () => {},
     onSelect,
@@ -1394,6 +1551,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     onTogglePin,
     onToggleCurrentlyReading,
     onToggleWantToRead,
+    onToggleBookInShelf: handleToggleBookInShelf,
+    getShelves: () => shelfStoreState.shelves,
+    isBookOnShelf,
     onOpenProgress,
     onOpenBookmarksForNovel,
     schedulePrefetch,
@@ -1418,6 +1578,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     onTogglePin,
     onToggleCurrentlyReading,
     onToggleWantToRead,
+    onToggleBookInShelf: handleToggleBookInShelf,
+    getShelves: () => shelfStoreState.shelves,
+    isBookOnShelf,
     onOpenProgress,
     onOpenBookmarksForNovel,
     schedulePrefetch,
@@ -2269,13 +2432,32 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
   const [activeShelfTab, setActiveShelfTab] = React.useState<ReadingShelfTab>(() => {
     try {
-      return localStorage.getItem('novelNavigator.activeShelfTab') === 'want-to-read'
-        ? 'want-to-read'
-        : 'currently-reading';
+      const saved = localStorage.getItem('novelNavigator.activeShelfTab');
+      return saved && saved.trim().length > 0 ? saved.trim() : 'currently-reading';
     } catch {
       return 'currently-reading';
     }
   });
+
+  const handleMoveWantToReadToCurrentlyReading = React.useCallback(
+    (id: string) => {
+      if (onToggleCurrentlyReading && !currentlyReadingIdSet.has(id)) {
+        onToggleCurrentlyReading(id);
+      }
+      if (onRemoveWantToRead) {
+        onRemoveWantToRead(id);
+      } else if (onToggleWantToRead && wantToReadIdSet.has(id)) {
+        onToggleWantToRead(id);
+      }
+    },
+    [
+      onToggleCurrentlyReading,
+      currentlyReadingIdSet,
+      onRemoveWantToRead,
+      onToggleWantToRead,
+      wantToReadIdSet,
+    ],
+  );
 
   const handleSelectShelfTab = React.useCallback((tab: ReadingShelfTab) => {
     setActiveShelfTab(tab);
@@ -2882,7 +3064,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
   const startCrPointerDrag = React.useCallback(
     (e: React.PointerEvent<HTMLElement>, novelId: string, fromHandle: boolean) => {
-      if (!canReorderCurrentlyReading) return;
+      if (!canReorderCurrentlyReading && !onRemoveCurrentlyReading && !onToggleCurrentlyReading) return;
       if (e.pointerType === 'mouse' && e.button !== 0) return;
 
       if (!fromHandle) {
@@ -3032,6 +3214,30 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         const wasDragging = session.phase === 'dragging';
         if (wasDragging) {
           crSuppressClickUntilRef.current = Date.now() + 260;
+          const elementsAtDrop =
+            typeof document.elementsFromPoint === 'function'
+              ? document.elementsFromPoint(ev.clientX, ev.clientY)
+              : [];
+          const dropShelfEl = elementsAtDrop.find((el) =>
+            el.closest?.('[data-shelf-drop-id]'),
+          )?.closest('[data-shelf-drop-id]') as HTMLElement | null;
+          const targetShelfId = dropShelfEl?.getAttribute('data-shelf-drop-id');
+          const hitRemoveZone = elementsAtDrop.some((el) =>
+            Boolean(el.closest?.('[data-shelf-remove-zone="true"]')),
+          );
+
+          if (targetShelfId && targetShelfId !== 'currently-reading') {
+            const draggedNovelId = session.novelId;
+            clearCrDragState();
+            handleDropBookOnShelf(draggedNovelId, targetShelfId, 'currently-reading');
+            return;
+          }
+          if (hitRemoveZone) {
+            const draggedNovelId = session.novelId;
+            clearCrDragState();
+            handleRemoveBookFromShelf('currently-reading', draggedNovelId);
+            return;
+          }
           commitCrDrag();
         } else {
           clearCrDragState();
@@ -3066,6 +3272,10 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
     [
       baseCurrentlyReadingNovels,
       canReorderCurrentlyReading,
+      onRemoveCurrentlyReading,
+      onToggleCurrentlyReading,
+      handleDropBookOnShelf,
+      handleRemoveBookFromShelf,
       cancelCrDrag,
       clearCrDragState,
       commitCrDrag,
@@ -4065,9 +4275,11 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
 
       {/* Novel Grid */}
       <main className="relative z-[1] w-full max-w-7xl mx-auto px-3 sm:px-4 pt-5 pb-10 md:pt-6 md:pb-12 overflow-x-clip">
-        {/* Currently Reading & Want to Read Shelf */}
+        {/* Currently Reading, Want to Read, Done Reading, Did not Finish & Custom Shelves */}
         <CurrentlyReadingShelf
           isDarkMode={isDarkMode}
+          shelves={shelfStoreState.shelves}
+          allCatalogNovels={catalogNovels}
           activeShelfTab={activeShelfTab}
           onSelectShelfTab={handleSelectShelfTab}
           isCurrentlyReadingCollapsed={isCurrentlyReadingCollapsed}
@@ -4075,6 +4287,20 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           currentlyReadingNovels={currentlyReadingNovels}
           wantToReadNovels={wantToReadNovels}
           wantToReadRecommendations={wantToReadRecommendations}
+          promptOnExitReading={shelfStoreState.promptOnExitReading}
+          onTogglePromptOnExitReading={setPromptOnExitReading}
+          onCreateShelf={(name, parentId) => {
+            const created = createShelf(name, parentId);
+            if (created && created.parentId === null) {
+              handleSelectShelfTab(created.id);
+            }
+          }}
+          onSetShelfHidden={setShelfHidden}
+          onDeleteShelf={deleteShelf}
+          onReorderShelves={reorderShelves}
+          onDropBookOnShelf={handleDropBookOnShelf}
+          onRemoveBookFromShelf={handleRemoveBookFromShelf}
+          onClearShelf={handleClearShelf}
           isOffline={isOffline}
           hiddenOfflineCount={hiddenOfflineCurrentlyReadingCount}
           hiddenOfflineWantToReadCount={hiddenOfflineWantToReadCount}
@@ -4089,6 +4315,9 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
           onClearWantToRead={onClearWantToRead}
           onRemoveWantToRead={onRemoveWantToRead}
           onAddWantToRead={onToggleWantToRead}
+          onMoveWantToReadToCurrentlyReading={
+            onToggleCurrentlyReading ? handleMoveWantToReadToCurrentlyReading : undefined
+          }
           onDismissWantToReadRecommendation={dismissWantToReadRecommendation}
           crGridRef={crGridRef}
           crSuppressClickUntilRef={crSuppressClickUntilRef}
@@ -4132,6 +4361,113 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             (selectedGroupFilter !== null ? 1 : 0);
           return (
             <>
+              {/* Non-sticky Available Novels Header Row: Title + Count + Display Style Switcher */}
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+                <div className={cn("shrink-0", !isDarkMode && "light-on-paper")}>
+                  <h2 className={cn(
+                    "text-base md:text-lg font-serif font-bold",
+                    isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
+                  )}>{t('availableNovels')}</h2>
+                  <p className={cn(
+                    "text-[11px] font-sans mt-0.5",
+                    isDarkMode ? "text-[#9c9284]" : "text-[#362312] font-medium"
+                  )}>
+                    {isOffline
+                      ? t('offlineBooksAvailable', { count: catalogNovels.length })
+                      : t('availableBooksCount', { count: filteredNovels.length })}
+                  </p>
+                </div>
+
+                {/* View Mode Switcher: Cards vs List vs Covers vs Small Covers (scrolls away, excluded from frozen row) */}
+                <div
+                  role="group"
+                  aria-label="Available novels view style"
+                  className={cn(
+                    "inline-flex items-center p-0.5 rounded-lg border h-8 font-sans text-xs shrink-0",
+                    isDarkMode
+                      ? "bg-[#110f0c] border-[#2c2620]"
+                      : "light-vellum-inset"
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setCatalogViewMode('cards')}
+                    aria-pressed={catalogViewMode === 'cards'}
+                    title={t('viewCards')}
+                    className={cn(
+                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                      catalogViewMode === 'cards'
+                        ? isDarkMode
+                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                        : isDarkMode
+                          ? "text-[#9c9284] hover:text-[#ece6dd]"
+                          : "text-[#3d2817] hover:text-[#1b1109]"
+                    )}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('viewCards')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogViewMode('list')}
+                    aria-pressed={catalogViewMode === 'list'}
+                    title={t('viewList')}
+                    className={cn(
+                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                      catalogViewMode === 'list'
+                        ? isDarkMode
+                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                        : isDarkMode
+                          ? "text-[#9c9284] hover:text-[#ece6dd]"
+                          : "text-[#3d2817] hover:text-[#1b1109]"
+                    )}
+                  >
+                    <List className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('viewList')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogViewMode('covers')}
+                    aria-pressed={catalogViewMode === 'covers'}
+                    title={t('viewCovers')}
+                    className={cn(
+                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                      catalogViewMode === 'covers'
+                        ? isDarkMode
+                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                        : isDarkMode
+                          ? "text-[#9c9284] hover:text-[#ece6dd]"
+                          : "text-[#3d2817] hover:text-[#1b1109]"
+                    )}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('viewCovers')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogViewMode('small-covers')}
+                    aria-pressed={catalogViewMode === 'small-covers'}
+                    title={t('viewSmallCovers')}
+                    className={cn(
+                      "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
+                      catalogViewMode === 'small-covers'
+                        ? isDarkMode
+                          ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
+                          : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
+                        : isDarkMode
+                          ? "text-[#9c9284] hover:text-[#ece6dd]"
+                          : "text-[#3d2817] hover:text-[#1b1109]"
+                    )}
+                  >
+                    <Grid3x3 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{t('viewSmallCovers')}</span>
+                  </button>
+                </div>
+              </div>
+
               <div
                 ref={availableNovelsHeaderRef}
                 aria-hidden="true"
@@ -4141,38 +4477,26 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 data-sticky={isAvailableNovelsSticky ? 'true' : 'false'}
                 data-tour="available-filters"
                 className={cn(
-                  "sticky top-0 z-30 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2.5 mb-4 md:mb-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 lg:gap-4 border-b transition-[background-color,border-color,box-shadow] duration-200",
+                  "sticky top-0 z-30 -mx-3 sm:-mx-4 px-3 sm:px-4 py-2 mb-4 md:mb-5 flex flex-col gap-2 border-b transition-[background-color,border-color,box-shadow] duration-200",
                   isAvailableNovelsSticky
                     ? isDarkMode
-                      ? "pt-[max(0.625rem,env(safe-area-inset-top))] bg-[#0f0d0b]/92 backdrop-blur-md border-[#2e2822]/90 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.75)]"
-                      : "pt-[max(0.625rem,env(safe-area-inset-top))] light-vellum-header backdrop-blur-md shadow-[0_8px_20px_-10px_rgba(42,24,8,0.28)]"
+                      ? "pt-[max(0.5rem,env(safe-area-inset-top))] bg-[#0f0d0b]/92 backdrop-blur-md border-[#2e2822]/90 shadow-[0_8px_24px_-12px_rgba(0,0,0,0.75)]"
+                      : "pt-[max(0.5rem,env(safe-area-inset-top))] light-vellum-header backdrop-blur-md shadow-[0_8px_20px_-10px_rgba(42,24,8,0.28)]"
                     : "bg-transparent border-transparent shadow-none"
                 )}
               >
-                <div className="flex items-center justify-between gap-2 shrink-0">
-                  <div className={cn("shrink-0", !isDarkMode && "light-on-paper")}>
-                    <h2 className={cn(
-                      "text-base md:text-lg font-serif font-bold",
-                      isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
-                    )}>{t('availableNovels')}</h2>
-                    <p className={cn(
-                      "text-[11px] font-sans mt-0.5",
-                      isDarkMode ? "text-[#9c9284]" : "text-[#362312] font-medium"
-                    )}>
-                      {isOffline
-                        ? t('offlineBooksAvailable', { count: catalogNovels.length })
-                        : t('availableBooksCount', { count: filteredNovels.length })}
-                    </p>
-                  </div>
-
-                  {isAvailableNovelsSticky && (
+                {isAvailableNovelsSticky && (
+                  <div className="sm:hidden flex items-center justify-between gap-2">
+                    <span className={cn("text-xs font-serif font-bold", isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]")}>
+                      {t('availableNovels')} ({filteredNovels.length})
+                    </span>
                     <button
                       type="button"
                       onClick={() => setIsMobileStickyFiltersOpen((prev) => !prev)}
                       aria-expanded={isMobileStickyFiltersOpen}
                       aria-controls="available-novels-filters-row"
                       className={cn(
-                        "sm:hidden inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg font-sans text-xs font-medium border transition-all cursor-pointer shrink-0",
+                        "inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg font-sans text-xs font-medium border transition-all cursor-pointer shrink-0",
                         activeAvailableNovelsFilterCount > 0 || isMobileStickyFiltersOpen
                           ? isDarkMode
                             ? "bg-[#221c15] border-amber-500/50 text-amber-200"
@@ -4192,13 +4516,13 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-75" />
                       )}
                     </button>
-                  )}
-                </div>
-                
+                  </div>
+                )}
+
                 <div
                   id="available-novels-filters-row"
                   className={cn(
-                    "flex-wrap items-center lg:justify-end gap-2 w-full lg:w-auto",
+                    "flex-wrap items-center gap-2 w-full",
                     isAvailableNovelsSticky && !isMobileStickyFiltersOpen
                       ? "hidden sm:flex"
                       : "flex"
@@ -4439,95 +4763,6 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <span>{t('clearFilters')}</span>
                 </button>
               )}
-
-              {/* View Mode Switcher: Cards vs List vs Covers */}
-              <div
-                role="group"
-                aria-label="Available novels view style"
-                className={cn(
-                  "inline-flex items-center p-0.5 rounded-lg border h-8 font-sans text-xs shrink-0",
-                  isDarkMode
-                    ? "bg-[#110f0c] border-[#2c2620]"
-                    : "light-vellum-inset"
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => setCatalogViewMode('cards')}
-                  aria-pressed={catalogViewMode === 'cards'}
-                  title={t('viewCards')}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                    catalogViewMode === 'cards'
-                      ? isDarkMode
-                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                      : isDarkMode
-                        ? "text-[#9c9284] hover:text-[#ece6dd]"
-                        : "text-[#3d2817] hover:text-[#1b1109]"
-                  )}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('viewCards')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCatalogViewMode('list')}
-                  aria-pressed={catalogViewMode === 'list'}
-                  title={t('viewList')}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                    catalogViewMode === 'list'
-                      ? isDarkMode
-                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                      : isDarkMode
-                        ? "text-[#9c9284] hover:text-[#ece6dd]"
-                        : "text-[#3d2817] hover:text-[#1b1109]"
-                  )}
-                >
-                  <List className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('viewList')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCatalogViewMode('covers')}
-                  aria-pressed={catalogViewMode === 'covers'}
-                  title={t('viewCovers')}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                    catalogViewMode === 'covers'
-                      ? isDarkMode
-                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                      : isDarkMode
-                        ? "text-[#9c9284] hover:text-[#ece6dd]"
-                        : "text-[#3d2817] hover:text-[#1b1109]"
-                  )}
-                >
-                  <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('viewCovers')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCatalogViewMode('small-covers')}
-                  aria-pressed={catalogViewMode === 'small-covers'}
-                  title={t('viewSmallCovers')}
-                  className={cn(
-                    "inline-flex items-center gap-1 px-2 h-full rounded-md font-medium transition-all whitespace-nowrap cursor-pointer",
-                    catalogViewMode === 'small-covers'
-                      ? isDarkMode
-                        ? "bg-[#26201a] text-[#ece6dd] shadow-xs"
-                        : "bg-[#f6ebd5]/95 text-[#1b1109] shadow-xs"
-                      : isDarkMode
-                        ? "text-[#9c9284] hover:text-[#ece6dd]"
-                        : "text-[#3d2817] hover:text-[#1b1109]"
-                  )}
-                >
-                  <Grid3x3 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t('viewSmallCovers')}</span>
-                </button>
-              </div>
           </div>
         </div>
             </>
@@ -4735,7 +4970,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                     : 'light-vellum-card',
                 )}
               >
-                <ul data-tour="novel-catalog-grid" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 -mr-px -mb-px">
+                <ul data-tour="novel-catalog-grid" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 -mr-px -mb-px">
                   {itemsToRender.map((novel, index) => renderNovelCard(novel, indexOffset + index))}
                 </ul>
               </div>
@@ -5389,6 +5624,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         completedNovelIds={completedNovelIds}
         currentlyReadingNovelIds={currentlyReadingNovelIds}
         wantToReadNovelIds={wantToReadNovelIds}
+        shelves={shelfStoreState.shelves}
         novelPageProgress={novelPageProgress}
         novelCompletions={novelCompletions}
         selectedGenre={selectedGenre}
@@ -5412,6 +5648,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
         onOpenRelationshipMap={onOpenRelationshipMap}
         onToggleCurrentlyReading={onToggleCurrentlyReading}
         onToggleWantToRead={onToggleWantToRead}
+        onToggleBookInShelf={handleToggleBookInShelf}
         isConfirmingMarkComplete={isConfirmingMarkComplete}
         setIsConfirmingMarkComplete={setIsConfirmingMarkComplete}
         isMarkingComplete={isMarkingComplete}

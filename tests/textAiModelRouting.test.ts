@@ -22,7 +22,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
   beforeEach(() => {
     setTextAiModelSettingsInMemory({
-      defaultTextModel: "gemini-4-hydrogen",
+      defaultTextModel: "gemini-helium",
       importPipelineTextModel: "inherit",
     });
   });
@@ -36,7 +36,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
       process.env.OPENAI_API_KEY = prevOpenAiKey;
     }
     setTextAiModelSettingsInMemory({
-      defaultTextModel: "gemini-4-hydrogen",
+      defaultTextModel: "gemini-helium",
       importPipelineTextModel: "inherit",
     });
   });
@@ -46,7 +46,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     setTextAiModelSettingsInMemory({ defaultTextModel: "gpt-6-luna" });
 
     const res = resolveEffectiveTextModel({
-      requestedModel: "gemini-4-hydrogen",
+      requestedModel: "gemini-helium",
       inImport: false,
       searchGrounded: false,
       imageCall: false,
@@ -59,33 +59,33 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     setTextAiModelSettingsInMemory({ defaultTextModel: "gpt-6-luna" });
 
     const res = resolveEffectiveTextModel({
-      requestedModel: "gemini-4-hydrogen",
+      requestedModel: "gemini-helium",
       inImport: false,
       searchGrounded: false,
       imageCall: false,
     });
-    expect(res).toEqual({ provider: "gemini", model: "gemini-4-hydrogen", overridden: false });
+    expect(res).toEqual({ provider: "gemini", model: "gemini-helium", overridden: false });
   });
 
   it("applies Book Import Pipeline override independently of defaultTextModel", () => {
     process.env.OPENAI_API_KEY = "sk-test-key";
     setTextAiModelSettingsInMemory({
-      defaultTextModel: "gemini-4-hydrogen",
+      defaultTextModel: "gemini-helium",
       importPipelineTextModel: "gpt-6-luna",
     });
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: false,
         searchGrounded: false,
         imageCall: false,
       }),
-    ).toEqual({ provider: "gemini", model: "gemini-4-hydrogen", overridden: false });
+    ).toEqual({ provider: "gemini", model: "gemini-helium", overridden: false });
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: true,
         searchGrounded: false,
         imageCall: false,
@@ -99,7 +99,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: true,
         searchGrounded: true,
         imageCall: false,
@@ -176,7 +176,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: false,
         searchGrounded: false,
         imageCall: false,
@@ -198,7 +198,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: false,
         searchGrounded: false,
         imageCall: false,
@@ -219,7 +219,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: false,
         searchGrounded: false,
         imageCall: false,
@@ -300,7 +300,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
   it("refreshes S3 model settings with ETag 304 caching and allows an in-process import job to switch models mid-run", async () => {
     let s3Doc = {
-      defaultTextModel: "gemini-4-hydrogen",
+      defaultTextModel: "gemini-helium",
       importPipelineTextModel: "inherit",
     };
     let s3Etag = '"etag-v1"';
@@ -347,17 +347,17 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     } as any);
 
     await runWithImportContext({ jobId: "job-mid-switch", source: "step" }, async () => {
-      // First call during import uses initial S3 model (gemini-4-hydrogen)
+      // First call during import uses initial S3 model (gemini-helium)
       await fakeGenAi.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: "Chapter 1",
       });
-      expect(invokedModels).toEqual(["gemini-4-hydrogen"]);
+      expect(invokedModels).toEqual(["gemini-helium"]);
       expect(s3GetCount).toBe(1);
 
       // Immediate second call within TTL does not hit S3 again
       await fakeGenAi.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: "Chapter 2",
       });
       expect(s3GetCount).toBe(1);
@@ -369,7 +369,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
       // Simulate admin updating Text AI Model Settings on another instance (writes new S3 object + ETag)
       s3Doc = {
-        defaultTextModel: "gemini-4-hydrogen",
+        defaultTextModel: "gemini-helium",
         importPipelineTextModel: "gemini-4-neon",
       };
       s3Etag = '"etag-v2"';
@@ -377,12 +377,12 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
       // Next step force-refreshes S3 -> same in-process import job switches to gemini-4-neon
       await refreshTextAiModelSettingsIfStale({ force: true });
       await fakeGenAi.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: "Chapter 3",
       });
       expect(invokedModels).toEqual([
-        "gemini-4-hydrogen",
-        "gemini-4-hydrogen",
+        "gemini-helium",
+        "gemini-helium",
         "gemini-4-neon",
       ]);
 
@@ -396,7 +396,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
       const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
       try {
         await fakeGenAi.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: "Chapter 4",
         });
       } finally {
@@ -404,8 +404,8 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
       }
 
       expect(invokedModels).toEqual([
-        "gemini-4-hydrogen",
-        "gemini-4-hydrogen",
+        "gemini-helium",
+        "gemini-helium",
         "gemini-4-neon",
         "gemini-3.5-flash-lite",
       ]);
@@ -417,7 +417,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     const jobCreatedAt = Date.parse("2026-12-16T04:00:00.000Z");
 
     setTextAiModelSettingsInMemory({
-      defaultTextModel: "gemini-4-hydrogen",
+      defaultTextModel: "gemini-helium",
       importPipelineTextModel: "inherit",
       updatedAt: "2026-12-16T03:00:00.000Z",
     });
@@ -425,7 +425,7 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
     // Job chose gpt-6-luna at the cost estimation window -> uses gpt-6-luna
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: true,
         searchGrounded: false,
         imageCall: false,
@@ -436,14 +436,14 @@ describe("Text AI Model Settings & gpt-6-luna routing", () => {
 
     // Admin later updates server-wide Text AI Model Settings -> newer server setting wins mid-import
     setTextAiModelSettingsInMemory({
-      defaultTextModel: "gemini-4-hydrogen",
+      defaultTextModel: "gemini-helium",
       importPipelineTextModel: "gemini-4-neon",
       updatedAt: "2026-12-16T04:05:00.000Z",
     });
 
     expect(
       resolveEffectiveTextModel({
-        requestedModel: "gemini-4-hydrogen",
+        requestedModel: "gemini-helium",
         inImport: true,
         searchGrounded: false,
         imageCall: false,

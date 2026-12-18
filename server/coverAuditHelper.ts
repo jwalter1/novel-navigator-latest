@@ -8,7 +8,7 @@ import {
 } from "./catalogStore.ts";
 import { resolveSafeLocalS3Path } from "./localS3Emulator.ts";
 
-export const COVER_AUDIT_MODEL = "gemini-4-hydrogen";
+export const COVER_AUDIT_MODEL = "gemini-helium";
 export const DEFAULT_COVER_AUDIT_S3_KEY = "metadata/cover-title-author-audit.json";
 
 export interface CoverAuditDeps {

@@ -17,6 +17,7 @@ import {
   Waves,
   WifiOff,
   HardDriveDownload,
+  BookmarkCheck,
 } from "lucide-react";
 import { useOfflineBooks, useOfflineMode } from "../hooks/useOfflineMode";
 import { useLanguage } from "../contexts/LanguageContext";
@@ -39,6 +40,11 @@ import {
 import { renderAtmosphereIcon } from "./AmbientAtmosphereSelector";
 import { ModalCloseButton, ModalMaximizeButton } from "./ModalMaximizeButton";
 import { PWAInstallButton } from "./PWAInstallButton";
+import {
+  getPromptOnExitReading,
+  setPromptOnExitReading,
+  subscribeToShelves,
+} from "../services/shelfService";
 import {
   clampReadingSpeed,
   formatReadingSpeed,
@@ -139,6 +145,15 @@ export function SettingsModal({
     useOfflineMode();
   const offlineBooks = useOfflineBooks();
   const offlineBookCount = new Set(offlineBooks.map((b) => b.novelId)).size;
+  const [promptOnExitReading, setPromptOnExitReadingState] = React.useState<boolean>(() =>
+    getPromptOnExitReading(),
+  );
+  React.useEffect(() => {
+    setPromptOnExitReadingState(getPromptOnExitReading());
+    return subscribeToShelves(() => {
+      setPromptOnExitReadingState(getPromptOnExitReading());
+    });
+  }, [isOpen]);
   const {
     language,
     languageMeta,
@@ -1624,6 +1639,61 @@ export function SettingsModal({
                         <span>{t("signInProviders")}</span>
                       </Button>
                     )}
+                    {/* Shelf Reminder on Exiting Reading Mode */}
+                    <div
+                      className={cn(
+                        "rounded-lg border p-3",
+                        isDarkMode
+                          ? "border-[#3d342b] bg-[#211c18]"
+                          : "border-[#b4966c] bg-[#e6d3b3]/70",
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 text-xs font-sans font-semibold">
+                            <BookmarkCheck
+                              className={cn(
+                                "w-3.5 h-3.5 shrink-0",
+                                promptOnExitReading ? "text-amber-500" : "opacity-65",
+                              )}
+                            />
+                            <span>Shelf reminder when exiting reader</span>
+                          </div>
+                          <p
+                            className={cn(
+                              "text-[11px] font-sans mt-0.5",
+                              isDarkMode ? "text-[#9c9284]" : "text-[#5b432a]",
+                            )}
+                          >
+                            Ask if you want to add the book to a shelf when leaving reading mode
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          dir="ltr"
+                          role="switch"
+                          aria-checked={promptOnExitReading}
+                          aria-label="Shelf reminder when exiting reader"
+                          onClick={() => setPromptOnExitReading(!promptOnExitReading)}
+                          className={cn(
+                            "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer",
+                            promptOnExitReading
+                              ? "bg-amber-600 border-amber-500"
+                              : isDarkMode
+                                ? "bg-[#2d2620] border-[#453a2f]"
+                                : "bg-[#cbb38e] border-[#96784e]",
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              "inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform",
+                              promptOnExitReading ? "translate-x-6" : "translate-x-1",
+                            )}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
                     {/* Offline Mode & Downloads */}
                     <div
                       className={cn(

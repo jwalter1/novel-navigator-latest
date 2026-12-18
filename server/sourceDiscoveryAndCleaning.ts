@@ -398,7 +398,7 @@ async function searchPublicDomainViaGeminiWebSearch(
       },
       () =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Find legitimate free public-domain full-text English editions (plain text, HTML, or EPUB) for "${query}" on reputable archives such as Standard Ebooks, Project Gutenberg, MIT Internet Classics Archive (classics.mit.edu), Perseus Digital Library, Sacred-Texts, Wikisource, or Archive.org. Briefly list the best full-text URLs and note the translator or edition quality.`,
           config: {
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -983,7 +983,7 @@ ${wiki.extract ? `Wikipedia Reference:\n${wiki.extract.slice(0, 7000)}` : ""}`;
     },
     () =>
       gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: prompt,
         config: {
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

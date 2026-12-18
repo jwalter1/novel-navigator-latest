@@ -3,7 +3,7 @@ import type { S3Client } from "@aws-sdk/client-s3";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 
 export type TextAiModelId =
-  | "gemini-4-hydrogen"
+  | "gemini-helium"
   | "gemini-4-neon"
   | "gemini-3.5-flash-lite"
   | "gpt-6-luna"
@@ -38,15 +38,15 @@ export interface TextAiModelSettings {
 
 export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
   {
-    id: "gemini-4-hydrogen",
+    id: "gemini-helium",
     provider: "gemini",
-    label: "Gemini 4 Hydrogen ($1.50 / $7.50 per 1M)",
-    shortLabel: "Gemini 4 Hydrogen",
+    label: "Gemini Helium ($1.50 / $7.50 per 1M)",
+    shortLabel: "Gemini Helium",
     priceLabel: "$1.50 in / $7.50 out",
     inputPer1M: 1.5,
     outputPer1M: 7.5,
     summary:
-      "Default Gemini 4 text & literary adaptation model. Highest literary quality, supports Google Search grounding.",
+      "Default Gemini Helium text & literary adaptation model (supersedes Gemini 4 Hydrogen). Highest literary quality, supports Google Search grounding.",
   },
   {
     id: "gemini-4-neon",
@@ -57,7 +57,7 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
     inputPer1M: 3.0,
     outputPer1M: 15.0,
     summary:
-      "Higher-reasoning Gemini 4 tier via GEMINI_API_KEY (paid tier, 1M context). Deeper reasoning than Hydrogen and separate capacity pool.",
+      "Higher-reasoning Gemini 4 tier via GEMINI_API_KEY (paid tier, 1M context). Deeper reasoning than Helium and separate capacity pool.",
   },
   {
     id: "gemini-3.5-flash-lite",
@@ -68,7 +68,7 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
     inputPer1M: 0.3,
     outputPer1M: 2.5,
     summary:
-      "Fast, low-cost Gemini tier with minimal default thinking. Great for translations, related books, and avoiding Hydrogen 503 spikes.",
+      "Fast, low-cost Gemini tier with minimal default thinking. Great for translations, related books, and avoiding Helium 503 spikes.",
   },
   {
     id: "gpt-6-luna",
@@ -90,7 +90,7 @@ export const TEXT_AI_MODEL_OPTIONS: TextAiModelOption[] = [
     inputPer1M: 1.0,
     outputPer1M: 5.0,
     summary:
-      "Mid-tier OpenAI reasoning & natural-writing model via OPENAI_API_KEY (1.1M context). Higher literary quality than Luna while staying under Hydrogen cost.",
+      "Mid-tier OpenAI reasoning & natural-writing model via OPENAI_API_KEY (1.1M context). Higher literary quality than Luna while staying under Helium cost.",
   },
   {
     id: "gpt-6.2-sol",
@@ -137,9 +137,16 @@ const DEFAULT_OPENAI_TIMEOUT_MS = 180_000;
 export const DEFAULT_TEXT_AI_SETTINGS_REFRESH_TTL_MS = 5_000;
 
 let currentSettings: TextAiModelSettings = {
-  defaultTextModel: "gemini-4-hydrogen",
+  defaultTextModel: "gemini-helium",
   importPipelineTextModel: "inherit",
 };
+
+function migrateLegacyTextModelId<T extends string | undefined | null>(value: T): T {
+  if (value === "gemini-4-hydrogen") {
+    return "gemini-helium" as T;
+  }
+  return value;
+}
 
 let s3Persistence: {
   getS3Client: () => S3Client | null;
@@ -166,15 +173,16 @@ export function getTextAiModelSettings(): TextAiModelSettings {
 }
 
 export function setTextAiModelSettingsInMemory(next: Partial<TextAiModelSettings>): TextAiModelSettings {
-  if (next.defaultTextModel && VALID_TEXT_MODELS.has(next.defaultTextModel)) {
-    currentSettings.defaultTextModel = next.defaultTextModel;
+  const migratedDefault = migrateLegacyTextModelId(next.defaultTextModel);
+  if (migratedDefault && VALID_TEXT_MODELS.has(migratedDefault)) {
+    currentSettings.defaultTextModel = migratedDefault;
   }
+  const migratedImport = migrateLegacyTextModelId(next.importPipelineTextModel);
   if (
-    next.importPipelineTextModel &&
-    (next.importPipelineTextModel === "inherit" ||
-      VALID_TEXT_MODELS.has(next.importPipelineTextModel))
+    migratedImport &&
+    (migratedImport === "inherit" || VALID_TEXT_MODELS.has(migratedImport))
   ) {
-    currentSettings.importPipelineTextModel = next.importPipelineTextModel;
+    currentSettings.importPipelineTextModel = migratedImport;
   }
   if (next.updatedAt !== undefined) currentSettings.updatedAt = next.updatedAt;
   if (next.updatedBy !== undefined) currentSettings.updatedBy = next.updatedBy;
@@ -368,7 +376,8 @@ export function resolveEffectiveTextModel(params: {
       ? currentSettings.importPipelineTextModel
       : currentSettings.defaultTextModel;
 
-  if (inImport && isValidTextAiModelId(jobTextModelOverride)) {
+  const normalizedJobOverride = migrateLegacyTextModelId(jobTextModelOverride);
+  if (inImport && isValidTextAiModelId(normalizedJobOverride)) {
     const serverUpdatedAtMs = currentSettings.updatedAt
       ? Date.parse(currentSettings.updatedAt)
       : Number.NaN;
@@ -378,7 +387,7 @@ export function resolveEffectiveTextModel(params: {
       Number.isFinite(serverUpdatedAtMs) &&
       serverUpdatedAtMs > jobTextModelSetAt;
     if (!serverUpdatedMoreRecently) {
-      targetModel = jobTextModelOverride;
+      targetModel = normalizedJobOverride;
     }
   }
 

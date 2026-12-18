@@ -317,7 +317,7 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
   // Server-wide Text AI Model Settings (for default label & live cost estimation)
   const [serverDefaultImportModel, setServerDefaultImportModel] =
-    useState<ImportTextModelId>("gemini-4-hydrogen");
+    useState<ImportTextModelId>("gemini-helium");
   const [hasOpenAiKey, setHasOpenAiKey] = useState<boolean>(true);
   const [hasMetaKey, setHasMetaKey] = useState<boolean>(true);
 

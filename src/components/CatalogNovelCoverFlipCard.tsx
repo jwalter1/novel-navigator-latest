@@ -11,6 +11,7 @@ import {
   type BookInsideFlapResponse,
 } from '../services/bookInsideFlapService';
 import { recordBookInterest } from '../services/bookInterestService';
+import { endBookHtmlDrag, startBookHtmlDrag } from '../lib/shelfDragDrop';
 import { TruncatedBlurbTooltip } from './TruncatedBlurbTooltip';
 import { useLanguage } from '../contexts/LanguageContext';
 import { useCachedTranslation, useTranslatedTexts } from '../hooks/useTranslatedTexts';
@@ -570,6 +571,12 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
             }
           }}
           onContextMenu={(e) => handlersRef.current.handleCardContextMenu(e, novel)}
+          draggable={isAvailable}
+          onDragStart={(e) => {
+            if (!isAvailable) return;
+            startBookHtmlDrag(e, novel.id, null);
+          }}
+          onDragEnd={endBookHtmlDrag}
           data-flip-3d={isFlip3dActive ? 'true' : 'false'}
           data-compact-cover={compact ? 'true' : undefined}
           className={cn(

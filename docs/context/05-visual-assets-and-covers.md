@@ -6,7 +6,7 @@ Governs Gemini scene/sprite/cover image generation, Veo/Omni animated cover vide
 
 ## 2. Design Patterns, Algorithms & Mechanisms
 
-- **Shared Gemini Image Normalization (`server/geminiImageHelper.ts`)**: Single helper (`generateGeminiImageWithFallback`) handles multimodal Gemini image calls, inline base64 extraction, MIME validation, safe prompt rewrite fallback (`gemini-4-hydrogen`), and model fallback (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3`), used by both `server/imageGenerationRoutes.ts` and `server/bookImportPipeline.ts`.
+- **Shared Gemini Image Normalization (`server/geminiImageHelper.ts`)**: Single helper (`generateGeminiImageWithFallback`) handles multimodal Gemini image calls, inline base64 extraction, MIME validation, safe prompt rewrite fallback (`gemini-helium`), and model fallback (`gemini-3.1-flash-lite-image` / `gemini-nano-banana-3`), used by both `server/imageGenerationRoutes.ts` and `server/bookImportPipeline.ts`.
 - **Server-Side Cover LRU & Range Streaming (`server/s3StorageRoutes.ts`)**: `GET /api/s3/get` serves covers through an in-memory LRU cache with `ETag`, `Cache-Control`, and HTTP `Range` support for video/audio, while `POST /api/s3/upload` runs optional ImageMagick progressive JPEG compression.
 - **4-Tier Self-Healing Client Cache (`src/components/CachedAsset.tsx`)**:
   - Lookup chain: `MEMORY_BLOB_CACHE` (LRU bounded by `MEMORY_BUDGET.maxMemoryAssetBlobs`) → IndexedDB (`cacheService`) → network (`apiFetch` gated by an 8-slot concurrency semaphore) → `predecodeImageUrl`.

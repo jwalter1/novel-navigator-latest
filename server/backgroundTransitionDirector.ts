@@ -670,7 +670,7 @@ const PROGRESSIVE_TRANSITION_RESPONSE_SCHEMA = {
 };
 
 /**
- * Analyzes sequential pages of a chapter with Gemini (`gemini-4-hydrogen`) to detect
+ * Analyzes sequential pages of a chapter with Gemini (`gemini-helium`) to detect
  * genuine setting, time/weather, and dramatic action transitions — generating concrete
  * image prompts ONLY at beat transitions while holding steady across unchanged passages.
  */
@@ -883,7 +883,7 @@ ${pagesBlock}`;
           runWithTimeoutAndAbort(
             () =>
               gAI.models.generateContent({
-                model: "gemini-4-hydrogen",
+                model: "gemini-helium",
                 contents: userPrompt,
                 config: {
                   systemInstruction,
@@ -1471,7 +1471,7 @@ ${proseBlock}`;
       runWithTimeoutAndAbort(
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: userPrompt,
             config: {
               systemInstruction,

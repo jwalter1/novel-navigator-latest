@@ -102,7 +102,7 @@ function makeTestPlan(overrides?: Partial<ScratchPlanState>): ScratchPlanState {
       estimatedOutputTokens: 1000,
       estimatedImages: 1,
       estimatedDurationSeconds: 10,
-      model: "gemini-4-hydrogen",
+      model: "gemini-helium",
     } as any,
     actualUsage: {
       inputTokens: 100,

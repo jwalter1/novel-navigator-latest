@@ -13,7 +13,7 @@ import {
   withApiCostContext,
 } from '../../server/apiCostTracker.ts';
 
-const THEMATIC_PROFILE_MODEL = 'gemini-4-hydrogen';
+const THEMATIC_PROFILE_MODEL = 'gemini-helium';
 
 let cachedThematicClient: GoogleGenAI | null = null;
 let cachedThematicKey = '';

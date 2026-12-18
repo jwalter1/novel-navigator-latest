@@ -2193,7 +2193,7 @@ self.addEventListener("activate", (event) => {
           },
           () =>
             gAI.models.generateContent({
-              model: typeof model === "string" && model.trim() ? model.trim() : "gemini-4-hydrogen",
+              model: typeof model === "string" && model.trim() ? model.trim() : "gemini-helium",
               contents: prompt,
               config: {
                 temperature: typeof temperature === "number" ? temperature : 0.4,

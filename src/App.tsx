@@ -135,6 +135,8 @@ import {
 } from "./services/cacheService";
 import { clearRecentSearchItems } from "./lib/recentSearchItems";
 import { recordBookInterest } from "./services/bookInterestService";
+import { getPromptOnExitReading } from "./services/shelfService";
+import { ExitReadingShelfModal } from "./components/ExitReadingShelfModal";
 import { NovelLanding } from "./components/NovelLanding";
 import {
   StageTextureOverlay,
@@ -254,7 +256,7 @@ import {
   getSoundscapeShortLabel,
 } from "./services/soundscapeService";
 import { renderAtmosphereIcon } from "./components/AmbientAtmosphereSelector";
-import { Novel, BookVersion } from "./types";
+import { Novel, NovelMetadata, BookVersion } from "./types";
 import {
   usePinnedElevenLabsVoices,
   replacePinnedElevenLabsVoices,
@@ -1004,6 +1006,28 @@ export default function App() {
     user,
     currentDialogueTextRef,
   });
+
+  const [exitReadingShelfNovel, setExitReadingShelfNovel] = useState<NovelMetadata | null>(null);
+  const prevReadingStateRef = useRef<{ novelId: string | null; inReader: boolean }>({
+    novelId: null,
+    inReader: false,
+  });
+
+  useEffect(() => {
+    const nowInReader = Boolean(selectedNovelId && !isMenuOpen);
+    const prev = prevReadingStateRef.current;
+    if (prev.inReader && prev.novelId && (!nowInReader || prev.novelId !== selectedNovelId)) {
+      if (getPromptOnExitReading()) {
+        const exitedNovel =
+          allMetadata.find((m) => m.id === prev.novelId) ||
+          (novel?.metadata?.id === prev.novelId ? novel.metadata : null);
+        if (exitedNovel) {
+          setExitReadingShelfNovel(exitedNovel);
+        }
+      }
+    }
+    prevReadingStateRef.current = { novelId: selectedNovelId, inReader: nowInReader };
+  }, [selectedNovelId, isMenuOpen, allMetadata, novel]);
 
   useEffect(() => {
     if (!selectedNovelId) return;
@@ -10631,6 +10655,15 @@ Keep the response concise and formatted with markdown.`;
         handleSelectHighlightFromSearch={handleSelectHighlightFromSearch}
         handleSelectBookmarkFromSearch={handleSelectBookmarkFromSearch}
         handleSelectChatFromSearch={handleSelectChatFromSearch}
+      />
+      <ExitReadingShelfModal
+        novel={exitReadingShelfNovel}
+        isDarkMode={isDarkMode}
+        currentlyReadingNovelIds={currentlyReadingNovelIds}
+        wantToReadNovelIds={wantToReadNovelIds}
+        onToggleCurrentlyReading={toggleCurrentlyReading}
+        onToggleWantToRead={toggleWantToRead}
+        onClose={() => setExitReadingShelfNovel(null)}
       />
     </AppDomainProvider>
   );

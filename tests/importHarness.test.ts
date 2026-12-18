@@ -193,7 +193,7 @@ describe("importHarness stage progression & deterministic pre-repair", () => {
       .mockResolvedValueOnce({
         candidates: [{ finishReason: "IMAGE_OTHER", content: { parts: [] } }],
       })
-      // 2nd call: gemini-4-hydrogen rewrites prompt stripping proper nouns/trademarks
+      // 2nd call: gemini-helium rewrites prompt stripping proper nouns/trademarks
       .mockResolvedValueOnce({
         text: rewrittenPrompt,
       })

@@ -55,7 +55,7 @@ export function registerImportStepRoutes(
       console.log("[Server Import] Extracting novel metadata via Gemini...");
       const sample = String(text).substring(0, 5000);
       const response = await gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: `Extract book info from this book text summary. Return as JSON.
         Text: ${sample}`,
         config: {
@@ -99,7 +99,7 @@ export function registerImportStepRoutes(
       console.log("[Server Import] Extracting characters via Gemini...");
       const sample = String(text).substring(0, 25000);
       const response = await gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: `Identify the main and recurring speaking characters in this book text and construct a complete Dramatis Personae entry for each.
         For every character provide:
         - id: slugified lowercase identifier (e.g. "prince_myshkin" or "alice")
@@ -174,7 +174,7 @@ export function registerImportStepRoutes(
       console.log("[Server Import] Splitting chapters via Gemini...");
       const strText = String(text);
       const response = await gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: `Look at this book text (start and end snippets) and determine the chapter structure.
         Provide a list of chapter titles and their starting 10 words.
         
@@ -226,7 +226,7 @@ export function registerImportStepRoutes(
         .map((c: any) => `${c.id}: ${c.name}`)
         .join(", ");
       const response = await gAI.models.generateContent({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         contents: `Turn this book chapter into a visual novel script.
         You must convert the ENTIRE text of the chapter sequentially, without omitting or summarizing any parts.
         

@@ -4,7 +4,7 @@ export type ImportBookMode =
   | 'editorial_adaptation';
 
 export type ImportTextModelId =
-  | 'gemini-4-hydrogen'
+  | 'gemini-helium'
   | 'gemini-4-neon'
   | 'gemini-3.5-flash-lite'
   | 'gpt-6-luna'
@@ -28,10 +28,10 @@ export interface ImportTextModelOption {
 
 export const IMPORT_TEXT_MODEL_OPTIONS: ImportTextModelOption[] = [
   {
-    id: 'gemini-4-hydrogen',
+    id: 'gemini-helium',
     provider: 'Gemini',
-    label: 'Gemini 4 Hydrogen ($1.50 / $7.50 per 1M)',
-    shortLabel: 'Gemini 4 Hydrogen',
+    label: 'Gemini Helium ($1.50 / $7.50 per 1M)',
+    shortLabel: 'Gemini Helium',
     inputPer1M: 1.5,
     outputPer1M: 7.5,
   },
@@ -376,7 +376,7 @@ export interface ActualUsageTracker {
  * Text rates reflect Flash-tier Gemini pricing (including structured JSON / thinking overhead).
  */
 export const IMPORT_PRICING_RATES = {
-  // gemini-4-hydrogen (Flash-tier)
+  // gemini-helium (Flash-tier)
   textInputPerMillionUsd: 0.30,
   textOutputPerMillionUsd: 2.50,
   // gemini-3.1-flash-lite-image (1 generated 3:4 cover illustration)
@@ -437,7 +437,7 @@ export function estimateImportCost(
 
   const nativeOnly = Boolean(context?.nativeLanguageOnly);
   const activeTextModel = resolveImportTextModelOption(
-    options.textModel || context?.defaultTextModel || 'gemini-4-hydrogen',
+    options.textModel || context?.defaultTextModel || 'gemini-helium',
   );
   const textInputRatePer1M = activeTextModel.inputPer1M;
   const textOutputRatePer1M = activeTextModel.outputPer1M;

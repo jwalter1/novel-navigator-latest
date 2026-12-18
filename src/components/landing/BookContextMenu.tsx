@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   Tag,
   UserRound,
@@ -21,6 +22,9 @@ import {
   BookOpen,
   BookmarkPlus,
   BookmarkCheck,
+  Ban,
+  Folder,
+  FolderPlus,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { AdminTab } from '../AdminPanel';
@@ -35,6 +39,11 @@ import {
 } from '../../services/offlineBooksService';
 import { useOfflineBooks, useOfflineMode } from '../../hooks/useOfflineMode';
 import { useLanguage } from '../../contexts/LanguageContext';
+import {
+  getSubShelves,
+  getTopLevelShelves,
+  type ShelfDefinition,
+} from '../../services/shelfService';
 
 export interface BookContextMenuState {
   novel: NovelMetadata;
@@ -59,6 +68,7 @@ export interface BookContextMenuProps {
   completedNovelIds: string[];
   currentlyReadingNovelIds?: string[];
   wantToReadNovelIds?: string[];
+  shelves?: ShelfDefinition[];
   novelPageProgress: Record<string, { read: number; total: number }>;
   novelCompletions: Record<string, number>;
   selectedGenre: string | null;
@@ -82,6 +92,7 @@ export interface BookContextMenuProps {
   onOpenRelationshipMap?: (novelId: string) => void;
   onToggleCurrentlyReading?: (novelId: string) => void;
   onToggleWantToRead?: (novelId: string) => void;
+  onToggleBookInShelf?: (shelfId: string, novelId: string) => void;
   isConfirmingMarkComplete: boolean;
   setIsConfirmingMarkComplete: React.Dispatch<React.SetStateAction<boolean>>;
   isMarkingComplete: boolean;
@@ -106,6 +117,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   completedNovelIds,
   currentlyReadingNovelIds = [],
   wantToReadNovelIds = [],
+  shelves = [],
   novelPageProgress,
   novelCompletions,
   selectedGenre,
@@ -129,6 +141,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   onOpenRelationshipMap,
   onToggleCurrentlyReading,
   onToggleWantToRead,
+  onToggleBookInShelf,
   isConfirmingMarkComplete,
   setIsConfirmingMarkComplete,
   isMarkingComplete,
@@ -145,15 +158,107 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   const { isOffline } = useOfflineMode();
   const offlineBooks = useOfflineBooks();
   const [isSavingOffline, setIsSavingOffline] = React.useState(false);
+  const [addToSubmenuPos, setAddToSubmenuPos] = React.useState<{ top: number; left: number } | null>(null);
+  const [activeParentShelfSubmenu, setActiveParentShelfSubmenu] = React.useState<{
+    parentId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [isTouchAddToExpanded, setIsTouchAddToExpanded] = React.useState(false);
+  const [touchExpandedParentShelfId, setTouchExpandedParentShelfId] = React.useState<string | null>(null);
+  const addToCloseTimerRef = React.useRef<number | null>(null);
 
-  if (!contextMenu) return null;
+  const clearAddToCloseTimer = React.useCallback(() => {
+    if (addToCloseTimerRef.current !== null) {
+      window.clearTimeout(addToCloseTimerRef.current);
+      addToCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const closeAddToMenus = React.useCallback(() => {
+    clearAddToCloseTimer();
+    setAddToSubmenuPos(null);
+    setActiveParentShelfSubmenu(null);
+  }, [clearAddToCloseTimer]);
+
+  const scheduleAddToClose = React.useCallback(() => {
+    clearAddToCloseTimer();
+    addToCloseTimerRef.current = window.setTimeout(() => {
+      setAddToSubmenuPos(null);
+      setActiveParentShelfSubmenu(null);
+    }, 180);
+  }, [clearAddToCloseTimer]);
+
+  React.useEffect(() => {
+    setAddToSubmenuPos(null);
+    setActiveParentShelfSubmenu(null);
+    setIsTouchAddToExpanded(false);
+    setTouchExpandedParentShelfId(null);
+    clearAddToCloseTimer();
+  }, [contextMenu?.novel.id, clearAddToCloseTimer]);
+
+  React.useEffect(() => {
+    return () => clearAddToCloseTimer();
+  }, [clearAddToCloseTimer]);
+
+  if (!contextMenu || typeof document === 'undefined') return null;
 
   const targetNovel = contextMenu.novel;
   const offlineRecord = offlineBooks.find((b) => b.novelId === targetNovel.id) ?? null;
   const isAvailable = targetNovel.available !== false;
   const isCompleted = completedNovelIds.includes(targetNovel.id);
-  const isCurrentlyReading = currentlyReadingNovelIds.includes(targetNovel.id);
-  const isWantToRead = wantToReadNovelIds.includes(targetNovel.id);
+  const visibleTopShelves = getTopLevelShelves(shelves, false);
+  const hasShelfActions = Boolean(
+    visibleTopShelves.length > 0 &&
+      (onToggleBookInShelf || onToggleCurrentlyReading || onToggleWantToRead),
+  );
+
+  const isBookOnShelf = (shelfId: string): boolean => {
+    if (shelfId === 'currently-reading') return currentlyReadingNovelIds.includes(targetNovel.id);
+    if (shelfId === 'want-to-read') return wantToReadNovelIds.includes(targetNovel.id);
+    return shelves.find((s) => s.id === shelfId)?.novelIds.includes(targetNovel.id) ?? false;
+  };
+
+  const handleToggleShelfMembership = (shelfId: string) => {
+    if (onToggleBookInShelf) {
+      onToggleBookInShelf(shelfId, targetNovel.id);
+    } else if (shelfId === 'currently-reading' && onToggleCurrentlyReading) {
+      onToggleCurrentlyReading(targetNovel.id);
+    } else if (shelfId === 'want-to-read' && onToggleWantToRead) {
+      onToggleWantToRead(targetNovel.id);
+    }
+  };
+
+  const renderShelfMenuIcon = (shelfId: string, active: boolean) => {
+    switch (shelfId) {
+      case 'currently-reading':
+        return <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+      case 'want-to-read':
+        return active ? (
+          <BookmarkCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+        ) : (
+          <BookmarkPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+        );
+      case 'done-reading':
+        return <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />;
+      case 'did-not-finish':
+        return <Ban className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
+      default:
+        return <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />;
+    }
+  };
+
+  const openFlyoutNextTo = (triggerEl: HTMLElement, flyoutWidth: number, estHeight: number) => {
+    const rect = triggerEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left =
+      rect.right + 6 + flyoutWidth <= vw - 12
+        ? rect.right + 6
+        : Math.max(12, rect.left - flyoutWidth - 6);
+    const top = Math.max(12, Math.min(rect.top - 6, vh - estHeight - 12));
+    return { top, left };
+  };
   const pageInfo = novelPageProgress[targetNovel.id];
   const totalPages = (pageInfo && pageInfo.total > 0)
     ? pageInfo.total
@@ -170,7 +275,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
   const supportsUnabridged =
     isAvailable && (!targetNovel.allowedVersions || targetNovel.allowedVersions.includes('unabridged'));
 
-  return (
+  return createPortal(
     <>
       <div
         ref={contextMenuRef}
@@ -612,8 +717,8 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
           </div>
         )}
 
-        {/* Area 3: Shelves, Progress Status & Admin Archive Mutations */}
-        {((isAvailable && (!isCompleted || hasProgress || onToggleCurrentlyReading || onToggleWantToRead)) || isAdmin) && (
+        {/* Area 3: Shelves (Add to…), Progress Status & Admin Archive Mutations */}
+        {((isAvailable && (!isCompleted || hasProgress || hasShelfActions)) || isAdmin) && (
           <div
             onMouseEnter={closeBeginReadingMenus}
             className={cn(
@@ -621,74 +726,163 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
               isDarkMode ? "border-[#2e2822]" : "border-[#e7e0d4]"
             )}
           >
-            {isAvailable && onToggleCurrentlyReading && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={isCurrentlyReading}
-                onClick={() => {
-                  closeBeginReadingMenus();
-                  onToggleCurrentlyReading(targetNovel.id);
-                  setContextMenu(null);
-                }}
-                className={cn(
-                  "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
-                  isCurrentlyReading
-                    ? isDarkMode
-                      ? "bg-amber-500/12 text-amber-200 hover:bg-amber-500/20"
-                      : "bg-amber-100/80 text-[#6e3a06] hover:bg-amber-200/70"
-                    : isDarkMode
-                      ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                      : "hover:bg-[#e6d7be] text-[#1b1109]"
-                )}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <BookOpen className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span className="truncate">
-                    {isCurrentlyReading ? 'Currently Reading' : 'Add to Currently Reading'}
-                  </span>
-                </span>
-                {isCurrentlyReading && (
-                  <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                )}
-              </button>
-            )}
-
-            {isAvailable && onToggleWantToRead && (
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={isWantToRead}
-                onClick={() => {
-                  closeBeginReadingMenus();
-                  onToggleWantToRead(targetNovel.id);
-                  setContextMenu(null);
-                }}
-                className={cn(
-                  "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
-                  isWantToRead
-                    ? isDarkMode
-                      ? "bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
-                      : "bg-emerald-100/80 text-emerald-900 hover:bg-emerald-200/70"
-                    : isDarkMode
-                      ? "hover:bg-[#2a231c] text-[#ece6dd]"
-                      : "hover:bg-[#e6d7be] text-[#1b1109]"
-                )}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  {isWantToRead ? (
-                    <BookmarkCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  ) : (
-                    <BookmarkPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            {isAvailable && hasShelfActions && (
+              <div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={Boolean(addToSubmenuPos) || isTouchAddToExpanded}
+                  onMouseEnter={(e) => {
+                    clearAddToCloseTimer();
+                    closeBeginReadingMenus();
+                    setAddToSubmenuPos(
+                      openFlyoutNextTo(
+                        e.currentTarget,
+                        224,
+                        Math.min(340, visibleTopShelves.length * 36 + 32),
+                      ),
+                    );
+                  }}
+                  onMouseLeave={scheduleAddToClose}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const isTouchOnly =
+                      typeof window !== 'undefined' &&
+                      window.matchMedia('(hover: none)').matches;
+                    if (isTouchOnly) {
+                      setIsTouchAddToExpanded((prev) => !prev);
+                      return;
+                    }
+                    clearAddToCloseTimer();
+                    setAddToSubmenuPos((prev) =>
+                      prev
+                        ? null
+                        : openFlyoutNextTo(
+                            e.currentTarget,
+                            224,
+                            Math.min(340, visibleTopShelves.length * 36 + 32),
+                          ),
+                    );
+                  }}
+                  className={cn(
+                    "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
+                    addToSubmenuPos
+                      ? isDarkMode
+                        ? "bg-[#2a231c] text-amber-200"
+                        : "bg-[#eee8dc] text-[#1b1109]"
+                      : isDarkMode
+                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                        : "hover:bg-[#e6d7be] text-[#1b1109]"
                   )}
-                  <span className="truncate">
-                    {isWantToRead ? 'Want to Read' : 'Add to Want to Read'}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <FolderPlus className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span className="truncate">Add to…</span>
                   </span>
-                </span>
-                {isWantToRead && (
-                  <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <ChevronRight
+                    className={cn(
+                      "w-3.5 h-3.5 opacity-55 shrink-0 transition-transform",
+                      isTouchAddToExpanded && "rotate-90"
+                    )}
+                  />
+                </button>
+
+                {/* Touch-device inline expansion for Add to… -> Shelves -> Sub-shelves */}
+                {isTouchAddToExpanded && (
+                  <div
+                    className={cn(
+                      "mt-0.5 ml-4 pl-2 border-l space-y-0.5",
+                      isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
+                    )}
+                  >
+                    {visibleTopShelves.map((shelf) => {
+                      const active = isBookOnShelf(shelf.id);
+                      const subShelves = getSubShelves(shelves, shelf.id, false);
+                      const isSubExpanded = touchExpandedParentShelfId === shelf.id;
+                      return (
+                        <div key={shelf.id}>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={active}
+                              onClick={() => {
+                                handleToggleShelfMembership(shelf.id);
+                                setContextMenu(null);
+                              }}
+                              className={cn(
+                                "flex-1 px-2 py-1 rounded-md flex items-center justify-between gap-2 text-left text-[11px] font-medium cursor-pointer",
+                                isDarkMode
+                                  ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                                  : "hover:bg-[#e6d7be] text-[#1b1109]"
+                              )}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                {renderShelfMenuIcon(shelf.id, active)}
+                                <span className="truncate">{shelf.name}</span>
+                              </span>
+                              {active && <Check className="w-3 h-3 text-amber-500 shrink-0" />}
+                            </button>
+                            {subShelves.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setTouchExpandedParentShelfId((prev) =>
+                                    prev === shelf.id ? null : shelf.id,
+                                  )
+                                }
+                                aria-label={`Show sub-shelves for ${shelf.name}`}
+                                className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                              >
+                                <ChevronRight
+                                  className={cn(
+                                    "w-3 h-3 transition-transform",
+                                    isSubExpanded && "rotate-90",
+                                  )}
+                                />
+                              </button>
+                            )}
+                          </div>
+                          {subShelves.length > 0 && isSubExpanded && (
+                            <div
+                              className={cn(
+                                "ml-3 pl-2 border-l space-y-0.5 mt-0.5",
+                                isDarkMode ? "border-[#383027]" : "border-[#ddd5c8]"
+                              )}
+                            >
+                              {subShelves.map((sub) => {
+                                const subActive = isBookOnShelf(sub.id);
+                                return (
+                                  <button
+                                    key={sub.id}
+                                    type="button"
+                                    role="menuitemcheckbox"
+                                    aria-checked={subActive}
+                                    onClick={() => {
+                                      handleToggleShelfMembership(sub.id);
+                                      setContextMenu(null);
+                                    }}
+                                    className={cn(
+                                      "w-full px-2 py-1 rounded-md flex items-center justify-between gap-2 text-left text-[11px] cursor-pointer",
+                                      isDarkMode
+                                        ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                                        : "hover:bg-[#e6d7be] text-[#1b1109]"
+                                    )}
+                                  >
+                                    <span className="truncate">{sub.name}</span>
+                                    {subActive && <Check className="w-3 h-3 text-amber-500 shrink-0" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
-              </button>
+              </div>
             )}
 
             {isAvailable && !isCompleted && (
@@ -797,6 +991,155 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
         )}
       </div>
 
+      {/* Level 1 Flyout: Add to… -> Shelves */}
+      {addToSubmenuPos && hasShelfActions && (
+        <div
+          role="menu"
+          aria-label="Add to shelf"
+          onMouseEnter={clearAddToCloseTimer}
+          onMouseLeave={scheduleAddToClose}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{
+            left: `${addToSubmenuPos.left}px`,
+            top: `${addToSubmenuPos.top}px`,
+          }}
+          className={cn(
+            "fixed z-[255] w-56 max-h-[65vh] overflow-y-auto rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none p-1.5 space-y-0.5 text-xs",
+            isDarkMode
+              ? "bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]"
+              : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1b1109]"
+          )}
+        >
+          <div
+            className={cn(
+              "px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-widest",
+              isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
+            )}
+          >
+            Shelves
+          </div>
+          {visibleTopShelves.map((shelf) => {
+            const active = isBookOnShelf(shelf.id);
+            const subShelves = getSubShelves(shelves, shelf.id, false);
+            const isSubOpen = activeParentShelfSubmenu?.parentId === shelf.id;
+            return (
+              <button
+                key={shelf.id}
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={active}
+                aria-haspopup={subShelves.length > 0 ? 'menu' : undefined}
+                aria-expanded={subShelves.length > 0 ? isSubOpen : undefined}
+                onMouseEnter={(e) => {
+                  clearAddToCloseTimer();
+                  if (subShelves.length > 0) {
+                    const pos = openFlyoutNextTo(
+                      e.currentTarget,
+                      208,
+                      Math.min(280, subShelves.length * 34 + 32),
+                    );
+                    setActiveParentShelfSubmenu({ parentId: shelf.id, ...pos });
+                  } else {
+                    setActiveParentShelfSubmenu(null);
+                  }
+                }}
+                onClick={() => {
+                  handleToggleShelfMembership(shelf.id);
+                  closeAddToMenus();
+                  setContextMenu(null);
+                }}
+                className={cn(
+                  "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
+                  isSubOpen
+                    ? isDarkMode
+                      ? "bg-[#2a231c] text-amber-200"
+                      : "bg-[#eee8dc] text-[#1b1109]"
+                    : isDarkMode
+                      ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                      : "hover:bg-[#e6d7be] text-[#1b1109]"
+                )}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {renderShelfMenuIcon(shelf.id, active)}
+                  <span className="truncate">{shelf.name}</span>
+                </span>
+                <span className="flex items-center gap-1 shrink-0">
+                  {active && <Check className="w-3.5 h-3.5 text-amber-500" />}
+                  {subShelves.length > 0 && (
+                    <ChevronRight className="w-3.5 h-3.5 opacity-55" />
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Level 2 Flyout: Sub-Shelves for hovered shelf */}
+      {activeParentShelfSubmenu && (() => {
+        const parentShelf = shelves.find((s) => s.id === activeParentShelfSubmenu.parentId);
+        const subShelves = getSubShelves(shelves, activeParentShelfSubmenu.parentId, false);
+        if (!parentShelf || subShelves.length === 0) return null;
+        return (
+          <div
+            role="menu"
+            aria-label={`Sub-shelves of ${parentShelf.name}`}
+            onMouseEnter={clearAddToCloseTimer}
+            onMouseLeave={scheduleAddToClose}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{
+              left: `${activeParentShelfSubmenu.left}px`,
+              top: `${activeParentShelfSubmenu.top}px`,
+            }}
+            className={cn(
+              "fixed z-[260] w-52 max-h-[60vh] overflow-y-auto rounded-xl border shadow-2xl font-sans backdrop-blur-xl select-none p-1.5 space-y-0.5 text-xs",
+              isDarkMode
+                ? "bg-[#1a1714]/98 border-[#383027] text-[#ece6dd]"
+                : "bg-[#fdfdfb]/98 border-[#ddd5c8] text-[#1b1109]"
+            )}
+          >
+            <div
+              className={cn(
+                "px-2.5 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-widest truncate",
+                isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
+              )}
+            >
+              {parentShelf.name}
+            </div>
+            {subShelves.map((sub) => {
+              const subActive = isBookOnShelf(sub.id);
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={subActive}
+                  onClick={() => {
+                    handleToggleShelfMembership(sub.id);
+                    closeAddToMenus();
+                    setContextMenu(null);
+                  }}
+                  className={cn(
+                    "w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left font-medium transition-colors cursor-pointer",
+                    isDarkMode
+                      ? "hover:bg-[#2a231c] text-[#ece6dd]"
+                      : "hover:bg-[#e6d7be] text-[#1b1109]"
+                  )}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                    <span className="truncate">{sub.name}</span>
+                  </span>
+                  {subActive && <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })()}
+
       {/* Level 2 Submenu: Reader Type for Abridged / Unabridged */}
       {beginReadingSubmenu && onBeginReading && (
         <div
@@ -904,6 +1247,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
           </button>
         </div>
       )}
-    </>
+    </>,
+    document.body,
   );
 };

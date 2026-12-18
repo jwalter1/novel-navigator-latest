@@ -5,7 +5,7 @@ export const DEFAULT_GEMINI_IMAGE_MODEL = "gemini-3.1-flash-lite-image";
 export const NANO_BANANA_2_IMAGE_MODEL = "gemini-3.1-flash-lite-image";
 export const NANO_BANANA_PRO_IMAGE_MODEL = "gemini-3-pro-image";
 export const NANO_BANANA_3_IMAGE_MODEL = "gemini-nano-banana-3";
-export const GEMINI_PROMPT_REWRITE_MODEL = "gemini-4-hydrogen";
+export const GEMINI_PROMPT_REWRITE_MODEL = "gemini-helium";
 
 export type ResolvedReferenceImageRole = "style" | "continuity" | "character";
 
@@ -269,7 +269,7 @@ export async function generateGeminiImageSingleAttempt(
 /**
  * Generates an image via Gemini with automatic 2-tier safety/trademark fallback:
  * 1) Primary sanitized prompt (with any style/continuity/character reference images).
- * 2) If no image is returned, rewrites into an original fine-art visual description via `gemini-4-hydrogen`
+ * 2) If no image is returned, rewrites into an original fine-art visual description via `gemini-helium`
  *    (keeping style references on retry if safe, or dropping references if blocked).
  * 3) If still empty, retries text-only with a guaranteed-safe caller-supplied fallback prompt.
  */

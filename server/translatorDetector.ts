@@ -223,7 +223,7 @@ export async function detectTranslatorForImportBook(params: {
       },
       () =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Determine whether this literary work was originally written in a non-English language, and if so identify the English translator of the specific edition shown in opening_excerpt / source_url.
 
 Book: "${params.title}" by ${params.author} (${params.year || "classic"})
@@ -516,7 +516,7 @@ export async function detectTranslatorsForCatalog(params: {
 
       try {
         const resp = await gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Classify whether each book below was originally written in English OR originally written in another language (requiring an English translation).
 Important:
 - Books originally written in English (British, American, Irish, Canadian, Australian, Indian-English, Middle/Early Modern English like Shakespeare or Chaucer) are NOT translated (isTranslated: false).
@@ -621,7 +621,7 @@ ${listText}`,
 
       try {
         const resp = await gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Identify the English translator (or named translation edition) of each book below using the actual opening_excerpt and source_url provided.
 
 Rules:

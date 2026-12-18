@@ -230,7 +230,7 @@ describe("Story-aware background & action scene harness", () => {
       visualKind: "environment",
     });
 
-    // Character guides were sent to help illustrate the action scene, and gemini-4-hydrogen omits deprecated temperature
+    // Character guides were sent to help illustrate the action scene, and gemini-helium omits deprecated temperature
     const callArg = mockGenerateContent.mock.calls[0][0];
     const promptSent = String(callArg.contents);
     expect(promptSent).toContain("CHARACTER VISUAL GUIDES");
@@ -403,7 +403,7 @@ describe("Story-aware background & action scene harness", () => {
     expect(crafted.visualPrompt).toContain("cracked crimson wax seal");
 
     const callArg = mockGenerateContent.mock.calls[0][0];
-    expect(callArg.model).toBe("gemini-4-hydrogen");
+    expect(callArg.model).toBe("gemini-helium");
     expect(callArg.config?.temperature).toBeUndefined();
     expect(String(callArg.contents)).toContain("Emphasize the broken wax seal");
     expect(String(callArg.contents)).toContain("broke the red wax seal");
@@ -1067,7 +1067,7 @@ describe("Story-aware background & action scene harness", () => {
     });
     expect(qaPass.passed).toBe(true);
     const qaReq = mockQaGen.mock.calls[0][0];
-    expect(qaReq.model).toBe("gemini-4-hydrogen");
+    expect(qaReq.model).toBe("gemini-helium");
     expect(qaReq.config.temperature).toBeUndefined();
     expect(qaReq.config.responseMimeType).toBe("application/json");
     expect(qaReq.contents.parts.some((p: any) => p.inlineData?.data === "COMP_OK")).toBe(true);

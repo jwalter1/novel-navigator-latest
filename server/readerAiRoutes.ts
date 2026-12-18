@@ -189,7 +189,7 @@ export function registerReaderAiRoutes(
       console.log("[Server Companion] Generating companion insights...");
       const response = await withGeminiRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: prompt,
         }),
       );
@@ -283,7 +283,7 @@ ${safeStylePrompt || "Atmospheric painterly realism, evocative lighting."}`;
 
       const response = await withGeminiRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: userContent,
           config: {
             systemInstruction: instruction,
@@ -681,7 +681,7 @@ Guidelines:
       );
 
       const chat = gAI.chats.create({
-        model: "gemini-4-hydrogen",
+        model: "gemini-helium",
         history: normalizedHistory,
         config: {
           systemInstruction,
@@ -873,7 +873,7 @@ Selection rules:
 
       const response = await withGeminiRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Analyze these candidate words with their exact book context:\n\n${promptPayload}`,
           config: {
             systemInstruction,
@@ -1042,7 +1042,7 @@ Rules:
 
       const response = await withGeminiRetry(() =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: prompt,
           config: {
             systemInstruction,
@@ -1616,7 +1616,7 @@ Rules:
           () =>
             withGeminiRetry(() =>
               gAI.models.generateContent({
-                model: "gemini-4-hydrogen",
+                model: "gemini-helium",
                 contents: prompt,
                 config: {
                   systemInstruction,

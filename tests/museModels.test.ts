@@ -13,7 +13,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   setTextAiModelSettingsInMemory({
-    defaultTextModel: "gemini-4-hydrogen",
+    defaultTextModel: "gemini-helium",
     importPipelineTextModel: "inherit",
   });
 });
@@ -29,7 +29,7 @@ describe("Meta Muse models", () => {
     setTextAiModelSettingsInMemory({ defaultTextModel: "muse-ember-1.1" });
     const genai = instrumentGenAI({ models: { generateContent: vi.fn() } } as never);
 
-    const result = await genai.models.generateContent({ model: "gemini-4-hydrogen", contents: "hello" });
+    const result = await genai.models.generateContent({ model: "gemini-helium", contents: "hello" });
     expect(result.text).toBe("ok");
     expect(fetchMock.mock.calls[0][0]).toBe("https://api.meta.ai/v1/chat/completions");
     const request = fetchMock.mock.calls[0][1] as RequestInit;
@@ -39,7 +39,7 @@ describe("Meta Muse models", () => {
       messages: [{ role: "user", content: "hello" }],
     });
     expect(resolveEffectiveTextModel({
-      requestedModel: "gemini-4-hydrogen", inImport: false, searchGrounded: true, imageCall: false,
+      requestedModel: "gemini-helium", inImport: false, searchGrounded: true, imageCall: false,
     }).provider).toBe("gemini");
   });
 

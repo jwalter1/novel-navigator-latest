@@ -272,7 +272,7 @@ export async function detectOriginalAuthoredLanguage(params: {
       },
       () =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Identify the ORIGINAL language in which this literary work was first authored and published.
 Title: ${title}
 Author: ${author || "Unknown"}
@@ -572,7 +572,7 @@ async function searchScholarlyArchivesWithGrounding(params: {
       },
       () =>
         gAI.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-helium",
           contents: `Find 2 to 4 authoritative public-domain full-text URLs for the ORIGINAL VERBATIM ${spec.name} text of "${title}" (original title: "${originalTitle}") by ${author || "Unknown"}.
 Prioritize scholarly primary-text archives:
 - ${spec.wikisourceSubdomain ? `${spec.wikisourceSubdomain}.wikisource.org` : "wikisource.org"}
@@ -1211,7 +1211,7 @@ ${indexedEnglish}`;
         },
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: prompt,
             config: {
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

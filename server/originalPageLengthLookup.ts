@@ -652,7 +652,7 @@ Return ONLY a valid JSON object (no commentary outside JSON):
         },
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: prompt,
             config: {
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -789,7 +789,7 @@ Return ONLY valid JSON (no commentary outside JSON):
         },
         () =>
           gAI.models.generateContent({
-            model: "gemini-4-hydrogen",
+            model: "gemini-helium",
             contents: prompt,
             config: {
               thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

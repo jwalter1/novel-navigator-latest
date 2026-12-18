@@ -22,7 +22,7 @@ import { apiFetch } from "../../lib/apiAuthFetch";
 import type { Novel, Scene } from "../../types";
 
 type TextAiModelId =
-  | "gemini-4-hydrogen"
+  | "gemini-helium"
   | "gemini-4-neon"
   | "gemini-3.5-flash-lite"
   | "gpt-6-luna"
@@ -47,12 +47,12 @@ interface TextAiModelOptionItem {
 
 const FALLBACK_TEXT_AI_OPTIONS: TextAiModelOptionItem[] = [
   {
-    id: "gemini-4-hydrogen",
+    id: "gemini-helium",
     provider: "gemini",
-    label: "Gemini 4 Hydrogen ($1.50 / $7.50 per 1M)",
-    shortLabel: "Gemini 4 Hydrogen",
+    label: "Gemini Helium ($1.50 / $7.50 per 1M)",
+    shortLabel: "Gemini Helium",
     priceLabel: "$1.50 in / $7.50 out",
-    summary: "Default Gemini 4 text & literary adaptation model.",
+    summary: "Default Gemini Helium text & literary adaptation model.",
   },
   {
     id: "gemini-4-neon",
@@ -132,7 +132,7 @@ export function AdminPromptsTab({
   handleSavePrompt,
 }: AdminPromptsTabProps) {
   const [defaultTextModel, setDefaultTextModel] =
-    useState<TextAiModelId>("gemini-4-hydrogen");
+    useState<TextAiModelId>("gemini-helium");
   const [importPipelineTextModel, setImportPipelineTextModel] =
     useState<ImportPipelineTextModelId>("inherit");
   const [modelOptions, setModelOptions] = useState<TextAiModelOptionItem[]>(
@@ -401,7 +401,7 @@ export function AdminPromptsTab({
               ))}
             </select>
             <p className="text-[11px] text-[#5c4d3c] dark:text-[#a89b8b]">
-              Override book imports independently (e.g., use GPT-6 Luna for bulk chapter imports while keeping Hydrogen for live chat). Changes apply immediately to in-process import jobs on their next step or AI call.
+              Override book imports independently (e.g., use GPT-6 Luna for bulk chapter imports while keeping Helium for live chat). Changes apply immediately to in-process import jobs on their next step or AI call.
             </p>
           </div>
         </div>

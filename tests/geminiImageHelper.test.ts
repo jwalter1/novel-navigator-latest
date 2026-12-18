@@ -74,7 +74,7 @@ describe('geminiImageHelper', () => {
     expect(onImageSuccess).toHaveBeenCalledWith({ base64: 'PRIMARY_B64', mimeType: 'image/png' });
   });
 
-  it('falls back to rewritten prompt via gemini-4-hydrogen when primary returns no image', async () => {
+  it('falls back to rewritten prompt via gemini-helium when primary returns no image', async () => {
     const generateContent = vi
       .fn()
       .mockResolvedValueOnce({ candidates: [{ finishReason: 'NO_IMAGE', content: { parts: [] } }] })

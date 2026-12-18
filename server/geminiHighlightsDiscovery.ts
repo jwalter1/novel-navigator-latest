@@ -14,8 +14,8 @@ import {
 } from "../src/lib/workAuthorityId.ts";
 import { withApiCostContext } from "./apiCostTracker.ts";
 
-const DISCOVERY_MODEL = "gemini-4-hydrogen";
-const VALIDATION_MODEL = "gemini-4-hydrogen";
+const DISCOVERY_MODEL = "gemini-helium";
+const VALIDATION_MODEL = "gemini-helium";
 const S3_CACHE_PREFIX = "highlights-discover-cache";
 const CACHE_SCHEMA_VERSION = 4;
 const MEMORY_CACHE_TTL_MS = 30 * 60 * 1000;

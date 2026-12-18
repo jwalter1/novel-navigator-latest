@@ -8,7 +8,7 @@ import {
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type { NovelMetadata } from "../src/types.ts";
 
-const RELATED_BOOKS_MODEL = "gemini-4-hydrogen";
+const RELATED_BOOKS_MODEL = "gemini-helium";
 const S3_CACHE_PREFIX = "related-books-cache";
 const CACHE_SCHEMA_VERSION = 1;
 const MEMORY_CACHE_TTL_MS = 30 * 60 * 1000;
