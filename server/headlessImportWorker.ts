@@ -6422,23 +6422,31 @@ export class HeadlessImportWorker {
         : !existingJob.options?.pauseForReview;
 
     const singleLoopStartedAt = Date.now();
-    const shouldStopSingleJob = async (): Promise<boolean> => {
-      if (this.singleJobStopRequested.has(jobId) || isImportQuotaHalted()) return true;
+    const getSingleJobStopReason = async (): Promise<string | null> => {
+      if (isImportQuotaHalted()) {
+        const haltEvent = getImportQuotaHaltEvent();
+        return haltEvent
+          ? `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`
+          : "Auto-paused due to API credits/quota limit (S3 checkpoints preserved).";
+      }
+      if (this.singleJobStopRequested.has(jobId)) {
+        return "Paused by admin after in-flight step finished (S3 checkpoints preserved).";
+      }
       if (distributed) {
         const remoteCancelled = await this.distributedStore
           .isDistributedJobCancelRequested(jobId, singleLoopStartedAt)
           .catch(() => false);
         if (remoteCancelled) {
           this.singleJobStopRequested.add(jobId);
-          return true;
+          return "Paused via distributed pause/cancel signal from another instance (S3 checkpoints preserved).";
         }
       }
       const control = await this.readControlSignalFromS3().catch(() => null);
       if (control?.pauseAllSingleJobsAt && control.pauseAllSingleJobsAt >= singleLoopStartedAt) {
         this.singleJobStopRequested.add(jobId);
-        return true;
+        return "Paused by global pause-all-imports control signal (S3 checkpoints preserved).";
       }
-      return false;
+      return null;
     };
 
     const singleLeaseRenewTimer = distributed
@@ -6463,7 +6471,21 @@ export class HeadlessImportWorker {
       },
       async () => {
         try {
-          while (!(await shouldStopSingleJob())) {
+          while (true) {
+            const preStepStopReason = await getSingleJobStopReason();
+            if (preStepStopReason) {
+              const latest = await this.deps.getBookImportJob(jobId).catch(() => null);
+              if (
+                latest &&
+                latest.status !== "awaiting_review" &&
+                latest.status !== "cancelled" &&
+                latest.status !== "completed" &&
+                latest.status !== "failed"
+              ) {
+                await this.deps.cancelBookImportJob(jobId, preStepStopReason).catch(() => {});
+              }
+              break;
+            }
             const { job, hasMoreSteps } = await this.runWithRetry(
               () => this.deps.stepBookImportJob(jobId),
               () => this.singleJobStopRequested.has(jobId) || isImportQuotaHalted(),
@@ -6484,17 +6506,10 @@ export class HeadlessImportWorker {
               ).catch(() => {});
               break;
             }
-            if (await shouldStopSingleJob()) {
+            const postStepStopReason = await getSingleJobStopReason();
+            if (postStepStopReason) {
               if (job.status !== "awaiting_review" && job.status !== "cancelled") {
-                const haltEvent = getImportQuotaHaltEvent();
-                await this.deps
-                  .cancelBookImportJob(
-                    jobId,
-                    haltEvent
-                      ? `Auto-paused due to ${haltEvent.provider} credits/quota limit: ${haltEvent.reason}`
-                      : "Paused by admin after in-flight step finished (S3 checkpoints preserved).",
-                  )
-                  .catch(() => {});
+                await this.deps.cancelBookImportJob(jobId, postStepStopReason).catch(() => {});
               }
               break;
             }
@@ -6520,7 +6535,16 @@ export class HeadlessImportWorker {
               }
               break;
             }
-            if (job.status === "failed" || job.status === "cancelled" || !hasMoreSteps) {
+            if (job.status === "failed" || job.status === "cancelled") {
+              break;
+            }
+            if (!hasMoreSteps) {
+              await this.deps
+                .cancelBookImportJob(
+                  jobId,
+                  `Background runner paused at stage "${job.stage}" (no further automated steps returned; checkpoints preserved).`,
+                )
+                .catch(() => {});
               break;
             }
           }

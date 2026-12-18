@@ -567,8 +567,13 @@ export const BookImporterTab: React.FC<BookImporterTabProps> = ({
 
           if (!backgroundRunning) {
             consecutiveNotRunningPolls += 1;
-            if (consecutiveNotRunningPolls >= 2) {
+            if (consecutiveNotRunningPolls >= 4) {
               await refreshScratchJobs();
+              if (mountedRef.current && job.status === "running") {
+                setErrorMessage(
+                  "Background worker is no longer active for this job (the server instance may have restarted or scaled down). All S3 checkpoints are saved — click Resume to continue.",
+                );
+              }
               break;
             }
           } else {

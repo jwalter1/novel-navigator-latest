@@ -5248,6 +5248,11 @@ ${summaryInput}`,
       };
     }
 
+    appendPlanLog(
+      plan,
+      `Step exited without matching stage handler (stage="${plan.stage}", status="${plan.status}"). Checkpoints preserved.`,
+    );
+    await saveScratchPlan(s3Client, bucket, plan).catch(() => {});
     const fallbackSnap = await buildSnapshotFromPlan(s3Client, bucket, plan, true);
     return { job: fallbackSnap, hasMoreSteps: false };
   } catch (err: any) {
