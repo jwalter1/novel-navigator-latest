@@ -23,6 +23,11 @@ import {
   type VideoWalkthroughChapter,
   type WalkthroughOverlayStep,
 } from '../data/introductionPageContent';
+import {
+  useNarrationAudio,
+  NarrationToggleButton,
+  fetchVideoNarrations,
+} from '../lib/narrationAudio';
 
 function readInitialDarkMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -67,10 +72,33 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [videoFailed, setVideoFailed] = useState<Record<string, boolean>>({});
+  const [narrationSegments, setNarrationSegments] = useState<any[]>([]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeClip = walkthroughs[activeIndex] ?? walkthroughs[0];
   const hasFailed = Boolean(videoFailed[activeClip.id]);
+
+  // Initialize narration audio
+  const {
+    narrationEnabled,
+    isLoadingNarration,
+    syncNarration,
+    toggleNarration,
+  } = useNarrationAudio(activeClip.id, narrationSegments);
+
+  // Load narration segments when video changes
+  useEffect(() => {
+    const loadNarrations = async () => {
+      const segments = await fetchVideoNarrations(activeClip.id);
+      setNarrationSegments(segments);
+    };
+    loadNarrations();
+  }, [activeClip.id]);
+
+  // Synchronize narration with video playback
+  useEffect(() => {
+    syncNarration(currentTime, isPlaying);
+  }, [currentTime, isPlaying, narrationEnabled, syncNarration]);
 
   // Determine the active synchronized overlay step from current video time
   const activeOverlay: WalkthroughOverlayStep = useMemo(() => {
@@ -316,6 +344,13 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                     </>
                   )}
                 </button>
+                {narrationSegments.length > 0 && (
+                  <NarrationToggleButton
+                    enabled={narrationEnabled}
+                    loading={isLoadingNarration}
+                    onToggle={toggleNarration}
+                  />
+                )}
               </div>
 
               <div className="flex items-center gap-2 text-xs text-[#564c42] dark:text-[#a89c8c]">
