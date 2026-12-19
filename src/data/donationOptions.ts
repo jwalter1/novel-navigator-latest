@@ -30,9 +30,12 @@ export const DONATION_OPTIONS: DonationOption[] = [
     name: 'PayPal',
     badge: 'One-Time or Custom',
     description:
-      'Send a quick one-time tip using your PayPal balance, debit card, or credit card—no account required.',
+      'Send a quick one-time tip using your PayPal balance, debit card, or credit card—no account required. Scan the QR code or use a link below.',
     ctaLabel: 'Donate via PayPal',
     href: 'https://paypal.me/novelnavigator',
+    qrImageSrc: '/images/paypal-qr.png',
+    qrImageAlt: 'PayPal QR code to donate to Novel Navigator',
+    qrCaption: 'Scan in the PayPal app',
     quickAmounts: [
       { label: '$5', href: 'https://paypal.me/novelnavigator/5' },
       { label: '$10', href: 'https://paypal.me/novelnavigator/10' },
