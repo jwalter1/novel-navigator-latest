@@ -62,6 +62,7 @@ import { registerCatalogMetadataRoutes } from "./server/catalogMetadataRoutes.ts
 import { registerBookInsideFlapRoutes } from "./server/bookInsideFlapRoutes.ts";
 import { registerReaderAiRoutes } from "./server/readerAiRoutes.ts";
 import { registerTranslationRoutes } from "./server/translationRoutes.ts";
+import { registerIntroNarrationRoutes } from "./server/introNarrationRoutes.ts";
 import { formatGeminiRouteError, withGeminiRetry } from "./server/geminiRouteUtils.ts";
 import { closeSqlPool, isNeonConfigured, isSqlConfigured, isTooManyConnectionsError } from "./src/db/index.ts";
 import {
@@ -1816,6 +1817,14 @@ async function startServer() {
     getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
     withGeminiRetry,
     formatGeminiRouteError,
+  });
+
+  // Allowlisted, permanently S3-cached multilingual intro walkthrough narration audio
+  registerIntroNarrationRoutes(app, {
+    getGenAI,
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    withGeminiRetry,
   });
 
   // Register S3-backed catalog metadata, thematic backgrounds, and auxiliary lookup routes

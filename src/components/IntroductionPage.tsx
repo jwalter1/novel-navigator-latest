@@ -7,6 +7,8 @@ import {
   Globe,
   Headphones,
   Layers,
+  Maximize2,
+  Minimize2,
   Moon,
   Pause,
   Play,
@@ -27,9 +29,11 @@ import {
   useNarrationAudio,
   NarrationToggleButton,
   getVideoNarrations,
+  scaleSegmentTimings,
 } from '../lib/narrationAudio';
 import { LanguageSelector } from './LanguageSelector';
 import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
+import { useLanguage } from '../contexts/LanguageContext';
 
 type TranslateFn = (raw: string | null | undefined) => string;
 
@@ -93,12 +97,14 @@ function fallbackIntroImageToLight(
 interface WalkthroughPlayerProps {
   walkthroughs: VideoWalkthroughChapter[];
   isDarkMode: boolean;
+  language: string;
   tr: TranslateFn;
 }
 
 const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   walkthroughs,
   isDarkMode,
+  language,
   tr,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
@@ -107,9 +113,12 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [videoFitMultiplier, setVideoFitMultiplier] = useState<number>(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoFailed, setVideoFailed] = useState<Record<string, boolean>>({});
   const [darkVideoFallbackToLight, setDarkVideoFallbackToLight] = useState<Record<string, boolean>>({});
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const videoStageRef = useRef<HTMLDivElement | null>(null);
   const prevDarkModeRef = useRef<boolean>(isDarkMode);
   const pendingThemeResumeRef = useRef<{ time: number; wasPlaying: boolean } | null>(null);
 
@@ -132,11 +141,11 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   }, [isDarkMode, currentTime]);
 
   const narrationSegments = useMemo(
-    () => getVideoNarrations(activeClip.id),
-    [activeClip.id],
+    () => getVideoNarrations(activeClip.id, language),
+    [activeClip.id, language],
   );
 
-  // Initialize narration audio
+  // Initialize narration audio with dynamic timing fit so audio always completes before video ends
   const {
     narrationEnabled,
     isLoadingNarration,
@@ -149,31 +158,109 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
     toggleNarration,
     setNarrationMuted,
     setNarrationPlaybackRate,
-  } = useNarrationAudio(activeClip.id, narrationSegments);
+  } = useNarrationAudio(activeClip.id, narrationSegments, {
+    language,
+    videoDuration: duration,
+    onRecommendedVideoRate: setVideoFitMultiplier,
+  });
 
   // Synchronize narration with video playback
   useEffect(() => {
     syncNarration(currentTime, isPlaying);
   }, [currentTime, isPlaying, narrationEnabled, syncNarration]);
 
+  // Scale overlay step timestamps proportionally when a theme clip (e.g., dark) is shorter than the manifest
+  const scaledOverlayTimings = useMemo(() => {
+    const scaledSegs = scaleSegmentTimings(narrationSegments, duration);
+    const byId = new Map(scaledSegs.map((s) => [s.id, s]));
+    return activeClip.overlays.map((step) => {
+      const match = byId.get(step.id);
+      return match
+        ? { ...step, startSec: match.startSec, endSec: match.endSec }
+        : step;
+    });
+  }, [activeClip.overlays, narrationSegments, duration]);
+
   // Determine the active synchronized overlay step from current video time
   const activeOverlay: WalkthroughOverlayStep = useMemo(() => {
-    const found = activeClip.overlays.find(
+    const found = scaledOverlayTimings.find(
       (step) => currentTime >= step.startSec && currentTime < step.endSec,
     );
-    return found ?? activeClip.overlays[0];
-  }, [activeClip, currentTime]);
+    return found ?? scaledOverlayTimings[0];
+  }, [scaledOverlayTimings, currentTime]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (video) {
-      video.playbackRate = playbackRate;
+      video.playbackRate = Math.max(0.5, Math.min(2.5, playbackRate * videoFitMultiplier));
     }
+  }, [playbackRate, videoFitMultiplier, mediaKey]);
+
+  useEffect(() => {
     setNarrationPlaybackRate(playbackRate);
-  }, [playbackRate, activeClip.id, setNarrationPlaybackRate]);
+  }, [playbackRate, activeClip.id, language, setNarrationPlaybackRate]);
+
+  // Sync fullscreen state across standard, WebKit, and iOS <video> fullscreen APIs
+  useEffect(() => {
+    const handleFsChange = () => {
+      const doc = document as any;
+      const fsEl = doc.fullscreenElement || doc.webkitFullscreenElement || null;
+      setIsFullscreen(Boolean(fsEl && (fsEl === videoStageRef.current || fsEl === videoRef.current)));
+    };
+    const handleWebkitEnd = () => setIsFullscreen(false);
+    const videoEl = videoRef.current;
+
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    videoEl?.addEventListener('webkitendfullscreen', handleWebkitEnd);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
+      videoEl?.removeEventListener('webkitendfullscreen', handleWebkitEnd);
+    };
+  }, [mediaKey]);
+
+  const toggleFullscreen = async () => {
+    const doc = document as any;
+    const fsEl = doc.fullscreenElement || doc.webkitFullscreenElement || null;
+    if (fsEl) {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } catch {
+        // Ignore fullscreen exit errors
+      }
+      return;
+    }
+
+    const stage = videoStageRef.current as any;
+    const video = videoRef.current as any;
+    try {
+      if (stage?.requestFullscreen) {
+        await stage.requestFullscreen();
+        return;
+      }
+      if (stage?.webkitRequestFullscreen) {
+        await stage.webkitRequestFullscreen();
+        return;
+      }
+    } catch {
+      // Fall through to native <video> fullscreen (e.g., iOS Safari)
+    }
+    try {
+      if (video?.webkitEnterFullscreen) {
+        video.webkitEnterFullscreen();
+      } else if (video?.requestFullscreen) {
+        await video.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen request errors
+    }
+  };
 
   const handleSelectWalkthrough = (idx: number) => {
     resetNarration();
+    setVideoFitMultiplier(1);
     setActiveIndex(idx);
     setCurrentTime(0);
     setDuration(0);
@@ -291,214 +378,274 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr]">
         {/* Left: Live Recorded App Video + Transport + Synchronized Step Card */}
         <div className="flex flex-col bg-[#f2ece2] dark:bg-[#181411]">
-          <div className="relative aspect-video w-full overflow-hidden bg-[#eadfce] dark:bg-[#0e0c0a] group">
-            {!hasFailed ? (
-              <video
-                key={mediaKey}
-                ref={videoRef}
-                src={withIntroMediaVersion(activeClip.videoSrc, useDarkVideo)}
-                poster={withIntroMediaVersion(activeClip.posterSrc, useDarkVideo)}
-                playsInline
-                muted={isMuted}
-                preload="metadata"
-                onClick={togglePlay}
-                onPlay={() => setIsPlaying(true)}
-                onPause={(e) => {
-                  setIsPlaying(false);
-                  if (!e.currentTarget.ended) {
-                    pauseNarration();
-                  }
-                }}
-                onEnded={() => {
-                  setIsPlaying(false);
-                  onNarrationVideoEnded();
-                }}
-                onLoadedMetadata={(e) => {
-                  const vid = e.currentTarget;
-                  if (Number.isFinite(vid.duration)) {
-                    setDuration(vid.duration);
-                  }
-                  const resume = pendingThemeResumeRef.current;
-                  if (resume) {
-                    pendingThemeResumeRef.current = null;
-                    const clamped =
-                      Number.isFinite(vid.duration) && vid.duration > 0
-                        ? Math.min(resume.time, Math.max(0, vid.duration - 0.1))
-                        : resume.time;
-                    if (clamped > 0) {
-                      vid.currentTime = clamped;
-                      setCurrentTime(clamped);
+          {/* Fullscreen-capable video stage wrapping both video & transport bar */}
+          <div
+            ref={videoStageRef}
+            className={
+              isFullscreen
+                ? 'flex flex-col w-screen h-screen bg-[#0c0a08]'
+                : 'flex flex-col'
+            }
+          >
+            <div
+              className={`relative w-full overflow-hidden group ${
+                isFullscreen
+                  ? 'flex-1 min-h-0 bg-[#0c0a08]'
+                  : 'aspect-video bg-[#eadfce] dark:bg-[#0e0c0a]'
+              }`}
+            >
+              {!hasFailed ? (
+                <video
+                  key={mediaKey}
+                  ref={videoRef}
+                  src={withIntroMediaVersion(activeClip.videoSrc, useDarkVideo)}
+                  poster={withIntroMediaVersion(activeClip.posterSrc, useDarkVideo)}
+                  playsInline
+                  muted={isMuted}
+                  preload="metadata"
+                  onClick={togglePlay}
+                  onPlay={() => setIsPlaying(true)}
+                  onPause={(e) => {
+                    setIsPlaying(false);
+                    if (!e.currentTarget.ended) {
+                      pauseNarration();
                     }
-                    vid.playbackRate = playbackRate;
-                    if (resume.wasPlaying) {
-                      void vid.play().catch(() => {
-                        setIsPlaying(false);
-                        pauseNarration();
-                      });
+                  }}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    onNarrationVideoEnded();
+                  }}
+                  onLoadedMetadata={(e) => {
+                    const vid = e.currentTarget;
+                    if (Number.isFinite(vid.duration)) {
+                      setDuration(vid.duration);
                     }
-                  }
-                }}
-                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                onError={() => {
-                  if (useDarkVideo) {
-                    setDarkVideoFallbackToLight((prev) => ({ ...prev, [activeClip.id]: true }));
-                  } else {
-                    setVideoFailed((prev) => ({ ...prev, [mediaKey]: true }));
-                  }
-                }}
-                className="w-full h-full object-contain cursor-pointer"
-              />
-            ) : (
-              <img
-                src={withIntroMediaVersion(activeClip.fallbackImageSrc, isDarkMode)}
-                onError={(e) => fallbackIntroImageToLight(e, activeClip.fallbackImageSrc)}
-                alt={tr(activeClip.title)}
-                className="w-full h-full object-cover"
-              />
-            )}
-
-            {/* Center Play Prompt when paused */}
-            {!isPlaying && !hasFailed && (
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={`${tr('Play')} ${tr(activeClip.shortTitle)}`}
-                className="absolute inset-0 m-auto h-16 w-16 rounded-full bg-[#120f0d]/85 hover:bg-[#7a4b2a] border-2 border-[#d8a978] text-[#faf6ee] flex items-center justify-center shadow-2xl transition-transform hover:scale-105 cursor-pointer z-20"
-              >
-                <Play className="w-7 h-7 fill-current ml-0.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Video Transport & Timeline Bar */}
-          <div className="px-4 py-3 bg-[#eadfce] dark:bg-[#15110e] border-t border-[#d9c8ad] dark:border-[#2b241e] flex flex-col gap-2.5">
-            <div className="relative flex items-center gap-3" dir="ltr">
-              <span className="text-[11px] font-mono text-[#564c42] dark:text-[#bfb2a0] w-9 text-right shrink-0">
-                {formatTime(currentTime)}
-              </span>
-              <div className="relative flex-1 flex items-center">
-                <input
-                  type="range"
-                  min={0}
-                  max={duration || 16}
-                  step={0.1}
-                  value={currentTime}
-                  onChange={handleScrub}
-                  aria-label={tr('Seek walkthrough video')}
-                  className="w-full accent-[#7a4b2a] dark:accent-[#d8a978] cursor-pointer h-1.5 bg-[#d5c3a5] dark:bg-[#2e2721] rounded-lg"
+                    const resume = pendingThemeResumeRef.current;
+                    if (resume) {
+                      pendingThemeResumeRef.current = null;
+                      const clamped =
+                        Number.isFinite(vid.duration) && vid.duration > 0
+                          ? Math.min(resume.time, Math.max(0, vid.duration - 0.1))
+                          : resume.time;
+                      if (clamped > 0) {
+                        vid.currentTime = clamped;
+                        setCurrentTime(clamped);
+                      }
+                      vid.playbackRate = Math.max(0.5, Math.min(2.5, playbackRate * videoFitMultiplier));
+                      if (resume.wasPlaying) {
+                        void vid.play().catch(() => {
+                          setIsPlaying(false);
+                          pauseNarration();
+                        });
+                      }
+                    }
+                  }}
+                  onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                  onError={() => {
+                    if (useDarkVideo) {
+                      setDarkVideoFallbackToLight((prev) => ({ ...prev, [activeClip.id]: true }));
+                    } else {
+                      setVideoFailed((prev) => ({ ...prev, [mediaKey]: true }));
+                    }
+                  }}
+                  className="w-full h-full object-contain cursor-pointer"
                 />
-                {/* Step marker ticks */}
-                {duration > 0 &&
-                  activeClip.overlays.map((step) => {
-                    const left = Math.min(98, (step.startSec / duration) * 100);
-                    return (
-                      <span
-                        key={step.id}
-                        style={{ left: `${left}%` }}
-                        className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1 h-2.5 rounded-full bg-[#7a4b2a]/70 dark:bg-[#d8a978]/70"
-                      />
-                    );
-                  })}
-              </div>
-              <span className="text-[11px] font-mono text-[#6e6255] dark:text-[#8e8170] w-9 shrink-0">
-                {formatTime(duration || 16)}
-              </span>
-            </div>
+              ) : (
+                <img
+                  src={withIntroMediaVersion(activeClip.fallbackImageSrc, isDarkMode)}
+                  onError={(e) => fallbackIntroImageToLight(e, activeClip.fallbackImageSrc)}
+                  alt={tr(activeClip.title)}
+                  className="w-full h-full object-cover"
+                />
+              )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              {/* Center Play Prompt when paused */}
+              {!isPlaying && !hasFailed && (
                 <button
                   type="button"
                   onClick={togglePlay}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-[#1c1714] hover:bg-[#352d26] text-[#faf7f2] dark:bg-[#d8a978] dark:hover:bg-[#e4ba8d] dark:text-[#14100d] px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                  aria-label={`${tr('Play')} ${tr(activeClip.shortTitle)}`}
+                  className="absolute inset-0 m-auto h-16 w-16 rounded-full bg-[#120f0d]/85 hover:bg-[#7a4b2a] border-2 border-[#d8a978] text-[#faf6ee] flex items-center justify-center shadow-2xl transition-transform hover:scale-105 cursor-pointer z-20"
                 >
-                  {isPlaying ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5 fill-current" />
-                      <span>{tr('Pause')}</span>
-                    </>
+                  <Play className="w-7 h-7 fill-current ml-0.5" />
+                </button>
+              )}
+
+              {/* Floating Maximize / Minimize Button on video corner */}
+              {!hasFailed && (
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  aria-label={tr(isFullscreen ? 'Exit Full Screen' : 'Full Screen')}
+                  title={tr(isFullscreen ? 'Exit Full Screen' : 'Full Screen')}
+                  className="absolute top-3 end-3 z-20 h-9 w-9 rounded-md bg-[#120f0d]/70 hover:bg-[#120f0d]/90 border border-white/20 text-[#faf6ee] flex items-center justify-center opacity-85 hover:opacity-100 transition-opacity cursor-pointer"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-4 h-4" />
                   ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>{tr('Play Walkthrough')}</span>
-                    </>
+                    <Maximize2 className="w-4 h-4" />
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={restartClip}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                  title={tr('Restart clip')}
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{tr('Restart')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={cycleSpeed}
-                  className="rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-mono font-medium transition-colors cursor-pointer"
-                  title={tr('Playback speed')}
-                >
-                  {playbackRate}x
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextMuted = !isMuted;
-                    setIsMuted(nextMuted);
-                    if (videoRef.current) videoRef.current.muted = nextMuted;
-                    setNarrationMuted(nextMuted, {
-                      currentTime: videoRef.current?.currentTime ?? currentTime,
-                      isPlaying,
-                    });
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                  title={tr(isMuted ? 'Unmute walkthrough audio' : 'Mute walkthrough audio')}
-                >
-                  {isMuted ? (
-                    <>
-                      <VolumeX className="w-3.5 h-3.5" />
-                      <span>{tr('Muted')}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Volume2 className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
-                      <span>{tr('Sound On')}</span>
-                    </>
-                  )}
-                </button>
-                {narrationSegments.length > 0 && (
-                  <NarrationToggleButton
-                    enabled={narrationEnabled && !isMuted}
-                    loading={isLoadingNarration}
-                    tr={tr}
-                    onToggle={(nextEnabled) => {
-                      if (nextEnabled && isMuted) {
-                        setIsMuted(false);
-                        if (videoRef.current) videoRef.current.muted = false;
-                        setNarrationMuted(false);
-                      }
-                      toggleNarration(nextEnabled, {
+              )}
+            </div>
+
+            {/* Video Transport & Timeline Bar */}
+            <div
+              className={`px-4 py-3 border-t flex flex-col gap-2.5 ${
+                isFullscreen
+                  ? 'bg-[#15110e]/95 border-[#2b241e] text-[#efe9e0]'
+                  : 'bg-[#eadfce] dark:bg-[#15110e] border-[#d9c8ad] dark:border-[#2b241e]'
+              }`}
+            >
+              <div className="relative flex items-center gap-3" dir="ltr">
+                <span className="text-[11px] font-mono text-[#564c42] dark:text-[#bfb2a0] w-9 text-right shrink-0">
+                  {formatTime(currentTime)}
+                </span>
+                <div className="relative flex-1 flex items-center">
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration || 16}
+                    step={0.1}
+                    value={currentTime}
+                    onChange={handleScrub}
+                    aria-label={tr('Seek walkthrough video')}
+                    className="w-full accent-[#7a4b2a] dark:accent-[#d8a978] cursor-pointer h-1.5 bg-[#d5c3a5] dark:bg-[#2e2721] rounded-lg"
+                  />
+                  {/* Step marker ticks (aligned to scaled timings for dark/light durations) */}
+                  {duration > 0 &&
+                    scaledOverlayTimings.map((step) => {
+                      const left = Math.min(98, (step.startSec / duration) * 100);
+                      return (
+                        <span
+                          key={step.id}
+                          style={{ left: `${left}%` }}
+                          className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-1 h-2.5 rounded-full bg-[#7a4b2a]/70 dark:bg-[#d8a978]/70"
+                        />
+                      );
+                    })}
+                </div>
+                <span className="text-[11px] font-mono text-[#6e6255] dark:text-[#8e8170] w-9 shrink-0">
+                  {formatTime(duration || 16)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#1c1714] hover:bg-[#352d26] text-[#faf7f2] dark:bg-[#d8a978] dark:hover:bg-[#e4ba8d] dark:text-[#14100d] px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {isPlaying ? (
+                      <>
+                        <Pause className="w-3.5 h-3.5 fill-current" />
+                        <span>{tr('Pause')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{tr('Play Walkthrough')}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={restartClip}
+                    className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                    title={tr('Restart clip')}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{tr('Restart')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cycleSpeed}
+                    className="rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-mono font-medium transition-colors cursor-pointer"
+                    title={tr('Playback speed')}
+                  >
+                    {playbackRate}x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextMuted = !isMuted;
+                      setIsMuted(nextMuted);
+                      if (videoRef.current) videoRef.current.muted = nextMuted;
+                      setNarrationMuted(nextMuted, {
                         currentTime: videoRef.current?.currentTime ?? currentTime,
                         isPlaying,
                       });
                     }}
-                  />
-                )}
-              </div>
+                    className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                    title={tr(isMuted ? 'Unmute walkthrough audio' : 'Mute walkthrough audio')}
+                  >
+                    {isMuted ? (
+                      <>
+                        <VolumeX className="w-3.5 h-3.5" />
+                        <span>{tr('Muted')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
+                        <span>{tr('Sound On')}</span>
+                      </>
+                    )}
+                  </button>
+                  {narrationSegments.length > 0 && (
+                    <NarrationToggleButton
+                      enabled={narrationEnabled && !isMuted}
+                      loading={isLoadingNarration}
+                      tr={tr}
+                      onToggle={(nextEnabled) => {
+                        if (nextEnabled && isMuted) {
+                          setIsMuted(false);
+                          if (videoRef.current) videoRef.current.muted = false;
+                          setNarrationMuted(false);
+                        }
+                        toggleNarration(nextEnabled, {
+                          currentTime: videoRef.current?.currentTime ?? currentTime,
+                          isPlaying,
+                        });
+                      }}
+                    />
+                  )}
+                </div>
 
-              <div className="flex items-center gap-2 text-xs text-[#564c42] dark:text-[#a89c8c]">
-                <span>{Math.round(progressPct)}%</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleSelectWalkthrough((activeIndex + 1) % walkthroughs.length)
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:border-[#7a4b2a] dark:bg-transparent dark:hover:border-[#d8a978]/60 text-[#2c2219] dark:text-[#dcd1c1] dark:hover:text-[#f4eee4] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                >
-                  <span>{tr('Next Clip')}</span>
-                  <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
-                </button>
+                <div className="flex items-center gap-2 text-xs text-[#564c42] dark:text-[#a89c8c]">
+                  <span>{Math.round(progressPct)}%</span>
+                  {!hasFailed && (
+                    <button
+                      type="button"
+                      onClick={() => void toggleFullscreen()}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:border-[#7a4b2a] dark:bg-transparent dark:hover:border-[#d8a978]/60 text-[#2c2219] dark:text-[#dcd1c1] dark:hover:text-[#f4eee4] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                      aria-label={tr(isFullscreen ? 'Exit Full Screen' : 'Full Screen')}
+                      title={tr(isFullscreen ? 'Exit Full Screen' : 'Full Screen')}
+                    >
+                      {isFullscreen ? (
+                        <>
+                          <Minimize2 className="w-3.5 h-3.5" />
+                          <span>{tr('Exit Full Screen')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>{tr('Full Screen')}</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectWalkthrough((activeIndex + 1) % walkthroughs.length)
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:border-[#7a4b2a] dark:bg-transparent dark:hover:border-[#d8a978]/60 text-[#2c2219] dark:text-[#dcd1c1] dark:hover:text-[#f4eee4] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+                  >
+                    <span>{tr('Next Clip')}</span>
+                    <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -543,7 +690,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#786c5f] dark:text-[#968979]">
                 {tr('Click any moment to jump & inspect')}
               </p>
-              {activeClip.overlays.map((step) => {
+              {scaledOverlayTimings.map((step) => {
                 const isActive = activeOverlay?.id === step.id;
                 return (
                   <button
@@ -906,6 +1053,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
 
 export const IntroductionPage: React.FC = () => {
   const doc = INTRODUCTION_PAGE_CONTENT;
+  const { language } = useLanguage();
   const [isDarkMode, setIsDarkMode] = useState<boolean>(readInitialDarkMode);
   const [editionFilter, setEditionFilter] = useState<'All' | 'The Bible' | 'Classic Literature'>('All');
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
@@ -960,6 +1108,8 @@ export const IntroductionPage: React.FC = () => {
       'Voice narration off (click to enable Frank Johnson)',
       'Voice On',
       'Voice Off',
+      'Full Screen',
+      'Exit Full Screen',
       'Next Clip',
       'Walkthrough',
       'Click any moment to jump & inspect',
@@ -1300,6 +1450,7 @@ export const IntroductionPage: React.FC = () => {
           <InteractiveVideoWalkthroughStudio
             walkthroughs={doc.videoWalkthroughs}
             isDarkMode={isDarkMode}
+            language={language}
             tr={tr}
           />
         </section>

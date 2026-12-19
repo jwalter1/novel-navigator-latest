@@ -32,6 +32,7 @@ COPY server ./server
 COPY src ./src
 COPY public ./public
 COPY static-media ./static-media
+COPY data/intro-narration-manifest.json ./data/intro-narration-manifest.json
 COPY firebase-applet-config.json ./
 
 RUN mkdir -p /app/.runtime-data && chown -R node:node /app/.runtime-data
