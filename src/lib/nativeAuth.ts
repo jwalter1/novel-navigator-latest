@@ -10,6 +10,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  getAdditionalUserInfo,
   signInWithCredential,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -26,6 +27,10 @@ import {
 } from '../firebase';
 import { apiFetch } from './apiAuthFetch';
 import { isNativeApp } from './platform';
+import {
+  mapProviderIdToAuthEventMethod,
+  pushAuthDataLayerEvent,
+} from './analyticsEvents';
 
 export type AuthProviderKind = 'apple' | 'google' | 'yahoo' | 'facebook';
 
@@ -232,7 +237,10 @@ async function signInWithPopupOrRedirect(
 ): Promise<User | null> {
   try {
     const userCredential = await signInWithPopup(auth, provider);
-    return await completePendingAccountLinkIfAny(userCredential.user, providerKind);
+    const isNewUser = Boolean(getAdditionalUserInfo(userCredential)?.isNewUser);
+    const finalUser = await completePendingAccountLinkIfAny(userCredential.user, providerKind);
+    pushAuthDataLayerEvent({ isNewUser, method: providerKind });
+    return finalUser;
   } catch (error) {
     if (isPopupBlockedError(error)) {
       // Browser blocked the popup window — seamlessly fall back to full-page OAuth redirect.
@@ -256,6 +264,11 @@ export async function resolvePendingWebRedirectSignIn(): Promise<User | null> {
     const result = await getRedirectResult(auth);
     if (!result?.user) return null;
     syncFacebookIdentityIfPresent(result.user);
+    const isNewUser = Boolean(getAdditionalUserInfo(result)?.isNewUser);
+    const method = mapProviderIdToAuthEventMethod(
+      result.providerId ?? result.user.providerData?.[0]?.providerId,
+    );
+    pushAuthDataLayerEvent({ isNewUser, method });
     return result.user;
   } catch (error) {
     if (isUserCancellationError(error)) {
@@ -282,7 +295,10 @@ export async function signInWithGoogleAccount(): Promise<User | null> {
       }
       nativeCredential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
       const userCredential = await signInWithCredential(auth, nativeCredential);
-      return await completePendingAccountLinkIfAny(userCredential.user, 'google');
+      const isNewUser = Boolean(getAdditionalUserInfo(userCredential)?.isNewUser);
+      const finalUser = await completePendingAccountLinkIfAny(userCredential.user, 'google');
+      pushAuthDataLayerEvent({ isNewUser, method: 'google' });
+      return finalUser;
     }
 
     return await signInWithPopupOrRedirect(googleProvider, 'google');
@@ -321,7 +337,10 @@ export async function signInWithAppleAccount(): Promise<User | null> {
         rawNonce,
       });
       const userCredential = await signInWithCredential(auth, nativeCredential);
-      return await completePendingAccountLinkIfAny(userCredential.user, 'apple');
+      const isNewUser = Boolean(getAdditionalUserInfo(userCredential)?.isNewUser);
+      const finalUser = await completePendingAccountLinkIfAny(userCredential.user, 'apple');
+      pushAuthDataLayerEvent({ isNewUser, method: 'apple' });
+      return finalUser;
     }
 
     return await signInWithPopupOrRedirect(appleProvider, 'apple');
@@ -358,7 +377,10 @@ export async function signInWithYahooAccount(): Promise<User | null> {
         ...(rawNonce ? { rawNonce } : {}),
       });
       const userCredential = await signInWithCredential(auth, nativeCredential);
-      return await completePendingAccountLinkIfAny(userCredential.user, 'yahoo');
+      const isNewUser = Boolean(getAdditionalUserInfo(userCredential)?.isNewUser);
+      const finalUser = await completePendingAccountLinkIfAny(userCredential.user, 'yahoo');
+      pushAuthDataLayerEvent({ isNewUser, method: 'yahoo' });
+      return finalUser;
     }
 
     return await signInWithPopupOrRedirect(yahooProvider, 'yahoo');
@@ -388,7 +410,10 @@ export async function signInWithFacebookAccount(): Promise<User | null> {
       }
       nativeCredential = FacebookAuthProvider.credential(accessToken);
       const userCredential = await signInWithCredential(auth, nativeCredential);
-      return await completePendingAccountLinkIfAny(userCredential.user, 'facebook');
+      const isNewUser = Boolean(getAdditionalUserInfo(userCredential)?.isNewUser);
+      const finalUser = await completePendingAccountLinkIfAny(userCredential.user, 'facebook');
+      pushAuthDataLayerEvent({ isNewUser, method: 'facebook' });
+      return finalUser;
     }
 
     return await signInWithPopupOrRedirect(facebookProvider, 'facebook');
@@ -451,6 +476,7 @@ export async function signInWithEmailPassword(
         clearPendingAccountLink();
       }
     }
+    pushAuthDataLayerEvent({ isNewUser: false, method: 'password' });
     return userCredential.user;
   } catch (error) {
     throw formatEmailPasswordAuthError(error, 'Email sign-in failed.');
@@ -473,6 +499,7 @@ export async function registerWithEmailPassword(
   }
   try {
     const userCredential = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+    pushAuthDataLayerEvent({ isNewUser: true, method: 'password' });
     return userCredential.user;
   } catch (error) {
     throw formatEmailPasswordAuthError(error, 'Could not create account.');
