@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { BookOpen, Check, ChevronDown, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { shouldAutoFocusDropdownInput } from '../lib/platform';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export interface SearchableBookOption {
   value: string;
@@ -60,8 +61,8 @@ export const SearchableBookDropdown: React.FC<SearchableBookDropdownProps> = ({
   options,
   allOption = null,
   isDarkMode,
-  ariaLabel = 'Filter by book',
-  placeholder = 'Search books…',
+  ariaLabel,
+  placeholder,
   showIcon = true,
   allowClear = true,
   align = 'left',
@@ -70,6 +71,9 @@ export const SearchableBookDropdown: React.FC<SearchableBookDropdownProps> = ({
   triggerClassName,
   menuClassName,
 }) => {
+  const { t } = useLanguage();
+  const resolvedAriaLabel = ariaLabel ?? t('filterByBook');
+  const resolvedPlaceholder = placeholder ?? t('searchBooksPlaceholder');
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(0);
@@ -400,7 +404,7 @@ export const SearchableBookDropdown: React.FC<SearchableBookDropdownProps> = ({
           <div
             ref={menuRef}
             role="dialog"
-            aria-label={ariaLabel}
+            aria-label={resolvedAriaLabel}
             data-anchored-dropdown-ignore="true"
             onPointerDown={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
@@ -442,8 +446,8 @@ export const SearchableBookDropdown: React.FC<SearchableBookDropdownProps> = ({
                     setHighlightedIndex(0);
                   }}
                   onKeyDown={handleInputKeyDown}
-                  placeholder={placeholder}
-                  aria-label="Search books list"
+                  placeholder={resolvedPlaceholder}
+                  aria-label={resolvedPlaceholder}
                   className={cn(
                     'w-full h-7.5 pl-7 pr-6 rounded-md border text-xs focus:outline-none focus:ring-1 focus:ring-amber-600',
                     isDarkMode
@@ -476,7 +480,7 @@ export const SearchableBookDropdown: React.FC<SearchableBookDropdownProps> = ({
             <div
               ref={listRef}
               role="listbox"
-              aria-label="Books"
+              aria-label={t('booksLabel')}
               style={{ maxHeight: coords.maxListHeight }}
               className="overflow-y-auto p-1 tabular-nums"
             >
@@ -487,7 +491,7 @@ export const SearchableBookDropdown: React.FC<SearchableBookDropdownProps> = ({
                     isDarkMode ? 'text-[#9c9284]' : 'text-[#4a331f]',
                   )}
                 >
-                  No books matching “{query.trim()}”
+                  {t('noBooksMatching', { query: query.trim() })}
                 </div>
               ) : (
                 flatEntries.map((entry, idx) => {

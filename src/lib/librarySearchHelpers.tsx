@@ -3,6 +3,13 @@ import { cn } from '@/lib/utils';
 import { BookVersion, NovelMetadata } from '../types';
 import type { PersonalChatMatch, PersonalSavedMatch } from './personalLibrarySearch';
 import type { RecentSearchItemKind, RecentSearchSelection } from './recentSearchItems';
+import type { TranslationKey } from '../i18n/translations';
+
+type TranslateFn = (key: TranslationKey, vars?: Record<string, string | number>) => string;
+
+export function stripSearchHighlightMarkup(text: string): string {
+  return text.replace(/\[\[\/?H\]\]|<\/?mark>/gi, '');
+}
 
 export type UnifiedSearchTab =
   | 'all'
@@ -250,6 +257,94 @@ export const EMPTY_TAB_DESCRIPTIONS: Record<UnifiedSearchTab, string> = {
   saved: 'No recent highlights or bookmarks yet — save passages while reading to see them here',
   companion: 'No recent AI Companion chats yet — ask the Companion while reading to see them here',
 };
+
+export function getLocalizedSearchTabLabel(tab: UnifiedSearchTab, t: TranslateFn): string {
+  switch (tab) {
+    case 'all': return t('searchTabAll');
+    case 'books': return t('searchTabBooks');
+    case 'characters': return t('searchTabCharacters');
+    case 'chapters': return t('searchTabChapters');
+    case 'scenes': return t('searchTabScenes');
+    case 'text': return t('searchTabFullText');
+    case 'saved': return t('searchTabSaved');
+    case 'companion': return t('searchTabCompanion');
+  }
+}
+
+export function getLocalizedSearchTabPlaceholder(tab: UnifiedSearchTab, t: TranslateFn): string {
+  switch (tab) {
+    case 'all': return t('searchPlaceholderAll');
+    case 'books': return t('searchPlaceholderBooks');
+    case 'characters': return t('searchPlaceholderCharacters');
+    case 'chapters': return t('searchPlaceholderChapters');
+    case 'scenes': return t('searchPlaceholderScenes');
+    case 'text': return t('searchPlaceholderText');
+    case 'saved': return t('searchPlaceholderSaved');
+    case 'companion': return t('searchPlaceholderCompanion');
+  }
+}
+
+export function getLocalizedSearchLoadingLabel(scope: ServerSearchScope, t: TranslateFn): string {
+  switch (scope) {
+    case 'all': return t('searchingLibrary');
+    case 'characters': return t('searchingCharacters');
+    case 'chapters': return t('searchingChapters');
+    case 'scenes': return t('searchingScenes');
+    case 'text': return t('searchingFullText');
+  }
+}
+
+export function getLocalizedCharacterFieldLabel(
+  field: LibraryCharacterResultItem['matchedField'],
+  t: TranslateFn,
+): string {
+  switch (field) {
+    case 'name': return t('searchFieldCharacter');
+    case 'description': return t('searchFieldAppearanceBio');
+    case 'personality': return t('searchFieldPersonality');
+    case 'relationships': return t('searchFieldRelationships');
+    case 'significance': return t('searchFieldSignificance');
+  }
+}
+
+export function getLocalizedRecentKindLabel(kind: RecentSearchItemKind, t: TranslateFn): string {
+  switch (kind) {
+    case 'book': return t('searchKindBook');
+    case 'character': return t('searchKindCharacter');
+    case 'chapter': return t('searchKindChapter');
+    case 'scene': return t('searchKindScene');
+    case 'passage': return t('searchKindPassage');
+    case 'highlight': return t('searchKindHighlight');
+    case 'bookmark': return t('searchKindBookmark');
+    case 'chat': return t('searchKindCompanion');
+  }
+}
+
+export function getLocalizedEmptyTabHeading(tab: UnifiedSearchTab, t: TranslateFn): string {
+  switch (tab) {
+    case 'all': return t('searchEmptyHeadingAll');
+    case 'books': return t('searchEmptyHeadingBooks');
+    case 'characters': return t('searchEmptyHeadingCharacters');
+    case 'chapters': return t('searchEmptyHeadingChapters');
+    case 'scenes': return t('searchEmptyHeadingScenes');
+    case 'text': return t('searchEmptyHeadingText');
+    case 'saved': return t('searchEmptyHeadingSaved');
+    case 'companion': return t('searchEmptyHeadingCompanion');
+  }
+}
+
+export function getLocalizedEmptyTabDescription(tab: UnifiedSearchTab, t: TranslateFn): string {
+  switch (tab) {
+    case 'all': return t('searchEmptyDescAll');
+    case 'books': return t('searchEmptyDescBooks');
+    case 'characters': return t('searchEmptyDescCharacters');
+    case 'chapters': return t('searchEmptyDescChapters');
+    case 'scenes': return t('searchEmptyDescScenes');
+    case 'text': return t('searchEmptyDescText');
+    case 'saved': return t('searchEmptyDescSaved');
+    case 'companion': return t('searchEmptyDescCompanion');
+  }
+}
 
 export const INITIAL_VISIBLE_RECENT_ROWS = 3;
 export const MAX_RECENT_PER_TAB = 10;

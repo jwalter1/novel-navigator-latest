@@ -1,4 +1,4 @@
-import type { Express } from "express";
+import type { Express, Request, Response } from "express";
 import crypto from "crypto";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { ThinkingLevel, Type, type GoogleGenAI } from "@google/genai";
@@ -52,6 +52,8 @@ function setServerCacheEntry(key: string, value: string): void {
 }
 
 export interface TranslationRouteDeps {
+  /** Charged only on cache misses that need a live Gemini call. Returns false after sending a 429. */
+  checkQuota?: (req: Request, res: Response) => Promise<boolean>;
   getGenAI: () => GoogleGenAI | null;
   getS3Client?: () => S3Client | null;
   getS3Bucket?: () => string | undefined;
@@ -144,6 +146,11 @@ export function registerTranslationRoutes(
 
       if (uncachedIndices.length === 0) {
         return res.json({ translations: results, targetLanguage, cachedCount });
+      }
+
+      if (deps.checkQuota) {
+        const allowed = await deps.checkQuota(req, res);
+        if (!allowed) return;
       }
 
       const gAI = deps.getGenAI();

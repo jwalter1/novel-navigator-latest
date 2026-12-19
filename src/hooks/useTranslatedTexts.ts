@@ -6,6 +6,7 @@ import {
   translatePassagesBatch,
 } from '../services/translationService';
 import type { Chapter, NovelMetadata } from '../types';
+import { getQuickBookOverview } from '../data/novelShortOverviews';
 
 /**
  * Translates an arbitrary list of dynamic text strings (book titles, descriptions,
@@ -137,75 +138,76 @@ export function useNovelOutlineTranslation(params: {
     includeAllChapters = true,
   } = params;
 
-  const prioritizedTexts = React.useMemo(() => {
-    if (!enabled) return [] as string[];
+  // Metadata translates in its own stable request so loading chapters never aborts it.
+  const metadataTexts = React.useMemo(() => {
+    if (!enabled || !metadata) return [] as string[];
     const list: string[] = [];
-
-    // 1. Highest priority: Book title & metadata (title page, headers, cards)
-    if (metadata) {
-      if (metadata.title) list.push(metadata.title);
-      if (metadata.description) list.push(metadata.description);
-      if (Array.isArray(metadata.genre)) {
-        for (const g of metadata.genre) {
-          if (g) list.push(g);
-        }
-      } else if (typeof metadata.genre === 'string' && metadata.genre) {
-        list.push(metadata.genre);
-      }
-      if (metadata.abridgedEstimate) list.push(metadata.abridgedEstimate);
-      if (metadata.unabridgedEstimate) list.push(metadata.unabridgedEstimate);
+    if (metadata.title) list.push(metadata.title);
+    if (metadata.description) list.push(metadata.description);
+    if (metadata.id) {
+      const overview = getQuickBookOverview(metadata.id, metadata.description);
+      if (overview) list.push(overview);
     }
-
-    // 2. Active chapter & its scenes (titles + descriptions/precedence)
-    if (Array.isArray(chapters) && chapters.length > 0) {
-      const activeChap = chapters[currentChapterIndex];
-      if (activeChap) {
-        if (activeChap.title) list.push(activeChap.title);
-        for (const sc of activeChap.scenes || []) {
-          if (sc.title) list.push(sc.title);
-          if (sc.precedence) list.push(sc.precedence);
-        }
-      }
-
-      // 3. Neighboring chapters (+/- 2) so scrolling/navigating feels instant
-      const nearbyOffsets = [-1, 1, 2];
-      for (const offset of nearbyOffsets) {
-        const chap = chapters[currentChapterIndex + offset];
-        if (!chap) continue;
-        if (chap.title) list.push(chap.title);
-        for (const sc of chap.scenes || []) {
-          if (sc.title) list.push(sc.title);
-          if (sc.precedence) list.push(sc.precedence);
-        }
-      }
-
-      // 4. Remaining chapter titles, then remaining scene titles (capped cleanly)
-      if (includeAllChapters) {
-        for (const chap of chapters) {
-          if (chap.title) list.push(chap.title);
-        }
-        let sceneCount = 0;
-        const MAX_EXTRA_SCENES = 160;
-        for (const chap of chapters) {
-          for (const sc of chap.scenes || []) {
-            if (sceneCount >= MAX_EXTRA_SCENES) break;
-            if (sc.title) {
-              list.push(sc.title);
-              sceneCount += 1;
-            }
-          }
-          if (sceneCount >= MAX_EXTRA_SCENES) break;
-        }
-      }
+    if (Array.isArray(metadata.genre)) {
+      for (const g of metadata.genre) if (g) list.push(g);
+    } else if (typeof metadata.genre === 'string' && metadata.genre) {
+      list.push(metadata.genre);
     }
-
+    if (metadata.abridgedEstimate) list.push(metadata.abridgedEstimate);
+    if (metadata.unabridgedEstimate) list.push(metadata.unabridgedEstimate);
+    if (metadata.originalLanguage) list.push(metadata.originalLanguage);
     return list;
-  }, [enabled, metadata, chapters, currentChapterIndex, includeAllChapters]);
+  }, [enabled, metadata]);
 
-  return useTranslatedTexts(prioritizedTexts, {
+  const outlineTexts = React.useMemo(() => {
+    const list: string[] = [];
+    if (!enabled || !Array.isArray(chapters) || chapters.length === 0) return list;
+    const pushChapter = (chap?: Chapter) => {
+      if (!chap) return;
+      if (chap.title) list.push(chap.title);
+      for (const sc of chap.scenes || []) {
+        if (sc.title) list.push(sc.title);
+        if (sc.precedence) list.push(sc.precedence);
+      }
+    };
+    pushChapter(chapters[currentChapterIndex]);
+    for (const offset of [-1, 1, 2]) pushChapter(chapters[currentChapterIndex + offset]);
+    if (includeAllChapters) {
+      for (const chap of chapters) if (chap.title) list.push(chap.title);
+      let sceneCount = 0;
+      const MAX_EXTRA_SCENES = 160;
+      for (const chap of chapters) {
+        for (const sc of chap.scenes || []) {
+          if (sceneCount >= MAX_EXTRA_SCENES) break;
+          if (sc.title) {
+            list.push(sc.title);
+            sceneCount += 1;
+          }
+        }
+        if (sceneCount >= MAX_EXTRA_SCENES) break;
+      }
+    }
+    return list;
+  }, [enabled, chapters, currentChapterIndex, includeAllChapters]);
+
+  const trMeta = useTranslatedTexts(metadataTexts, {
     novelTitle: metadata?.title,
     enabled,
   });
+  const trOutline = useTranslatedTexts(outlineTexts, {
+    novelTitle: metadata?.title,
+    enabled: enabled && outlineTexts.length > 0,
+  });
+
+  return React.useCallback(
+    (raw: string | null | undefined): string => {
+      if (typeof raw !== 'string') return '';
+      const metaHit = trMeta(raw);
+      if (metaHit !== raw) return metaHit;
+      return trOutline(raw);
+    },
+    [trMeta, trOutline],
+  );
 }
 
 /**

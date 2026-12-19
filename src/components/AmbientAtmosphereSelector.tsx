@@ -22,10 +22,15 @@ import {
   SOUNDSCAPE_OPTIONS,
   SoundscapeSnapshot,
   SoundscapeType,
-  getSoundscapeShortLabel,
   isMusicSoundscape,
   soundscapeEngine,
 } from "../services/soundscapeService";
+import { useLanguage } from "../contexts/LanguageContext";
+import { useTranslatedTexts } from "../hooks/useTranslatedTexts";
+import {
+  getLocalizedSoundscapeLabel,
+  getLocalizedSoundscapeShortLabel,
+} from "../lib/localizedSoundscapes";
 
 export function renderAtmosphereIcon(
   id: SoundscapeType | string | null | undefined,
@@ -70,6 +75,7 @@ interface AmbientAtmosphereSelectorProps {
 export const AmbientAtmosphereSelector: React.FC<
   AmbientAtmosphereSelectorProps
 > = ({ variant = "stage-desktop", isDarkMode = true, onBeforeOpen }) => {
+  const { t, isNonEnglish } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<SoundscapeSnapshot>(() =>
     soundscapeEngine.getSnapshot(),
@@ -157,18 +163,43 @@ export const AmbientAtmosphereSelector: React.FC<
     transitionLabel,
   } = snapshot;
 
+  const textsToTranslate = React.useMemo(() => {
+    if (!isOpen || !isNonEnglish) return [] as string[];
+    const list: string[] = [];
+    for (const o of SOUNDSCAPE_OPTIONS) {
+      if (o.description) list.push(o.description);
+    }
+    for (const m of bookMoods) list.push(m);
+    if (resolvedAtmosphere?.reason) list.push(resolvedAtmosphere.reason);
+    if (resolvedMusic.themeLabel) list.push(resolvedMusic.themeLabel);
+    if (resolvedMusic.reason) list.push(resolvedMusic.reason);
+    if (transitionLabel) list.push(transitionLabel);
+    return list;
+  }, [
+    isOpen,
+    isNonEnglish,
+    bookMoods,
+    resolvedAtmosphere?.reason,
+    resolvedMusic.themeLabel,
+    resolvedMusic.reason,
+    transitionLabel,
+  ]);
+  const tr = useTranslatedTexts(textsToTranslate, {
+    enabled: isOpen && isNonEnglish,
+  });
+
   const isActive = type !== "none";
   const displayIconId =
     type === "ambient-auto" && activeConcreteId ? activeConcreteId : type;
 
   const tooltipText =
     type === "none"
-      ? "Ambient Atmosphere: Off (Click to select)"
+      ? t("ambientOffTooltip")
       : type === "ambient-auto" && resolvedAtmosphere
-        ? `Ambient Atmosphere: Auto → ${resolvedAtmosphere.label} (${Math.round(volume * 100)}%)`
+        ? `${t("ambientAutoLabel")} → ${getLocalizedSoundscapeLabel(resolvedAtmosphere.soundscapeId, t, resolvedAtmosphere.label)} (${Math.round(volume * 100)}%)`
         : type === "music-auto"
-          ? `Thematic Music: Auto → ${resolvedMusic.themeLabel} (${Math.round(volume * 100)}%)`
-          : `Ambient Atmosphere: ${snapshot.activeLabel} (${Math.round(volume * 100)}%)`;
+          ? `${t("soundscapeMusicAuto")} → ${tr(resolvedMusic.themeLabel)} (${Math.round(volume * 100)}%)`
+          : `${t("ambientAtmosphere")}: ${getLocalizedSoundscapeLabel(type, t, snapshot.activeLabel)} (${Math.round(volume * 100)}%)`;
 
   const envOptions = SOUNDSCAPE_OPTIONS.filter(
     (o) => o.category === "environment",
@@ -178,12 +209,12 @@ export const AmbientAtmosphereSelector: React.FC<
 
   const activeTriggerLabel =
     type === "none"
-      ? "Atmosphere"
+      ? t("atmosphereLabel")
       : type === "ambient-auto" && resolvedAtmosphere
         ? isCrossfading && transitionLabel
-          ? `→ ${getSoundscapeShortLabel(resolvedAtmosphere.soundscapeId)}`
-          : `Auto · ${resolvedAtmosphere.shortLabel}`
-        : getSoundscapeShortLabel(type);
+          ? `→ ${getLocalizedSoundscapeShortLabel(resolvedAtmosphere.soundscapeId, t)}`
+          : `${t("ambientAutoShort")} · ${getLocalizedSoundscapeShortLabel(resolvedAtmosphere.soundscapeId, t, resolvedAtmosphere.shortLabel)}`
+        : getLocalizedSoundscapeShortLabel(type, t);
 
   return (
     <>
@@ -197,7 +228,7 @@ export const AmbientAtmosphereSelector: React.FC<
             setIsOpen((prev) => !prev);
           }}
           aria-expanded={isOpen}
-          aria-label="Ambient Atmosphere selector"
+          aria-label={t("ambientSelectorAria")}
           title={tooltipText}
           className={cn(
             "bg-[#1a1a1a]/40 backdrop-blur-md rounded-none text-white/75 hover:text-white hover:bg-white/20 w-8 h-8 md:w-10 md:h-10 hidden md:flex items-center justify-center transition-all relative cursor-pointer",
@@ -230,7 +261,7 @@ export const AmbientAtmosphereSelector: React.FC<
             setIsOpen((prev) => !prev);
           }}
           aria-expanded={isOpen}
-          aria-label="Ambient Atmosphere selector"
+          aria-label={t("ambientSelectorAria")}
           title={tooltipText}
           className={cn(
             "bg-[#16120e]/70 text-[#ece6dd]/90 border border-[#96784e]/25 backdrop-blur-md px-3 py-1 uppercase tracking-widest text-[10px] h-auto rounded-none hover:bg-[#241e18]/90 hover:text-white hover:border-[#bfa580]/45 flex md:hidden items-center gap-1.5 shrink-0 transition-colors cursor-pointer",
@@ -255,7 +286,7 @@ export const AmbientAtmosphereSelector: React.FC<
             setIsOpen((prev) => !prev);
           }}
           aria-expanded={isOpen}
-          aria-label="Ambient Atmosphere selector"
+          aria-label={t("ambientSelectorAria")}
           title={tooltipText}
           className={cn(
             "h-7 px-2 rounded-none border shrink-0 cursor-pointer flex items-center gap-1.5 text-[11px] font-sans transition-colors",
@@ -319,7 +350,7 @@ export const AmbientAtmosphereSelector: React.FC<
                     )}
                   />
                   <h3 className="text-xs font-bold uppercase tracking-wider">
-                    Ambient Atmosphere
+                    {t("ambientAtmosphere")}
                   </h3>
                 </div>
                 {bookMoods.length > 0 && (
@@ -329,7 +360,7 @@ export const AmbientAtmosphereSelector: React.FC<
                       isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                     )}
                   >
-                    Book Mood: {bookMoods.join(" · ")}
+                    {t("ambientMoodLabel")} {bookMoods.map((m) => tr(m)).join(" · ")}
                   </p>
                 )}
               </div>
@@ -345,13 +376,13 @@ export const AmbientAtmosphereSelector: React.FC<
                         : "border-[#a4875e] text-[#6b5b49] hover:bg-[#f1e9db] hover:text-black",
                     )}
                   >
-                    Mute
+                    {t("ambientTurnOff")}
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setIsOpen(false)}
-                  aria-label="Close Ambient Atmosphere selector"
+                  aria-label={t("close")}
                   className={cn(
                     "h-8 w-8 sm:h-6 sm:w-6 inline-flex items-center justify-center rounded-md border sm:border-0 touch-manipulation transition-colors cursor-pointer",
                     isDarkMode
@@ -395,7 +426,7 @@ export const AmbientAtmosphereSelector: React.FC<
                       )}
                     />
                     <span className="text-xs font-semibold truncate">
-                      {autoOption.label}
+                      {getLocalizedSoundscapeLabel(autoOption.id, t, autoOption.label)}
                     </span>
                   </div>
                   {resolvedAtmosphere && (
@@ -410,8 +441,8 @@ export const AmbientAtmosphereSelector: React.FC<
                       )}
                     >
                       {isCrossfading && transitionLabel
-                        ? `Crossfading → ${transitionLabel}`
-                        : resolvedAtmosphere.label}
+                        ? `→ ${tr(transitionLabel)}`
+                        : getLocalizedSoundscapeLabel(resolvedAtmosphere.soundscapeId, t, resolvedAtmosphere.label)}
                     </span>
                   )}
                 </div>
@@ -422,8 +453,8 @@ export const AmbientAtmosphereSelector: React.FC<
                   )}
                 >
                   {resolvedAtmosphere
-                    ? `Matched: ${resolvedAtmosphere.reason}`
-                    : autoOption.description}
+                    ? `${t("ambientMatchedLabel")} ${tr(resolvedAtmosphere.reason)}`
+                    : tr(autoOption.description)}
                 </p>
               </button>
             </div>
@@ -436,7 +467,7 @@ export const AmbientAtmosphereSelector: React.FC<
                   isDarkMode ? "text-[#9c9284]" : "text-[#7a6b58]",
                 )}
               >
-                Soundscapes
+                {t("ambientEnvironmentsHeading")}
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {envOptions.map((opt) => {
@@ -449,7 +480,7 @@ export const AmbientAtmosphereSelector: React.FC<
                       key={opt.id}
                       type="button"
                       onClick={() => soundscapeEngine.setSoundscape(opt.id)}
-                      title={opt.description}
+                      title={tr(opt.description)}
                       className={cn(
                         "flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer",
                         isManualSelected
@@ -480,7 +511,7 @@ export const AmbientAtmosphereSelector: React.FC<
                           ),
                         )}
                         <span className="text-[11px] font-medium truncate">
-                          {opt.label}
+                          {getLocalizedSoundscapeLabel(opt.id, t, opt.label)}
                         </span>
                       </div>
                       {isManualSelected && (
@@ -501,7 +532,7 @@ export const AmbientAtmosphereSelector: React.FC<
                     isDarkMode ? "text-[#9c9284]" : "text-[#7a6b58]",
                   )}
                 >
-                  Thematic Scores
+                  {t("ambientMusicHeading")}
                 </span>
                 <span
                   className={cn(
@@ -509,7 +540,7 @@ export const AmbientAtmosphereSelector: React.FC<
                     isDarkMode ? "text-[#9c9284]" : "text-[#7a6b58]",
                   )}
                 >
-                  Auto: {resolvedMusic.themeLabel}
+                  {t("ambientAutoMatchLabel")} {tr(resolvedMusic.themeLabel)}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-1.5">
@@ -520,7 +551,7 @@ export const AmbientAtmosphereSelector: React.FC<
                       key={opt.id}
                       type="button"
                       onClick={() => soundscapeEngine.setSoundscape(opt.id)}
-                      title={opt.description}
+                      title={tr(opt.description)}
                       className={cn(
                         "flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer",
                         opt.id === "music-auto" && "col-span-3 justify-between px-2.5",
@@ -534,7 +565,9 @@ export const AmbientAtmosphereSelector: React.FC<
                       )}
                     >
                       <span className="truncate">
-                        {opt.id === "music-auto" ? opt.label : opt.shortLabel}
+                        {opt.id === "music-auto"
+                          ? getLocalizedSoundscapeLabel(opt.id, t, opt.label)
+                          : getLocalizedSoundscapeShortLabel(opt.id, t, opt.shortLabel)}
                       </span>
                       {isSelected && (
                         <Check className="w-3 h-3 text-amber-500 shrink-0" />
@@ -553,7 +586,7 @@ export const AmbientAtmosphereSelector: React.FC<
                   className="text-[11px] font-semibold flex items-center gap-1.5"
                 >
                   <Volume2 className="w-3.5 h-3.5 opacity-75" />
-                  {isMusicSoundscape(type) ? "Music Volume" : "Atmosphere Volume"}
+                  {isMusicSoundscape(type) ? t("backgroundMusicVolume") : t("soundscapeVolume")}
                 </label>
                 <span className="text-[11px] font-mono font-semibold tabular-nums">
                   {Math.round(volume * 100)}%

@@ -21,6 +21,7 @@ import {
 import { cn } from '@/lib/utils';
 import { BookVersion, NovelMetadata } from '../types';
 import { useLanguage } from '../contexts/LanguageContext';
+import { useCachedTranslation } from '../hooks/useTranslatedTexts';
 import { getCachedPassageTranslation } from '../services/translationService';
 import { resolveBackendUrl } from '../lib/platform';
 import { resolveCoverThumbnail } from '../lib/resolutionUtils';
@@ -76,6 +77,9 @@ import {
   PAGE_SIZE,
   parseSearchJsonSafely,
   scoreBookMatch,
+  getLocalizedSearchLoadingLabel,
+  getLocalizedSearchTabLabel,
+  getLocalizedSearchTabPlaceholder,
   SEARCH_TAB_LABELS,
   SEARCH_TAB_LOADING_LABELS,
   SEARCH_TAB_PLACEHOLDERS,
@@ -263,7 +267,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const [fallbackBookmarks, setFallbackBookmarks] = useState<Bookmark[]>([]);
   const [bookChats, setBookChats] = useState<BookChatSession[]>([]);
 
-  const { language } = useLanguage();
+  const { language, t, isNonEnglish } = useLanguage();
+  const trBook = useCachedTranslation();
   const [didYouMean, setDidYouMean] = useState<string | null>(null);
   const [autoCorrectedFrom, setAutoCorrectedFrom] = useState<string | null>(null);
   const [translatedFromQuery, setTranslatedFromQuery] = useState<string | null>(null);
@@ -2512,10 +2517,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       (fetchedScopes.has(activeServerScope) || fetchedScopes.has('all')));
 
   const tabs: Array<{ id: UnifiedSearchTab; label: string; count?: number; capped?: boolean }> = [
-    { id: 'all', label: 'All' },
+    { id: 'all', label: getLocalizedSearchTabLabel('all', t) },
     {
       id: 'books',
-      label: 'Books',
+      label: getLocalizedSearchTabLabel('books', t),
       count: isSearchActive
         ? shouldMatchBooks
           ? displayTotalBooks
@@ -2524,7 +2529,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     {
       id: 'characters',
-      label: 'Characters',
+      label: getLocalizedSearchTabLabel('characters', t),
       count: isSearchActive
         ? hasServerScopeForCurrentKey('characters')
           ? displayTotalCharacters
@@ -2533,7 +2538,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     {
       id: 'chapters',
-      label: 'Chapters',
+      label: getLocalizedSearchTabLabel('chapters', t),
       count: isSearchActive
         ? hasServerScopeForCurrentKey('chapters')
           ? displayTotalChapters
@@ -2542,7 +2547,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     {
       id: 'scenes',
-      label: 'Scenes',
+      label: getLocalizedSearchTabLabel('scenes', t),
       count: isSearchActive
         ? hasServerScopeForCurrentKey('scenes')
           ? displayTotalScenes
@@ -2551,7 +2556,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     {
       id: 'text',
-      label: 'Full Text',
+      label: getLocalizedSearchTabLabel('text', t),
       count: isSearchActive
         ? hasServerScopeForCurrentKey('text')
           ? displayTotalPassages
@@ -2562,7 +2567,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     {
       id: 'saved',
-      label: 'Saved',
+      label: getLocalizedSearchTabLabel('saved', t),
       count: isSearchActive
         ? shouldMatchSaved
           ? displayTotalSaved
@@ -2571,7 +2576,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     },
     {
       id: 'companion',
-      label: 'Companion',
+      label: getLocalizedSearchTabLabel('companion', t),
       count: isSearchActive
         ? shouldMatchChats
           ? displayTotalChats
@@ -2625,7 +2630,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
       onClick={(e) => e.stopPropagation()}
       role={isInline ? 'region' : 'dialog'}
       aria-modal={isInline ? undefined : true}
-      aria-label="Search Library"
+      aria-label={t('searchLibrary')}
       className={cn(
         'flex flex-col w-full overflow-hidden shadow-2xl border',
         isInline
@@ -2657,7 +2662,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   )}
                 />
                 <h2 className="font-serif font-semibold text-base tracking-tight truncate">
-                  Search Library
+                  {t('searchLibrary')}
                 </h2>
               </div>
 
@@ -2678,7 +2683,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   )}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Filter</span>
+                  <span className="hidden sm:inline">{t('filter')}</span>
                   {activeFilterCount > 0 && (
                     <span className="tabular-nums font-medium">({activeFilterCount})</span>
                   )}
@@ -2696,7 +2701,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 <ModalCloseButton
                   onClick={handleClose}
                   isDarkMode={isDarkMode}
-                  ariaLabel="Close library search"
+                  ariaLabel={t('close')}
                 />
               </div>
             </div>
@@ -2724,8 +2729,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       handleSwitchTab('all');
                       activeInputRef.current?.focus();
                     }}
-                    title={`Searching ${SEARCH_TAB_LABELS[activeTab]} only — click to search all`}
-                    aria-label={`Remove ${SEARCH_TAB_LABELS[activeTab]} search scope`}
+                    title={t('searchingScopeOnly', { scope: getLocalizedSearchTabLabel(activeTab, t) })}
+                    aria-label={t('removeSearchScope', { scope: getLocalizedSearchTabLabel(activeTab, t) })}
                     className={cn(
                       'inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-sans font-medium shrink-0 transition-colors cursor-pointer border',
                       isDarkMode
@@ -2733,7 +2738,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         : 'bg-[#d5bb90] border-amber-300/80 text-amber-900 hover:bg-amber-100/80',
                     )}
                   >
-                    <span>{SEARCH_TAB_LABELS[activeTab]}</span>
+                    <span>{getLocalizedSearchTabLabel(activeTab, t)}</span>
                     <X className="w-2.5 h-2.5 opacity-75" />
                   </button>
                 )}
@@ -2751,8 +2756,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       handleSwitchTab('all');
                     }
                   }}
-                  placeholder={SEARCH_TAB_PLACEHOLDERS[activeTab]}
-                  aria-label={SEARCH_TAB_PLACEHOLDERS[activeTab]}
+                  placeholder={getLocalizedSearchTabPlaceholder(activeTab, t)}
+                  aria-label={getLocalizedSearchTabPlaceholder(activeTab, t)}
                   className={cn(
                     'w-full bg-transparent text-sm font-sans outline-none min-w-0',
                     isDarkMode
@@ -2800,7 +2805,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     : 'border-[#9b7d53] bg-[#d4bc95] text-[#2b1a0c] active:bg-[#c7ac82]',
                 )}
               >
-                Cancel
+                {t('cancel')}
               </button>
             </div>
           </>
@@ -2885,7 +2890,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 )}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Filter</span>
+                <span>{t('filter')}</span>
                 {activeFilterCount > 0 && (
                   <span className="tabular-nums font-medium">({activeFilterCount})</span>
                 )}
@@ -2902,7 +2907,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                 )}
               >
                 <X className="w-4 h-4 md:w-3.5 md:h-3.5 shrink-0" />
-                <span className="md:hidden">Close</span>
+                <span className="md:hidden">{t('close')}</span>
               </button>
             </div>
           </div>
@@ -2918,7 +2923,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   isDarkMode ? 'text-[#8f8578]' : 'text-[#766c60]',
                 )}
               >
-                Author
+                {t('author')}
               </span>
               <select
                 value={selectedAuthor}
@@ -2930,7 +2935,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     : 'bg-[#decaa9] border-[#dcd3c6] text-[#1c1814]',
                 )}
               >
-                <option value="">All authors ({authorsList.length})</option>
+                <option value="">{t('allAuthorsCount', { count: authorsList.length })}</option>
                 {authorsList.map((author) => (
                   <option key={author} value={author}>
                     {author}
@@ -2946,23 +2951,24 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   isDarkMode ? 'text-[#8f8578]' : 'text-[#766c60]',
                 )}
               >
-                Book
+                {t('bookLabel')}
               </span>
               <SearchableBookDropdown
                 value={selectedNovelId}
                 onChange={setSelectedNovelId}
                 isDarkMode={isDarkMode}
-                ariaLabel="Filter search by book"
-                placeholder="Search books…"
+                ariaLabel={t('filterByBook')}
+                placeholder={t('searchBooksPlaceholder')}
                 allOption={{
                   value: '',
-                  label: 'All books',
+                  label: t('allBooks'),
                   count: filteredBooksForSelect.length,
                 }}
                 options={filteredBooksForSelect.map((book) => ({
                   value: book.id,
-                  label: book.title,
+                  label: isNonEnglish ? trBook(book.title) : book.title,
                   subtitle: book.author || undefined,
+                  searchText: book.title,
                 }))}
                 className="w-full"
               />
@@ -2983,7 +2989,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       : 'text-amber-800 hover:text-amber-950',
                   )}
                 >
-                  Reset filters
+                  {t('resetFilters')}
                 </button>
               </div>
             )}
@@ -3108,7 +3114,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                     <span className="inline-flex items-center gap-1.5">
                       <Languages className="w-3.5 h-3.5 shrink-0 opacity-80" />
                       <span>
-                        Translated &ldquo;{translatedFromQuery}&rdquo; &rarr;{' '}
+                        {t('translatedFromQuery', { query: translatedFromQuery })} &rarr;{' '}
                         <strong className="font-semibold">&ldquo;{translatedQuery}&rdquo;</strong>
                       </span>
                     </span>
@@ -3133,7 +3139,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   )}
                 >
                   <span>
-                    Showing results for{' '}
+                    {t('showingResultsFor')}{' '}
                     <strong className="font-semibold">&ldquo;{effectiveQuery}&rdquo;</strong>
                   </span>
                   <button
@@ -3155,7 +3161,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       : 'bg-[#decaa9] border-[#ad9168] text-[#3d362e]',
                   )}
                 >
-                  <span>Did you mean</span>
+                  <span>{t('didYouMean')}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -3259,8 +3265,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                       )}
                     >
                       {isEnhancingSemantic && !isLoading
-                        ? 'Finding related passages by meaning...'
-                        : SEARCH_TAB_LOADING_LABELS[activeServerScope]}
+                        ? getLocalizedSearchLoadingLabel('text', t)
+                        : getLocalizedSearchLoadingLabel(activeServerScope, t)}
                     </p>
                   </div>
                 )}
@@ -3279,17 +3285,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                         isDarkMode ? 'text-[#e5ddd2]' : 'text-[#29231d]',
                       )}
                     >
-                      No{' '}
-                      {activeTab === 'all'
-                        ? 'matches'
-                        : activeTab === 'text'
-                          ? 'passages'
-                          : activeTab === 'saved'
-                            ? 'highlights or bookmarks'
-                            : activeTab === 'companion'
-                              ? 'companion conversations'
-                              : activeTab}{' '}
-                      found for &ldquo;{trimmedQuery}&rdquo;
+                      {t('noSearchResults')}: &ldquo;{trimmedQuery}&rdquo;
                     </p>
                     <p
                       className={cn(
@@ -3481,20 +3477,20 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   <kbd className="px-1 py-0.5 rounded border border-current/20 font-mono text-[10px]">
                     ↑↓
                   </kbd>
-                  navigate
+                  {t('keyNavigate')}
                 </span>
                 <span className="inline-flex items-center gap-1">
                   <kbd className="px-1 py-0.5 rounded border border-current/20 font-mono text-[10px]">
                     <CornerDownLeft className="w-2.5 h-2.5 inline" />
                   </kbd>
-                  open match
+                  {t('keySelect')}
                 </span>
               </div>
               <span className="inline-flex items-center gap-1">
                 <kbd className="px-1 py-0.5 rounded border border-current/20 font-mono text-[10px]">
                   Esc
                 </kbd>
-                close
+                {t('keyClose')}
               </span>
             </div>
 
@@ -3519,7 +3515,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   )}
                 >
                   <X className="w-4 h-4 shrink-0" />
-                  <span>Close Search</span>
+                  <span>{t('close')}</span>
                 </button>
               </div>
             )}

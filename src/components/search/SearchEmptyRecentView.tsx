@@ -24,21 +24,23 @@ import {
   type RecentSearchSelection,
 } from '../../lib/recentSearchItems';
 import {
-  EMPTY_TAB_DESCRIPTIONS,
-  EMPTY_TAB_HEADINGS,
   EXAMPLE_QUERIES_BY_TAB,
   INITIAL_VISIBLE_RECENT_ROWS,
   MOBILE_RECENT_INITIAL_BATCH,
-  RECENT_KIND_LABELS,
-  SEARCH_TAB_LABELS,
-  SEARCH_TAB_PLACEHOLDERS,
   formatRecentTimestamp,
+  getLocalizedEmptyTabDescription,
+  getLocalizedEmptyTabHeading,
+  getLocalizedRecentKindLabel,
+  getLocalizedSearchTabLabel,
+  getLocalizedSearchTabPlaceholder,
   type BlendedRecentEntry,
   type FlatNavItem,
   type LibrarySectionBookmarkTarget,
   type UnifiedSearchTab,
 } from '../../lib/librarySearchHelpers';
 import { CharacterSearchAvatar } from './CharacterSearchAvatar';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { useTranslatedTexts } from '../../hooks/useTranslatedTexts';
 
 export interface SearchEmptyRecentViewProps {
   activeTab: UnifiedSearchTab;
@@ -100,10 +102,30 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
   setRecentSearchItems,
   onSelectExampleQuery,
 }) => {
+  const { t, isNonEnglish } = useLanguage();
+
+  const textsToTranslate = React.useMemo(() => {
+    if (!isNonEnglish) return [] as string[];
+    const list: string[] = [];
+    for (const entry of visibleEmptyRecentItems) {
+      if (entry.kind === 'book-reading') {
+        if (entry.book.novel.title) list.push(entry.book.novel.title);
+        if (entry.book.locationText) list.push(entry.book.locationText);
+      } else {
+        if (entry.selection.title) list.push(entry.selection.title);
+        if (entry.selection.subtitle) list.push(entry.selection.subtitle);
+        if (entry.selection.snippet) list.push(entry.selection.snippet);
+      }
+    }
+    return list;
+  }, [isNonEnglish, visibleEmptyRecentItems]);
+
+  const tr = useTranslatedTexts(textsToTranslate, { enabled: isNonEnglish });
+
   if (activeEmptyRecentItems.length > 0) {
     return (
       <div className="space-y-4">
-        <section aria-label={EMPTY_TAB_HEADINGS[activeTab]} className="space-y-2">
+        <section aria-label={getLocalizedEmptyTabHeading(activeTab, t)} className="space-y-2">
           <div className="flex items-center justify-between">
             <h3
               className={cn(
@@ -112,7 +134,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
               )}
             >
               <Clock className="w-3.5 h-3.5" />
-              <span>{EMPTY_TAB_HEADINGS[activeTab]}</span>
+              <span>{getLocalizedEmptyTabHeading(activeTab, t)}</span>
             </h3>
             {activeEmptyRecentItems.some(
               (item) => item.kind === 'search-selection' && item.removable,
@@ -130,7 +152,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                     : 'text-[#776d61] hover:text-[#2e2822]',
                 )}
               >
-                Clear searches
+                {t('clearSearches')}
               </button>
             )}
           </div>
@@ -176,7 +198,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                               isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
                             )}
                           >
-                            {recent.novel.title}
+                            {tr(recent.novel.title)}
                           </span>
                           {entry.isLatestRead && (
                             <span
@@ -185,7 +207,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                                 isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                               )}
                             >
-                              Latest Read
+                              {t('latestRead')}
                             </span>
                           )}
                         </div>
@@ -196,7 +218,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                           )}
                         >
                           {recent.locationText
-                            ? `${recent.locationText} · `
+                            ? `${tr(recent.locationText)} · `
                             : `${recent.novel.author} · `}
                           {formatRecentTimestamp(entry.sortTs)}
                         </div>
@@ -277,7 +299,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                         className="h-7 px-2.5 text-[11px] font-sans font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
                       >
                         <Play className="w-2.5 h-2.5 fill-current shrink-0" />
-                        <span>{recent.readPages > 0 ? 'Continue' : 'Open'}</span>
+                        <span>{recent.readPages > 0 ? t('continueReading') : t('openLabel')}</span>
                       </button>
                     </div>
                   </div>
@@ -285,7 +307,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
               }
 
               const sel = entry.selection;
-              const kindLabel = RECENT_KIND_LABELS[sel.kind];
+              const kindLabel = getLocalizedRecentKindLabel(sel.kind, t);
               const renderLeadingVisual = () => {
                 if (sel.kind === 'book') {
                   return renderBookThumb(sel.novelId);
@@ -404,7 +426,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                             isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
                           )}
                         >
-                          {sel.title}
+                          {tr(sel.title)}
                         </span>
                         <span
                           className={cn(
@@ -421,7 +443,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                           isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
                         )}
                       >
-                        {sel.subtitle ? `${sel.subtitle} · ` : ''}
+                        {sel.subtitle ? `${tr(sel.subtitle)} · ` : ''}
                         {formatRecentTimestamp(sel.selectedAt)}
                       </div>
                       {sel.snippet && (
@@ -431,7 +453,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
                             isDarkMode ? 'text-[#b5aa9d]' : 'text-[#4c443b]',
                           )}
                         >
-                          {sel.snippet}
+                          {tr(sel.snippet)}
                         </p>
                       )}
                     </div>
@@ -614,12 +636,12 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
               >
                 {showAllRecents ? (
                   <>
-                    <span>Show less</span>
+                    <span>{t('showLess')}</span>
                     <ChevronUp className="w-3.5 h-3.5" />
                   </>
                 ) : (
                   <>
-                    <span>Show more ({hiddenRecentCount})</span>
+                    <span>{t('showMore')} ({hiddenRecentCount})</span>
                     <ChevronDown className="w-3.5 h-3.5" />
                   </>
                 )}
@@ -642,11 +664,11 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
           >
             {activeTab === 'all' ? (
               <>
-                Try searching books, characters, notes, companion chats, or{' '}
-                <span className="font-mono">&ldquo;exact quotes&rdquo;</span>
+                {t('trySearchingFor')}:{' '}
+                {getLocalizedSearchTabPlaceholder('all', t)}
               </>
             ) : (
-              SEARCH_TAB_PLACEHOLDERS[activeTab]
+              getLocalizedSearchTabPlaceholder(activeTab, t)
             )}
           </p>
           {EXAMPLE_QUERIES_BY_TAB[activeTab].length > 0 && (
@@ -681,7 +703,7 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
           isDarkMode ? 'text-[#e5ddd2]' : 'text-[#29231d]',
         )}
       >
-        {EMPTY_TAB_DESCRIPTIONS[activeTab]}
+        {getLocalizedEmptyTabDescription(activeTab, t)}
       </p>
       <p
         className={cn(
@@ -690,17 +712,9 @@ export const SearchEmptyRecentView: React.FC<SearchEmptyRecentViewProps> = ({
         )}
       >
         {activeTab === 'all' || activeTab === 'text' ? (
-          <>
-            Runs instant exact and typo-tolerant keyword search. Trigger Semantic Search anytime to
-            search passages by meaning. Wrap text in{' '}
-            <span className="font-mono">&ldquo;quotes&rdquo;</span> for strict exact phrases.
-          </>
+          getLocalizedSearchTabPlaceholder(activeTab, t)
         ) : (
-          <>
-            Results are scoped to <span className="font-medium">{SEARCH_TAB_LABELS[activeTab]}</span>
-            . Switch to <span className="font-medium">All</span> to search across the entire
-            library.
-          </>
+          t('resultsScopedTo', { scope: getLocalizedSearchTabLabel(activeTab, t) })
         )}
       </p>
 

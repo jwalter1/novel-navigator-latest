@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
+  getLocalizedShelfName,
   getShelfStoreState,
   getSubShelves,
   getTopLevelShelves,
@@ -23,6 +24,7 @@ import {
   toggleBookInCustomShelf,
   type ShelfDefinition,
 } from '../services/shelfService';
+import { useLanguage } from '../contexts/LanguageContext';
 
 export interface TitlePageMoveToShelfMenuProps {
   novelId: string;
@@ -41,6 +43,7 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
   onToggleCurrentlyReading,
   onToggleWantToRead,
 }) => {
+  const { t } = useLanguage();
   const [isOpen, setIsOpen] = React.useState(false);
   const [expandedParentIds, setExpandedParentIds] = React.useState<Record<string, boolean>>({});
   const [menuPos, setMenuPos] = React.useState<{
@@ -150,11 +153,11 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
     const names: string[] = [];
     for (const shelf of shelves) {
       if (!shelf.hidden && isOnShelf(shelf.id)) {
-        names.push(shelf.name);
+        names.push(getLocalizedShelfName(shelf, t));
       }
     }
     return names;
-  }, [shelves, isOnShelf]);
+  }, [shelves, isOnShelf, t]);
 
   const handleToggleShelf = (shelfId: string) => {
     const currentlyActive = isOnShelf(shelfId);
@@ -231,7 +234,7 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
       ? activeShelfNames[0]
       : activeShelfNames.length > 1
         ? `${activeShelfNames[0]} +${activeShelfNames.length - 1}`
-        : 'Move to…';
+        : t('moveToEllipsis');
 
   return (
     <>
@@ -243,8 +246,8 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
         aria-expanded={isOpen}
         title={
           hasActiveShelf
-            ? `On shelves: ${activeShelfNames.join(', ')} (click to change)`
-            : 'Move book to a shelf or sub-shelf'
+            ? t('onShelvesTooltip', { shelves: activeShelfNames.join(', ') })
+            : t('moveToShelfTooltip')
         }
         className={cn(
           'h-8 px-3 text-[11px] font-sans font-semibold rounded-full inline-flex items-center gap-1.5 border transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
@@ -274,7 +277,7 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
           <div
             ref={menuRef}
             role="menu"
-            aria-label="Move to shelf"
+            aria-label={t('moveToShelf')}
             onClick={(e) => e.stopPropagation()}
             style={{
               left: menuPos.left,
@@ -295,7 +298,7 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
                 isDarkMode ? 'text-[#8c8173]' : 'text-[#7a7062]',
               )}
             >
-              Move to Shelf
+              {t('moveToShelf')}
             </div>
             {visibleTopShelves.map((shelf) => {
               const active = isOnShelf(shelf.id);
@@ -318,7 +321,7 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         {renderIcon(shelf.id, active)}
-                        <span className="truncate">{shelf.name}</span>
+                        <span className="truncate">{getLocalizedShelfName(shelf, t)}</span>
                       </span>
                       {active && <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
                     </button>
@@ -368,7 +371,7 @@ export const TitlePageMoveToShelfMenu: React.FC<TitlePageMoveToShelfMenuProps> =
                           >
                             <span className="flex items-center gap-1.5 min-w-0">
                               <Folder className="w-3 h-3 text-amber-500/80 shrink-0" />
-                              <span className="truncate">{sub.name}</span>
+                              <span className="truncate">{getLocalizedShelfName(sub, t)}</span>
                             </span>
                             {subActive && (
                               <Check className="w-3 h-3 text-amber-500 shrink-0" />

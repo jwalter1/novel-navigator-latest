@@ -17,8 +17,10 @@ import { cn } from '@/lib/utils';
 import {
   getSubShelves,
   getTopLevelShelves,
+  getLocalizedShelfName,
   type ShelfDefinition,
 } from '../../services/shelfService';
+import { useLanguage } from '../../contexts/LanguageContext';
 
 export interface ManageShelvesPopoverProps {
   isOpen: boolean;
@@ -47,6 +49,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
   onDeleteShelf,
   onReorderShelves,
 }) => {
+  const { t } = useLanguage();
   const [newName, setNewName] = React.useState('');
   const [selectedParentId, setSelectedParentId] = React.useState<string>('');
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
@@ -94,7 +97,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
       className="fixed inset-0 z-[220] flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label="Manage Reading Shelves"
+      aria-label={t('manageShelves')}
       onClick={onClose}
     >
       <div
@@ -115,12 +118,12 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
         >
           <div className="flex items-center gap-2 min-w-0">
             <FolderPlus className="w-4 h-4 text-amber-500 shrink-0" />
-            <h2 className="font-serif font-bold text-base truncate">Manage Shelves</h2>
+            <h2 className="font-serif font-bold text-base truncate">{t('manageShelves')}</h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Manage Shelves"
+            aria-label={t('close')}
             className={cn(
               'p-1 rounded-md transition-colors cursor-pointer',
               isDarkMode
@@ -141,7 +144,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
           )}
         >
           <div className="text-[11px] font-semibold uppercase tracking-wider opacity-75">
-            Create Shelf or Sub-Shelf
+            {t('createShelfOrSubShelf')}
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -150,7 +153,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               maxLength={48}
-              placeholder={selectedParentId ? 'New sub-shelf name…' : 'New shelf name…'}
+              placeholder={selectedParentId ? t('newSubShelfNamePlaceholder') : t('newShelfNamePlaceholder')}
               className={cn(
                 'flex-1 min-w-0 h-8 px-2.5 rounded-lg border text-xs focus:outline-none focus:ring-2 focus:ring-amber-500/60',
                 isDarkMode
@@ -169,7 +172,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
               )}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Create</span>
+              <span>{t('createLabel')}</span>
             </button>
           </div>
           <div className="flex items-center gap-2 text-[11px]">
@@ -177,7 +180,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
               htmlFor="manage-shelf-parent-select"
               className={isDarkMode ? 'text-[#9c9284]' : 'text-[#5b3f23]'}
             >
-              Place under:
+              {t('placeUnderLabel')}
             </label>
             <select
               id="manage-shelf-parent-select"
@@ -190,10 +193,10 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                   : 'bg-[#fcf6ea] border-[#a58354]/60 text-[#1b1109]',
               )}
             >
-              <option value="">Top-level shelf</option>
+              <option value="">{t('topLevelShelf')}</option>
               {topShelves.map((shelf) => (
                 <option key={shelf.id} value={shelf.id}>
-                  Sub-shelf of “{shelf.name}”
+                  {t('subShelfOf', { name: getLocalizedShelfName(shelf, t) })}
                 </option>
               ))}
             </select>
@@ -204,10 +207,10 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
           <div className="flex items-center justify-between text-[11px]">
             <span className="font-semibold uppercase tracking-wider opacity-75">
-              Your Shelves
+              {t('yourShelves')}
             </span>
             <span className={isDarkMode ? 'text-[#9c9284]' : 'text-[#5b3f23]'}>
-              Tip: You can also drag shelf tabs to reorder
+              {t('dragShelfTabsTip')}
             </span>
           </div>
 
@@ -231,7 +234,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="font-medium text-xs truncate">{shelf.name}</span>
+                      <span className="font-medium text-xs truncate">{getLocalizedShelfName(shelf, t)}</span>
                       <span
                         className={cn(
                           'text-[10px] tabular-nums px-1.5 py-px rounded-full',
@@ -244,7 +247,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                       </span>
                       {shelf.hidden && (
                         <span className="text-[10px] uppercase tracking-wider opacity-70">
-                          Hidden
+                          {t('hiddenLabel')}
                         </span>
                       )}
                     </div>
@@ -305,7 +308,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                             }}
                             className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-semibold cursor-pointer"
                           >
-                            Delete?
+                            {t('deleteConfirmShort')}
                           </button>
                         ) : (
                           <button
@@ -342,12 +345,12 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                           >
                             <div className="min-w-0 flex items-center gap-1.5">
                               <CornerDownRight className="w-3 h-3 opacity-55 shrink-0" />
-                              <span className="truncate">{sub.name}</span>
+                              <span className="truncate">{getLocalizedShelfName(sub, t)}</span>
                               <span className="text-[10px] opacity-65 tabular-nums">
                                 ({subCount})
                               </span>
                               {sub.hidden && (
-                                <span className="text-[9px] uppercase opacity-65">Hidden</span>
+                                <span className="text-[9px] uppercase opacity-65">{t('hiddenLabel')}</span>
                               )}
                             </div>
 
@@ -391,7 +394,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                                   }}
                                   className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-semibold cursor-pointer"
                                 >
-                                  Delete?
+                                  {t('deleteConfirmShort')}
                                 </button>
                               ) : (
                                 <button
@@ -439,7 +442,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
               <BellOff className="w-3.5 h-3.5 opacity-60 shrink-0" />
             )}
             <span>
-              Exit-reading prompt: <strong>{promptOnExitReading ? 'On' : 'Off'}</strong>
+              {t('shelfReminderExitTitle')}: <strong>{promptOnExitReading ? t('on') : t('off')}</strong>
             </span>
           </button>
 
@@ -453,7 +456,7 @@ export const ManageShelvesPopover: React.FC<ManageShelvesPopoverProps> = ({
                 : 'bg-[#2c241a] text-white hover:bg-[#3f3426]',
             )}
           >
-            Done
+            {t('done')}
           </button>
         </div>
       </div>

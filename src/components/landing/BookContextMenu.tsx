@@ -40,6 +40,7 @@ import {
 import { useOfflineBooks, useOfflineMode } from '../../hooks/useOfflineMode';
 import { useLanguage } from '../../contexts/LanguageContext';
 import {
+  getLocalizedShelfName,
   getSubShelves,
   getTopLevelShelves,
   type ShelfDefinition,
@@ -778,7 +779,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
                     <FolderPlus className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span className="truncate">Add to…</span>
+                    <span className="truncate">{t('addToEllipsis')}</span>
                   </span>
                   <ChevronRight
                     className={cn(
@@ -820,7 +821,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                             >
                               <span className="flex items-center gap-2 min-w-0">
                                 {renderShelfMenuIcon(shelf.id, active)}
-                                <span className="truncate">{shelf.name}</span>
+                                <span className="truncate">{getLocalizedShelfName(shelf, t)}</span>
                               </span>
                               {active && <Check className="w-3 h-3 text-amber-500 shrink-0" />}
                             </button>
@@ -832,7 +833,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                                     prev === shelf.id ? null : shelf.id,
                                   )
                                 }
-                                aria-label={`Show sub-shelves for ${shelf.name}`}
+                                aria-label={`Show sub-shelves for ${getLocalizedShelfName(shelf, t)}`}
                                 className="p-1 rounded hover:bg-white/10 cursor-pointer"
                               >
                                 <ChevronRight
@@ -870,7 +871,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                                         : "hover:bg-[#e6d7be] text-[#1b1109]"
                                     )}
                                   >
-                                    <span className="truncate">{sub.name}</span>
+                                    <span className="truncate">{getLocalizedShelfName(sub, t)}</span>
                                     {subActive && <Check className="w-3 h-3 text-amber-500 shrink-0" />}
                                   </button>
                                 );
@@ -995,7 +996,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
       {addToSubmenuPos && hasShelfActions && (
         <div
           role="menu"
-          aria-label="Add to shelf"
+          aria-label={t('addToShelf')}
           onMouseEnter={clearAddToCloseTimer}
           onMouseLeave={scheduleAddToClose}
           onClick={(e) => e.stopPropagation()}
@@ -1017,7 +1018,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
               isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
             )}
           >
-            Shelves
+            {t('shelvesHeading')}
           </div>
           {visibleTopShelves.map((shelf) => {
             const active = isBookOnShelf(shelf.id);
@@ -1062,7 +1063,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
               >
                 <span className="flex items-center gap-2 min-w-0">
                   {renderShelfMenuIcon(shelf.id, active)}
-                  <span className="truncate">{shelf.name}</span>
+                  <span className="truncate">{getLocalizedShelfName(shelf, t)}</span>
                 </span>
                 <span className="flex items-center gap-1 shrink-0">
                   {active && <Check className="w-3.5 h-3.5 text-amber-500" />}
@@ -1106,7 +1107,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 isDarkMode ? "text-[#8c8173]" : "text-[#7a7062]"
               )}
             >
-              {parentShelf.name}
+              {getLocalizedShelfName(parentShelf, t)}
             </div>
             {subShelves.map((sub) => {
               const subActive = isBookOnShelf(sub.id);
@@ -1130,7 +1131,7 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <Folder className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
-                    <span className="truncate">{sub.name}</span>
+                    <span className="truncate">{getLocalizedShelfName(sub, t)}</span>
                   </span>
                   {subActive && <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
                 </button>

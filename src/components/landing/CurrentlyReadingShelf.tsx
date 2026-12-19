@@ -27,6 +27,7 @@ import type { BookVersion, NovelMetadata } from '../../types';
 import type { ActiveReadingEditionInfo } from '../../services/progressService';
 import type { WantToReadRecommendation } from '../../services/bookInterestService';
 import {
+  getLocalizedShelfName,
   getSubShelves,
   getTopLevelShelves,
   type ShelfDefinition,
@@ -405,8 +406,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
   };
 
   const getShelfDisplayName = (shelf: ShelfDefinition) => {
-    if (shelf.id === 'currently-reading') return t('currentlyReading');
-    return shelf.name;
+    return getLocalizedShelfName(shelf, t);
   };
 
   const handleTabDrop = (e: React.DragEvent, targetShelf: ShelfDefinition) => {
@@ -1498,7 +1498,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                                 )}
                               >
                                 <BookmarkPlus className="w-3 h-3 shrink-0" />
-                                <span>Add</span>
+                                <span>{t('addLabel')}</span>
                               </button>
                             )}
                             {onDismissWantToReadRecommendation && (
@@ -1736,7 +1736,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                                 e.stopPropagation();
                                 onMoveWantToReadToCurrentlyReading(wtrNovel.id);
                               }}
-                              title="Move to Currently Reading"
+                              title={t('moveToCurrentlyReading')}
                               aria-label={`Move ${wtrNovel.title} to Currently Reading`}
                               className={cn(
                                 "h-6.5 px-2 text-[11px] font-medium rounded-md gap-1 cursor-pointer",
@@ -2314,7 +2314,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                           <CornerDownRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
                           <Folder className="w-3.5 h-3.5 shrink-0 text-[#7c4308] dark:text-amber-400" />
                           <span className="font-serif font-bold text-sm truncate">
-                            {sub.name}
+                            {getLocalizedShelfName(sub, t)}
                           </span>
                           <span
                             className={cn(
@@ -2388,10 +2388,10 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
                               : "bg-[#f3e5cc]/55 border-[#9c7849]/45 text-[#4e3621]"
                           )}
                         >
-                          No books in <strong>{sub.name}</strong> yet. Drag any book here or use <strong>Add to…</strong> to add one.
+                          {t('noBooksOnShelf')}
                         </div>
                       ) : (
-                        renderGenericShelfCardsGrid(sub.id, subNovels, sub.name)
+                        renderGenericShelfCardsGrid(sub.id, subNovels, getLocalizedShelfName(sub, t))
                       )
                     )}
                   </div>
@@ -2651,7 +2651,7 @@ export const CurrentlyReadingShelf: React.FC<CurrentlyReadingShelfProps> = ({
         >
           <Trash2 className="w-3.5 h-3.5 shrink-0" />
           <span>
-            Drop here to remove from <strong>{removeZoneShelfName}</strong> (or drop onto another shelf tab to move)
+            {t('dropToRemoveFromShelf')} ({removeZoneShelfName})
           </span>
         </div>
       )}

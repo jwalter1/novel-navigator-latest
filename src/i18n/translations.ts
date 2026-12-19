@@ -6,6 +6,10 @@ import {
   TITLE_PAGE_TRANSLATIONS,
   type TitlePageTranslationKey,
 } from './titlePageTranslations';
+import {
+  PHASE1_TRANSLATIONS,
+  type Phase1TranslationKey,
+} from './phase1Translations';
 
 export type SupportedLanguage =
   | 'en'
@@ -261,7 +265,8 @@ type BaseTranslationDictionary = Record<BaseTranslationKey, string>;
 export type TranslationKey =
   | BaseTranslationKey
   | ExtendedTranslationKey
-  | TitlePageTranslationKey;
+  | TitlePageTranslationKey
+  | Phase1TranslationKey;
 export type TranslationDictionary = Record<TranslationKey, string>;
 
 const es: BaseTranslationDictionary = {
@@ -2990,6 +2995,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationDictionary> = (
       ...BASE_TRANSLATIONS[code],
       ...EXTENDED_TRANSLATIONS[code],
       ...TITLE_PAGE_TRANSLATIONS[code],
+      ...PHASE1_TRANSLATIONS[code],
     };
     return acc;
   },

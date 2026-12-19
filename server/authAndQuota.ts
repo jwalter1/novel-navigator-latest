@@ -631,6 +631,23 @@ export function enforceApiQuota(
   costResolver: number | ((req: Request) => number) = 1,
 ) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const cost = typeof costResolver === "function" ? costResolver(req) : costResolver;
+    const allowed = await checkAndConsumeApiQuota(req, res, category, cost);
+    if (allowed) next();
+  };
+}
+
+/**
+ * Checks and consumes API quota inline (e.g. only after a cache miss).
+ * Returns true when allowed; when false, a 429 response has already been sent.
+ */
+export async function checkAndConsumeApiQuota(
+  req: Request,
+  res: Response,
+  category: QuotaCategory,
+  costInput: number = 1,
+): Promise<boolean> {
+  {
     if (req.authUser === undefined) {
       const token = extractBearerToken(req);
       req.authUser = token ? await verifyFirebaseIdToken(token).catch(() => null) : null;
@@ -644,14 +661,10 @@ export function enforceApiQuota(
       res.setHeader("X-API-Quota-Limit", "unlimited");
       res.setHeader("X-API-Quota-Remaining", "unlimited");
       res.setHeader("X-API-Quota-Reset", resetAt);
-      next();
-      return;
+      return true;
     }
 
-    const cost = Math.max(
-      1,
-      Math.floor(typeof costResolver === "function" ? costResolver(req) : costResolver),
-    );
+    const cost = Math.max(1, Math.floor(costInput));
     const { key, authenticated } = getQuotaSubjectKey(req);
     const limits = getQuotaLimits(authenticated);
     const limit = limits[category];
@@ -679,7 +692,7 @@ export function enforceApiQuota(
         remaining,
         resetAt,
       });
-      return;
+      return false;
     }
 
     entry[category] = currentUsed + cost;
@@ -692,8 +705,8 @@ export function enforceApiQuota(
     res.setHeader("X-API-Quota-Limit", String(limit));
     res.setHeader("X-API-Quota-Remaining", String(remaining));
     res.setHeader("X-API-Quota-Reset", resetAt);
-    next();
-  };
+    return true;
+  }
 }
 
 export async function handleQuotaStatusRequest(

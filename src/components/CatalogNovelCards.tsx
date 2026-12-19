@@ -28,6 +28,7 @@ import { TruncatedBlurbTooltip, textEndsWithEllipsis } from './TruncatedBlurbToo
 import { useLanguage } from '../contexts/LanguageContext';
 import { useCachedTranslation } from '../hooks/useTranslatedTexts';
 import {
+  getLocalizedShelfName,
   getSubShelves,
   getTopLevelShelves,
   type ShelfDefinition,
@@ -170,6 +171,7 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
   size = 'sm',
   onOpenChange,
 }) => {
+  const { t } = useLanguage();
   const [isOpen, setIsOpen] = React.useState(false);
   const setOpen = React.useCallback(
     (next: boolean) => {
@@ -328,7 +330,7 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-label={`Options for ${novel.title}`}
-        title="Pin & Add to Shelf options"
+        title={t('pinAndAddToShelfOptions')}
         className={cn(
           'relative rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-600',
           size === 'xs' ? 'p-0.5' : 'p-1',
@@ -416,7 +418,7 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
                     isDarkMode ? 'text-[#8c8173]' : 'text-[#7a7062]',
                   )}
                 >
-                  Add to Shelf
+                  {t('addToShelf')}
                 </div>
                 {(visibleTopShelves.length > 0
                   ? visibleTopShelves
@@ -452,7 +454,7 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
                         >
                           <span className="flex items-center gap-2 min-w-0">
                             {renderIcon(shelf.id, active)}
-                            <span className="truncate">{shelf.name}</span>
+                            <span className="truncate">{getLocalizedShelfName(shelf, t)}</span>
                           </span>
                           {active && <Check className="w-3.5 h-3.5 text-amber-500 shrink-0" />}
                         </button>
@@ -502,7 +504,7 @@ export const CatalogCardOptionsMenu: React.FC<CatalogCardOptionsMenuProps> = ({
                               >
                                 <span className="flex items-center gap-1.5 min-w-0">
                                   <Folder className="w-3 h-3 text-amber-500/80 shrink-0" />
-                                  <span className="truncate">{sub.name}</span>
+                                  <span className="truncate">{getLocalizedShelfName(sub, t)}</span>
                                 </span>
                                 {subActive && (
                                   <Check className="w-3 h-3 text-amber-500 shrink-0" />
@@ -1215,6 +1217,7 @@ export const CatalogNovelCoverItem: React.FC<CatalogNovelCardProps> = React.memo
   }) => {
     const tr = useCachedTranslation();
     const displayTitle = tr(novel.title);
+    const { t } = useLanguage();
     const handleCoverError = React.useCallback(() => {
       handlersRef.current.onCoverError(novel.id);
     }, [handlersRef, novel.id]);
@@ -1289,7 +1292,7 @@ export const CatalogNovelCoverItem: React.FC<CatalogNovelCardProps> = React.memo
           <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/45 via-white/15 to-transparent pointer-events-none" />
           {isWantToRead && (
             <span
-              title="Want to Read"
+              title={t('shelfWantToRead')}
               className="absolute top-1.5 right-1.5 z-10 inline-flex items-center justify-center rounded-md bg-emerald-700/90 text-white p-1 shadow-sm ring-1 ring-white/25 pointer-events-none"
             >
               <BookmarkCheck className="w-3 h-3" />

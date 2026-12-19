@@ -17,6 +17,7 @@ import {
   requireAdminMiddleware,
   guardS3AccessMiddleware,
   enforceApiQuota,
+  checkAndConsumeApiQuota,
   handleQuotaStatusRequest,
 } from "./server/authAndQuota.ts";
 import {
@@ -1751,7 +1752,6 @@ async function startServer() {
   app.post("/api/related-novels/:novelId/regenerate", enforceApiQuota("ai", 1));
   app.post("/api/highlights/discover-popular", enforceApiQuota("ai", 1));
   app.post("/api/import-queue/author-works", enforceApiQuota("ai", 1));
-  app.post("/api/translate", enforceApiQuota("ai", 1));
   app.post("/api/tts/elevenlabs", enforceApiQuota("tts", 2));
 
   // Transparent S3 Emulator Middleware when AWS credentials are not fully set up
@@ -1812,6 +1812,7 @@ async function startServer() {
 
   // Live multilingual literary passage translation (/api/translate)
   registerTranslationRoutes(app, {
+    checkQuota: (req, res) => checkAndConsumeApiQuota(req, res, "ai", 1),
     getGenAI,
     getS3Client,
     getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,

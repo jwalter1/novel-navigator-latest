@@ -692,7 +692,7 @@ export const CatalogNovelCoverFlipCard: React.FC<CatalogNovelCoverFlipCardProps>
               />
               {isWantToRead && (
                 <span
-                  title="Want to Read"
+                  title={t('shelfWantToRead')}
                   className={cn(
                     'absolute z-10 inline-flex items-center justify-center bg-emerald-700/90 text-white shadow-sm ring-1 ring-white/25 pointer-events-none',
                     compact ? 'top-1 right-1 rounded p-0.5' : 'top-1.5 right-1.5 rounded-md p-1',

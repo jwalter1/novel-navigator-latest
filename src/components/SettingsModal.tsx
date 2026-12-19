@@ -35,8 +35,13 @@ import {
   SoundscapeSnapshot,
   SOUNDSCAPE_OPTIONS,
   isMusicSoundscape,
-  getSoundscapeShortLabel,
 } from "../services/soundscapeService";
+import { useTranslatedTexts } from "../hooks/useTranslatedTexts";
+import {
+  getLocalizedSoundscapeLabel,
+  getLocalizedSoundscapeShortLabel,
+  getLocalizedStageTextureLabel,
+} from "../lib/localizedSoundscapes";
 import { renderAtmosphereIcon } from "./AmbientAtmosphereSelector";
 import { ModalCloseButton, ModalMaximizeButton } from "./ModalMaximizeButton";
 import { PWAInstallButton } from "./PWAInstallButton";
@@ -166,6 +171,38 @@ export function SettingsModal({
     setBilingualTranslation,
     t,
   } = useLanguage();
+
+  const matchedThemeInfo = React.useMemo(
+    () => (isOpen ? soundscapeEngine.getMatchedThemeInfo() : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isOpen, ambientSnapshot.resolvedMusic.themeLabel, novelTitle],
+  );
+
+  const settingsTextsToTranslate = React.useMemo(() => {
+    if (!isOpen || !isNonEnglish) return [] as string[];
+    const list: string[] = [];
+    for (const o of SOUNDSCAPE_OPTIONS) {
+      if (o.description) list.push(o.description);
+    }
+    for (const m of ambientSnapshot.bookMoods) list.push(m);
+    if (ambientSnapshot.resolvedAtmosphere?.reason) {
+      list.push(ambientSnapshot.resolvedAtmosphere.reason);
+    }
+    if (matchedThemeInfo?.themeLabel) {
+      list.push(matchedThemeInfo.themeLabel);
+    }
+    return list;
+  }, [
+    isOpen,
+    isNonEnglish,
+    ambientSnapshot.bookMoods,
+    ambientSnapshot.resolvedAtmosphere?.reason,
+    matchedThemeInfo?.themeLabel,
+  ]);
+
+  const trSettings = useTranslatedTexts(settingsTextsToTranslate, {
+    enabled: isOpen && isNonEnglish,
+  });
 
   return (
     <AnimatePresence>
@@ -689,7 +726,7 @@ export function SettingsModal({
                   <div
                     className="grid grid-cols-2 sm:grid-cols-4 gap-2.5"
                     role="radiogroup"
-                    aria-label="Stage surface texture"
+                    aria-label={t("stageSurfaceTexture")}
                   >
                     {STAGE_TEXTURE_OPTIONS.map((option) => {
                       const isActive = stageTexture === option.id;
@@ -746,7 +783,7 @@ export function SettingsModal({
                                   : "text-[#21150c]",
                               )}
                             >
-                              {option.label}
+                              {getLocalizedStageTextureLabel(option.id, t)}
                             </div>
                           </div>
                         </button>
@@ -1302,8 +1339,8 @@ export function SettingsModal({
                         )}
                       >
                         {ambientSoundscape === "ambient-auto" && ambientSnapshot.resolvedAtmosphere
-                          ? `Auto (${ambientSnapshot.resolvedAtmosphere.shortLabel})`
-                          : getSoundscapeShortLabel(ambientSoundscape)}{" "}
+                          ? `${t("ambientAutoShort")} (${getLocalizedSoundscapeShortLabel(ambientSnapshot.resolvedAtmosphere.soundscapeId, t, ambientSnapshot.resolvedAtmosphere.shortLabel)})`
+                          : getLocalizedSoundscapeShortLabel(ambientSoundscape, t)}{" "}
                         · {Math.round(ambientVolume * 100)}%
                       </span>
                     )}
@@ -1326,7 +1363,7 @@ export function SettingsModal({
                             isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                           )}
                         >
-                          Mood: {ambientSnapshot.bookMoods.join(" · ")}
+                          {t("ambientMoodLabel")} {ambientSnapshot.bookMoods.map((m) => trSettings(m)).join(" · ")}
                         </span>
                       )}
                     </div>
@@ -1376,7 +1413,7 @@ export function SettingsModal({
                                   ),
                                 )}
                                 <span className="text-xs font-semibold truncate">
-                                  {opt.label}
+                                  {getLocalizedSoundscapeLabel(opt.id, t, opt.label)}
                                 </span>
                                 {isAuto && resolvedAtmo && (
                                   <span
@@ -1389,7 +1426,7 @@ export function SettingsModal({
                                           : "bg-amber-100 text-amber-800",
                                     )}
                                   >
-                                    {resolvedAtmo.label}
+                                    {getLocalizedSoundscapeLabel(resolvedAtmo.soundscapeId, t, resolvedAtmo.label)}
                                   </span>
                                 )}
                               </div>
@@ -1406,8 +1443,8 @@ export function SettingsModal({
                               )}
                             >
                               {isAuto && resolvedAtmo
-                                ? `Matched: ${resolvedAtmo.reason}`
-                                : opt.description}
+                                ? `${t("ambientMatchedLabel")} ${trSettings(resolvedAtmo.reason)}`
+                                : trSettings(opt.description)}
                             </span>
                           </button>
                         );
@@ -1432,7 +1469,7 @@ export function SettingsModal({
                             isDarkMode ? "text-[#a89b8b]" : "text-[#6b5b49]",
                           )}
                         >
-                          Auto match: {soundscapeEngine.getMatchedThemeInfo().themeLabel}
+                          {t("ambientAutoMatchLabel")} {trSettings(matchedThemeInfo?.themeLabel ?? soundscapeEngine.getMatchedThemeInfo().themeLabel)}
                         </span>
                       )}
                     </div>
@@ -1489,7 +1526,7 @@ export function SettingsModal({
                                   />
                                 )}
                                 <span className="text-xs font-semibold truncate">
-                                  {opt.label}
+                                  {getLocalizedSoundscapeLabel(opt.id, t, opt.label)}
                                 </span>
                                 {isAuto && matchedInfo && (
                                   <span
@@ -1500,7 +1537,7 @@ export function SettingsModal({
                                         : "bg-amber-100 text-amber-800",
                                     )}
                                   >
-                                    {matchedInfo.themeLabel}
+                                    {trSettings(matchedInfo.themeLabel)}
                                   </span>
                                 )}
                               </div>
@@ -1516,7 +1553,7 @@ export function SettingsModal({
                                   : "text-[#6b5b49]",
                               )}
                             >
-                              {opt.description}
+                              {trSettings(opt.description)}
                             </span>
                           </button>
                         );
@@ -1657,7 +1694,7 @@ export function SettingsModal({
                                 promptOnExitReading ? "text-amber-500" : "opacity-65",
                               )}
                             />
-                            <span>Shelf reminder when exiting reader</span>
+                            <span>{t("shelfReminderExitTitle")}</span>
                           </div>
                           <p
                             className={cn(
@@ -1665,7 +1702,7 @@ export function SettingsModal({
                               isDarkMode ? "text-[#9c9284]" : "text-[#5b432a]",
                             )}
                           >
-                            Ask if you want to add the book to a shelf when leaving reading mode
+                            {t("shelfReminderExitDesc")}
                           </p>
                         </div>
                         <button
@@ -1673,7 +1710,7 @@ export function SettingsModal({
                           dir="ltr"
                           role="switch"
                           aria-checked={promptOnExitReading}
-                          aria-label="Shelf reminder when exiting reader"
+                          aria-label={t("shelfReminderExitTitle")}
                           onClick={() => setPromptOnExitReading(!promptOnExitReading)}
                           className={cn(
                             "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer",

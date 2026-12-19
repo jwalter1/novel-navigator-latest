@@ -85,12 +85,14 @@ import {
 import { PWAInstallButton } from './PWAInstallButton';
 
 import type { LibraryPassageJumpTarget, UnifiedSearchTab } from './LibrarySearchModal';
+import {
+  getLocalizedSearchTabLabel,
+  getLocalizedSearchTabPlaceholder,
+} from '../lib/librarySearchHelpers';
 import type { BookChatSession, Bookmark, Highlight } from '../services/cacheService';
 import type { QuoteSharePayload } from '../lib/quoteImageGenerator';
 import type { ReadingSessionRecord } from '../services/readingSessionsService';
 import {
-  HEADER_SEARCH_TAB_LABELS,
-  HEADER_SEARCH_TAB_PLACEHOLDERS,
   buildCoverPremiseTooltip,
   PUBLICATION_ERA_BUCKETS,
   parsePublicationYear,
@@ -3371,8 +3373,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         setHeaderSearchTab('all');
                         headerSearchInputRef.current?.focus();
                       }}
-                      title={`Searching ${HEADER_SEARCH_TAB_LABELS[headerSearchTab]} only — click to search all`}
-                      aria-label={`Remove ${HEADER_SEARCH_TAB_LABELS[headerSearchTab]} search scope`}
+                      title={t('searchingScopeOnly', { scope: getLocalizedSearchTabLabel(headerSearchTab, t) })}
+                      aria-label={t('removeSearchScope', { scope: getLocalizedSearchTabLabel(headerSearchTab, t) })}
                       className={cn(
                         "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 transition-colors cursor-pointer border",
                         isDarkMode
@@ -3380,7 +3382,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                           : "bg-[#d5bb90] border-amber-300/80 text-amber-900 hover:bg-amber-100/80"
                       )}
                     >
-                      <span>{HEADER_SEARCH_TAB_LABELS[headerSearchTab]}</span>
+                      <span>{getLocalizedSearchTabLabel(headerSearchTab, t)}</span>
                       <X className="w-2.5 h-2.5 opacity-75" />
                     </button>
                   )}
@@ -3400,8 +3402,8 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                         setHeaderSearchTab('all');
                       }
                     }}
-                    placeholder={HEADER_SEARCH_TAB_PLACEHOLDERS[headerSearchTab]}
-                    aria-label={HEADER_SEARCH_TAB_PLACEHOLDERS[headerSearchTab]}
+                    placeholder={getLocalizedSearchTabPlaceholder(headerSearchTab, t)}
+                    aria-label={getLocalizedSearchTabPlaceholder(headerSearchTab, t)}
                     aria-expanded={isHeaderSearchOpen}
                     aria-haspopup="listbox"
                     className={cn(
@@ -3826,7 +3828,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   )}
                 >
                   <Compass className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden md:inline">Tour</span>
+                  <span className="hidden md:inline">{t('tourLabel')}</span>
                 </button>
                 <Button
                   ref={signInButtonRef}
@@ -4281,7 +4283,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
             <h2 className={cn(
               "text-base md:text-lg font-serif font-bold",
               isDarkMode ? "text-[#ece6dd]" : "text-[#140b04]"
-            )}>Shelves</h2>
+            )}>{t('shelvesHeading')}</h2>
           </div>
           <div
             role="group"
@@ -4603,7 +4605,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                   <SelectValue>
                     {statusFilter === 'all' ? `${t('allStatuses')} (7)` : 
                      statusFilter === 'currently-reading' ? `${t('statusCurrentlyReading')} (${statusCounts['currently-reading']})` :
-                     statusFilter === 'want-to-read' ? `Want to Read (${statusCounts['want-to-read']})` :
+                     statusFilter === 'want-to-read' ? `${t('shelfWantToRead')} (${statusCounts['want-to-read']})` :
                      statusFilter === 'not-started' ? `${t('statusNotStarted')} (${statusCounts['not-started']})` : 
                      statusFilter === 'in-progress' ? `${t('statusInProgress')} (${statusCounts['in-progress']})` : 
                      statusFilter === 'not-completed' ? `${t('statusInProgress')} (${statusCounts['not-completed']})` :
@@ -4614,7 +4616,7 @@ export const NovelLanding: React.FC<NovelLandingProps> = React.memo(function Nov
                 <SelectContent className="bg-[#f0e2c8]/96 backdrop-blur-md border border-[#8e6d42]/55 shadow-xl font-sans text-xs min-w-[184px] tabular-nums text-[#1b1109] dark:bg-[#1a1714]/95 dark:border-[#3d342a] dark:text-[#ece6dd]">
                   <SelectItem value="all">{t('allStatuses')} (7)</SelectItem>
                   <SelectItem value="currently-reading">{t('statusCurrentlyReading')} ({statusCounts['currently-reading']})</SelectItem>
-                  <SelectItem value="want-to-read">Want to Read ({statusCounts['want-to-read']})</SelectItem>
+                  <SelectItem value="want-to-read">{t('shelfWantToRead')} ({statusCounts['want-to-read']})</SelectItem>
                   <SelectItem value="not-started">{t('statusNotStarted')} ({statusCounts['not-started']})</SelectItem>
                   <SelectItem value="in-progress">{t('statusInProgress')} ({statusCounts['in-progress']})</SelectItem>
                   <SelectItem value="not-completed">{t('statusNotStarted')} / {t('statusInProgress')} ({statusCounts['not-completed']})</SelectItem>

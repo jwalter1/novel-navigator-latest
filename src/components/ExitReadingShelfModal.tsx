@@ -13,6 +13,7 @@ import {
 import { cn } from '@/lib/utils';
 import type { NovelMetadata } from '../types';
 import {
+  getLocalizedShelfName,
   getShelfStoreState,
   getSubShelves,
   getTopLevelShelves,
@@ -22,6 +23,8 @@ import {
   toggleBookInCustomShelf,
   type ShelfDefinition,
 } from '../services/shelfService';
+import { useLanguage } from '../contexts/LanguageContext';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 
 export interface ExitReadingShelfModalProps {
   novel: NovelMetadata | null;
@@ -42,6 +45,10 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
   onToggleWantToRead,
   onClose,
 }) => {
+  const { t, isNonEnglish } = useLanguage();
+  const trNovel = useTranslatedTexts(novel ? [novel.title] : [], {
+    enabled: Boolean(novel) && isNonEnglish,
+  });
   const [dontShowAgain, setDontShowAgain] = React.useState(false);
   const [shelves, setShelves] = React.useState<ShelfDefinition[]>(
     () => getShelfStoreState().shelves,
@@ -143,7 +150,7 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
       className="fixed inset-0 z-[230] flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
-      aria-label={`Add ${novel.title} to a shelf`}
+      aria-label={t('addToShelfPromptTitle')}
       data-testid="exit-reading-shelf-modal"
       onClick={handleClose}
     >
@@ -165,7 +172,7 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
         >
           <div className="min-w-0">
             <h2 className="font-serif font-bold text-base leading-snug">
-              Add to a shelf?
+              {t('addToShelfPromptTitle')}
             </h2>
             <p
               className={cn(
@@ -174,15 +181,15 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
               )}
             >
               <strong className={isDarkMode ? 'text-[#ece6dd]' : 'text-[#1b1109]'}>
-                {novel.title}
+                {trNovel(novel.title)}
               </strong>{' '}
-              by {novel.author}
+              · {t('byAuthor', { author: novel.author })}
             </p>
           </div>
           <button
             type="button"
             onClick={handleClose}
-            aria-label="Close shelf prompt"
+            aria-label={t('close')}
             className={cn(
               'p-1 rounded-md transition-colors cursor-pointer shrink-0',
               isDarkMode
@@ -197,7 +204,7 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
         {/* Shelves List */}
         <div className="px-4 py-3.5 max-h-[55vh] overflow-y-auto space-y-2">
           <p className={cn('text-xs', isDarkMode ? 'text-[#a89e90]' : 'text-[#5b3f23]')}>
-            Choose any shelves or sub-shelves for this book:
+            {t('addToShelfPromptSubtitle')}
           </p>
 
           <div className="space-y-1.5">
@@ -223,7 +230,7 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       {renderShelfIcon(shelf.id)}
-                      <span className="truncate">{shelf.name}</span>
+                      <span className="truncate">{getLocalizedShelfName(shelf, t)}</span>
                     </span>
                     {active && <Check className="w-4 h-4 text-amber-500 shrink-0" />}
                   </button>
@@ -250,7 +257,7 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
                             )}
                           >
                             <CornerDownRight className="w-3 h-3 opacity-60 shrink-0" />
-                            <span>{sub.name}</span>
+                            <span>{getLocalizedShelfName(sub, t)}</span>
                             {subActive && <Check className="w-3 h-3 text-amber-500 shrink-0" />}
                           </button>
                         );
@@ -278,8 +285,8 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
               className="rounded border-amber-600/50 accent-amber-600 cursor-pointer"
             />
             <span className={isDarkMode ? 'text-[#b4a99b]' : 'text-[#4e3621]'}>
-              Don&apos;t show this reminder again{' '}
-              <span className="opacity-75">(re-enable in Settings)</span>
+              {t('dontShowReminderAgain')}{' '}
+              <span className="opacity-75">{t('reEnableInSettings')}</span>
             </span>
           </label>
 
@@ -293,7 +300,7 @@ export const ExitReadingShelfModal: React.FC<ExitReadingShelfModalProps> = ({
                 : 'bg-[#7a4107] text-[#fdf6ea] hover:bg-[#5f3105]',
             )}
           >
-            Done
+            {t('done')}
           </button>
         </div>
       </div>

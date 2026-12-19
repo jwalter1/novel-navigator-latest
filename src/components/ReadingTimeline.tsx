@@ -23,6 +23,7 @@ import {
   YAxis,
 } from 'recharts';
 import { cn } from '@/lib/utils';
+import { useLanguage } from '../contexts/LanguageContext';
 import { resolveBackendUrl } from '../lib/platform';
 import { resolveCoverThumbnail } from '../lib/resolutionUtils';
 import { getNovelData } from '../data/bookData';
@@ -631,6 +632,7 @@ export const ReadingTimeline: React.FC<ReadingTimelineProps> = ({
   timelinesOnly = false,
 }) => {
   const prefersReducedMotion = useReducedMotion();
+  const { t, languageMeta } = useLanguage();
   const [versionTick, setVersionTick] = useState(0);
   const [progressTick, setProgressTick] = useState(0);
   const [chaptersByKey, setChaptersByKey] = useState<Record<string, Chapter[]>>({});
@@ -2702,6 +2704,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
   variant = 'card',
 }) => {
   const prefersReducedMotion = useReducedMotion();
+  const { t, languageMeta } = useLanguage();
   const [versionTick, setVersionTick] = useState(0);
   const [progressTick, setProgressTick] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -3049,12 +3052,12 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
   ]);
 
   const todayFormattedDate = useMemo(() => {
-    return parseDateKeyLocal(todayKey).toLocaleDateString(undefined, {
+    return parseDateKeyLocal(todayKey).toLocaleDateString(languageMeta.bcp47, {
       weekday: 'short',
       month: 'short',
       day: 'numeric',
     });
-  }, [todayKey]);
+  }, [todayKey, languageMeta.bcp47]);
 
   const activeSegment = todaySummary.segments.find(
     (seg) => hoveredBarKey === seg.tooltip.id,
@@ -3098,7 +3101,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 isDarkMode ? 'text-slate-100' : 'text-[#1b1109]',
               )}
             >
-              Today
+              {t('today')}
             </span>
             <span
               className={isDarkMode ? 'text-slate-600' : 'text-[#7c5d39]'}
@@ -3127,7 +3130,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               </span>
             ) : (
               <span className={isDarkMode ? 'text-slate-500' : 'text-[#4e3621]'}>
-                No sessions
+                {t('noSessions')}
               </span>
             )}
             {onOpenFullTimeline && (
@@ -3142,7 +3145,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                     : 'light-vellum-btn',
                 )}
               >
-                Full Timeline
+                {t('fullTimeline')}
               </button>
             )}
           </div>
@@ -3163,7 +3166,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
             preserveAspectRatio="none"
             className="w-full h-3 block"
             role="img"
-            aria-label="Today's reading timeline across 24 hours"
+            aria-label={t('todayTimelineAria')}
           >
             <rect
               x={0}
@@ -3292,14 +3295,14 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
               </span>
               <span>
                 {todaySummary.sessionsCount}{' '}
-                {todaySummary.sessionsCount === 1 ? 'session' : 'sessions'}
+                {todaySummary.sessionsCount === 1 ? t('sessionSingular') : t('sessionPlural')}
               </span>
               <span className="opacity-45" aria-hidden="true">
                 ·
               </span>
               <span>
                 {formatPageCount(wordsToPages(todaySummary.totalWords))}{' '}
-                {wordsToPages(todaySummary.totalWords) === 1 ? 'page' : 'pages'}
+                {wordsToPages(todaySummary.totalWords) === 1 ? t('page') : t('pages')}
               </span>
             </div>
           ) : (
@@ -3309,7 +3312,7 @@ export const TodayReadingTimeline: React.FC<TodayReadingTimelineProps> = ({
                 isDarkMode ? 'text-slate-500' : 'text-[#4e3621]',
               )}
             >
-              No reading logged today
+              {t('noReadingLoggedToday')}
             </span>
           )}
 

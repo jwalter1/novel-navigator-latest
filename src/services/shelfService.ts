@@ -523,6 +523,24 @@ export function setPromptOnExitReading(enabled: boolean): void {
   });
 }
 
+export function getLocalizedShelfName(
+  shelf: Pick<ShelfDefinition, 'id' | 'name'>,
+  t: (key: any) => string,
+): string {
+  switch (shelf.id) {
+    case 'currently-reading':
+      return t('currentlyReading');
+    case 'want-to-read':
+      return t('shelfWantToRead');
+    case 'done-reading':
+      return t('shelfDoneReading');
+    case 'did-not-finish':
+      return t('shelfDidNotFinish');
+    default:
+      return shelf.name;
+  }
+}
+
 export function resetShelfStoreCacheForTest(): void {
   cachedState = null;
 }

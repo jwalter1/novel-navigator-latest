@@ -9519,7 +9519,7 @@ Keep the response concise and formatted with markdown.`;
                   isDarkMode ? "text-[#b8afa2]" : "text-[#4e3621]",
                 )}
               >
-                {novelLoadError || "Unable to load this book right now. Please try again."}
+                {novelLoadError || t("unableToLoadBook")}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button
@@ -9863,7 +9863,7 @@ Keep the response concise and formatted with markdown.`;
                               : ""
                           }${
                             activeTitleMetadata.hasOriginalLanguageVoices
-                              ? " · Native Voices"
+                              ? ` · ${t("nativeVoices")}`
                               : ""
                           }`;
                           return safeOrigUrl ? (
@@ -9952,7 +9952,9 @@ Keep the response concise and formatted with markdown.`;
                             href={getBookWikipediaUrl(activeTitleMetadata)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title={`Open Wikipedia entry for "${activeTitleMetadata.title}"`}
+                            title={t("openWikipediaEntryFor", {
+                              title: trNovel(activeTitleMetadata.title),
+                            })}
                             className={cn(
                               "inline-flex items-center gap-1.5 text-xs font-sans font-medium hover:underline transition-colors whitespace-nowrap",
                               isDarkMode

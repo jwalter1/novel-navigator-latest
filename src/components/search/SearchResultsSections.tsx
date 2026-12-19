@@ -18,9 +18,11 @@ import { BookVersion, NovelMetadata } from '../../types';
 import type { PersonalChatMatch, PersonalSavedMatch } from '../../lib/personalLibrarySearch';
 import type { SearchCategoryId } from '../../lib/searchRelevance';
 import {
-  CHARACTER_FIELD_LABELS,
+  getLocalizedCharacterFieldLabel,
+  getLocalizedSearchTabLabel,
   renderMarkedSnippet,
   renderPlainHighlight,
+  stripSearchHighlightMarkup,
   type FlatNavItem,
   type LibraryCharacterResultItem,
   type LibrarySearchResultItem,
@@ -32,10 +34,6 @@ import {
 import { CharacterSearchAvatar } from './CharacterSearchAvatar';
 import { useLanguage } from '../../contexts/LanguageContext';
 import { useTranslatedTexts } from '../../hooks/useTranslatedTexts';
-
-function stripMarkTags(text: string): string {
-  return text.replace(/<\/?mark>/gi, '');
-}
 
 export interface SearchResultsSectionsProps {
   isDarkMode: boolean;
@@ -150,37 +148,74 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
   totalLoadedPassages,
   onLoadMore,
 }) => {
-  const { isNonEnglish } = useLanguage();
+  const { t, isNonEnglish } = useLanguage();
 
   const surfaceTextsToTranslate = React.useMemo(() => {
     if (!isNonEnglish) return [] as string[];
     const list: string[] = [];
-    for (const b of visibleBooks) {
+    const pushBook = (b: NovelMetadata) => {
       if (b.title) list.push(b.title);
       if (b.description) list.push(b.description);
-    }
-    for (const c of visibleCharacters) {
+    };
+    const pushChar = (c: LibraryCharacterResultItem) => {
       if (c.bookTitle) list.push(c.bookTitle);
-      if (c.snippet) list.push(c.snippet);
-    }
-    for (const ch of visibleChapters) {
-      if (ch.bookTitle) list.push(ch.bookTitle);
-      if (ch.chapterTitle) list.push(ch.chapterTitle);
-    }
-    for (const sc of visibleScenes) {
-      if (sc.bookTitle) list.push(sc.bookTitle);
-      if (sc.chapterTitle) list.push(sc.chapterTitle);
-      const t = sc.sceneTitle || sc.title;
-      if (t) list.push(t);
-    }
-    for (const p of visiblePassages) {
+      if (c.snippet) list.push(stripSearchHighlightMarkup(c.snippet));
+    };
+    const pushSection = (s: LibrarySectionResultItem) => {
+      if (s.bookTitle) list.push(s.bookTitle);
+      if (s.chapterTitle) list.push(s.chapterTitle);
+      const st = s.sceneTitle || s.title;
+      if (st) list.push(st);
+    };
+    const pushPassage = (p: LibrarySearchResultItem) => {
       if (p.bookTitle) list.push(p.bookTitle);
       if (p.chapterTitle) list.push(p.chapterTitle);
       if (p.sceneTitle) list.push(p.sceneTitle);
-      if (p.snippet) list.push(stripMarkTags(p.snippet));
+      if (p.snippet) list.push(stripSearchHighlightMarkup(p.snippet));
+      if (p.modernSnippet) list.push(stripSearchHighlightMarkup(p.modernSnippet));
+    };
+    const pushSaved = (sv: PersonalSavedMatch) => {
+      if (sv.bookTitle) list.push(sv.bookTitle);
+      if (sv.chapterTitle) list.push(sv.chapterTitle);
+      if (sv.sceneTitle) list.push(sv.sceneTitle);
+      if (sv.snippet) list.push(stripSearchHighlightMarkup(sv.snippet));
+      if (sv.noteSnippet) list.push(stripSearchHighlightMarkup(sv.noteSnippet));
+      if (sv.aiInsightSnippet) list.push(stripSearchHighlightMarkup(sv.aiInsightSnippet));
+    };
+    const pushChat = (chat: PersonalChatMatch) => {
+      if (chat.title) list.push(chat.title);
+      if (chat.bookTitle) list.push(chat.bookTitle);
+      if (chat.chapterTitle) list.push(chat.chapterTitle);
+      if (chat.snippet) list.push(stripSearchHighlightMarkup(chat.snippet));
+    };
+
+    for (const b of visibleBooks) pushBook(b);
+    for (const c of visibleCharacters) pushChar(c);
+    for (const sv of visibleSaved) pushSaved(sv);
+    for (const chat of visibleChats) pushChat(chat);
+    for (const ch of visibleChapters) pushSection(ch);
+    for (const sc of visibleScenes) pushSection(sc);
+    for (const p of visiblePassages) pushPassage(p);
+    for (const entry of topMatchItems) {
+      if (entry.type === 'book') pushBook(entry.book);
+      else if (entry.type === 'character') pushChar(entry.item);
+      else if (entry.type === 'saved') pushSaved(entry.item);
+      else if (entry.type === 'chat') pushChat(entry.item);
+      else if (entry.type === 'chapter' || entry.type === 'scene') pushSection(entry.item);
+      else if (entry.type === 'passage') pushPassage(entry.item);
     }
     return list;
-  }, [isNonEnglish, visibleBooks, visibleCharacters, visibleChapters, visibleScenes, visiblePassages]);
+  }, [
+    isNonEnglish,
+    visibleBooks,
+    visibleCharacters,
+    visibleSaved,
+    visibleChats,
+    visibleChapters,
+    visibleScenes,
+    visiblePassages,
+    topMatchItems,
+  ]);
 
   const tr = useTranslatedTexts(surfaceTextsToTranslate, { enabled: isNonEnglish });
   const activeHighlight = isNonEnglish && query.trim() ? `${query} ${highlightQuery}` : highlightQuery;
@@ -281,7 +316,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
               )}
               <span className="hidden sm:inline">
-                {isCurrentlyReading ? 'Reading' : 'Currently Reading'}
+                {isCurrentlyReading ? t('reading') : t('currentlyReading')}
               </span>
             </button>
           )}
@@ -360,7 +395,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                     isDarkMode ? 'text-[#8e8477]' : 'text-[#776d61]',
                   )}
                 >
-                  · {CHARACTER_FIELD_LABELS[char.matchedField]}
+                  · {getLocalizedCharacterFieldLabel(char.matchedField, t)}
                 </span>
               )}
             </div>
@@ -393,7 +428,11 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 isDarkMode ? 'text-[#cfc6b9]' : 'text-[#3a332b]',
               )}
             >
-              {renderPlainHighlight(tr(char.snippet), activeHighlight, isDarkMode)}
+              {renderPlainHighlight(
+                tr(stripSearchHighlightMarkup(char.snippet)),
+                activeHighlight,
+                isDarkMode,
+              )}
             </p>
           )}
         </div>
@@ -454,7 +493,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
                 )}
               >
-                {sv.bookTitle}
+                {tr(sv.bookTitle)}
               </span>
               <span
                 className={cn(
@@ -463,10 +502,8 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 )}
               >
                 {isHighlight
-                  ? sv.source === 'companion'
-                    ? 'Companion Highlight'
-                    : 'Highlight'
-                  : 'Bookmark'}
+                  ? t('searchKindHighlight')
+                  : t('searchKindBookmark')}
               </span>
             </div>
             <ArrowRight
@@ -488,8 +525,8 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 isDarkMode ? 'text-[#8e8477]' : 'text-[#776d61]',
               )}
             >
-              {sv.chapterTitle}
-              {sv.sceneTitle ? ` — ${sv.sceneTitle}` : ''}
+              {tr(sv.chapterTitle)}
+              {sv.sceneTitle ? ` — ${tr(sv.sceneTitle)}` : ''}
             </div>
           )}
 
@@ -500,7 +537,11 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 isDarkMode ? 'text-[#d8d0c5]' : 'text-[#2e2822]',
               )}
             >
-              &ldquo;{renderPlainHighlight(sv.snippet, highlightQuery, isDarkMode)}&rdquo;
+              &ldquo;{renderPlainHighlight(
+                tr(stripSearchHighlightMarkup(sv.snippet)),
+                activeHighlight,
+                isDarkMode,
+              )}&rdquo;
             </p>
           )}
 
@@ -513,8 +554,12 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   : 'border-amber-700/35 text-[#4c443b]',
               )}
             >
-              <span className="font-medium opacity-80">Note: </span>
-              {renderPlainHighlight(sv.noteSnippet, highlightQuery, isDarkMode)}
+              <span className="font-medium opacity-80">{t('yourNote')}: </span>
+              {renderPlainHighlight(
+                tr(stripSearchHighlightMarkup(sv.noteSnippet)),
+                activeHighlight,
+                isDarkMode,
+              )}
             </p>
           )}
 
@@ -527,8 +572,12 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   : 'border-violet-600/30 text-[#574f45]',
               )}
             >
-              <span className="font-medium opacity-80">Companion: </span>
-              {renderPlainHighlight(sv.aiInsightSnippet, highlightQuery, isDarkMode)}
+              <span className="font-medium opacity-80">{t('companion')}: </span>
+              {renderPlainHighlight(
+                tr(stripSearchHighlightMarkup(sv.aiInsightSnippet)),
+                activeHighlight,
+                isDarkMode,
+              )}
             </p>
           )}
 
@@ -603,7 +652,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
               )}
             >
-              {renderPlainHighlight(chat.title, highlightQuery, isDarkMode)}
+              {renderPlainHighlight(tr(chat.title), activeHighlight, isDarkMode)}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <span
@@ -633,8 +682,8 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
             )}
           >
-            {chat.bookTitle}
-            {chat.chapterTitle ? ` · ${chat.chapterTitle}` : ''}
+            {tr(chat.bookTitle)}
+            {chat.chapterTitle ? ` · ${tr(chat.chapterTitle)}` : ''}
           </div>
 
           {chat.snippet && (
@@ -654,7 +703,11 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   {roleLabel}:
                 </span>
               )}
-              {renderPlainHighlight(chat.snippet, highlightQuery, isDarkMode)}
+              {renderPlainHighlight(
+                tr(stripSearchHighlightMarkup(chat.snippet)),
+                activeHighlight,
+                isDarkMode,
+              )}
             </p>
           )}
         </div>
@@ -755,7 +808,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 className={cn('w-3.5 h-3.5 shrink-0', isBookmarked && 'fill-current')}
               />
               <span className="hidden sm:inline">
-                {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                {isBookmarked ? t('saved') : t('bookmark')}
               </span>
             </button>
           )}
@@ -859,7 +912,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 className={cn('w-3.5 h-3.5 shrink-0', isBookmarked && 'fill-current')}
               />
               <span className="hidden sm:inline">
-                {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                {isBookmarked ? t('saved') : t('bookmark')}
               </span>
             </button>
           )}
@@ -935,7 +988,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                     isDarkMode ? 'text-amber-300/75' : 'text-amber-800/80',
                   )}
                 >
-                  {item.matchSource === 'hybrid' ? 'Best match' : 'Semantic'}
+                  {item.matchSource === 'hybrid' ? t('hybridMatch') : t('semanticMatch')}
                 </span>
               )}
               <ArrowRight
@@ -971,11 +1024,12 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
           >
             {(() => {
               if (isNonEnglish) {
-                const plain = stripMarkTags(item.snippet);
+                const plain = stripSearchHighlightMarkup(item.snippet);
                 const translated = tr(plain);
                 if (translated && translated !== plain) {
                   return renderPlainHighlight(translated, activeHighlight, isDarkMode);
                 }
+                return renderPlainHighlight(plain, activeHighlight, isDarkMode);
               }
               return snippetHasHit
                 ? renderMarkedSnippet(item.snippet, isDarkMode, highlightQuery)
@@ -992,7 +1046,14 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   : 'border-amber-700/30 text-[#5f564b]',
               )}
             >
-              Modern: {renderMarkedSnippet(item.modernSnippet, isDarkMode, highlightQuery)}
+              {t('modernLabel')}:{' '}
+              {isNonEnglish
+                ? renderPlainHighlight(
+                    tr(stripSearchHighlightMarkup(item.modernSnippet)),
+                    activeHighlight,
+                    isDarkMode,
+                  )
+                : renderMarkedSnippet(item.modernSnippet, isDarkMode, highlightQuery)}
             </p>
           )}
         </div>
@@ -1001,15 +1062,15 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
   };
 
   const getTopMatchCategoryLabel = (entry: FlatNavItem): string => {
-    if (entry.type === 'book') return 'Book';
-    if (entry.type === 'character') return 'Character';
+    if (entry.type === 'book') return t('searchKindBook');
+    if (entry.type === 'character') return t('searchKindCharacter');
     if (entry.type === 'saved') {
-      return entry.item.kind === 'highlight' ? 'Highlight' : 'Bookmark';
+      return entry.item.kind === 'highlight' ? t('searchKindHighlight') : t('searchKindBookmark');
     }
-    if (entry.type === 'chat') return 'AI Companion';
-    if (entry.type === 'chapter') return 'Chapter';
-    if (entry.type === 'scene') return 'Scene';
-    return 'Full Text';
+    if (entry.type === 'chat') return t('searchKindCompanion');
+    if (entry.type === 'chapter') return t('searchKindChapter');
+    if (entry.type === 'scene') return t('searchKindScene');
+    return t('searchTabFullText');
   };
 
   const renderTopMatchCard = (entry: FlatNavItem) => {
@@ -1036,7 +1097,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               )}
             >
               <BookOpen className="w-3.5 h-3.5" />
-              <span>Books</span>
+              <span>{t('booksLabel')}</span>
               <span className="tabular-nums opacity-75">({displayTotalBooks})</span>
             </h3>
             {activeTab === 'all' && displayTotalBooks > visibleBooks.length && (
@@ -1048,7 +1109,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                 )}
               >
-                See all {displayTotalBooks} books
+                {t('seeAllCount', { count: displayTotalBooks })}
               </button>
             )}
           </div>
@@ -1073,7 +1134,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               )}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>Characters</span>
+              <span>{getLocalizedSearchTabLabel('characters', t)}</span>
               <span className="tabular-nums opacity-75">
                 ({displayTotalCharacters.toLocaleString()})
               </span>
@@ -1087,7 +1148,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                 )}
               >
-                See all {displayTotalCharacters.toLocaleString()} characters
+                {t('seeAllCount', { count: displayTotalCharacters.toLocaleString() })}
               </button>
             )}
           </div>
@@ -1113,7 +1174,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                     <span>Loading more characters...</span>
                   </>
                 ) : (
-                  <span>Load more characters</span>
+                  <span>{t('loadMoreResults')}</span>
                 )}
               </button>
             </div>
@@ -1138,7 +1199,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               )}
             >
               <Highlighter className="w-3.5 h-3.5" />
-              <span>Highlights &amp; Bookmarks</span>
+              <span>{t('highlightsAndBookmarks')}</span>
               <span className="tabular-nums opacity-75">
                 ({displayTotalSaved.toLocaleString()})
               </span>
@@ -1152,7 +1213,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                 )}
               >
-                See all {displayTotalSaved.toLocaleString()} saved
+                {t('seeAllCount', { count: displayTotalSaved.toLocaleString() })}
               </button>
             )}
           </div>
@@ -1177,7 +1238,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               )}
             >
               <MessageSquare className="w-3.5 h-3.5" />
-              <span>AI Companion</span>
+              <span>{t('searchKindCompanion')}</span>
               <span className="tabular-nums opacity-75">
                 ({displayTotalChats.toLocaleString()})
               </span>
@@ -1191,7 +1252,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                 )}
               >
-                See all {displayTotalChats.toLocaleString()} conversations
+                {t('seeAllCount', { count: displayTotalChats.toLocaleString() })}
               </button>
             )}
           </div>
@@ -1212,7 +1273,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               )}
             >
               <BookMarked className="w-3.5 h-3.5" />
-              <span>Chapters</span>
+              <span>{getLocalizedSearchTabLabel('chapters', t)}</span>
               <span className="tabular-nums opacity-75">
                 ({displayTotalChapters.toLocaleString()})
               </span>
@@ -1226,7 +1287,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                 )}
               >
-                See all {displayTotalChapters.toLocaleString()} chapters
+                {t('seeAllCount', { count: displayTotalChapters.toLocaleString() })}
               </button>
             )}
           </div>
@@ -1252,7 +1313,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                     <span>Loading more chapters...</span>
                   </>
                 ) : (
-                  <span>Load more chapters</span>
+                  <span>{t('loadMoreResults')}</span>
                 )}
               </button>
             </div>
@@ -1273,7 +1334,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               )}
             >
               <Clapperboard className="w-3.5 h-3.5" />
-              <span>Scenes</span>
+              <span>{getLocalizedSearchTabLabel('scenes', t)}</span>
               <span className="tabular-nums opacity-75">
                 ({displayTotalScenes.toLocaleString()})
               </span>
@@ -1287,7 +1348,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-amber-300/90' : 'text-amber-800',
                 )}
               >
-                See all {displayTotalScenes.toLocaleString()} scenes
+                {t('seeAllCount', { count: displayTotalScenes.toLocaleString() })}
               </button>
             )}
           </div>
@@ -1313,7 +1374,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                     <span>Loading more scenes...</span>
                   </>
                 ) : (
-                  <span>Load more scenes</span>
+                  <span>{t('loadMoreResults')}</span>
                 )}
               </button>
             </div>
@@ -1337,7 +1398,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
             )}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span>Full Text</span>
+            <span>{t('searchTabFullText')}</span>
             <span className="tabular-nums opacity-75">
               (
               {totalPassagesCapped
@@ -1381,7 +1442,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   <span>Loading more passages...</span>
                 </>
               ) : (
-                <span>Load more passages</span>
+                <span>{t('loadMoreResults')}</span>
               )}
             </button>
           </div>
@@ -1411,7 +1472,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   )}
                 >
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                  <span>{topMatchItems.length === 1 ? 'Top Match' : 'Top Matches'}</span>
+                  <span>{t('topMatches')}</span>
                   {topMatchItems.length > 1 && (
                     <span className="tabular-nums opacity-75">({topMatchItems.length})</span>
                   )}
