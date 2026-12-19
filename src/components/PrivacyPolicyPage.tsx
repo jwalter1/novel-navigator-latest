@@ -1,5 +1,19 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { PRIVACY_POLICY_CONTENT } from '../data/privacyPolicyContent';
+import { LanguageSelector } from './LanguageSelector';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
+
+function readInitialDarkMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const saved = localStorage.getItem('themePreference');
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+  } catch {
+    // Ignore storage read errors
+  }
+  return document.documentElement.classList.contains('dark');
+}
 
 function renderTextWithEmailLink(text: string, email: string): React.ReactNode {
   if (!text.includes(email)) {
@@ -23,40 +37,77 @@ function renderTextWithEmailLink(text: string, email: string): React.ReactNode {
 
 export const PrivacyPolicyPage: React.FC = () => {
   const doc = PRIVACY_POLICY_CONTENT;
+  const [isDarkMode] = useState<boolean>(readInitialDarkMode);
 
   useEffect(() => {
-    document.title = `${doc.title} — ${doc.appName}`;
-  }, [doc.title, doc.appName]);
+    const root = document.documentElement;
+    if (isDarkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [isDarkMode]);
+
+  const translatableStrings = useMemo(
+    () => [
+      doc.title,
+      'Legal',
+      doc.subtitle,
+      'Effective Date:',
+      doc.effectiveDate,
+      'iOS App ID:',
+      'Contact:',
+      'At a Glance',
+      ...doc.summaryRows.flatMap((r) => [r.label, r.value]),
+      ...doc.sections.flatMap((s) => [
+        s.title,
+        ...(s.paragraphs ?? []),
+        ...(s.bullets ?? []).flatMap((b) => [b.lead, b.text]),
+        s.closing,
+      ]),
+      'Last updated',
+      'Back to Library',
+    ],
+    [doc],
+  );
+  const tr = useTranslatedTexts(translatableStrings);
+
+  useEffect(() => {
+    document.title = `${tr(doc.title)} — ${doc.appName}`;
+  }, [tr, doc.title, doc.appName]);
 
   return (
     <div className="min-h-screen bg-[#d6bf9b] text-[#1e1915] dark:bg-[#120f0d] dark:text-[#efe9e0] font-sans antialiased selection:bg-[#7a4b2a]/20 dark:selection:bg-[#d8a978]/25">
       <main className="mx-auto max-w-[760px] px-6 py-14 sm:px-10 sm:py-20">
         <header className="pb-8 border-b border-[#ddd3c5] dark:border-[#2e2721]">
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#786c5f] dark:text-[#968979] mb-3.5">
-            {doc.appName} &middot; Legal
-          </p>
+          <div className="flex items-center justify-between gap-4 mb-3.5">
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#786c5f] dark:text-[#968979]">
+              <a href="/" className="hover:underline underline-offset-4">
+                {doc.appName}
+              </a>{' '}
+              &middot; {tr('Legal')}
+            </p>
+            <LanguageSelector isDarkMode={isDarkMode} variant="toolbar" />
+          </div>
           <h1 className="font-serif text-4xl sm:text-5xl font-semibold tracking-tight leading-[1.08] mb-4">
-            {doc.title}
+            {tr(doc.title)}
           </h1>
           <p className="text-base sm:text-[1.05rem] leading-relaxed text-[#574d43] dark:text-[#c2b6a6] max-w-[62ch] mb-6">
-            {doc.subtitle}
+            {tr(doc.subtitle)}
           </p>
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-[13px] text-[#786c5f] dark:text-[#968979]">
             <span>
               <strong className="font-medium text-[#1e1915] dark:text-[#efe9e0]">
-                Effective Date:
+                {tr('Effective Date:')}
               </strong>{' '}
-              {doc.effectiveDate}
+              {tr(doc.effectiveDate)}
             </span>
             <span>
               <strong className="font-medium text-[#1e1915] dark:text-[#efe9e0]">
-                iOS App ID:
+                {tr('iOS App ID:')}
               </strong>{' '}
               {doc.bundleId}
             </span>
             <span>
               <strong className="font-medium text-[#1e1915] dark:text-[#efe9e0]">
-                Contact:
+                {tr('Contact:')}
               </strong>{' '}
               <a
                 href={`mailto:${doc.contactEmail}`}
@@ -73,7 +124,7 @@ export const PrivacyPolicyPage: React.FC = () => {
           className="my-10 bg-[#c7ae87] dark:bg-[#1a1613] border-t-2 border-[#1e1915] dark:border-[#efe9e0] border-b border-b-[#ddd3c5] dark:border-b-[#2e2721] px-6 pt-6 pb-2"
         >
           <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#786c5f] dark:text-[#968979] mb-4">
-            At a Glance
+            {tr('At a Glance')}
           </p>
           <dl className="divide-y divide-[#ddd3c5] dark:divide-[#2e2721]">
             {doc.summaryRows.map((row) => (
@@ -82,10 +133,10 @@ export const PrivacyPolicyPage: React.FC = () => {
                 className="py-3 grid grid-cols-1 sm:grid-cols-[200px_1fr] gap-1 sm:gap-5"
               >
                 <dt className="text-[13.5px] font-semibold text-[#1e1915] dark:text-[#efe9e0]">
-                  {row.label}
+                  {tr(row.label)}
                 </dt>
                 <dd className="text-[14.5px] leading-relaxed text-[#574d43] dark:text-[#c2b6a6]">
-                  {row.value}
+                  {tr(row.value)}
                 </dd>
               </div>
             ))}
@@ -103,14 +154,14 @@ export const PrivacyPolicyPage: React.FC = () => {
                   {section.number}
                 </span>
                 <h2 className="font-serif text-2xl sm:text-[1.9rem] font-semibold leading-tight">
-                  {section.title}
+                  {tr(section.title)}
                 </h2>
               </div>
 
               <div className="max-w-[68ch] space-y-3.5 text-[15.5px] leading-[1.7] text-[#574d43] dark:text-[#c2b6a6]">
                 {section.paragraphs?.map((paragraph, index) => (
                   <p key={index}>
-                    {renderTextWithEmailLink(paragraph, doc.contactEmail)}
+                    {renderTextWithEmailLink(tr(paragraph), doc.contactEmail)}
                   </p>
                 ))}
 
@@ -120,10 +171,10 @@ export const PrivacyPolicyPage: React.FC = () => {
                       <li key={index} className="pl-1">
                         {bullet.lead && (
                           <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">
-                            {bullet.lead}{' '}
+                            {tr(bullet.lead)}{' '}
                           </strong>
                         )}
-                        {renderTextWithEmailLink(bullet.text, doc.contactEmail)}
+                        {renderTextWithEmailLink(tr(bullet.text), doc.contactEmail)}
                       </li>
                     ))}
                   </ul>
@@ -131,7 +182,7 @@ export const PrivacyPolicyPage: React.FC = () => {
 
                 {section.closing && (
                   <p className="pt-1 font-medium text-[#1e1915] dark:text-[#efe9e0]">
-                    {renderTextWithEmailLink(section.closing, doc.contactEmail)}
+                    {renderTextWithEmailLink(tr(section.closing), doc.contactEmail)}
                   </p>
                 )}
               </div>
@@ -140,8 +191,12 @@ export const PrivacyPolicyPage: React.FC = () => {
         </article>
 
         <footer className="mt-10 pt-6 border-t border-[#ddd3c5] dark:border-[#2e2721] flex flex-wrap justify-between gap-x-6 gap-y-2 text-[13px] text-[#786c5f] dark:text-[#968979]">
-          <span>{doc.appName}</span>
-          <span>Last updated {doc.effectiveDate}</span>
+          <a href="/" className="hover:underline underline-offset-4">
+            {tr('Back to Library')} · {doc.appName}
+          </a>
+          <span>
+            {tr('Last updated')} {tr(doc.effectiveDate)}
+          </span>
         </footer>
       </main>
     </div>

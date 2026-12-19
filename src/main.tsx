@@ -56,7 +56,9 @@ if (standalonePage) {
               : MarketingPage;
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <StandaloneView />
+      <LanguageProvider>
+        <StandaloneView />
+      </LanguageProvider>
     </StrictMode>,
   );
   requestAnimationFrame(() => {

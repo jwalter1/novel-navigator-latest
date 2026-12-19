@@ -1,8 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Heart } from 'lucide-react';
 import { SUPPORT_PAGE_CONTENT } from '../data/supportPageContent';
 import { DONATION_SECTION_COPY } from '../data/donationOptions';
 import { DonateOptionsGrid } from './DonateOptionsGrid';
+import { LanguageSelector } from './LanguageSelector';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
+
+function readInitialDarkMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const saved = localStorage.getItem('themePreference');
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+  } catch {
+    // Ignore storage read errors
+  }
+  return document.documentElement.classList.contains('dark');
+}
 
 function renderTextWithEmailLink(text: string, email: string): React.ReactNode {
   if (!text.includes(email)) {
@@ -27,10 +41,57 @@ function renderTextWithEmailLink(text: string, email: string): React.ReactNode {
 export const SupportPage: React.FC = () => {
   const doc = SUPPORT_PAGE_CONTENT;
   const [openFaqId, setOpenFaqId] = useState<string | null>(doc.faqs[0]?.id ?? null);
+  const [isDarkMode] = useState<boolean>(readInitialDarkMode);
 
   useEffect(() => {
-    document.title = `${doc.title} — ${doc.appName}`;
-  }, [doc.title, doc.appName]);
+    const root = document.documentElement;
+    if (isDarkMode) root.classList.add('dark');
+    else root.classList.remove('dark');
+  }, [isDarkMode]);
+
+  const translatableStrings = useMemo(
+    () => [
+      doc.title,
+      'Donate',
+      'Common Questions',
+      'Troubleshooting',
+      'Contact',
+      'About',
+      'Email Support',
+      DONATION_SECTION_COPY.eyebrow,
+      'Read our story',
+      DONATION_SECTION_COPY.heading,
+      DONATION_SECTION_COPY.lead,
+      'Reader Support',
+      doc.subtitle,
+      'Email:',
+      'Platforms:',
+      doc.platforms,
+      'iOS App ID:',
+      'Response:',
+      doc.responseExpectation,
+      'Quick guides for guest reading, cross-device sync, audio narration, offline caches, and account management.',
+      ...doc.faqs.flatMap((f) => [f.category, f.question, ...f.answer]),
+      'Step-by-step checks for the most common iPhone and web playback or sync questions.',
+      ...doc.troubleshooting.flatMap((t) => [t.title, t.steps]),
+      'Direct Support',
+      'Need help with a specific book, account request, or bug report? Reach us directly by email.',
+      'Contact Novel Navigator Support',
+      'Send a message to',
+      'for technical support, account deletion assistance, or library feedback.',
+      'Helpful details to include:',
+      ...doc.contactChecklist,
+      'Send Support Email',
+      'About Novel Navigator',
+      'Privacy Policy',
+    ],
+    [doc],
+  );
+  const tr = useTranslatedTexts(translatableStrings);
+
+  useEffect(() => {
+    document.title = `${tr(doc.title)} — ${doc.appName}`;
+  }, [tr, doc.title, doc.appName]);
 
   return (
     <div className="min-h-screen bg-[#d6bf9b] text-[#1e1915] dark:bg-[#120f0d] dark:text-[#efe9e0] font-sans antialiased">
@@ -47,27 +108,30 @@ export const SupportPage: React.FC = () => {
             className="hidden md:flex items-center gap-7 text-sm font-medium text-[#564c42] dark:text-[#c2b6a6]"
           >
             <a href="#donate" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
-              Donate
+              {tr('Donate')}
             </a>
             <a href="#faq" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
-              Common Questions
+              {tr('Common Questions')}
             </a>
             <a href="#troubleshooting" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
-              Troubleshooting
+              {tr('Troubleshooting')}
             </a>
             <a href="#contact" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
-              Contact
+              {tr('Contact')}
             </a>
             <a href="/about" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors">
-              About
+              {tr('About')}
             </a>
           </nav>
-          <a
-            href={`mailto:${doc.contactEmail}?subject=Novel%20Navigator%20Support`}
-            className="inline-flex items-center justify-center min-h-[40px] px-5 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-[13.5px] font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors"
-          >
-            Email Support
-          </a>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageSelector isDarkMode={isDarkMode} variant="toolbar" />
+            <a
+              href={`mailto:${doc.contactEmail}?subject=Novel%20Navigator%20Support`}
+              className="inline-flex items-center justify-center min-h-[40px] px-5 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-[13.5px] font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors"
+            >
+              {tr('Email Support')}
+            </a>
+          </div>
         </div>
       </header>
 
@@ -76,37 +140,37 @@ export const SupportPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
             <p className="inline-flex items-center gap-2 text-[13px] font-semibold uppercase tracking-[0.08em] text-[#7a4b2a] dark:text-[#d8a978]">
               <Heart className="w-3.5 h-3.5 fill-current" />
-              {DONATION_SECTION_COPY.eyebrow}
+              {tr(DONATION_SECTION_COPY.eyebrow)}
             </p>
             <a
               href="/about"
               className="text-[13.5px] font-medium text-[#7a4b2a] dark:text-[#d8a978] underline underline-offset-4 hover:text-[#5c351b] dark:hover:text-[#ecc69c] transition-colors"
             >
-              Read our story &rarr;
+              {tr('Read our story')} &rarr;
             </a>
           </div>
           <h1 className="font-serif text-4xl sm:text-5xl md:text-[3.4rem] font-semibold leading-[1.06] tracking-tight mb-4 [text-wrap:balance]">
-            {DONATION_SECTION_COPY.heading}
+            {tr(DONATION_SECTION_COPY.heading)}
           </h1>
           <p className="text-base sm:text-[1.05rem] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[66ch] mb-8">
-            {DONATION_SECTION_COPY.lead}
+            {tr(DONATION_SECTION_COPY.lead)}
           </p>
           <DonateOptionsGrid />
         </section>
 
         <section className="pt-12 pb-9 border-b border-[#ddd3c5] dark:border-[#2e2721]">
           <p className="text-[13px] font-medium text-[#786c5f] dark:text-[#968979] mb-3.5">
-            {doc.appName} &middot; Reader Support
+            {doc.appName} &middot; {tr('Reader Support')}
           </p>
           <h2 className="font-serif text-3xl sm:text-4xl md:text-[2.75rem] font-semibold leading-[1.08] tracking-tight mb-4 [text-wrap:balance]">
-            {doc.title}
+            {tr(doc.title)}
           </h2>
           <p className="text-base sm:text-[1.05rem] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[64ch] mb-7">
-            {doc.subtitle}
+            {tr(doc.subtitle)}
           </p>
           <div className="pt-5 border-t border-[#ddd3c5] dark:border-[#2e2721] flex flex-wrap gap-x-6 gap-y-2.5 text-[13.5px] text-[#786c5f] dark:text-[#968979]">
             <span>
-              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">Email:</strong>{' '}
+              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">{tr('Email:')}</strong>{' '}
               <a
                 href={`mailto:${doc.contactEmail}`}
                 className="text-[#7a4b2a] dark:text-[#d8a978] underline underline-offset-4 hover:text-[#5c351b] dark:hover:text-[#ecc69c]"
@@ -115,16 +179,16 @@ export const SupportPage: React.FC = () => {
               </a>
             </span>
             <span>
-              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">Platforms:</strong>{' '}
-              {doc.platforms}
+              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">{tr('Platforms:')}</strong>{' '}
+              {tr(doc.platforms)}
             </span>
             <span>
-              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">iOS App ID:</strong>{' '}
+              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">{tr('iOS App ID:')}</strong>{' '}
               {doc.bundleId}
             </span>
             <span>
-              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">Response:</strong>{' '}
-              {doc.responseExpectation}
+              <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">{tr('Response:')}</strong>{' '}
+              {tr(doc.responseExpectation)}
             </span>
           </div>
         </section>
@@ -133,10 +197,10 @@ export const SupportPage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-7 lg:gap-14">
             <div>
               <h2 className="font-serif text-3xl sm:text-[2.15rem] font-semibold leading-tight mb-3 [text-wrap:balance]">
-                Common Questions
+                {tr('Common Questions')}
               </h2>
               <p className="text-[14.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
-                Quick guides for guest reading, cross-device sync, audio narration, offline caches, and account management.
+                {tr('Quick guides for guest reading, cross-device sync, audio narration, offline caches, and account management.')}
               </p>
             </div>
 
@@ -157,10 +221,10 @@ export const SupportPage: React.FC = () => {
                     >
                       <span className="flex flex-col gap-1">
                         <span className="text-[12.5px] text-[#786c5f] dark:text-[#968979]">
-                          {item.category}
+                          {tr(item.category)}
                         </span>
                         <span className="text-base font-semibold text-[#1e1915] dark:text-[#efe9e0] leading-snug">
-                          {item.question}
+                          {tr(item.question)}
                         </span>
                       </span>
                       <ChevronDown
@@ -173,7 +237,7 @@ export const SupportPage: React.FC = () => {
                       <div className="pb-5 max-w-[66ch] space-y-3 text-[15px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
                         {item.answer.map((paragraph, idx) => (
                           <p key={idx}>
-                            {renderTextWithEmailLink(paragraph, doc.contactEmail)}
+                            {renderTextWithEmailLink(tr(paragraph), doc.contactEmail)}
                           </p>
                         ))}
                       </div>
@@ -189,10 +253,10 @@ export const SupportPage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-7 lg:gap-14">
             <div>
               <h2 className="font-serif text-3xl sm:text-[2.15rem] font-semibold leading-tight mb-3 [text-wrap:balance]">
-                Troubleshooting
+                {tr('Troubleshooting')}
               </h2>
               <p className="text-[14.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
-                Step-by-step checks for the most common iPhone and web playback or sync questions.
+                {tr('Step-by-step checks for the most common iPhone and web playback or sync questions.')}
               </p>
             </div>
 
@@ -210,10 +274,10 @@ export const SupportPage: React.FC = () => {
                   </span>
                   <div>
                     <h3 className="text-base font-semibold text-[#1e1915] dark:text-[#efe9e0] mb-1.5">
-                      {item.title}
+                      {tr(item.title)}
                     </h3>
                     <p className="text-[14.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[64ch]">
-                      {item.steps}
+                      {tr(item.steps)}
                     </p>
                   </div>
                 </div>
@@ -226,33 +290,33 @@ export const SupportPage: React.FC = () => {
           <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-7 lg:gap-14">
             <div>
               <h2 className="font-serif text-3xl sm:text-[2.15rem] font-semibold leading-tight mb-3 [text-wrap:balance]">
-                Direct Support
+                {tr('Direct Support')}
               </h2>
               <p className="text-[14.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
-                Need help with a specific book, account request, or bug report? Reach us directly by email.
+                {tr('Need help with a specific book, account request, or bug report? Reach us directly by email.')}
               </p>
             </div>
 
             <div className="bg-[#f3ede4] dark:bg-[#1a1613] border border-[#ddd3c5] dark:border-[#2e2721] rounded-lg p-7">
               <h3 className="font-serif text-[1.65rem] font-semibold mb-2.5">
-                Contact Novel Navigator Support
+                {tr('Contact Novel Navigator Support')}
               </h3>
               <p className="text-[15px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[62ch] mb-5">
-                Send a message to{' '}
+                {tr('Send a message to')}{' '}
                 <a
                   href={`mailto:${doc.contactEmail}`}
                   className="text-[#7a4b2a] dark:text-[#d8a978] underline underline-offset-4 hover:text-[#5c351b] dark:hover:text-[#ecc69c]"
                 >
                   {doc.contactEmail}
                 </a>{' '}
-                for technical support, account deletion assistance, or library feedback.
+                {tr('for technical support, account deletion assistance, or library feedback.')}
               </p>
               <p className="text-[13.5px] font-semibold text-[#1e1915] dark:text-[#efe9e0] mb-2.5">
-                Helpful details to include:
+                {tr('Helpful details to include:')}
               </p>
               <ul className="list-disc pl-5 space-y-2 text-[14.5px] text-[#564c42] dark:text-[#c2b6a6] mb-6">
                 {doc.contactChecklist.map((line, idx) => (
-                  <li key={idx}>{line}</li>
+                  <li key={idx}>{tr(line)}</li>
                 ))}
               </ul>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -260,10 +324,10 @@ export const SupportPage: React.FC = () => {
                   href={`mailto:${doc.contactEmail}?subject=Novel%20Navigator%20Support`}
                   className="inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-sm font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors"
                 >
-                  Send Support Email
+                  {tr('Send Support Email')}
                 </a>
                 <span className="text-[13.5px] text-[#786c5f] dark:text-[#968979]">
-                  {doc.responseExpectation}
+                  {tr(doc.responseExpectation)}
                 </span>
               </div>
             </div>
@@ -278,10 +342,10 @@ export const SupportPage: React.FC = () => {
           </span>
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-[#564c42] dark:text-[#c2b6a6]">
             <a href="/about" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
-              About Novel Navigator
+              {tr('About Novel Navigator')}
             </a>
             <a href="/privacy" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
-              Privacy Policy
+              {tr('Privacy Policy')}
             </a>
             <a href={`mailto:${doc.contactEmail}`} className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
               {doc.contactEmail}

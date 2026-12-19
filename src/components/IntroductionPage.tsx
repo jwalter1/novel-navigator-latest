@@ -28,6 +28,10 @@ import {
   NarrationToggleButton,
   getVideoNarrations,
 } from '../lib/narrationAudio';
+import { LanguageSelector } from './LanguageSelector';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
+
+type TranslateFn = (raw: string | null | undefined) => string;
 
 function readInitialDarkMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -89,11 +93,13 @@ function fallbackIntroImageToLight(
 interface WalkthroughPlayerProps {
   walkthroughs: VideoWalkthroughChapter[];
   isDarkMode: boolean;
+  tr: TranslateFn;
 }
 
 const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   walkthroughs,
   isDarkMode,
+  tr,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -251,7 +257,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
       {/* Walkthrough Chapter Tabs */}
       <div
         role="tablist"
-        aria-label="App video walkthrough chapters"
+        aria-label={tr('App video walkthrough chapters')}
         className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 border-b border-[#d5c1a0] dark:border-[#2b241e] bg-[#f1e6d2]/90 dark:bg-[#14110e]"
       >
         {walkthroughs.map((clip, idx) => {
@@ -263,7 +269,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               aria-selected={selected}
               type="button"
               onClick={() => handleSelectWalkthrough(idx)}
-              className={`text-left px-4 py-3.5 transition-colors border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] ${
+              className={`text-start px-4 py-3.5 transition-colors border-b-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] ${
                 selected
                   ? 'border-[#7a4b2a] dark:border-[#d8a978] bg-[#f2ece2] dark:bg-[#1c1713] text-[#1c1714] dark:text-[#f4eee4]'
                   : 'border-transparent text-[#5e5245] dark:text-[#a89c8c] hover:text-[#1c1714] dark:hover:text-[#efe9e0] hover:bg-[#efe6d8] dark:hover:bg-[#1a1512]'
@@ -271,10 +277,10 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
             >
               <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
                 <span>{clip.number}</span>
-                <span className="truncate opacity-80">{clip.exampleWork}</span>
+                <span className="truncate opacity-80">{tr(clip.exampleWork)}</span>
               </div>
               <div className="mt-1 font-serif text-sm sm:text-[15px] font-semibold leading-snug">
-                {clip.shortTitle}
+                {tr(clip.shortTitle)}
               </div>
             </button>
           );
@@ -346,7 +352,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               <img
                 src={withIntroMediaVersion(activeClip.fallbackImageSrc, isDarkMode)}
                 onError={(e) => fallbackIntroImageToLight(e, activeClip.fallbackImageSrc)}
-                alt={activeClip.title}
+                alt={tr(activeClip.title)}
                 className="w-full h-full object-cover"
               />
             )}
@@ -356,7 +362,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               <button
                 type="button"
                 onClick={togglePlay}
-                aria-label={`Play ${activeClip.shortTitle} walkthrough`}
+                aria-label={`${tr('Play')} ${tr(activeClip.shortTitle)}`}
                 className="absolute inset-0 m-auto h-16 w-16 rounded-full bg-[#120f0d]/85 hover:bg-[#7a4b2a] border-2 border-[#d8a978] text-[#faf6ee] flex items-center justify-center shadow-2xl transition-transform hover:scale-105 cursor-pointer z-20"
               >
                 <Play className="w-7 h-7 fill-current ml-0.5" />
@@ -366,7 +372,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
 
           {/* Video Transport & Timeline Bar */}
           <div className="px-4 py-3 bg-[#eadfce] dark:bg-[#15110e] border-t border-[#d9c8ad] dark:border-[#2b241e] flex flex-col gap-2.5">
-            <div className="relative flex items-center gap-3">
+            <div className="relative flex items-center gap-3" dir="ltr">
               <span className="text-[11px] font-mono text-[#564c42] dark:text-[#bfb2a0] w-9 text-right shrink-0">
                 {formatTime(currentTime)}
               </span>
@@ -378,7 +384,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   step={0.1}
                   value={currentTime}
                   onChange={handleScrub}
-                  aria-label="Seek walkthrough video"
+                  aria-label={tr('Seek walkthrough video')}
                   className="w-full accent-[#7a4b2a] dark:accent-[#d8a978] cursor-pointer h-1.5 bg-[#d5c3a5] dark:bg-[#2e2721] rounded-lg"
                 />
                 {/* Step marker ticks */}
@@ -409,12 +415,12 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   {isPlaying ? (
                     <>
                       <Pause className="w-3.5 h-3.5 fill-current" />
-                      <span>Pause</span>
+                      <span>{tr('Pause')}</span>
                     </>
                   ) : (
                     <>
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Play Walkthrough</span>
+                      <span>{tr('Play Walkthrough')}</span>
                     </>
                   )}
                 </button>
@@ -422,16 +428,16 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   type="button"
                   onClick={restartClip}
                   className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                  title="Restart clip"
+                  title={tr('Restart clip')}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Restart</span>
+                  <span>{tr('Restart')}</span>
                 </button>
                 <button
                   type="button"
                   onClick={cycleSpeed}
                   className="rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-mono font-medium transition-colors cursor-pointer"
-                  title="Playback speed"
+                  title={tr('Playback speed')}
                 >
                   {playbackRate}x
                 </button>
@@ -447,17 +453,17 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                     });
                   }}
                   className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-                  title={isMuted ? 'Unmute walkthrough audio' : 'Mute walkthrough audio'}
+                  title={tr(isMuted ? 'Unmute walkthrough audio' : 'Mute walkthrough audio')}
                 >
                   {isMuted ? (
                     <>
                       <VolumeX className="w-3.5 h-3.5" />
-                      <span>Muted</span>
+                      <span>{tr('Muted')}</span>
                     </>
                   ) : (
                     <>
                       <Volume2 className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
-                      <span>Sound On</span>
+                      <span>{tr('Sound On')}</span>
                     </>
                   )}
                 </button>
@@ -465,6 +471,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   <NarrationToggleButton
                     enabled={narrationEnabled && !isMuted}
                     loading={isLoadingNarration}
+                    tr={tr}
                     onToggle={(nextEnabled) => {
                       if (nextEnabled && isMuted) {
                         setIsMuted(false);
@@ -489,8 +496,8 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   }
                   className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:border-[#7a4b2a] dark:bg-transparent dark:hover:border-[#d8a978]/60 text-[#2c2219] dark:text-[#dcd1c1] dark:hover:text-[#f4eee4] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
                 >
-                  <span>Next Clip</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <span>{tr('Next Clip')}</span>
+                  <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
                 </button>
               </div>
             </div>
@@ -502,39 +509,39 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
                   <Sparkles className="w-3.5 h-3.5" />
-                  {activeOverlay.label}
+                  {tr(activeOverlay.label)}
                 </span>
                 <span className="rounded-full bg-[#eadfce] dark:bg-[#d8a978]/15 border border-[#bfa57d] dark:border-[#d8a978]/30 px-2.5 py-0.5 text-[11px] font-medium text-[#564c42] dark:text-[#f2d6b0]">
-                  {activeOverlay.exampleTag}
+                  {tr(activeOverlay.exampleTag)}
                 </span>
               </div>
               <h4 className="font-serif text-base sm:text-lg font-semibold text-[#1c1714] dark:text-[#f4eee4] leading-snug">
-                {activeOverlay.title}
+                {tr(activeOverlay.title)}
               </h4>
               <p className="mt-1 text-sm leading-relaxed text-[#4f4438] dark:text-[#d7ccbc]">
-                {activeOverlay.explanation}
+                {tr(activeOverlay.explanation)}
               </p>
             </div>
           )}
         </div>
 
         {/* Right: Synchronized Interactive Step Guide */}
-        <div className="p-5 sm:p-6 flex flex-col justify-between gap-5 border-t xl:border-t-0 xl:border-l border-[#d9c8ad] dark:border-[#2b241e]">
+        <div className="p-5 sm:p-6 flex flex-col justify-between gap-5 border-t xl:border-t-0 xl:border-s border-[#d9c8ad] dark:border-[#2b241e]">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
-              Walkthrough {activeClip.number} · {activeClip.exampleWork}
+              {tr('Walkthrough')} {activeClip.number} · {tr(activeClip.exampleWork)}
             </p>
             <h3 className="mt-1.5 font-serif text-xl sm:text-2xl font-semibold leading-snug text-[#1c1714] dark:text-[#f4eee4]">
-              {activeClip.title}
+              {tr(activeClip.title)}
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-[#564c42] dark:text-[#beb2a2]">
-              {activeClip.subtitle}
+              {tr(activeClip.subtitle)}
             </p>
 
             {/* Clickable Timestamped Explanation Steps */}
             <div className="mt-5 space-y-2.5">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#786c5f] dark:text-[#968979]">
-                Click any moment to jump & inspect
+                {tr('Click any moment to jump & inspect')}
               </p>
               {activeClip.overlays.map((step) => {
                 const isActive = activeOverlay?.id === step.id;
@@ -543,7 +550,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                     key={step.id}
                     type="button"
                     onClick={() => jumpToStep(step)}
-                    className={`w-full text-left rounded-xl p-3 border transition-all cursor-pointer ${
+                    className={`w-full text-start rounded-xl p-3 border transition-all cursor-pointer ${
                       isActive
                         ? 'bg-[#e7dac5] dark:bg-[#231d17] border-[#7a4b2a] dark:border-[#d8a978] shadow-sm'
                         : 'bg-transparent border-[#d9c8ad] dark:border-[#2b241e] hover:bg-[#ebe1d0] dark:hover:bg-[#1e1915]'
@@ -557,18 +564,18 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                             : 'text-[#786c5f] dark:text-[#968979]'
                         }`}
                       >
-                        {step.label}
+                        {tr(step.label)}
                       </span>
-                      <span className="text-[11px] font-mono text-[#786c5f] dark:text-[#968979]">
+                      <span className="text-[11px] font-mono text-[#786c5f] dark:text-[#968979]" dir="ltr">
                         {formatTime(step.startSec)}
                       </span>
                     </div>
                     <div className="mt-0.5 font-semibold text-[13.5px] text-[#1c1714] dark:text-[#f4eee4]">
-                      {step.title}
+                      {tr(step.title)}
                     </div>
                     {isActive && (
                       <p className="mt-1 text-xs leading-relaxed text-[#4f453b] dark:text-[#c7bbb0]">
-                        {step.explanation}
+                        {tr(step.explanation)}
                       </p>
                     )}
                   </button>
@@ -584,7 +591,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 className="flex items-start gap-2 text-xs text-[#4f453b] dark:text-[#c2b6a6]"
               >
                 <Check className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978] shrink-0 mt-0.5" />
-                <span>{item}</span>
+                <span>{tr(item)}</span>
               </li>
             ))}
           </ul>
@@ -596,10 +603,12 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
 
 interface InteractiveSandboxProps {
   samples: InteractiveSamplePassage[];
+  tr: TranslateFn;
 }
 
 const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
   samples,
+  tr,
 }) => {
   const [selectedId, setSelectedId] = useState(samples[0]?.id ?? 'sample-genesis');
   const [viewMode, setViewMode] = useState<'visual' | 'book'>('visual');
@@ -662,7 +671,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
                     : 'bg-[#f7f2e8] dark:bg-[#221c17] text-[#4e4338] dark:text-[#c7bbb0] hover:bg-[#e1d3bd] dark:hover:bg-[#2c241d]'
                 }`}
               >
-                {item.workTitle}
+                {tr(item.workTitle)}
               </button>
             );
           })}
@@ -675,7 +684,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
             className="inline-flex items-center gap-1.5 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] dark:bg-[#1e1915] px-3 py-1.5 text-xs font-semibold text-[#1c1714] dark:text-[#f1ebe2] hover:border-[#7a4b2a] dark:hover:border-[#d8a978] cursor-pointer"
           >
             <Layers className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978]" />
-            <span>{viewMode === 'visual' ? 'Visual Stage' : 'Book View'}</span>
+            <span>{tr(viewMode === 'visual' ? 'Visual Stage' : 'Book View')}</span>
           </button>
 
           <button
@@ -688,7 +697,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
             }`}
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>Parallel Text</span>
+            <span>{tr('Parallel Text')}</span>
           </button>
 
           <button
@@ -706,7 +715,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
             }`}
           >
             <Volume2 className="w-3.5 h-3.5" />
-            <span>{immersiveRunning ? 'Stop Read-Along' : 'Try Immersive Highlight'}</span>
+            <span>{tr(immersiveRunning ? 'Stop Read-Along' : 'Try Immersive Highlight')}</span>
           </button>
         </div>
       </div>
@@ -724,7 +733,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
             <>
               <img
                 src={withIntroMediaVersion(sample.backdropSrc)}
-                alt={`${sample.workTitle} illustrated stage`}
+                alt={`${tr(sample.workTitle)} — ${tr('illustrated stage')}`}
                 className="absolute inset-0 w-full h-full object-cover opacity-95 dark:opacity-65"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#f2ece2]/80 via-[#f2ece2]/15 to-[#f2ece2]/40 dark:from-[#100d0b] dark:via-[#100d0b]/55 dark:to-[#100d0b]/45" />
@@ -735,7 +744,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2">
               <span className="rounded-full bg-[#f5eee2]/92 dark:bg-[#d8a978]/20 border border-[#bfa57d] dark:border-[#d8a978]/40 px-2.5 py-0.5 font-semibold text-[#7a4b2a] dark:text-[#f2d6b0]">
-                {sample.category}
+                {tr(sample.category)}
               </span>
               <span
                 className={
@@ -744,7 +753,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
                     : 'text-[#564c42] dark:text-[#bfb2a0] font-medium'
                 }
               >
-                {sample.chapterLabel} · {sample.sceneLabel}
+                {tr(sample.chapterLabel)} · {tr(sample.sceneLabel)}
               </span>
             </div>
             <a
@@ -755,8 +764,8 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
                   : 'text-[#7a4b2a] dark:text-[#d8a978]'
               }`}
             >
-              <span>Open Full Book</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span>{tr('Open Full Book')}</span>
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </a>
           </div>
 
@@ -769,9 +778,9 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
             }`}
           >
             <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7a4b2a] dark:text-[#d8a978] mb-2">
-              {sample.speaker}
+              {tr(sample.speaker)}
             </div>
-            <p className="font-serif text-lg sm:text-[1.35rem] leading-[1.65]">
+            <p className="font-serif text-lg sm:text-[1.35rem] leading-[1.65]" dir="ltr">
               {words.map((token, idx) => {
                 const clean = token.replace(/[^a-zA-Z]/g, '').toLowerCase();
                 const gloss = glossaryMap.get(clean);
@@ -787,7 +796,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
                             ? 'bg-[#d8a978] text-[#14100d] font-semibold'
                             : 'decoration-[#d8a978] hover:bg-[#d8a978]/25'
                         }`}
-                        title={`Tap to define "${gloss.word}"`}
+                        title={`${tr('Tap to define')} "${gloss.word}"`}
                       >
                         {token}
                       </button>
@@ -814,7 +823,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
                 }`}
               >
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#d8a978] mb-1">
-                  {sample.parallelLabel}
+                  {tr(sample.parallelLabel)}
                 </div>
                 <p
                   dir={sample.parallelDir ?? 'ltr'}
@@ -832,14 +841,14 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
         </div>
 
         {/* Right: Tap-to-Define Vocabulary & Cast Note */}
-        <div className="p-6 flex flex-col justify-between gap-5 border-t lg:border-t-0 lg:border-l border-[#d9c8ad] dark:border-[#2b241e] bg-[#f2ece2] dark:bg-[#181411]">
+        <div className="p-6 flex flex-col justify-between gap-5 border-t lg:border-t-0 lg:border-s border-[#d9c8ad] dark:border-[#2b241e] bg-[#f2ece2] dark:bg-[#181411]">
           <div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
-                Tap-to-Define Vocabulary
+                {tr('Tap-to-Define Vocabulary')}
               </span>
               <span className="text-[11px] text-[#786c5f] dark:text-[#968979]">
-                Click dotted words
+                {tr('Click dotted words')}
               </span>
             </div>
 
@@ -866,15 +875,15 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
             {selectedWord && (
               <div className="mt-4 rounded-xl border border-[#d9c8ad] dark:border-[#2e2721] bg-[#faf6ee] dark:bg-[#1f1a16] p-4">
                 <div className="flex items-baseline gap-2">
-                  <span className="font-serif text-lg font-semibold text-[#1c1714] dark:text-[#f4eee4]">
+                  <span className="font-serif text-lg font-semibold text-[#1c1714] dark:text-[#f4eee4]" dir="ltr">
                     {selectedWord.word}
                   </span>
                   <span className="text-xs italic text-[#7a4b2a] dark:text-[#d8a978]">
-                    {selectedWord.partOfSpeech}
+                    {tr(selectedWord.partOfSpeech)}
                   </span>
                 </div>
                 <p className="mt-2 text-sm leading-relaxed text-[#4f453b] dark:text-[#c7bbb0]">
-                  {selectedWord.definition}
+                  {tr(selectedWord.definition)}
                 </p>
               </div>
             )}
@@ -883,10 +892,10 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
           <div className="rounded-xl border border-[#d9c8ad] dark:border-[#2e2721] bg-[#eadfce]/70 dark:bg-[#14110e] p-4">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#1c1714] dark:text-[#f1ebe2]">
               <Headphones className="w-4 h-4 text-[#7a4b2a] dark:text-[#d8a978]" />
-              <span>Voice & Cast Context</span>
+              <span>{tr('Voice & Cast Context')}</span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-[#564c42] dark:text-[#b8ab9b]">
-              {sample.castNote}
+              {tr(sample.castNote)}
             </p>
           </div>
         </div>
@@ -901,9 +910,145 @@ export const IntroductionPage: React.FC = () => {
   const [editionFilter, setEditionFilter] = useState<'All' | 'The Bible' | 'Classic Literature'>('All');
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
+  const translatableStrings = useMemo(
+    () => [
+      // Page title & header navigation
+      'Introduction',
+      'Introduction sections',
+      'Video Walkthroughs',
+      'Try It Live',
+      'Key Features',
+      'Bible & Classics',
+      'Reader Guide',
+      'Switch to light parchment theme',
+      'Switch to dark walnut theme',
+      doc.primaryCtaLabel,
+      doc.secondaryCtaLabel,
+      // Hero
+      doc.eyebrow,
+      doc.headline,
+      doc.subheadline,
+      'Watch Video Walkthroughs',
+      'Genesis Chapter 1 Scene 4 — The Garden Eastward in Eden in Novel Navigator',
+      'Live Visual Stage · Genesis 2:14',
+      '“And the fourth river is Euphrates.”',
+      'Stacked View',
+      'Hamlet Stage',
+      'Pride & Prejudice',
+      'Character Map',
+      // Metrics
+      ...doc.metrics.flatMap((m) => [m.value, m.label]),
+      // Walkthrough studio headers & controls
+      'Recorded Directly From The App',
+      'Interactive Video Walkthroughs with Live Explanations',
+      'Watch real recordings of Novel Navigator in action—guided by synchronized callout overlays. Click any step in the timeline to jump straight to that moment, or toggle Clean View to watch unobstructed.',
+      'App video walkthrough chapters',
+      'Play',
+      'Seek walkthrough video',
+      'Pause',
+      'Play Walkthrough',
+      'Restart clip',
+      'Restart',
+      'Playback speed',
+      'Unmute walkthrough audio',
+      'Mute walkthrough audio',
+      'Muted',
+      'Sound On',
+      'Disable narration',
+      'Enable narration',
+      'Voice narration on (Frank Johnson)',
+      'Voice narration off (click to enable Frank Johnson)',
+      'Voice On',
+      'Voice Off',
+      'Next Clip',
+      'Walkthrough',
+      'Click any moment to jump & inspect',
+      // Walkthrough clip content
+      ...doc.videoWalkthroughs.flatMap((clip) => [
+        clip.exampleWork,
+        clip.shortTitle,
+        clip.title,
+        clip.subtitle,
+        ...clip.highlights,
+        ...clip.overlays.flatMap((step) => [
+          step.label,
+          step.exampleTag,
+          step.title,
+          step.explanation,
+        ]),
+      ]),
+      // Interactive sandbox headers & UI chrome
+      'Hands-On Feature Preview',
+      'Try the Reader Right Here',
+      'Switch between Genesis, Hamlet, and Pride and Prejudice below. Toggle Visual Stage vs. Book View, compare original Hebrew, Modern English, or Greek side by side, run Immersive word highlighting, and tap dotted words for instant definitions.',
+      'Visual Stage',
+      'Book View',
+      'Parallel Text',
+      'Stop Read-Along',
+      'Try Immersive Highlight',
+      'illustrated stage',
+      'Open Full Book',
+      'Tap to define',
+      'Tap-to-Define Vocabulary',
+      'Click dotted words',
+      'Voice & Cast Context',
+      // Interactive sample metadata & definitions (preserve originalText, parallelText, glossary word)
+      ...doc.interactiveSamples.flatMap((sample) => [
+        sample.workTitle,
+        sample.category,
+        sample.chapterLabel,
+        sample.sceneLabel,
+        sample.speaker,
+        sample.parallelLabel,
+        sample.castNote,
+        ...sample.glossary.flatMap((entry) => [entry.partOfSpeech, entry.definition]),
+      ]),
+      // Feature pillars
+      'Designed Purely For Readers',
+      'Every Passage Intact. Every Tool Within Reach.',
+      ...doc.featurePillars.flatMap((pillar) => [
+        pillar.tagline,
+        pillar.title,
+        pillar.description,
+        pillar.exampleQuote,
+        pillar.exampleSource,
+        ...pillar.bullets,
+        pillar.screenshotAlt,
+        pillar.secondaryScreenshotAlt,
+      ]),
+      // Editions archive
+      'Featured Works In The Archive',
+      'From Sacred Scripture to Timeless Epics',
+      'All',
+      'The Bible',
+      'Classic Literature',
+      'Open Edition',
+      'cover',
+      ...doc.featuredEditions.flatMap((book) => [
+        book.category,
+        book.title,
+        book.author,
+        book.era,
+        book.premise,
+      ]),
+      // Closing CTA, footer & lightbox
+      'Begin Reading Today',
+      'Open Genesis, Hamlet, or any of 340+ classics—free of distractions.',
+      'No ads, no tracking, and no account required to start reading. Sign in optionally anytime to sync your bookmarks, highlights, and reading streaks across devices.',
+      'Open Novel Navigator',
+      'Read Full Feature Manual',
+      'Library',
+      'Support',
+      'Privacy',
+      'Close image preview',
+    ],
+    [doc],
+  );
+  const tr = useTranslatedTexts(translatableStrings);
+
   useEffect(() => {
-    document.title = `Introduction — ${doc.appName}`;
-  }, [doc.appName]);
+    document.title = `${tr('Introduction')} — ${doc.appName}`;
+  }, [tr, doc.appName]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -971,31 +1116,32 @@ export const IntroductionPage: React.FC = () => {
           </a>
 
           <nav
-            aria-label="Introduction sections"
+            aria-label={tr('Introduction sections')}
             className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#4a3e33] dark:text-[#c2b6a6]"
           >
             <a href="#video-tour" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] transition-colors">
-              Video Walkthroughs
+              {tr('Video Walkthroughs')}
             </a>
             <a href="#try-it-live" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] transition-colors">
-              Try It Live
+              {tr('Try It Live')}
             </a>
             <a href="#features" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] transition-colors">
-              Key Features
+              {tr('Key Features')}
             </a>
             <a href="#editions" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] transition-colors">
-              Bible & Classics
+              {tr('Bible & Classics')}
             </a>
             <a href="/features" className="hover:text-[#1c1714] dark:hover:text-[#f1ebe2] transition-colors">
-              Reader Guide
+              {tr('Reader Guide')}
             </a>
           </nav>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageSelector isDarkMode={isDarkMode} variant="toolbar" />
             <button
               type="button"
               onClick={() => setIsDarkMode((d) => !d)}
-              aria-label={isDarkMode ? 'Switch to light parchment theme' : 'Switch to dark walnut theme'}
+              aria-label={tr(isDarkMode ? 'Switch to light parchment theme' : 'Switch to dark walnut theme')}
               className="h-9 w-9 rounded-md border border-[#b49669] dark:border-[#2e2721] bg-[#fcf8f0]/80 dark:bg-[#1b1612] inline-flex items-center justify-center text-[#5c3a1a] dark:text-[#d8a978] hover:bg-[#f4e8d2] dark:hover:bg-[#241e19] shadow-xs transition-colors cursor-pointer"
             >
               {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -1004,8 +1150,8 @@ export const IntroductionPage: React.FC = () => {
               href={doc.primaryCtaHref}
               className="inline-flex items-center gap-1.5 min-h-[38px] px-4 py-2 rounded-md bg-gradient-to-b from-[#2b2017] to-[#17110c] text-[#fcf7ee] dark:from-[#e2b685] dark:to-[#cf9b63] dark:text-[#14100d] text-xs sm:text-sm font-semibold shadow-[0_6px_16px_-6px_rgba(42,24,8,0.5)] hover:brightness-110 whitespace-nowrap shrink-0 transition-all"
             >
-              <span>{doc.primaryCtaLabel}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <span>{tr(doc.primaryCtaLabel)}</span>
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
             </a>
           </div>
         </div>
@@ -1018,13 +1164,13 @@ export const IntroductionPage: React.FC = () => {
             <div className={!isDarkMode ? 'light-on-paper' : ''}>
               <p className="inline-flex items-center gap-2 rounded-full border border-[#b59262] dark:border-[#342b23] bg-[#fcf8f0]/90 dark:bg-[#1a1613] px-4 py-1.5 text-xs font-semibold text-[#854c1e] dark:text-[#d8a978] shadow-xs mb-5">
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{doc.eyebrow}</span>
+                <span>{tr(doc.eyebrow)}</span>
               </p>
               <h1 className="font-serif text-4xl sm:text-5xl lg:text-[3.65rem] font-semibold leading-[1.05] tracking-[-0.025em] text-[#1a130d] dark:text-[#f6f0e6] [text-wrap:balance]">
-                {doc.headline}
+                {tr(doc.headline)}
               </h1>
               <p className="mt-5 text-base sm:text-[1.06rem] leading-[1.72] text-[#3f342a] dark:text-[#c5b9a8] max-w-[58ch]">
-                {doc.subheadline}
+                {tr(doc.subheadline)}
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -1032,21 +1178,21 @@ export const IntroductionPage: React.FC = () => {
                   href={doc.primaryCtaHref}
                   className="inline-flex items-center gap-2 min-h-[48px] px-6 py-2.5 rounded-lg bg-gradient-to-b from-[#2c2016] to-[#16100b] text-[#fcf7ee] dark:from-[#e3b786] dark:to-[#cd985f] dark:text-[#14100d] text-sm font-semibold shadow-[0_12px_28px_-10px_rgba(42,24,8,0.58)] ring-1 ring-[#7a4b2a]/35 hover:-translate-y-0.5 hover:brightness-110 transition-all"
                 >
-                  <span>{doc.primaryCtaLabel}</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span>{tr(doc.primaryCtaLabel)}</span>
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                 </a>
                 <a
                   href="#video-tour"
                   className="inline-flex items-center gap-2 min-h-[48px] px-5 py-2.5 rounded-lg border border-[#b08e5d] dark:border-[#3a3027] bg-[#fcf8f0]/92 dark:bg-[#1a1613] text-sm font-semibold text-[#1c1714] dark:text-[#f1ebe2] shadow-[0_8px_20px_-12px_rgba(42,24,8,0.3)] hover:border-[#854c1e] dark:hover:border-[#d8a978] hover:-translate-y-0.5 transition-all"
                 >
                   <Play className="w-4 h-4 text-[#854c1e] dark:text-[#d8a978] fill-current" />
-                  <span>Watch Video Walkthroughs</span>
+                  <span>{tr('Watch Video Walkthroughs')}</span>
                 </a>
                 <a
                   href={doc.secondaryCtaHref}
                   className="text-sm font-semibold text-[#854c1e] dark:text-[#d8a978] underline decoration-[#854c1e]/50 underline-offset-4 hover:decoration-[#854c1e]"
                 >
-                  {doc.secondaryCtaLabel}
+                  {tr(doc.secondaryCtaLabel)}
                 </a>
               </div>
             </div>
@@ -1056,15 +1202,15 @@ export const IntroductionPage: React.FC = () => {
               <div className="relative aspect-[16/10] w-full rounded-xl overflow-hidden bg-[#eadfce] dark:bg-[#120f0d] ring-1 ring-[#8a5a2b]/25">
                 <img
                   src={withIntroMediaVersion('/images/intro/backdrops/genesis-eden.jpg')}
-                  alt="Genesis Chapter 1 Scene 4 — The Garden Eastward in Eden in Novel Navigator"
+                  alt={tr('Genesis Chapter 1 Scene 4 — The Garden Eastward in Eden in Novel Navigator')}
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-x-3 bottom-3 rounded-lg bg-[#fcf8f0]/92 dark:bg-[#120f0d]/85 backdrop-blur-md border border-[#bfa275]/80 dark:border-white/15 px-4 py-3 shadow-md">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#854c1e] dark:text-[#e2b685]">
-                    Live Visual Stage · Genesis 2:14
+                    {tr('Live Visual Stage · Genesis 2:14')}
                   </div>
                   <p className="font-serif italic text-sm sm:text-base text-[#1c1714] dark:text-[#f5efe6] mt-0.5">
-                    “And the fourth river is Euphrates.”
+                    {tr('“And the fourth river is Euphrates.”')}
                   </p>
                 </div>
               </div>
@@ -1091,20 +1237,20 @@ export const IntroductionPage: React.FC = () => {
                   <button
                     key={thumb.label}
                     type="button"
-                    onClick={() => setLightboxImage({ src: thumb.rawSrc, alt: thumb.label })}
-                    className="group text-left rounded-lg overflow-hidden border border-[#ccb48d] dark:border-[#2d2620] bg-white dark:bg-[#120f0d] shadow-xs hover:border-[#854c1e] dark:hover:border-[#d8a978] transition-all cursor-pointer"
+                    onClick={() => setLightboxImage({ src: thumb.rawSrc, alt: tr(thumb.label) })}
+                    className="group text-start rounded-lg overflow-hidden border border-[#ccb48d] dark:border-[#2d2620] bg-white dark:bg-[#120f0d] shadow-xs hover:border-[#854c1e] dark:hover:border-[#d8a978] transition-all cursor-pointer"
                   >
                     <div className="aspect-[16/10] overflow-hidden">
                       <img
                         key={`${thumb.rawSrc}:${isDarkMode ? 'dark' : 'light'}`}
                         src={withIntroMediaVersion(thumb.rawSrc, isDarkMode)}
                         onError={(e) => fallbackIntroImageToLight(e, thumb.rawSrc)}
-                        alt={thumb.label}
+                        alt={tr(thumb.label)}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
                     </div>
                     <div className="px-2 py-1.5 text-[11px] font-semibold text-[#2d241c] dark:text-[#e8dfd2] truncate">
-                      {thumb.label}
+                      {tr(thumb.label)}
                     </div>
                   </button>
                 ))}
@@ -1120,10 +1266,10 @@ export const IntroductionPage: React.FC = () => {
                 className="rounded-xl border border-[#c4a87c] border-t-2 border-t-[#965924] dark:border-[#2b241e] dark:border-t-[#d8a978]/70 bg-[#fcf8f0]/92 dark:bg-[#171310]/95 backdrop-blur-sm px-5 py-4 shadow-[0_12px_28px_-18px_rgba(48,28,10,0.34),inset_0_1px_0_rgba(255,253,248,0.85)]"
               >
                 <div className="font-serif text-2xl sm:text-3xl font-semibold text-[#854c1e] dark:text-[#e2b685]">
-                  {metric.value}
+                  {tr(metric.value)}
                 </div>
                 <div className="mt-1 text-xs sm:text-sm font-medium text-[#4a3e33] dark:text-[#bdb09f]">
-                  {metric.label}
+                  {tr(metric.label)}
                 </div>
               </div>
             ))}
@@ -1141,19 +1287,20 @@ export const IntroductionPage: React.FC = () => {
         <section id="video-tour" className="py-12 lg:py-16 scroll-mt-20">
           <div className={`max-w-[70ch] mb-8 ${!isDarkMode ? 'light-on-paper' : ''}`}>
             <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
-              Recorded Directly From The App
+              {tr('Recorded Directly From The App')}
             </p>
             <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
-              Interactive Video Walkthroughs with Live Explanations
+              {tr('Interactive Video Walkthroughs with Live Explanations')}
             </h2>
             <p className="mt-3 text-base leading-relaxed text-[#43372c] dark:text-[#c2b6a6]">
-              Watch real recordings of Novel Navigator in action—guided by synchronized callout overlays. Click any step in the timeline to jump straight to that moment, or toggle Clean View to watch unobstructed.
+              {tr('Watch real recordings of Novel Navigator in action—guided by synchronized callout overlays. Click any step in the timeline to jump straight to that moment, or toggle Clean View to watch unobstructed.')}
             </p>
           </div>
 
           <InteractiveVideoWalkthroughStudio
             walkthroughs={doc.videoWalkthroughs}
             isDarkMode={isDarkMode}
+            tr={tr}
           />
         </section>
 
@@ -1168,17 +1315,17 @@ export const IntroductionPage: React.FC = () => {
         <section id="try-it-live" className="py-12 lg:py-16 scroll-mt-20">
           <div className={`max-w-[70ch] mb-8 ${!isDarkMode ? 'light-on-paper' : ''}`}>
             <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
-              Hands-On Feature Preview
+              {tr('Hands-On Feature Preview')}
             </p>
             <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
-              Try the Reader Right Here
+              {tr('Try the Reader Right Here')}
             </h2>
             <p className="mt-3 text-base leading-relaxed text-[#43372c] dark:text-[#c2b6a6]">
-              Switch between Genesis, Hamlet, and Pride and Prejudice below. Toggle Visual Stage vs. Book View, compare original Hebrew, Modern English, or Greek side by side, run Immersive word highlighting, and tap dotted words for instant definitions.
+              {tr('Switch between Genesis, Hamlet, and Pride and Prejudice below. Toggle Visual Stage vs. Book View, compare original Hebrew, Modern English, or Greek side by side, run Immersive word highlighting, and tap dotted words for instant definitions.')}
             </p>
           </div>
 
-          <InteractiveReaderSandbox samples={doc.interactiveSamples} />
+          <InteractiveReaderSandbox samples={doc.interactiveSamples} tr={tr} />
         </section>
 
         {/* Ornamental Divider */}
@@ -1192,10 +1339,10 @@ export const IntroductionPage: React.FC = () => {
         <section id="features" className="py-12 lg:py-16 scroll-mt-20">
           <div className={`max-w-[70ch] mb-10 ${!isDarkMode ? 'light-on-paper' : ''}`}>
             <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
-              Designed Purely For Readers
+              {tr('Designed Purely For Readers')}
             </p>
             <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
-              Every Passage Intact. Every Tool Within Reach.
+              {tr('Every Passage Intact. Every Tool Within Reach.')}
             </h2>
           </div>
 
@@ -1211,21 +1358,21 @@ export const IntroductionPage: React.FC = () => {
                     <div className="flex items-center gap-2.5 text-xs font-semibold uppercase tracking-wider text-[#854c1e] dark:text-[#d8a978]">
                       <span>{pillar.number}</span>
                       <span>·</span>
-                      <span>{pillar.tagline}</span>
+                      <span>{tr(pillar.tagline)}</span>
                     </div>
                     <h3 className="mt-2 font-serif text-2xl sm:text-3xl font-semibold leading-snug text-[#1a130d] dark:text-[#f6f0e6]">
-                      {pillar.title}
+                      {tr(pillar.title)}
                     </h3>
                     <p className="mt-3 text-sm sm:text-base leading-relaxed text-[#4b4036] dark:text-[#c2b6a6]">
-                      {pillar.description}
+                      {tr(pillar.description)}
                     </p>
 
-                    <blockquote className="mt-5 pl-4 py-1 border-l-2 border-[#965924] dark:border-[#d8a978] bg-[#f4ead8]/55 dark:bg-transparent rounded-r-md">
+                    <blockquote className="mt-5 ps-4 py-1 border-s-2 border-[#965924] dark:border-[#d8a978] bg-[#f4ead8]/55 dark:bg-transparent rounded-e-md">
                       <p className="font-serif italic text-sm sm:text-[15px] text-[#2a221b] dark:text-[#ebe2d5]">
-                        {pillar.exampleQuote}
+                        {tr(pillar.exampleQuote)}
                       </p>
                       <footer className="mt-1 text-xs font-medium text-[#736454] dark:text-[#9c8e7d]">
-                        {pillar.exampleSource}
+                        {tr(pillar.exampleSource)}
                       </footer>
                     </blockquote>
 
@@ -1236,7 +1383,7 @@ export const IntroductionPage: React.FC = () => {
                           className="flex items-start gap-2.5 text-sm text-[#3d332a] dark:text-[#cfc4b4]"
                         >
                           <Check className="w-4 h-4 text-[#854c1e] dark:text-[#d8a978] shrink-0 mt-0.5" />
-                          <span>{bullet}</span>
+                          <span>{tr(bullet)}</span>
                         </li>
                       ))}
                     </ul>
@@ -1248,7 +1395,7 @@ export const IntroductionPage: React.FC = () => {
                       onClick={() =>
                         setLightboxImage({
                           src: pillar.screenshotSrc,
-                          alt: pillar.screenshotAlt,
+                          alt: tr(pillar.screenshotAlt),
                         })
                       }
                       className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
@@ -1257,7 +1404,7 @@ export const IntroductionPage: React.FC = () => {
                         key={`${pillar.screenshotSrc}:${isDarkMode ? 'dark' : 'light'}`}
                         src={withIntroMediaVersion(pillar.screenshotSrc, isDarkMode)}
                         onError={(e) => fallbackIntroImageToLight(e, pillar.screenshotSrc)}
-                        alt={pillar.screenshotAlt}
+                        alt={tr(pillar.screenshotAlt)}
                         loading="lazy"
                         className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
                       />
@@ -1269,7 +1416,7 @@ export const IntroductionPage: React.FC = () => {
                         onClick={() =>
                           setLightboxImage({
                             src: pillar.secondaryScreenshotSrc!,
-                            alt: pillar.secondaryScreenshotAlt ?? pillar.title,
+                            alt: tr(pillar.secondaryScreenshotAlt ?? pillar.title),
                           })
                         }
                         className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
@@ -1280,7 +1427,7 @@ export const IntroductionPage: React.FC = () => {
                           onError={(e) =>
                             fallbackIntroImageToLight(e, pillar.secondaryScreenshotSrc!)
                           }
-                          alt={pillar.secondaryScreenshotAlt ?? pillar.title}
+                          alt={tr(pillar.secondaryScreenshotAlt ?? pillar.title)}
                           loading="lazy"
                           className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
                         />
@@ -1305,10 +1452,10 @@ export const IntroductionPage: React.FC = () => {
           <div className="flex flex-wrap items-end justify-between gap-4 mb-8">
             <div className={`max-w-[62ch] ${!isDarkMode ? 'light-on-paper' : ''}`}>
               <p className="text-xs font-semibold uppercase tracking-widest text-[#854c1e] dark:text-[#d8a978]">
-                Featured Works In The Archive
+                {tr('Featured Works In The Archive')}
               </p>
               <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold tracking-tight text-[#1a130d] dark:text-[#f6f0e6]">
-                From Sacred Scripture to Timeless Epics
+                {tr('From Sacred Scripture to Timeless Epics')}
               </h2>
             </div>
 
@@ -1324,7 +1471,7 @@ export const IntroductionPage: React.FC = () => {
                       : 'bg-[#fcf8f0]/90 dark:bg-[#1a1613] text-[#4a3e33] dark:text-[#c2b6a6] border border-[#bfa275] dark:border-[#2e2721] hover:border-[#854c1e]'
                   }`}
                 >
-                  {tab}
+                  {tr(tab)}
                 </button>
               ))}
             </div>
@@ -1340,29 +1487,29 @@ export const IntroductionPage: React.FC = () => {
                 <div className="aspect-[3/4] w-full overflow-hidden bg-[#eadfce] dark:bg-[#1e1915] relative">
                   <img
                     src={withIntroMediaVersion(book.coverSrc)}
-                    alt={`${book.title} cover`}
+                    alt={`${tr(book.title)} ${tr('cover')}`}
                     loading="lazy"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                   />
-                  <span className="absolute top-2.5 left-2.5 rounded-full bg-[#120f0d]/85 backdrop-blur-sm border border-white/15 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#f2d6b0]">
-                    {book.category}
+                  <span className="absolute top-2.5 start-2.5 rounded-full bg-[#120f0d]/85 backdrop-blur-sm border border-white/15 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#f2d6b0]">
+                    {tr(book.category)}
                   </span>
                 </div>
                 <div className="p-4 flex flex-col flex-1 justify-between">
                   <div>
                     <h3 className="font-serif text-lg font-semibold leading-snug text-[#1c1714] dark:text-[#f4eee4]">
-                      {book.title}
+                      {tr(book.title)}
                     </h3>
                     <p className="text-xs font-medium text-[#7a4b2a] dark:text-[#d8a978] mt-0.5">
-                      {book.author} · {book.era}
+                      {tr(book.author)} · {tr(book.era)}
                     </p>
                     <p className="mt-2.5 text-xs leading-relaxed text-[#564c42] dark:text-[#b8ab9b]">
-                      {book.premise}
+                      {tr(book.premise)}
                     </p>
                   </div>
                   <div className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-[#1c1714] dark:text-[#f1ebe2] group-hover:text-[#7a4b2a] dark:group-hover:text-[#d8a978]">
-                    <span>Open Edition</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    <span>{tr('Open Edition')}</span>
+                    <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
                   </div>
                 </div>
               </a>
@@ -1383,27 +1530,27 @@ export const IntroductionPage: React.FC = () => {
             />
             <div className="relative z-10">
               <p className="text-xs font-semibold uppercase tracking-widest text-[#e2b685]">
-                Begin Reading Today
+                {tr('Begin Reading Today')}
               </p>
               <h2 className="mt-2 font-serif text-3xl sm:text-4xl font-semibold max-w-[22ch] mx-auto [text-wrap:balance]">
-                Open Genesis, Hamlet, or any of 340+ classics—free of distractions.
+                {tr('Open Genesis, Hamlet, or any of 340+ classics—free of distractions.')}
               </h2>
               <p className="mt-3 text-sm sm:text-base text-[#cfc3b4] max-w-[54ch] mx-auto leading-relaxed">
-                No ads, no tracking, and no account required to start reading. Sign in optionally anytime to sync your bookmarks, highlights, and reading streaks across devices.
+                {tr('No ads, no tracking, and no account required to start reading. Sign in optionally anytime to sync your bookmarks, highlights, and reading streaks across devices.')}
               </p>
               <div className="mt-7 flex flex-wrap items-center justify-center gap-4">
                 <a
                   href="/"
                   className="inline-flex items-center gap-2 min-h-[46px] px-6 py-2.5 rounded-lg bg-gradient-to-b from-[#e5bc90] to-[#cf9b63] hover:brightness-105 text-[#14100d] text-sm font-semibold shadow-[0_10px_24px_-8px_rgba(216,169,120,0.45)] transition-all"
                 >
-                  <span>Open Novel Navigator</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <span>{tr('Open Novel Navigator')}</span>
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
                 </a>
                 <a
                   href="/features"
                   className="inline-flex items-center gap-2 min-h-[46px] px-5 py-2.5 rounded-lg border border-white/25 hover:border-[#e2b685] text-sm font-semibold text-[#f4eee4] transition-colors"
                 >
-                  <span>Read Full Feature Manual</span>
+                  <span>{tr('Read Full Feature Manual')}</span>
                 </a>
               </div>
             </div>
@@ -1419,16 +1566,16 @@ export const IntroductionPage: React.FC = () => {
           </span>
           <div className="flex flex-wrap items-center gap-6">
             <a href="/" className="hover:underline underline-offset-4">
-              Library
+              {tr('Library')}
             </a>
             <a href="/features" className="hover:underline underline-offset-4">
-              Reader Guide
+              {tr('Reader Guide')}
             </a>
             <a href="/support" className="hover:underline underline-offset-4">
-              Support
+              {tr('Support')}
             </a>
             <a href="/privacy" className="hover:underline underline-offset-4">
-              Privacy
+              {tr('Privacy')}
             </a>
           </div>
         </div>
@@ -1450,8 +1597,8 @@ export const IntroductionPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setLightboxImage(null)}
-              aria-label="Close image preview"
-              className="absolute top-3 right-3 h-9 w-9 rounded-full bg-black/75 text-white hover:bg-black flex items-center justify-center cursor-pointer"
+              aria-label={tr('Close image preview')}
+              className="absolute top-3 end-3 h-9 w-9 rounded-full bg-black/75 text-white hover:bg-black flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

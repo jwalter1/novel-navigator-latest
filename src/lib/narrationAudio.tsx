@@ -461,26 +461,27 @@ export const NarrationToggleButton: React.FC<{
   enabled: boolean;
   loading: boolean;
   onToggle: (enabled: boolean) => void;
-}> = ({ enabled, loading, onToggle }) => {
+  tr?: (raw: string | null | undefined) => string;
+}> = ({ enabled, loading, onToggle, tr = (s) => s ?? '' }) => {
   return (
     <button
       type="button"
       onClick={() => onToggle(!enabled)}
-      aria-label={enabled ? 'Disable narration' : 'Enable narration'}
+      aria-label={tr(enabled ? 'Disable narration' : 'Enable narration')}
       aria-pressed={enabled}
       className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
         enabled
           ? 'border-[#7a4b2a] bg-[#7a4b2a] text-[#faf6ee] hover:bg-[#6a3f20] dark:border-[#d8a978] dark:bg-[#d8a978] dark:text-[#120f0d] dark:hover:bg-[#e4ba8d]'
           : 'border-[#bfa57d] bg-[#f7f2e8] text-[#564c42] hover:bg-[#efe6d6] dark:border-[#3a3027] dark:bg-transparent dark:text-[#a89c8c] dark:hover:bg-[#241e19]'
       } ${loading ? 'opacity-80' : ''}`}
-      title={
+      title={tr(
         enabled
           ? 'Voice narration on (Frank Johnson)'
-          : 'Voice narration off (click to enable Frank Johnson)'
-      }
+          : 'Voice narration off (click to enable Frank Johnson)',
+      )}
     >
       <Headphones className="w-3.5 h-3.5" />
-      <span>{enabled ? 'Voice On' : 'Voice Off'}</span>
+      <span>{tr(enabled ? 'Voice On' : 'Voice Off')}</span>
     </button>
   );
 };

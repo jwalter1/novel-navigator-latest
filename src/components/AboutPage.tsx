@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Heart, Mail, Moon, Sun } from 'lucide-react';
 import { ABOUT_PAGE_CONTENT } from '../data/aboutPageContent';
 import { DonateOptionsGrid } from './DonateOptionsGrid';
+import { LanguageSelector } from './LanguageSelector';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 
 function readInitialDarkMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -19,9 +21,44 @@ export const AboutPage: React.FC = () => {
   const doc = ABOUT_PAGE_CONTENT;
   const [isDarkMode, setIsDarkMode] = useState<boolean>(readInitialDarkMode);
 
+  const translatableStrings = useMemo(
+    () => [
+      doc.pageTitle,
+      'Features',
+      'Tour',
+      'Donate',
+      'Support',
+      'Privacy',
+      'Open Library',
+      doc.eyebrow,
+      doc.headline,
+      doc.lead,
+      ...doc.storyParagraphs,
+      'Support the Project',
+      'Explore Features Guide',
+      'Reader-Supported',
+      doc.supportHeading,
+      doc.supportLead,
+      ...doc.fundingItems.flatMap((i) => [i.title, i.detail]),
+      'Prefer to reach out with book requests, feedback, or questions?',
+      'Visit Support & Help',
+      'What Guides Novel Navigator',
+      ...doc.pillars.flatMap((p) => [p.title, p.body]),
+      'Independent Classic Literature Library',
+      'Features Guide',
+      'Interactive Tour',
+      'Support & Donate',
+      'Privacy Policy',
+      'Switch to light mode',
+      'Switch to dark mode',
+    ],
+    [doc],
+  );
+  const tr = useTranslatedTexts(translatableStrings);
+
   useEffect(() => {
-    document.title = `${doc.pageTitle} — ${doc.appName}`;
-  }, [doc.pageTitle, doc.appName]);
+    document.title = `${tr(doc.pageTitle)} — ${doc.appName}`;
+  }, [tr, doc.pageTitle, doc.appName]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -56,39 +93,40 @@ export const AboutPage: React.FC = () => {
               href="/features"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Features
+              {tr('Features')}
             </a>
             <a
               href="/intro"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Tour
+              {tr('Tour')}
             </a>
             <a
               href="#support-the-project"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Donate
+              {tr('Donate')}
             </a>
             <a
               href="/support"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Support
+              {tr('Support')}
             </a>
             <a
               href="/privacy"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Privacy
+              {tr('Privacy')}
             </a>
           </nav>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageSelector isDarkMode={isDarkMode} variant="toolbar" />
             <button
               type="button"
               onClick={() => setIsDarkMode((prev) => !prev)}
-              aria-label={isDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={isDarkMode ? tr('Switch to light mode') : tr('Switch to dark mode')}
               className="inline-flex items-center justify-center w-10 h-10 rounded-md border border-[#bfa57d] dark:border-[#2e2721] bg-[#e2cfa9]/60 dark:bg-[#1a1613] text-[#1e1915] dark:text-[#efe9e0] hover:border-[#7a4b2a] dark:hover:border-[#d8a978] transition-colors cursor-pointer"
             >
               {isDarkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -97,7 +135,7 @@ export const AboutPage: React.FC = () => {
               href="/"
               className="inline-flex items-center justify-center min-h-[40px] px-5 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-[13.5px] font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors"
             >
-              Open Library
+              {tr('Open Library')}
             </a>
           </div>
         </div>
@@ -107,17 +145,17 @@ export const AboutPage: React.FC = () => {
         {/* Hero */}
         <section className="pb-12 border-b border-[#bfa57d] dark:border-[#2e2721]">
           <p className="text-[13px] font-semibold uppercase tracking-[0.08em] text-[#7a4b2a] dark:text-[#d8a978] mb-3.5">
-            {doc.eyebrow}
+            {tr(doc.eyebrow)}
           </p>
           <h1 className="font-serif text-4xl sm:text-5xl md:text-[3.5rem] font-semibold leading-[1.06] tracking-tight mb-5 max-w-[22ch] [text-wrap:balance]">
-            {doc.headline}
+            {tr(doc.headline)}
           </h1>
           <p className="text-base sm:text-[1.08rem] leading-[1.7] text-[#4c4035] dark:text-[#c2b6a6] max-w-[66ch] mb-6">
-            {doc.lead}
+            {tr(doc.lead)}
           </p>
           <div className="space-y-4 text-[15.5px] leading-[1.7] text-[#564c42] dark:text-[#c2b6a6] max-w-[66ch] mb-8">
             {doc.storyParagraphs.map((paragraph, idx) => (
-              <p key={idx}>{paragraph}</p>
+              <p key={idx}>{tr(paragraph)}</p>
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-4">
@@ -126,13 +164,13 @@ export const AboutPage: React.FC = () => {
               className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-sm font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] transition-colors"
             >
               <Heart className="w-4 h-4" />
-              Support the Project
+              {tr('Support the Project')}
             </a>
             <a
               href="/features"
               className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#7a4b2a] dark:text-[#d8a978] hover:underline underline-offset-4"
             >
-              Explore Features Guide
+              {tr('Explore Features Guide')}
               <ArrowRight className="w-4 h-4" />
             </a>
           </div>
@@ -146,13 +184,13 @@ export const AboutPage: React.FC = () => {
           <div className="mb-8">
             <p className="inline-flex items-center gap-2 text-[13px] font-semibold uppercase tracking-[0.08em] text-[#7a4b2a] dark:text-[#d8a978] mb-3">
               <Heart className="w-3.5 h-3.5 fill-current" />
-              Reader-Supported
+              {tr('Reader-Supported')}
             </p>
             <h2 className="font-serif text-3xl sm:text-4xl font-semibold leading-tight tracking-tight mb-3 [text-wrap:balance]">
-              {doc.supportHeading}
+              {tr(doc.supportHeading)}
             </h2>
             <p className="text-[15.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] max-w-[66ch]">
-              {doc.supportLead}
+              {tr(doc.supportLead)}
             </p>
           </div>
 
@@ -163,10 +201,10 @@ export const AboutPage: React.FC = () => {
                 className="rounded-lg bg-[#e2cfa9]/65 dark:bg-[#1a1613] border border-[#bfa57d] dark:border-[#2e2721] p-5"
               >
                 <h3 className="font-serif text-[1.2rem] font-semibold text-[#1e1915] dark:text-[#efe9e0] mb-1.5">
-                  {item.title}
+                  {tr(item.title)}
                 </h3>
                 <p className="text-[14px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
-                  {item.detail}
+                  {tr(item.detail)}
                 </p>
               </div>
             ))}
@@ -176,14 +214,14 @@ export const AboutPage: React.FC = () => {
 
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4 text-[14px] text-[#564c42] dark:text-[#c2b6a6]">
             <span>
-              Prefer to reach out with book requests, feedback, or questions?
+              {tr('Prefer to reach out with book requests, feedback, or questions?')}
             </span>
             <div className="flex flex-wrap items-center gap-5">
               <a
                 href="/support#donate"
                 className="font-semibold text-[#7a4b2a] dark:text-[#d8a978] underline underline-offset-4 hover:text-[#5c351b] dark:hover:text-[#ecc69c]"
               >
-                Visit Support &amp; Help
+                {tr('Visit Support & Help')}
               </a>
               <a
                 href={`mailto:${doc.contactEmail}?subject=Novel%20Navigator`}
@@ -199,7 +237,7 @@ export const AboutPage: React.FC = () => {
         {/* Guiding Principles */}
         <section className="pt-12">
           <h2 className="font-serif text-3xl sm:text-[2.15rem] font-semibold leading-tight mb-7 [text-wrap:balance]">
-            What Guides Novel Navigator
+            {tr('What Guides Novel Navigator')}
           </h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {doc.pillars.map((pillar) => (
@@ -211,10 +249,10 @@ export const AboutPage: React.FC = () => {
                   {pillar.number}.
                 </span>
                 <h3 className="font-serif text-[1.35rem] font-semibold leading-snug text-[#1e1915] dark:text-[#efe9e0] mb-2">
-                  {pillar.title}
+                  {tr(pillar.title)}
                 </h3>
                 <p className="text-[14.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6]">
-                  {pillar.body}
+                  {tr(pillar.body)}
                 </p>
               </div>
             ))}
@@ -224,19 +262,19 @@ export const AboutPage: React.FC = () => {
 
       <footer className="border-t border-[#bfa57d] dark:border-[#2e2721] py-8 px-6 md:px-10">
         <div className="mx-auto max-w-[1080px] flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-[13.5px] text-[#5f5041] dark:text-[#968979]">
-          <span>{doc.appName} &middot; Independent Classic Literature Library</span>
+          <span>{doc.appName} &middot; {tr('Independent Classic Literature Library')}</span>
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-[#4c4035] dark:text-[#c2b6a6]">
             <a href="/features" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
-              Features Guide
+              {tr('Features Guide')}
             </a>
             <a href="/intro" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
-              Interactive Tour
+              {tr('Interactive Tour')}
             </a>
             <a href="/support" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
-              Support &amp; Donate
+              {tr('Support & Donate')}
             </a>
             <a href="/privacy" className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4">
-              Privacy Policy
+              {tr('Privacy Policy')}
             </a>
           </div>
         </div>

@@ -12,6 +12,8 @@ import {
   type FeatureChapter,
   type FeatureWalkthrough,
 } from '../data/featuresPageContent';
+import { LanguageSelector } from './LanguageSelector';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 
 function readInitialDarkMode(): boolean {
   if (typeof window === 'undefined') return false;
@@ -29,16 +31,24 @@ function matchesSearchQuery(
   chapter: FeatureChapter,
   feature: FeatureWalkthrough,
   normalizedQuery: string,
+  tr: (raw: string | null | undefined) => string,
 ): boolean {
   if (!normalizedQuery) return true;
   const haystack = [
     chapter.title,
+    tr(chapter.title),
     chapter.shortTitle,
+    tr(chapter.shortTitle),
     chapter.intro,
+    tr(chapter.intro),
     feature.title,
+    tr(feature.title),
     feature.summary,
+    tr(feature.summary),
     ...feature.steps,
+    ...feature.steps.map((s) => tr(s)),
     feature.tip ?? '',
+    feature.tip ? tr(feature.tip) : '',
     ...feature.keywords,
   ]
     .join(' ')
@@ -73,9 +83,91 @@ export const FeaturesPage: React.FC = () => {
     return initial;
   });
 
+  const translatableStrings = useMemo(
+    () => [
+      // Header & navigation
+      'Guide navigation',
+      'Guide',
+      'Shortcuts',
+      'Tour',
+      'About',
+      'Support',
+      'Privacy',
+      'Open Library',
+      // Hero & quick-start strip
+      'Complete Reader Manual',
+      'Chapters',
+      'Guides',
+      doc.pageTitle,
+      doc.subtitle,
+      ...doc.quickStart.flatMap((step) => [step.title, step.description]),
+      'Jump to section',
+      // Utility strip
+      'Guide search and display controls',
+      'Search features, workflows, or tips (e.g. offline, voice, Russian, highlights)…',
+      'Search features guide',
+      'Clear guide search',
+      'matching',
+      'guide',
+      'guides',
+      'Collapse all guides',
+      'Expand all guides',
+      'Switch to Light Paper theme',
+      'Switch to Dark theme',
+      'Light Paper',
+      'Dark Mode',
+      // TOC & chapter navigation
+      'Guide chapters',
+      'Table of contents',
+      'Contents',
+      'Keyboard Shortcuts',
+      'Helpful Links',
+      'Return to Library',
+      'Reader Support & FAQ',
+      'Privacy Policy',
+      // Empty state
+      'No matching features found',
+      'Try another keyword such as “offline”, “voice”, “translation”, or “highlights”.',
+      'Clear search',
+      // Chapter & feature labels
+      'Chapter',
+      'topic',
+      'topics',
+      'How to use',
+      'Tip:',
+      // Chapters & features
+      ...doc.chapters.flatMap((chapter) => [
+        chapter.shortTitle,
+        chapter.title,
+        chapter.intro,
+        ...chapter.features.flatMap((feature) => [
+          feature.title,
+          feature.summary,
+          ...feature.steps,
+          feature.tip,
+        ]),
+      ]),
+      // Shortcuts table
+      'Desktop Controls',
+      'Move through scenes, control audio narration, and adjust reading pace directly from your keyboard.',
+      'Keys',
+      'Action',
+      'Where',
+      ...doc.shortcuts.flatMap((row) => [row.action, row.context]),
+      // Closing CTA & footer
+      'Ready to read—or need a hand?',
+      'Jump back into the library to open your next book, check troubleshooting answers in Reader Support, or review how your data and privacy are protected.',
+      'Reader Support',
+      'Reader Guide',
+      'Landing Page',
+    ],
+    [doc],
+  );
+  const tr = useTranslatedTexts(translatableStrings);
+
   useEffect(() => {
-    document.title = `${doc.pageTitle} — ${doc.appName}`;
-  }, [doc.pageTitle, doc.appName]);
+    document.title = `${tr(doc.pageTitle)} — ${doc.appName}`;
+  }, [tr, doc.pageTitle, doc.appName]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -99,20 +191,20 @@ export const FeaturesPage: React.FC = () => {
       .map((chapter) => ({
         ...chapter,
         features: chapter.features.filter((feature) =>
-          matchesSearchQuery(chapter, feature, normalizedQuery),
+          matchesSearchQuery(chapter, feature, normalizedQuery, tr),
         ),
       }))
       .filter((chapter) => chapter.features.length > 0);
-  }, [doc.chapters, normalizedQuery]);
+  }, [doc.chapters, normalizedQuery, tr]);
 
   const filteredShortcuts = useMemo(() => {
     if (!normalizedQuery) return doc.shortcuts;
     const terms = normalizedQuery.split(/\s+/).filter(Boolean);
     return doc.shortcuts.filter((item) => {
-      const hay = `${item.keys.join(' ')} ${item.action} ${item.context} keyboard shortcut`.toLowerCase();
+      const hay = `${item.keys.join(' ')} ${item.action} ${tr(item.action)} ${item.context} ${tr(item.context)} keyboard shortcut`.toLowerCase();
       return terms.every((term) => hay.includes(term));
     });
-  }, [doc.shortcuts, normalizedQuery]);
+  }, [doc.shortcuts, normalizedQuery, tr]);
 
   const totalMatchingFeatures = useMemo(
     () => filteredChapters.reduce((sum, ch) => sum + ch.features.length, 0),
@@ -214,7 +306,7 @@ export const FeaturesPage: React.FC = () => {
           </a>
 
           <nav
-            aria-label="Guide navigation"
+            aria-label={tr('Guide navigation')}
             className="hidden md:flex items-center gap-7 text-sm font-medium text-[#564c42] dark:text-[#c2b6a6]"
           >
             <a
@@ -225,7 +317,7 @@ export const FeaturesPage: React.FC = () => {
               }}
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Guide
+              {tr('Guide')}
             </a>
             <a
               href="#shortcuts"
@@ -235,46 +327,47 @@ export const FeaturesPage: React.FC = () => {
               }}
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Shortcuts
+              {tr('Shortcuts')}
             </a>
             <a
               href="/intro"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Tour
+              {tr('Tour')}
             </a>
             <a
               href="/about"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              About
+              {tr('About')}
             </a>
             <a
               href="/support"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Support
+              {tr('Support')}
             </a>
             <a
               href="/privacy"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4 whitespace-nowrap shrink-0 transition-colors"
             >
-              Privacy
+              {tr('Privacy')}
             </a>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <LanguageSelector isDarkMode={isDarkMode} variant="toolbar" />
             <a
               href="/about"
               className="md:hidden text-sm font-medium text-[#564c42] dark:text-[#c2b6a6] hover:text-[#1e1915] dark:hover:text-[#efe9e0] underline underline-offset-4 whitespace-nowrap transition-colors"
             >
-              About
+              {tr('About')}
             </a>
             <a
               href="/"
               className="inline-flex items-center justify-center min-h-[40px] px-5 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-[13.5px] font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978]"
             >
-              Open Library
+              {tr('Open Library')}
             </a>
           </div>
         </div>
@@ -284,13 +377,13 @@ export const FeaturesPage: React.FC = () => {
         {/* Editorial Hero */}
         <section className="pb-10 border-b border-[#bfa57d] dark:border-[#2e2721]">
           <p className="text-[13px] font-medium text-[#5f5041] dark:text-[#a69888] mb-3.5">
-            {doc.appName} &middot; Complete Reader Manual &middot; {doc.chapters.length} Chapters &middot; {allFeatureIds.length} Guides
+            {doc.appName} &middot; {tr('Complete Reader Manual')} &middot; {doc.chapters.length} {tr('Chapters')} &middot; {allFeatureIds.length} {tr('Guides')}
           </p>
           <h1 className="font-serif text-4xl sm:text-5xl md:text-[3.5rem] font-semibold leading-[1.06] tracking-tight mb-4 max-w-[20ch] [text-wrap:balance]">
-            {doc.pageTitle}
+            {tr(doc.pageTitle)}
           </h1>
           <p className="text-base sm:text-[1.05rem] leading-[1.7] text-[#4c4035] dark:text-[#c2b6a6] max-w-[66ch] mb-8">
-            {doc.subtitle}
+            {tr(doc.subtitle)}
           </p>
 
           {/* 4-Step Quick-Start Strip */}
@@ -307,15 +400,15 @@ export const FeaturesPage: React.FC = () => {
                     {step.number}.
                   </span>
                   <h2 className="font-serif text-[1.2rem] font-semibold leading-snug text-[#1e1915] dark:text-[#efe9e0] mb-1.5 group-hover:text-[#7a4b2a] dark:group-hover:text-[#d8a978] transition-colors">
-                    {step.title}
+                    {tr(step.title)}
                   </h2>
                   <p className="text-[13.5px] leading-relaxed text-[#4f4338] dark:text-[#b8ac9c]">
-                    {step.description}
+                    {tr(step.description)}
                   </p>
                 </div>
                 <span className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-[#7a4b2a] dark:text-[#d8a978]">
-                  <span>Jump to section</span>
-                  <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+                  <span>{tr('Jump to section')}</span>
+                  <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5 rtl:rotate-180" />
                 </span>
               </button>
             ))}
@@ -324,28 +417,28 @@ export const FeaturesPage: React.FC = () => {
 
         {/* Operational Guide Utility Strip: Search, Expand/Collapse, Theme Toggle */}
         <section
-          aria-label="Guide search and display controls"
+          aria-label={tr('Guide search and display controls')}
           className="py-6 border-b border-[#bfa57d] dark:border-[#2e2721] flex flex-col md:flex-row md:items-center justify-between gap-4"
         >
           <div className="relative flex-1 max-w-[520px]">
             <Search
               aria-hidden="true"
-              className="w-4 h-4 text-[#6b5b4b] dark:text-[#968979] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-[#6b5b4b] dark:text-[#968979] absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
             />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search features, workflows, or tips (e.g. offline, voice, Russian, highlights)…"
-              aria-label="Search features guide"
-              className="w-full min-h-[42px] pl-10 pr-10 py-2 rounded-md bg-[#eadbc0] dark:bg-[#1a1613] border border-[#b59970] dark:border-[#342c24] text-sm text-[#1e1915] dark:text-[#efe9e0] placeholder:text-[#6f5e4d] dark:placeholder:text-[#8f8273] focus:outline-none focus:ring-2 focus:ring-[#7a4b2a] dark:focus:ring-[#d8a978]"
+              placeholder={tr('Search features, workflows, or tips (e.g. offline, voice, Russian, highlights)…')}
+              aria-label={tr('Search features guide')}
+              className="w-full min-h-[42px] ps-10 pe-10 py-2 rounded-md bg-[#eadbc0] dark:bg-[#1a1613] border border-[#b59970] dark:border-[#342c24] text-sm text-[#1e1915] dark:text-[#efe9e0] placeholder:text-[#6f5e4d] dark:placeholder:text-[#8f8273] focus:outline-none focus:ring-2 focus:ring-[#7a4b2a] dark:focus:ring-[#d8a978]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                aria-label="Clear guide search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded inline-flex items-center justify-center text-[#5f5041] dark:text-[#a69888] hover:text-[#1e1915] dark:hover:text-[#efe9e0] cursor-pointer"
+                aria-label={tr('Clear guide search')}
+                className="absolute end-2.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded inline-flex items-center justify-center text-[#5f5041] dark:text-[#a69888] hover:text-[#1e1915] dark:hover:text-[#efe9e0] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -355,8 +448,8 @@ export const FeaturesPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-3 text-[13px]">
             {normalizedQuery && (
               <span className="text-[#564c42] dark:text-[#c2b6a6] tabular-nums">
-                {totalMatchingFeatures} matching{' '}
-                {totalMatchingFeatures === 1 ? 'guide' : 'guides'}
+                {totalMatchingFeatures} {tr('matching')}{' '}
+                {tr(totalMatchingFeatures === 1 ? 'guide' : 'guides')}
               </span>
             )}
             <button
@@ -364,23 +457,23 @@ export const FeaturesPage: React.FC = () => {
               onClick={handleToggleAll}
               className="min-h-[40px] px-3.5 py-2 rounded-md border border-[#b59970] dark:border-[#342c24] bg-[#e2cfa9]/60 dark:bg-[#1a1613] text-[#1e1915] dark:text-[#efe9e0] font-medium hover:border-[#7a4b2a] dark:hover:border-[#d8a978] whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978]"
             >
-              {allExpanded ? 'Collapse all guides' : 'Expand all guides'}
+              {tr(allExpanded ? 'Collapse all guides' : 'Expand all guides')}
             </button>
             <button
               type="button"
               onClick={() => setIsDarkMode((prev) => !prev)}
-              aria-label={isDarkMode ? 'Switch to Light Paper theme' : 'Switch to Dark theme'}
+              aria-label={tr(isDarkMode ? 'Switch to Light Paper theme' : 'Switch to Dark theme')}
               className="min-h-[40px] px-3.5 py-2 rounded-md border border-[#b59970] dark:border-[#342c24] bg-[#e2cfa9]/60 dark:bg-[#1a1613] text-[#1e1915] dark:text-[#efe9e0] font-medium hover:border-[#7a4b2a] dark:hover:border-[#d8a978] inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978]"
             >
               {isDarkMode ? (
                 <>
                   <Sun className="w-4 h-4 text-[#d8a978]" />
-                  <span>Light Paper</span>
+                  <span>{tr('Light Paper')}</span>
                 </>
               ) : (
                 <>
                   <Moon className="w-4 h-4 text-[#5f5041]" />
-                  <span>Dark Mode</span>
+                  <span>{tr('Dark Mode')}</span>
                 </>
               )}
             </button>
@@ -389,7 +482,7 @@ export const FeaturesPage: React.FC = () => {
 
         {/* Mobile Chapter Jump Strip */}
         <nav
-          aria-label="Guide chapters"
+          aria-label={tr('Guide chapters')}
           className="lg:hidden py-4 border-b border-[#bfa57d] dark:border-[#2e2721] flex items-center gap-2 overflow-x-auto"
         >
           {doc.chapters.map((chapter) => {
@@ -405,7 +498,7 @@ export const FeaturesPage: React.FC = () => {
                     : 'bg-[#e2cfa9]/60 dark:bg-[#1a1613] text-[#4c4035] dark:text-[#c2b6a6] border border-[#bfa57d] dark:border-[#2e2721]'
                 }`}
               >
-                {chapter.number}. {chapter.shortTitle}
+                {chapter.number}. {tr(chapter.shortTitle)}
               </button>
             );
           })}
@@ -418,7 +511,7 @@ export const FeaturesPage: React.FC = () => {
                 : 'bg-[#e2cfa9]/60 dark:bg-[#1a1613] text-[#4c4035] dark:text-[#c2b6a6] border border-[#bfa57d] dark:border-[#2e2721]'
             }`}
           >
-            09. Shortcuts
+            09. {tr('Shortcuts')}
           </button>
         </nav>
 
@@ -429,9 +522,9 @@ export const FeaturesPage: React.FC = () => {
         >
           {/* Sticky Desktop Table of Contents */}
           <aside className="hidden lg:block sticky top-8 space-y-8">
-            <nav aria-label="Table of contents">
+            <nav aria-label={tr('Table of contents')}>
               <p className="text-xs font-semibold text-[#5f5041] dark:text-[#968979] mb-3.5">
-                Contents
+                {tr('Contents')}
               </p>
               <ol className="space-y-1 border-t border-[#bfa57d] dark:border-[#2e2721] pt-3">
                 {doc.chapters.map((chapter) => {
@@ -441,7 +534,7 @@ export const FeaturesPage: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => jumpToSection(chapter.id)}
-                        className={`w-full text-left py-2 px-2.5 rounded-md text-[13.5px] flex items-baseline gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] ${
+                        className={`w-full text-start py-2 px-2.5 rounded-md text-[13.5px] flex items-baseline gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] ${
                           isActive
                             ? 'bg-[#c9b086]/80 dark:bg-[#1f1a16] text-[#1e1915] dark:text-[#efe9e0] font-semibold'
                             : 'text-[#524539] dark:text-[#b4a796] hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:bg-[#cbb38b]/40 dark:hover:bg-[#1a1613]'
@@ -450,7 +543,7 @@ export const FeaturesPage: React.FC = () => {
                         <span className="text-xs tabular-nums text-[#7a4b2a] dark:text-[#d8a978] shrink-0">
                           {chapter.number}.
                         </span>
-                        <span className="truncate">{chapter.shortTitle}</span>
+                        <span className="truncate">{tr(chapter.shortTitle)}</span>
                       </button>
                     </li>
                   );
@@ -459,7 +552,7 @@ export const FeaturesPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => jumpToSection('shortcuts')}
-                    className={`w-full text-left py-2 px-2.5 rounded-md text-[13.5px] flex items-baseline gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] ${
+                    className={`w-full text-start py-2 px-2.5 rounded-md text-[13.5px] flex items-baseline gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] ${
                       activeSectionId === 'shortcuts'
                         ? 'bg-[#c9b086]/80 dark:bg-[#1f1a16] text-[#1e1915] dark:text-[#efe9e0] font-semibold'
                         : 'text-[#524539] dark:text-[#b4a796] hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:bg-[#cbb38b]/40 dark:hover:bg-[#1a1613]'
@@ -468,7 +561,7 @@ export const FeaturesPage: React.FC = () => {
                     <span className="text-xs tabular-nums text-[#7a4b2a] dark:text-[#d8a978] shrink-0">
                       09.
                     </span>
-                    <span className="truncate">Keyboard Shortcuts</span>
+                    <span className="truncate">{tr('Keyboard Shortcuts')}</span>
                   </button>
                 </li>
               </ol>
@@ -476,25 +569,25 @@ export const FeaturesPage: React.FC = () => {
 
             <div className="border-t border-[#bfa57d] dark:border-[#2e2721] pt-5 space-y-2.5 text-[13.5px]">
               <p className="text-xs font-semibold text-[#5f5041] dark:text-[#968979] mb-2">
-                Helpful Links
+                {tr('Helpful Links')}
               </p>
               <a
                 href="/"
                 className="block text-[#7a4b2a] dark:text-[#d8a978] font-medium hover:underline underline-offset-4"
               >
-                Return to Library
+                {tr('Return to Library')}
               </a>
               <a
                 href="/support"
                 className="block text-[#524539] dark:text-[#b4a796] hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4"
               >
-                Reader Support &amp; FAQ
+                {tr('Reader Support & FAQ')}
               </a>
               <a
                 href="/privacy"
                 className="block text-[#524539] dark:text-[#b4a796] hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4"
               >
-                Privacy Policy
+                {tr('Privacy Policy')}
               </a>
             </div>
           </aside>
@@ -504,17 +597,17 @@ export const FeaturesPage: React.FC = () => {
             {filteredChapters.length === 0 && filteredShortcuts.length === 0 ? (
               <div className="py-12 px-6 rounded-lg bg-[#e2cfa9]/60 dark:bg-[#1a1613] border border-[#bfa57d] dark:border-[#2e2721] text-center">
                 <h2 className="font-serif text-2xl font-semibold mb-2">
-                  No matching features found
+                  {tr('No matching features found')}
                 </h2>
                 <p className="text-sm text-[#524539] dark:text-[#b4a796] mb-5">
-                  Try another keyword such as &ldquo;offline&rdquo;, &ldquo;voice&rdquo;, &ldquo;translation&rdquo;, or &ldquo;highlights&rdquo;.
+                  {tr('Try another keyword such as “offline”, “voice”, “translation”, or “highlights”.')}
                 </p>
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-sm font-semibold cursor-pointer hover:bg-[#383029] dark:hover:bg-[#ddd3c5] transition-colors"
                 >
-                  Clear search
+                  {tr('Clear search')}
                 </button>
               </div>
             ) : (
@@ -526,14 +619,14 @@ export const FeaturesPage: React.FC = () => {
                 >
                   <div className="mb-6">
                     <p className="text-xs font-semibold tabular-nums text-[#7a4b2a] dark:text-[#d8a978] mb-2">
-                      Chapter {chapter.number} &middot; {chapter.features.length}{' '}
-                      {chapter.features.length === 1 ? 'topic' : 'topics'}
+                      {tr('Chapter')} {chapter.number} &middot; {chapter.features.length}{' '}
+                      {tr(chapter.features.length === 1 ? 'topic' : 'topics')}
                     </p>
                     <h2 className="font-serif text-3xl sm:text-[2.15rem] font-semibold leading-tight tracking-tight mb-2.5 [text-wrap:balance]">
-                      {chapter.number}. {chapter.title}
+                      {chapter.number}. {tr(chapter.title)}
                     </h2>
                     <p className="text-[15px] leading-[1.68] text-[#4c4035] dark:text-[#c2b6a6] max-w-[66ch]">
-                      {chapter.intro}
+                      {tr(chapter.intro)}
                     </p>
                   </div>
 
@@ -551,14 +644,14 @@ export const FeaturesPage: React.FC = () => {
                             type="button"
                             aria-expanded={isOpen}
                             onClick={() => toggleFeature(feature.id)}
-                            className="w-full py-5 min-h-[44px] flex items-start justify-between gap-5 text-left cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] rounded-sm"
+                            className="w-full py-5 min-h-[44px] flex items-start justify-between gap-5 text-start cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978] rounded-sm"
                           >
-                            <span className="space-y-1.5 pr-2">
+                            <span className="space-y-1.5 pe-2">
                               <span className="block text-[16.5px] font-semibold text-[#1e1915] dark:text-[#efe9e0] leading-snug group-hover:text-[#7a4b2a] dark:group-hover:text-[#d8a978] transition-colors">
-                                {feature.title}
+                                {tr(feature.title)}
                               </span>
                               <span className="block text-[14.5px] leading-relaxed text-[#4f4338] dark:text-[#b8ac9c] max-w-[64ch]">
-                                {feature.summary}
+                                {tr(feature.summary)}
                               </span>
                             </span>
                             <ChevronDown
@@ -573,7 +666,7 @@ export const FeaturesPage: React.FC = () => {
                             <div className="pb-6 pt-1 max-w-[66ch] space-y-4">
                               <div>
                                 <p className="text-xs font-semibold text-[#6b5b4b] dark:text-[#968979] mb-2.5">
-                                  How to use
+                                  {tr('How to use')}
                                 </p>
                                 <ol className="space-y-2.5">
                                   {feature.steps.map((stepText, idx) => (
@@ -587,7 +680,7 @@ export const FeaturesPage: React.FC = () => {
                                       >
                                         {idx + 1}.
                                       </span>
-                                      <span>{stepText}</span>
+                                      <span>{tr(stepText)}</span>
                                     </li>
                                   ))}
                                 </ol>
@@ -596,9 +689,9 @@ export const FeaturesPage: React.FC = () => {
                               {feature.tip && (
                                 <p className="pt-3 border-t border-[#c7b18c] dark:border-[#2a231d] text-[13.5px] leading-relaxed text-[#4f4338] dark:text-[#b8ac9c]">
                                   <strong className="font-semibold text-[#1e1915] dark:text-[#efe9e0]">
-                                    Tip:{' '}
+                                    {tr('Tip:')}{' '}
                                   </strong>
-                                  {feature.tip}
+                                  {tr(feature.tip)}
                                 </p>
                               )}
                             </div>
@@ -619,30 +712,30 @@ export const FeaturesPage: React.FC = () => {
               >
                 <div className="mb-6">
                   <p className="text-xs font-semibold tabular-nums text-[#7a4b2a] dark:text-[#d8a978] mb-2">
-                    Chapter 09 &middot; Desktop Controls
+                    {tr('Chapter')} 09 &middot; {tr('Desktop Controls')}
                   </p>
                   <h2 className="font-serif text-3xl sm:text-[2.15rem] font-semibold leading-tight tracking-tight mb-2.5 [text-wrap:balance]">
-                    09. Keyboard Shortcuts
+                    09. {tr('Keyboard Shortcuts')}
                   </h2>
                   <p className="text-[15px] leading-[1.68] text-[#4c4035] dark:text-[#c2b6a6] max-w-[66ch]">
-                    Move through scenes, control audio narration, and adjust reading pace directly from your keyboard.
+                    {tr('Move through scenes, control audio narration, and adjust reading pace directly from your keyboard.')}
                   </p>
                 </div>
 
                 <div className="overflow-x-auto rounded-lg border border-[#bfa57d] dark:border-[#2e2721] bg-[#e2cfa9]/55 dark:bg-[#1a1613]">
-                  <table className="w-full text-left border-collapse text-sm">
+                  <table className="w-full text-start border-collapse text-sm">
                     <thead>
                       <tr className="border-b border-[#bfa57d] dark:border-[#2e2721] text-xs font-semibold text-[#5f5041] dark:text-[#968979]">
-                        <th className="py-3 px-4 w-[180px]">Keys</th>
-                        <th className="py-3 px-4">Action</th>
-                        <th className="py-3 px-4 w-[200px]">Where</th>
+                        <th className="py-3 px-4 w-[180px]">{tr('Keys')}</th>
+                        <th className="py-3 px-4">{tr('Action')}</th>
+                        <th className="py-3 px-4 w-[200px]">{tr('Where')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#c7b18c] dark:divide-[#29221c]">
                       {filteredShortcuts.map((row, idx) => (
                         <tr key={idx}>
                           <td className="py-3.5 px-4 whitespace-nowrap">
-                            <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums">
+                            <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums" dir="ltr">
                               {row.keys.map((keyLabel, kIdx) => (
                                 <React.Fragment key={keyLabel}>
                                   {kIdx > 0 && (
@@ -658,10 +751,10 @@ export const FeaturesPage: React.FC = () => {
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-[#1e1915] dark:text-[#efe9e0]">
-                            {row.action}
+                            {tr(row.action)}
                           </td>
                           <td className="py-3.5 px-4 text-[#564c42] dark:text-[#b4a796] whitespace-nowrap">
-                            {row.context}
+                            {tr(row.context)}
                           </td>
                         </tr>
                       ))}
@@ -674,29 +767,29 @@ export const FeaturesPage: React.FC = () => {
             {/* Next Steps & Related Resources */}
             <section className="rounded-lg bg-[#e2cfa9]/60 dark:bg-[#1a1613] border border-[#bfa57d] dark:border-[#2e2721] p-7">
               <h2 className="font-serif text-[1.8rem] font-semibold leading-tight mb-2.5">
-                Ready to read—or need a hand?
+                {tr('Ready to read—or need a hand?')}
               </h2>
               <p className="text-[15px] leading-relaxed text-[#4c4035] dark:text-[#c2b6a6] max-w-[62ch] mb-6">
-                Jump back into the library to open your next book, check troubleshooting answers in Reader Support, or review how your data and privacy are protected.
+                {tr('Jump back into the library to open your next book, check troubleshooting answers in Reader Support, or review how your data and privacy are protected.')}
               </p>
               <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
                 <a
                   href="/"
                   className="inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-sm font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7a4b2a] dark:focus-visible:ring-[#d8a978]"
                 >
-                  Return to Library
+                  {tr('Return to Library')}
                 </a>
                 <a
                   href="/support"
                   className="text-sm font-semibold text-[#7a4b2a] dark:text-[#d8a978] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
                 >
-                  Reader Support
+                  {tr('Reader Support')}
                 </a>
                 <a
                   href="/privacy"
                   className="text-sm font-semibold text-[#7a4b2a] dark:text-[#d8a978] hover:underline underline-offset-4 whitespace-nowrap shrink-0"
                 >
-                  Privacy Policy
+                  {tr('Privacy Policy')}
                 </a>
               </div>
             </section>
@@ -706,31 +799,31 @@ export const FeaturesPage: React.FC = () => {
 
       <footer className="border-t border-[#bfa57d] dark:border-[#2e2721] py-8 px-6 md:px-10">
         <div className="mx-auto max-w-[1160px] flex flex-wrap items-center justify-between gap-x-6 gap-y-3 text-[13.5px] text-[#5f5041] dark:text-[#968979]">
-          <span>{doc.appName} &middot; Reader Guide</span>
+          <span>{doc.appName} &middot; {tr('Reader Guide')}</span>
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-[#4c4035] dark:text-[#c2b6a6]">
             <a
               href="/"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4"
             >
-              Landing Page
+              {tr('Landing Page')}
             </a>
             <a
               href="/support"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4"
             >
-              Support
+              {tr('Support')}
             </a>
             <a
               href="/privacy"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4"
             >
-              Privacy Policy
+              {tr('Privacy Policy')}
             </a>
             <a
               href="/marketing"
               className="hover:text-[#1e1915] dark:hover:text-[#efe9e0] hover:underline underline-offset-4"
             >
-              About
+              {tr('About')}
             </a>
           </div>
         </div>

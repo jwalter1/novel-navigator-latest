@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Check, Copy, ExternalLink, Heart, Landmark, Sparkles } from 'lucide-react';
 import {
   DONATION_OPTIONS,
   type DonationOption,
 } from '../data/donationOptions';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 
 interface DonateOptionsGridProps {
   options?: DonationOption[];
@@ -26,6 +27,20 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
   compact = false,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const translatableStrings = useMemo(() => {
+    const list: string[] = ['Copied to Clipboard'];
+    for (const option of options) {
+      list.push(option.badge, option.description, option.ctaLabel);
+      if (option.footnote && !/^(?:paypal\.me|github\.com)\//i.test(option.footnote)) {
+        list.push(option.footnote);
+      }
+      if (option.qrCaption) list.push(option.qrCaption);
+      if (option.qrImageAlt) list.push(option.qrImageAlt);
+    }
+    return list;
+  }, [options]);
+  const tr = useTranslatedTexts(translatableStrings);
 
   const handleCopy = async (id: string, value: string) => {
     try {
@@ -72,12 +87,12 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
                   </h3>
                 </div>
                 <span className="text-[11px] font-semibold tracking-wide uppercase px-2.5 py-1 rounded-full bg-[#e6d7bf] dark:bg-[#27211b] text-[#6d4324] dark:text-[#d8a978] whitespace-nowrap">
-                  {option.badge}
+                  {tr(option.badge)}
                 </span>
               </div>
 
               <p className="text-[14.5px] leading-relaxed text-[#564c42] dark:text-[#c2b6a6] mb-5">
-                {option.description}
+                {tr(option.description)}
               </p>
             </div>
 
@@ -87,7 +102,7 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
                   <div className="rounded-xl bg-white p-2.5 border border-[#cbb99d] dark:border-[#3a3129] shadow-xs">
                     <img
                       src={option.qrImageSrc}
-                      alt={option.qrImageAlt || `${option.name} QR code`}
+                      alt={option.qrImageAlt ? tr(option.qrImageAlt) : `${option.name} QR code`}
                       width={144}
                       height={144}
                       loading="lazy"
@@ -96,7 +111,7 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
                   </div>
                   {option.qrCaption && (
                     <span className="text-[11.5px] font-medium text-[#6c5f52] dark:text-[#aba092]">
-                      {option.qrCaption}
+                      {tr(option.qrCaption)}
                     </span>
                   )}
                 </div>
@@ -131,12 +146,12 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
                     {isCopied ? (
                       <>
                         <Check className="w-4 h-4" />
-                        Copied to Clipboard
+                        {tr('Copied to Clipboard')}
                       </>
                     ) : (
                       <>
                         <Copy className="w-4 h-4" />
-                        {option.ctaLabel}
+                        {tr(option.ctaLabel)}
                       </>
                     )}
                   </button>
@@ -148,13 +163,13 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
                   rel="noopener noreferrer"
                   className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 rounded-md bg-[#1e1915] text-[#faf7f2] dark:bg-[#efe9e0] dark:text-[#120f0d] text-sm font-semibold hover:bg-[#383029] dark:hover:bg-[#ddd3c5] transition-colors"
                 >
-                  <span>{option.ctaLabel}</span>
+                  <span>{tr(option.ctaLabel)}</span>
                   <ExternalLink className="w-3.5 h-3.5" />
                 </a>
               )}
 
               <p className="text-[12px] text-[#786c5f] dark:text-[#968979] text-center truncate">
-                {option.footnote}
+                {tr(option.footnote)}
               </p>
             </div>
           </div>
