@@ -11,6 +11,9 @@ export interface DonationOption {
   ctaLabel: string;
   href?: string;
   copyValue?: string;
+  qrImageSrc?: string;
+  qrImageAlt?: string;
+  qrCaption?: string;
   quickAmounts?: DonationQuickAmount[];
   footnote: string;
 }
@@ -52,9 +55,12 @@ export const DONATION_OPTIONS: DonationOption[] = [
     name: 'Zelle',
     badge: 'Zero Fees (US)',
     description:
-      'Send directly from your US banking app with zero processing fees. Copy the email below and paste it into Zelle.',
+      'Send directly from your US banking app with zero processing fees. Scan the QR code below or copy the email into Zelle.',
     ctaLabel: 'Copy Zelle Email',
     copyValue: 'jwalter1@gmail.com',
+    qrImageSrc: '/images/zelle-qr.png',
+    qrImageAlt: 'Zelle QR code to pay Jordan (jwalter1@gmail.com)',
+    qrCaption: 'Scan in your banking app · Jordan',
     footnote: 'Direct bank transfer · 100% goes to the project',
   },
 ];

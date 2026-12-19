@@ -82,6 +82,26 @@ export const DonateOptionsGrid: React.FC<DonateOptionsGridProps> = ({
             </div>
 
             <div className="space-y-3">
+              {option.qrImageSrc && (
+                <div className="flex flex-col items-center gap-1.5">
+                  <div className="rounded-xl bg-white p-2.5 border border-[#cbb99d] dark:border-[#3a3129] shadow-xs">
+                    <img
+                      src={option.qrImageSrc}
+                      alt={option.qrImageAlt || `${option.name} QR code`}
+                      width={144}
+                      height={144}
+                      loading="lazy"
+                      className={`${compact ? 'w-32 h-32' : 'w-36 h-36'} object-contain block`}
+                    />
+                  </div>
+                  {option.qrCaption && (
+                    <span className="text-[11.5px] font-medium text-[#6c5f52] dark:text-[#aba092]">
+                      {option.qrCaption}
+                    </span>
+                  )}
+                </div>
+              )}
+
               {option.quickAmounts && option.quickAmounts.length > 0 && (
                 <div className="flex items-center gap-2" aria-label={`Quick ${option.name} amounts`}>
                   {option.quickAmounts.map((amt) => (

@@ -34,6 +34,15 @@ export function renderSupportPageHtml(): string {
             .join('')}</div>`
         : '';
 
+    const qrHtml = option.qrImageSrc
+      ? `<div class="donate-qr-wrap">
+           <div class="donate-qr-frame">
+             <img src="${escapeHtml(option.qrImageSrc)}" alt="${escapeHtml(option.qrImageAlt || `${option.name} QR code`)}" width="144" height="144" loading="lazy" />
+           </div>
+           ${option.qrCaption ? `<span class="donate-qr-caption">${escapeHtml(option.qrCaption)}</span>` : ''}
+         </div>`
+      : '';
+
     const actionHtml = option.copyValue
       ? `<div class="donate-copy-box"><code>${escapeHtml(option.copyValue)}</code></div>
          <button type="button" class="donate-primary-btn" data-copy-value="${escapeHtml(option.copyValue)}">${escapeHtml(option.ctaLabel)}</button>`
@@ -49,6 +58,7 @@ export function renderSupportPageHtml(): string {
           <p class="donate-desc">${escapeHtml(option.description)}</p>
         </div>
         <div class="donate-actions">
+          ${qrHtml}
           ${quickAmountsHtml}
           ${actionHtml}
           <p class="donate-footnote">${escapeHtml(option.footnote)}</p>
@@ -690,6 +700,34 @@ export function renderSupportPageHtml(): string {
       .donate-amt-btn:hover {
         border-color: var(--accent);
         color: var(--accent);
+      }
+
+      .donate-qr-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .donate-qr-frame {
+        background: #ffffff;
+        padding: 10px;
+        border-radius: 12px;
+        border: 1px solid var(--rule);
+        line-height: 0;
+      }
+
+      .donate-qr-frame img {
+        display: block;
+        width: 144px;
+        height: 144px;
+        object-fit: contain;
+      }
+
+      .donate-qr-caption {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--ink-muted);
       }
 
       .donate-copy-box {
