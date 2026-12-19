@@ -204,6 +204,11 @@ export interface StackedReaderViewProps {
     chapterIndex?: number,
     sceneIndex?: number,
   ) => void;
+  onAdminEditDialogue?: (
+    chapterIndex: number,
+    sceneIndex: number,
+    dialogueIndex: number,
+  ) => void;
   onOpenBookmarksModal: (tab?: "bookmarks" | "highlights") => void;
   onOpenVocabularyModal: () => void;
   onOpenChatModal: () => void;
@@ -329,6 +334,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
   onHighlightDialogue,
   onAnnotateDialogue,
   onAskCompanionDialogue,
+  onAdminEditDialogue,
   onOpenBookmarksModal,
   onOpenVocabularyModal,
   onOpenChatModal,
@@ -2087,6 +2093,7 @@ export const StackedReaderView: React.FC<StackedReaderViewProps> = React.memo(({
     onBookmarkDialogue,
     onAnnotateDialogue,
     onAskCompanionDialogue,
+    onAdminEditDialogue,
     onCopyLine: (rowKey, text, speakerName) => {
       void handleCopyLine(rowKey, text, speakerName);
     },

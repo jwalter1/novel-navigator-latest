@@ -162,6 +162,11 @@ export interface StackedReaderHostProps {
   handleAddHighlightToVocab: (
     highlight: Highlight,
   ) => Promise<{ added?: boolean; alreadyExists?: boolean; error?: string }>;
+  onAdminEditDialogue?: (
+    chapterIndex: number,
+    sceneIndex: number,
+    dialogueIndex: number,
+  ) => void;
 }
 
 export function StackedReaderHost({
@@ -224,6 +229,7 @@ export function StackedReaderHost({
   handleCopyHighlight,
   handleShareHighlightQuote,
   handleAddHighlightToVocab,
+  onAdminEditDialogue,
 }: StackedReaderHostProps) {
   const {
     isDarkMode,
@@ -537,6 +543,7 @@ export function StackedReaderHost({
           onAskCompanionDialogue={(idx, text, cIdx, sIdx) => {
             void handleAskCompanion(text, idx, cIdx, sIdx);
           }}
+          onAdminEditDialogue={onAdminEditDialogue}
           vocabCount={readerVocabEntries.length}
           onOpenBookmarksModal={(tab = "highlights") => {
             handleStopAudio();

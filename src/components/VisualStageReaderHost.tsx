@@ -11,6 +11,7 @@ import {
   History,
   Mic,
   Share2,
+  Pencil,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -134,6 +135,11 @@ export interface VisualStageReaderHostProps {
     },
   ) => void;
   handleOpenQuoteShare: (payload: QuoteSharePayload) => void;
+  onAdminEditDialogue?: (
+    chapterIndex: number,
+    sceneIndex: number,
+    dialogueIndex: number,
+  ) => void;
   hasSideLoadedNotes: boolean;
   sideLoadedHighlights: Highlight[];
   sideLoadedBookmarks: Bookmark[];
@@ -211,6 +217,7 @@ export function VisualStageReaderHost({
   syncTouchSelectionUI,
   handleDialogueWordDoubleClick,
   handleOpenQuoteShare,
+  onAdminEditDialogue,
   hasSideLoadedNotes,
   sideLoadedHighlights,
   sideLoadedBookmarks,
@@ -1224,6 +1231,26 @@ export function VisualStageReaderHost({
                                 >
                                   <History className="w-4 h-4" />
                                 </Button>
+                                {onAdminEditDialogue && (
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-amber-500/40 text-amber-200 hover:text-white hover:bg-[#2a2119] hover:border-amber-400/70 transition-colors rounded-none"
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onPointerUp={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onAdminEditDialogue(
+                                        currentChapterIndex,
+                                        currentSceneIndex,
+                                        currentDialogueIndex,
+                                      );
+                                    }}
+                                    title="Edit Dialogue / Reassign Character (Admin)"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </Button>
+                                )}
                               </>
                             )}
                             {isAudioEnabled && (
@@ -1264,6 +1291,26 @@ export function VisualStageReaderHost({
                             >
                               Narrator
                             </div>
+                            {isAdmin && onAdminEditDialogue && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 shrink-0 bg-[#1a140f]/85 backdrop-blur-md border border-amber-500/40 text-amber-200 hover:text-white hover:bg-[#2a2119] hover:border-amber-400/70 transition-colors rounded-none"
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onPointerUp={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onAdminEditDialogue(
+                                    currentChapterIndex,
+                                    currentSceneIndex,
+                                    currentDialogueIndex,
+                                  );
+                                }}
+                                title="Edit Dialogue / Reassign Character (Admin)"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </Button>
+                            )}
                             {isAudioEnabled &&
                               user?.email === "jwalter1@gmail.com" && (
                                 <Button

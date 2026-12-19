@@ -142,6 +142,15 @@ import {
 } from "./services/translationService";
 import { getPromptOnExitReading } from "./services/shelfService";
 import { ExitReadingShelfModal } from "./components/ExitReadingShelfModal";
+import {
+  AdminEditDialogueModal,
+  type AdminEditDialogueSavePayload,
+  type AdminEditDialogueTarget,
+} from "./components/AdminEditDialogueModal";
+import {
+  AdminPendingEditsBar,
+  type PendingAdminDialogueEdit,
+} from "./components/AdminPendingEditsBar";
 import { TitlePageMoveToShelfMenu } from "./components/TitlePageMoveToShelfMenu";
 import { NovelLanding } from "./components/NovelLanding";
 import {
@@ -220,6 +229,7 @@ import { useDialoguePageDirection } from "./components/DialoguePageTurn";
 import {
   getCachedNovelData,
   getNovelData,
+  invalidateClientNovelCache,
   isWindowUnloading,
   NOVELS_METADATA,
   OfflineBookUnavailableError,
@@ -262,7 +272,7 @@ import {
   getSoundscapeShortLabel,
 } from "./services/soundscapeService";
 import { renderAtmosphereIcon } from "./components/AmbientAtmosphereSelector";
-import { Novel, NovelMetadata, BookVersion } from "./types";
+import { Novel, NovelMetadata, BookVersion, DialogueLine } from "./types";
 import {
   usePinnedElevenLabsVoices,
   replacePinnedElevenLabsVoices,
@@ -1014,6 +1024,16 @@ export default function App() {
   });
 
   const [exitReadingShelfNovel, setExitReadingShelfNovel] = useState<NovelMetadata | null>(null);
+  const [adminEditDialogueTarget, setAdminEditDialogueTarget] =
+    useState<AdminEditDialogueTarget | null>(null);
+  const [pendingAdminEditsByScope, setPendingAdminEditsByScope] = useState<
+    Record<string, Record<string, PendingAdminDialogueEdit>>
+  >({});
+  const [isCommittingAdminEdits, setIsCommittingAdminEdits] = useState(false);
+  const [adminCommitError, setAdminCommitError] = useState<string | null>(null);
+  const [adminCommitSuccessMsg, setAdminCommitSuccessMsg] = useState<string | null>(
+    null,
+  );
   const pendingAfterExitShelfRef = useRef<(() => void) | null>(null);
   const suppressNextExitShelfPromptRef = useRef(false);
   const [isNavigatingToLanding, setIsNavigatingToLanding] = useState(false);
@@ -9070,6 +9090,299 @@ Keep the response concise and formatted with markdown.`;
     return () => window.cancelAnimationFrame(rafId);
   }, [selectedNovelId, isMenuOpen, isLandingVisible, shouldKeepLandingMounted]);
 
+  const activeAdminEditScopeKey = selectedNovelId
+    ? `${selectedNovelId}:${activeBookVersion}`
+    : "";
+
+  const activePendingAdminEdits = useMemo<PendingAdminDialogueEdit[]>(() => {
+    if (!activeAdminEditScopeKey) return [];
+    const bucket = pendingAdminEditsByScope[activeAdminEditScopeKey];
+    if (!bucket) return [];
+    return Object.values(bucket).sort(
+      (a, b) =>
+        a.chapterIndex - b.chapterIndex ||
+        a.sceneIndex - b.sceneIndex ||
+        a.dialogueIndex - b.dialogueIndex,
+    );
+  }, [activeAdminEditScopeKey, pendingAdminEditsByScope]);
+
+  const totalPendingAdminEditCount = useMemo(
+    () =>
+      Object.values(pendingAdminEditsByScope).reduce(
+        (sum, bucket) => sum + Object.keys(bucket).length,
+        0,
+      ),
+    [pendingAdminEditsByScope],
+  );
+
+  useEffect(() => {
+    if (!isAdmin || totalPendingAdminEditCount === 0) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [isAdmin, totalPendingAdminEditCount]);
+
+  useEffect(() => {
+    if (!adminCommitSuccessMsg) return;
+    const timer = window.setTimeout(() => setAdminCommitSuccessMsg(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [adminCommitSuccessMsg]);
+
+  const handleOpenAdminEditDialogue = useCallback(
+    (chapterIndex: number, sceneIndex: number, dialogueIndex: number) => {
+      if (!isAdmin || !novel) return;
+      const targetChapter = novel.chapters?.[chapterIndex];
+      const targetScene = targetChapter?.scenes?.[sceneIndex];
+      const targetDialogue = targetScene?.dialogue?.[dialogueIndex];
+      if (!targetDialogue) return;
+      handleStopAudio();
+      setAdminCommitError(null);
+      setAdminEditDialogueTarget({
+        chapterIndex,
+        sceneIndex,
+        dialogueIndex,
+        chapterTitle: targetChapter?.title,
+        sceneTitle: targetScene?.title,
+        dialogue: targetDialogue,
+      });
+    },
+    [isAdmin, novel, handleStopAudio],
+  );
+
+  const handleStageAdminDialogueEdit = useCallback(
+    (payload: AdminEditDialogueSavePayload) => {
+      if (!isAdmin || !selectedNovelId || !novel) return;
+      const ch = novel.chapters?.[payload.chapterIndex];
+      const sc = ch?.scenes?.[payload.sceneIndex];
+      const currentLine = sc?.dialogue?.[payload.dialogueIndex];
+      if (!ch || !sc || !currentLine) return;
+
+      const updatedLine: DialogueLine = { ...currentLine, text: payload.text.trim() };
+      if (payload.characterId && payload.characterId.toLowerCase() !== "narrator") {
+        updatedLine.characterId = payload.characterId;
+      } else {
+        delete updatedLine.characterId;
+      }
+      if (payload.emotion && payload.emotion.trim()) {
+        updatedLine.emotion = payload.emotion.trim();
+      } else {
+        delete updatedLine.emotion;
+      }
+      if (payload.modernText !== undefined) {
+        if (payload.modernText && payload.modernText.trim()) {
+          updatedLine.modernText = payload.modernText.trim();
+        } else {
+          delete updatedLine.modernText;
+        }
+      }
+
+      const scopeKey = `${selectedNovelId}:${activeBookVersion}`;
+      const blockKey = `${payload.chapterIndex}:${payload.sceneIndex}:${payload.dialogueIndex}`;
+
+      // Immediately update the live reader view
+      setNovel((prev) => {
+        if (!prev || prev.metadata?.id !== selectedNovelId) return prev;
+        const prevCh = prev.chapters?.[payload.chapterIndex];
+        const prevSc = prevCh?.scenes?.[payload.sceneIndex];
+        if (!prevCh || !prevSc || !prevSc.dialogue?.[payload.dialogueIndex]) return prev;
+        const nextDialogue = prevSc.dialogue.slice();
+        nextDialogue[payload.dialogueIndex] = updatedLine;
+        const nextScenes = prevCh.scenes.slice();
+        nextScenes[payload.sceneIndex] = { ...prevSc, dialogue: nextDialogue };
+        const nextChapters = prev.chapters.slice();
+        nextChapters[payload.chapterIndex] = { ...prevCh, scenes: nextScenes };
+        return { ...prev, chapters: nextChapters };
+      });
+
+      // Stage in pending edits map, preserving the true pre-edit originalLine
+      setPendingAdminEditsByScope((prev) => {
+        const existingBucket = prev[scopeKey] || {};
+        const existingEntry = existingBucket[blockKey];
+        const trueOriginal = existingEntry ? existingEntry.originalLine : currentLine;
+
+        const isBackToOriginal =
+          (trueOriginal.characterId ?? null) === (updatedLine.characterId ?? null) &&
+          trueOriginal.text === updatedLine.text &&
+          (trueOriginal.emotion ?? null) === (updatedLine.emotion ?? null) &&
+          (trueOriginal.modernText ?? null) === (updatedLine.modernText ?? null);
+
+        const nextBucket = { ...existingBucket };
+        if (isBackToOriginal) {
+          delete nextBucket[blockKey];
+        } else {
+          nextBucket[blockKey] = {
+            key: blockKey,
+            chapterIndex: payload.chapterIndex,
+            sceneIndex: payload.sceneIndex,
+            dialogueIndex: payload.dialogueIndex,
+            chapterTitle: ch.title,
+            sceneTitle: sc.title,
+            originalLine: trueOriginal,
+            updatedLine,
+          };
+        }
+
+        const nextAll = { ...prev };
+        if (Object.keys(nextBucket).length === 0) {
+          delete nextAll[scopeKey];
+        } else {
+          nextAll[scopeKey] = nextBucket;
+        }
+        return nextAll;
+      });
+
+      setAdminCommitError(null);
+      setAdminCommitSuccessMsg(null);
+      handleStopAudio();
+    },
+    [isAdmin, selectedNovelId, novel, activeBookVersion, setNovel, handleStopAudio],
+  );
+
+  const handleRevertAdminDialogueEdit = useCallback(
+    (blockKey: string) => {
+      if (!selectedNovelId || !activeAdminEditScopeKey) return;
+      const entry = pendingAdminEditsByScope[activeAdminEditScopeKey]?.[blockKey];
+      if (!entry) return;
+
+      setNovel((prev) => {
+        if (!prev || prev.metadata?.id !== selectedNovelId) return prev;
+        const ch = prev.chapters?.[entry.chapterIndex];
+        const sc = ch?.scenes?.[entry.sceneIndex];
+        if (!ch || !sc || !sc.dialogue?.[entry.dialogueIndex]) return prev;
+        const nextDialogue = sc.dialogue.slice();
+        nextDialogue[entry.dialogueIndex] = entry.originalLine;
+        const nextScenes = ch.scenes.slice();
+        nextScenes[entry.sceneIndex] = { ...sc, dialogue: nextDialogue };
+        const nextChapters = prev.chapters.slice();
+        nextChapters[entry.chapterIndex] = { ...ch, scenes: nextScenes };
+        return { ...prev, chapters: nextChapters };
+      });
+
+      setPendingAdminEditsByScope((prev) => {
+        const bucket = prev[activeAdminEditScopeKey];
+        if (!bucket || !bucket[blockKey]) return prev;
+        const nextBucket = { ...bucket };
+        delete nextBucket[blockKey];
+        const nextAll = { ...prev };
+        if (Object.keys(nextBucket).length === 0) {
+          delete nextAll[activeAdminEditScopeKey];
+        } else {
+          nextAll[activeAdminEditScopeKey] = nextBucket;
+        }
+        return nextAll;
+      });
+      setAdminCommitError(null);
+      handleStopAudio();
+    },
+    [selectedNovelId, activeAdminEditScopeKey, pendingAdminEditsByScope, setNovel, handleStopAudio],
+  );
+
+  const handleDiscardAllAdminDialogueEdits = useCallback(() => {
+    if (!selectedNovelId || !activeAdminEditScopeKey) return;
+    const bucket = pendingAdminEditsByScope[activeAdminEditScopeKey];
+    if (!bucket) return;
+    const entries = Object.values(bucket);
+    if (entries.length === 0) return;
+
+    setNovel((prev) => {
+      if (!prev || prev.metadata?.id !== selectedNovelId) return prev;
+      const nextChapters = prev.chapters.slice();
+      for (const entry of entries) {
+        const ch = nextChapters[entry.chapterIndex];
+        const sc = ch?.scenes?.[entry.sceneIndex];
+        if (!ch || !sc || !sc.dialogue?.[entry.dialogueIndex]) continue;
+        const nextDialogue = sc.dialogue.slice();
+        nextDialogue[entry.dialogueIndex] = entry.originalLine;
+        const nextScenes = ch.scenes.slice();
+        nextScenes[entry.sceneIndex] = { ...sc, dialogue: nextDialogue };
+        nextChapters[entry.chapterIndex] = { ...ch, scenes: nextScenes };
+      }
+      return { ...prev, chapters: nextChapters };
+    });
+
+    setPendingAdminEditsByScope((prev) => {
+      const nextAll = { ...prev };
+      delete nextAll[activeAdminEditScopeKey];
+      return nextAll;
+    });
+    setAdminCommitError(null);
+    handleStopAudio();
+  }, [selectedNovelId, activeAdminEditScopeKey, pendingAdminEditsByScope, setNovel, handleStopAudio]);
+
+  const handleCommitAdminDialogueEdits = useCallback(async () => {
+    if (
+      !isAdmin ||
+      !selectedNovelId ||
+      !activeAdminEditScopeKey ||
+      activePendingAdminEdits.length === 0 ||
+      isCommittingAdminEdits
+    ) {
+      return;
+    }
+
+    setIsCommittingAdminEdits(true);
+    setAdminCommitError(null);
+    try {
+      const res = await fetch(
+        `/api/admin/novels/${encodeURIComponent(selectedNovelId)}/dialogue`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            version: activeBookVersion,
+            edits: activePendingAdminEdits.map((item) => ({
+              chapterIndex: item.chapterIndex,
+              sceneIndex: item.sceneIndex,
+              dialogueIndex: item.dialogueIndex,
+              characterId: item.updatedLine.characterId ?? null,
+              text: item.updatedLine.text,
+              emotion: item.updatedLine.emotion ?? null,
+              ...(item.updatedLine.modernText !== undefined ||
+              item.originalLine.modernText !== undefined
+                ? { modernText: item.updatedLine.modernText ?? null }
+                : {}),
+            })),
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(
+          data?.message || data?.error || `Commit failed (HTTP ${res.status}).`,
+        );
+      }
+
+      const appliedCount =
+        typeof data.appliedCount === "number"
+          ? data.appliedCount
+          : activePendingAdminEdits.length;
+
+      setPendingAdminEditsByScope((prev) => {
+        const nextAll = { ...prev };
+        delete nextAll[activeAdminEditScopeKey];
+        return nextAll;
+      });
+      invalidateClientNovelCache(selectedNovelId);
+      setAdminCommitSuccessMsg(
+        `Committed ${appliedCount} ${appliedCount === 1 ? "edit" : "edits"} to ${activeBookVersion} edition.`,
+      );
+    } catch (err: any) {
+      setAdminCommitError(err?.message || "Failed to commit dialogue changes.");
+    } finally {
+      setIsCommittingAdminEdits(false);
+    }
+  }, [
+    isAdmin,
+    selectedNovelId,
+    activeAdminEditScopeKey,
+    activePendingAdminEdits,
+    isCommittingAdminEdits,
+    activeBookVersion,
+  ]);
+
   const renderActiveBookView = () => {
     if (!selectedNovelId || !novel) return null;
 
@@ -10261,6 +10574,7 @@ Keep the response concise and formatted with markdown.`;
         handleCopyHighlight={handleCopyHighlight}
         handleShareHighlightQuote={handleShareHighlightQuote}
         handleAddHighlightToVocab={handleAddHighlightToVocab}
+        onAdminEditDialogue={isAdmin ? handleOpenAdminEditDialogue : undefined}
       />
     );
   }
@@ -10332,6 +10646,7 @@ Keep the response concise and formatted with markdown.`;
       handleCopyHighlight={handleCopyHighlight}
       handleShareHighlightQuote={handleShareHighlightQuote}
       handleAddHighlightToVocab={handleAddHighlightToVocab}
+      onAdminEditDialogue={isAdmin ? handleOpenAdminEditDialogue : undefined}
     />
   );
   };
@@ -10762,6 +11077,55 @@ Keep the response concise and formatted with markdown.`;
           }
         }}
       />
+      {isAdmin && (
+        <>
+          <AdminEditDialogueModal
+            target={adminEditDialogueTarget}
+            version={activeBookVersion}
+            characters={characters}
+            hasModernEnglish={Boolean(
+              novel?.metadata?.hasModernEnglish || isShakespeareWork,
+            )}
+            isDarkMode={isDarkMode}
+            hasStagedEdit={Boolean(
+              adminEditDialogueTarget &&
+                activeAdminEditScopeKey &&
+                pendingAdminEditsByScope[activeAdminEditScopeKey]?.[
+                  `${adminEditDialogueTarget.chapterIndex}:${adminEditDialogueTarget.sceneIndex}:${adminEditDialogueTarget.dialogueIndex}`
+                ],
+            )}
+            onRevertBlock={
+              adminEditDialogueTarget
+                ? () =>
+                    handleRevertAdminDialogueEdit(
+                      `${adminEditDialogueTarget.chapterIndex}:${adminEditDialogueTarget.sceneIndex}:${adminEditDialogueTarget.dialogueIndex}`,
+                    )
+                : undefined
+            }
+            onClose={() => setAdminEditDialogueTarget(null)}
+            onSave={handleStageAdminDialogueEdit}
+          />
+          {!isLandingVisible && !isMenuOpen && (
+            <AdminPendingEditsBar
+              edits={activePendingAdminEdits}
+              version={activeBookVersion}
+              characters={characters}
+              isDarkMode={isDarkMode}
+              isCommitting={isCommittingAdminEdits}
+              commitError={adminCommitError}
+              commitSuccessMessage={adminCommitSuccessMsg}
+              onJumpAndEdit={(cIdx, sIdx, dIdx) => {
+                handleQuickJumpTo(cIdx, sIdx, dIdx);
+                handleOpenAdminEditDialogue(cIdx, sIdx, dIdx);
+              }}
+              onRevertEdit={handleRevertAdminDialogueEdit}
+              onDiscardAll={handleDiscardAllAdminDialogueEdits}
+              onCommitAll={() => void handleCommitAdminDialogueEdits()}
+              onDismissNotice={() => setAdminCommitSuccessMsg(null)}
+            />
+          )}
+        </>
+      )}
     </AppDomainProvider>
   );
 }

@@ -17,6 +17,7 @@ import {
   Share2,
   MoreHorizontal,
   X,
+  Pencil,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Character, DialogueLine, Scene } from "../types";
@@ -100,6 +101,11 @@ export interface StackedRowHandlers {
     text: string,
     speakerName: string,
     chapterIndex: number,
+  ) => void;
+  onAdminEditDialogue?: (
+    chapterIndex: number,
+    sceneIndex: number,
+    dialogueIndex: number,
   ) => void;
   onWordDoubleClick?: (params: {
     element: HTMLElement;
@@ -877,6 +883,26 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                   <span className="truncate max-w-full">{t("share")}</span>
                 </button>
               )}
+
+              {handlersRef.current?.onAdminEditDialogue && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsOptionsOpen(false);
+                    handlersRef.current?.onAdminEditDialogue?.(cIdx, sIdx, dIdx);
+                  }}
+                  className={cn(
+                    "min-h-[44px] px-1.5 py-1.5 border flex flex-col items-center justify-center gap-1 text-[10px] font-medium leading-none touch-manipulation cursor-pointer transition-colors",
+                    isDarkMode
+                      ? "border-amber-500/45 bg-amber-500/12 text-amber-200 active:bg-amber-500/20"
+                      : "border-amber-700/45 bg-amber-100/80 text-[#5c3208]",
+                  )}
+                >
+                  <Pencil className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-full">Edit</span>
+                </button>
+              )}
             </div>
 
             {/* Desktop expandable passage options row directly below ... */}
@@ -1094,6 +1120,27 @@ export const StackedDialogueRow: React.FC<StackedDialogueRowProps> = React.memo(
                 >
                   <Share2 className="w-3 h-3 shrink-0" />
                   <span>{t("share")}</span>
+                </button>
+              )}
+
+              {handlersRef.current?.onAdminEditDialogue && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsOptionsOpen(false);
+                    handlersRef.current?.onAdminEditDialogue?.(cIdx, sIdx, dIdx);
+                  }}
+                  title="Edit text or reassign speaker (Admin)"
+                  className={cn(
+                    "h-7 px-2.5 border inline-flex items-center gap-1.5 text-[11px] font-medium leading-none cursor-pointer transition-colors",
+                    isDarkMode
+                      ? "border-amber-500/45 bg-amber-500/12 text-amber-200 hover:bg-amber-500/20 hover:border-amber-400/60"
+                      : "border-amber-700/45 bg-amber-100/80 text-[#5c3208] hover:bg-amber-200/80",
+                  )}
+                >
+                  <Pencil className="w-3 h-3 shrink-0" />
+                  <span>Edit / Reassign</span>
                 </button>
               )}
             </div>

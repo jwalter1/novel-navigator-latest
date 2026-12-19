@@ -34,6 +34,7 @@ import { isIntroPagePath, renderIntroPageShell } from "./server/introPageSeo.ts"
 import { registerQuoteShareRoutes } from "./server/quoteShareCardStore.ts";
 import { registerFacebookDataDeletionRoutes } from "./server/facebookDataDeletion.ts";
 import { registerUserAndBookDataRoutes } from "./server/userAndBookDataRoutes.ts";
+import { registerAdminDialogueRoutes } from "./server/adminDialogueRoutes.ts";
 import { registerImageGenerationRoutes } from "./server/imageGenerationRoutes.ts";
 import {
   addTitleAndAuthorToNovelCover,
@@ -1887,6 +1888,15 @@ async function startServer() {
     invalidateS3CoverCache,
     setCachedS3Cover,
     invalidateNovelAssetsBundleCache,
+    catalogDeps: staticCatalogDeps,
+  });
+
+  // Admin single-dialogue correction & character reassignment route
+  // (registered after /api/admin requireAdminMiddleware)
+  registerAdminDialogueRoutes(app, {
+    getS3Client,
+    getS3Bucket: () => process.env.AWS_S3_BUCKET_NAME,
+    invalidateS3NovelDataCache,
     catalogDeps: staticCatalogDeps,
   });
 
