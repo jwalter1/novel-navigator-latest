@@ -324,7 +324,25 @@
         }, 4000);
       })();
     </script>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Crawlable fallback content for Googlebot / AdsBot; replaced by React on mount -->
+      <main style="max-width:720px;margin:0 auto;padding:32px 24px;font-family:Georgia,serif;color:#ece6dd">
+        <h1>Novel Navigator — Classic Literature and More</h1>
+        <p>
+          Novel Navigator is an immersive visual novel experience that follows the exact text of
+          classic novels, pairing every chapter with illustrated scenes, character sprites,
+          atmospheric backgrounds, music and narration.
+        </p>
+        <p>
+          Browse a growing library of public-domain classics, read at your own pace, and pick up
+          right where you left off on any device.
+        </p>
+        <nav aria-label="Site">
+          <a href="/marketing">About</a> · <a href="/support">Support</a> ·
+          <a href="/privacy">Privacy Policy</a>
+        </nav>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
