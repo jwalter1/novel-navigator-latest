@@ -136,27 +136,25 @@ function makeRequest(
 }
 
 /**
- * Calls ElevenLabs TTS API to generate audio
+ * Calls ElevenLabs TTS API to generate audio using the same `eleven_v4` model
+ * and voice settings as the main reader (`server/elevenLabsTtsRoutes.ts`).
  */
 async function generateAudioViaElevenLabs(
   text: string,
   voiceId: string,
-  voiceSpeed: number = 1.0,
 ): Promise<Buffer | null> {
   try {
-    const clampedSpeed = Math.max(0.7, Math.min(1.2, voiceSpeed));
-    console.log(`  🎙️  Generating audio (${clampedSpeed}x): "${text.substring(0, 60)}..."`);
+    console.log(`  🎙️  Generating audio (eleven_v4): "${text.substring(0, 60)}..."`);
 
     const response = await makeRequest(
       "POST",
       `${ELEVENLABS_API_URL}/text-to-speech/${voiceId}`,
       {
         text,
-        model_id: "eleven_flash_v2_5",
+        model_id: "eleven_v4",
         voice_settings: {
           stability: 0.5,
           similarity_boost: 0.75,
-          speed: clampedSpeed,
         },
       },
       true, // isBinary = true for audio response
@@ -248,7 +246,6 @@ async function generateAllNarrations() {
         const audioBuffer = await generateAudioViaElevenLabs(
           segment.text,
           segment.elevenlabsVoiceId,
-          segment.voiceSpeed ?? 1.0,
         );
 
         if (audioBuffer) {

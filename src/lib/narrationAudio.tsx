@@ -72,7 +72,7 @@ export function getVideoNarrations(videoId: string): NarrationSegment[] {
   const videoData = manifest[videoId];
   if (!videoData || !Array.isArray(videoData.narrations)) return [];
 
-  const version = videoData.audioVersion || 'timed2';
+  const version = videoData.audioVersion || 'v4timed1';
   return videoData.narrations.map((seg) => {
     const s3Key = `backgrounds/intro-narration/${seg.id}.mp3`;
     const fallbackAudioUrl = `/api/s3/get?key=${encodeURIComponent(s3Key)}&v=${encodeURIComponent(version)}`;

@@ -2,15 +2,14 @@
   "stacked-continuous-reading": {
     "title": "Continuous Stacked Reading with Audio, Auto-Scroll, Companion & Cast Map",
     "videoSrc": "/videos/intro/stacked-continuous-reading.mp4",
-    "audioVersion": "timed2",
+    "audioVersion": "v4timed1",
     "narrations": [
       {
         "id": "stk-1",
         "startSec": 0,
         "endSec": 5.6,
-        "text": "Read continuously in Light Mode Stacked View with hands-free Auto-Scroll and Auto-Next.",
+        "text": "Read continuously in Stacked View with hands-free Auto-Scroll and Auto-Next.",
         "durationSec": 5.6,
-        "voiceSpeed": 1.05,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -19,7 +18,6 @@
         "endSec": 12.2,
         "text": "Open any passage menu and click Highlight to save favorite lines in warm gold.",
         "durationSec": 6.6,
-        "voiceSpeed": 1.05,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -28,7 +26,6 @@
         "endSec": 18.4,
         "text": "Turn any passage into a formatted literary quote card ready to download or share.",
         "durationSec": 6.2,
-        "voiceSpeed": 1.05,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -37,7 +34,6 @@
         "endSec": 28.4,
         "text": "Open Companion from the toolbar to ask about irony, themes, or historical context—grounded in the exact chapter and passage you are reading.",
         "durationSec": 10,
-        "voiceSpeed": 1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -46,7 +42,6 @@
         "endSec": 32.5,
         "text": "Tap any speaker portrait inline for their full dossier.",
         "durationSec": 4.1,
-        "voiceSpeed": 1.08,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -55,7 +50,6 @@
         "endSec": 46.77,
         "text": "Switch directly from any character dossier into the interactive Relationship Map to trace how every family, romantic, and social tie in the novel connects.",
         "durationSec": 14.27,
-        "voiceSpeed": 1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       }
     ]
@@ -63,7 +57,7 @@
   "library-discovery": {
     "title": "Interactive 3D Flip Covers, Library Filters & Universal Search",
     "videoSrc": "/videos/intro/library-discovery.mp4",
-    "audioVersion": "timed2",
+    "audioVersion": "v4timed1",
     "narrations": [
       {
         "id": "lib-1",
@@ -71,7 +65,6 @@
         "endSec": 2.6,
         "text": "Switch to Visual Covers view.",
         "durationSec": 2.6,
-        "voiceSpeed": 1.12,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -80,16 +73,14 @@
         "endSec": 8.6,
         "text": "Hover any cover to flip it in 3D and read its inside-flap premise.",
         "durationSec": 6,
-        "voiceSpeed": 1.05,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
         "id": "lib-3",
         "startSec": 8.6,
         "endSec": 12.6,
-        "text": "Search every book, verse, character, and highlight at once.",
+        "text": "Search every book, verse, and character at once.",
         "durationSec": 4,
-        "voiceSpeed": 1.08,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -98,7 +89,6 @@
         "endSec": 24.44,
         "text": "Every Title Page lets you pick Unabridged or Abridged, launch Visual Stage or Stacked Reading View, and inspect Dramatis Personae or Relationship Maps.",
         "durationSec": 11.84,
-        "voiceSpeed": 1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       }
     ]
@@ -106,33 +96,30 @@
   "genesis-visual-stage": {
     "title": "The Book of Genesis: Visual Stage & Stacked Reading View",
     "videoSrc": "/videos/intro/genesis-visual-stage.mp4",
-    "audioVersion": "timed2",
+    "audioVersion": "v4timed1",
     "narrations": [
       {
         "id": "gen-1",
         "startSec": 0,
         "endSec": 4,
-        "text": "Genesis chapter one pairs verbatim Scripture with illustrated scenes.",
+        "text": "Genesis pairs Scripture with illustrated scenes.",
         "durationSec": 4,
-        "voiceSpeed": 1.08,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
         "id": "gen-2",
         "startSec": 4,
         "endSec": 9.2,
-        "text": "Step verse by verse as artwork transitions seamlessly from Creation into Eden.",
+        "text": "Step verse by verse as artwork flows from Creation into Eden.",
         "durationSec": 5.2,
-        "voiceSpeed": 1.05,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
         "id": "gen-3",
         "startSec": 9.2,
         "endSec": 13.5,
-        "text": "Switch to Stacked View anytime for smooth, continuous book scrolling.",
+        "text": "Switch to Stacked View for continuous book scrolling.",
         "durationSec": 4.3,
-        "voiceSpeed": 1.08,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -141,7 +128,6 @@
         "endSec": 29.8,
         "text": "Every passage row in Stacked Reading View keeps inline Read Here narration, highlights, bookmarks, and quick-explain study tools right at your fingertips.",
         "durationSec": 16.3,
-        "voiceSpeed": 1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       }
     ]
@@ -149,15 +135,14 @@
   "hamlet-modern-english": {
     "title": "Shakespeare’s Hamlet: Elsinore Stage, Modern English & 16 Languages",
     "videoSrc": "/videos/intro/hamlet-modern-english.mp4",
-    "audioVersion": "timed2",
+    "audioVersion": "v4timed1",
     "narrations": [
       {
         "id": "ham-1",
         "startSec": 0,
         "endSec": 4,
-        "text": "Read Shakespeare’s original First Folio verse at Elsinore.",
+        "text": "Read Shakespeare’s First Folio verse at Elsinore.",
         "durationSec": 4,
-        "voiceSpeed": 1.08,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -166,16 +151,14 @@
         "endSec": 9.8,
         "text": "The Modern English companion stays locked in sync for each passage or scene.",
         "durationSec": 5.8,
-        "voiceSpeed": 1.05,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
         "id": "ham-3",
         "startSec": 9.8,
         "endSec": 11.84,
-        "text": "Translate across sixteen languages.",
+        "text": "Sixteen languages.",
         "durationSec": 2.04,
-        "voiceSpeed": 1.15,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       }
     ]
@@ -183,7 +166,7 @@
   "characters-dossier-and-map": {
     "title": "Character Dossier (Dramatis Personae) & Relationship Map",
     "videoSrc": "/videos/intro/characters-dossier-and-map.mp4",
-    "audioVersion": "timed2",
+    "audioVersion": "v4timed1",
     "narrations": [
       {
         "id": "char-1",
@@ -191,16 +174,14 @@
         "endSec": 4.5,
         "text": "Click any speaker portrait inline to inspect the illustrated cast.",
         "durationSec": 4.5,
-        "voiceSpeed": 1.08,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
         "id": "char-2",
         "startSec": 4.5,
         "endSec": 12.5,
-        "text": "Select Elizabeth Bennet, Mr. Darcy, or Mrs. Bennet to inspect their painted portrait, temperament, and literary role.",
+        "text": "Select any character to inspect their painted portrait, temperament, and literary role.",
         "durationSec": 8,
-        "voiceSpeed": 1.02,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -209,7 +190,6 @@
         "endSec": 20.17,
         "text": "Switch to the Relationship Map and click any portrait node to spotlight family, romantic, and rival ties.",
         "durationSec": 7.67,
-        "voiceSpeed": 1.02,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       }
     ]
@@ -217,24 +197,22 @@
   "study-and-offline": {
     "title": "Pride & Prejudice: Pemberley Stage, Settings, Companion & Offline",
     "videoSrc": "/videos/intro/study-and-offline.mp4",
-    "audioVersion": "timed2",
+    "audioVersion": "v4timed1",
     "narrations": [
       {
         "id": "std-1",
         "startSec": 0,
         "endSec": 3.4,
-        "text": "Read Jane Austen in warm Regency light.",
+        "text": "Read Jane Austen in warm light.",
         "durationSec": 3.4,
-        "voiceSpeed": 1.1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
         "id": "std-2",
         "startSec": 3.4,
         "endSec": 7.4,
-        "text": "Customize typography, themes, pacing, and ambient soundscapes.",
+        "text": "Tune typography, themes, and soundscapes.",
         "durationSec": 4,
-        "voiceSpeed": 1.1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -243,7 +221,6 @@
         "endSec": 10.8,
         "text": "Ask the spoiler-aware Companion about this scene.",
         "durationSec": 3.4,
-        "voiceSpeed": 1.1,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       },
       {
@@ -252,7 +229,6 @@
         "endSec": 17.4,
         "text": "Download entire classics locally so books, bookmarks, and highlights stay ready offline.",
         "durationSec": 6.6,
-        "voiceSpeed": 1.02,
         "elevenlabsVoiceId": "VzzQxirNxoUBjt9JX9x1"
       }
     ]
