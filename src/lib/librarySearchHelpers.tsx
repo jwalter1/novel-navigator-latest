@@ -567,7 +567,12 @@ export function renderPlainHighlight(
   return renderRanges(text, ranges, isDarkMode);
 }
 
-export function scoreBookMatch(book: NovelMetadata, cleanQuery: string, terms: string[]): number {
+export function scoreBookMatch(
+  book: NovelMetadata,
+  cleanQuery: string,
+  terms: string[],
+  extraSearchableTexts?: Array<string | null | undefined>,
+): number {
   const titleLower = foldAccents(book.title).toLowerCase();
   const authorLower = foldAccents(book.author).toLowerCase();
   const yearLower = (book.year || '').toLowerCase();
@@ -578,7 +583,13 @@ export function scoreBookMatch(book: NovelMetadata, cleanQuery: string, terms: s
   const moodLower = foldAccents(
     Array.isArray(book.mood) ? book.mood.join(' ') : book.mood || '',
   ).toLowerCase();
-  const combined = `${titleLower} ${authorLower} ${yearLower} ${genreLower} ${moodLower} ${descLower}`;
+  const extraLowerList = (extraSearchableTexts || [])
+    .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+    .map((t) => foldAccents(t).toLowerCase());
+  const extraTitleLower = extraLowerList[0] || '';
+  const combined = `${titleLower} ${authorLower} ${yearLower} ${genreLower} ${moodLower} ${descLower}${
+    extraLowerList.length > 0 ? ` ${extraLowerList.join(' ')}` : ''
+  }`;
 
   if (terms.length === 0) return 0;
 
@@ -590,7 +601,7 @@ export function scoreBookMatch(book: NovelMetadata, cleanQuery: string, terms: s
     // Allow 1-edit typo tolerance on title/author words >= 5 chars
     if (term.length >= 5) {
       if (!titleAuthorWords) {
-        titleAuthorWords = `${titleLower} ${authorLower}`
+        titleAuthorWords = `${titleLower} ${authorLower} ${extraTitleLower}`
           .split(/[^a-z0-9]+/)
           .filter((w) => w.length >= 4);
       }
@@ -604,16 +615,25 @@ export function scoreBookMatch(book: NovelMetadata, cleanQuery: string, terms: s
   }
 
   let score = fuzzyBonus;
-  if (titleLower === cleanQuery) score += 100;
-  else if (titleLower.startsWith(cleanQuery)) score += 70;
-  else if (titleLower.includes(cleanQuery)) score += 50;
+  if (titleLower === cleanQuery || (extraTitleLower && extraTitleLower === cleanQuery)) score += 100;
+  else if (
+    titleLower.startsWith(cleanQuery) ||
+    (extraTitleLower && extraTitleLower.startsWith(cleanQuery))
+  ) {
+    score += 70;
+  } else if (
+    titleLower.includes(cleanQuery) ||
+    (extraTitleLower && extraTitleLower.includes(cleanQuery))
+  ) {
+    score += 50;
+  }
 
   if (authorLower === cleanQuery) score += 60;
   else if (authorLower.startsWith(cleanQuery)) score += 40;
   else if (authorLower.includes(cleanQuery)) score += 30;
 
   for (const term of terms) {
-    if (titleLower.includes(term)) score += 15;
+    if (titleLower.includes(term) || (extraTitleLower && extraTitleLower.includes(term))) score += 15;
     if (authorLower.includes(term)) score += 10;
     if (genreLower.includes(term) || moodLower.includes(term)) score += 5;
     if (descLower.includes(term)) score += 2;

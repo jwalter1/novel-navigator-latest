@@ -16,9 +16,12 @@ import {
   Highlighter,
   Bookmark as BookmarkIcon,
   MessageSquare,
+  Languages,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { BookVersion, NovelMetadata } from '../types';
+import { useLanguage } from '../contexts/LanguageContext';
+import { getCachedPassageTranslation } from '../services/translationService';
 import { resolveBackendUrl } from '../lib/platform';
 import { resolveCoverThumbnail } from '../lib/resolutionUtils';
 import { CachedAsset } from './CachedAsset';
@@ -111,6 +114,8 @@ interface LibrarySearchApiResponse {
   scope: 'all' | 'characters' | 'chapters' | 'scenes' | 'text';
   didYouMean: string | null;
   autoCorrectedFrom: string | null;
+  translatedFromQuery?: string | null;
+  translatedQuery?: string | null;
   expandedTerms: string[];
   semanticUsed: boolean;
   characters: LibraryCharacterResultItem[];
@@ -258,8 +263,11 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const [fallbackBookmarks, setFallbackBookmarks] = useState<Bookmark[]>([]);
   const [bookChats, setBookChats] = useState<BookChatSession[]>([]);
 
+  const { language } = useLanguage();
   const [didYouMean, setDidYouMean] = useState<string | null>(null);
   const [autoCorrectedFrom, setAutoCorrectedFrom] = useState<string | null>(null);
+  const [translatedFromQuery, setTranslatedFromQuery] = useState<string | null>(null);
+  const [translatedQuery, setTranslatedQuery] = useState<string | null>(null);
   const [effectiveQuery, setEffectiveQuery] = useState('');
   const [expandedTerms, setExpandedTerms] = useState<string[]>([]);
   const [activePassageMode, setActivePassageMode] = useState<SearchModeOption>('keyword');
@@ -310,7 +318,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
   const exactOverride = skipAutoCorrectForQuery === trimmedQuery && trimmedQuery.length >= 2;
   const currentSearchKey =
     trimmedQuery.length >= 2
-      ? buildSearchKey(trimmedQuery, selectedAuthor, selectedNovelId, exactOverride)
+      ? `${language}|${buildSearchKey(trimmedQuery, selectedAuthor, selectedNovelId, exactOverride)}`
       : '';
   const activeServerScope = getServerScopeForTab(activeTab);
   const hasAllScopeForCurrentKey =
@@ -348,26 +356,47 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     return [...base].sort((a, b) => a.title.localeCompare(b.title));
   }, [effectiveNovels, selectedAuthor]);
 
-  // Instant client-side book matches (0ms latency, accent-insensitive + 1-edit typo tolerance)
+  // Instant client-side book matches (0ms latency, accent-insensitive + 1-edit typo tolerance + surface translations)
   const matchedBooks = useMemo(() => {
     if (!shouldMatchBooks) return [];
+    const normalizeQuery = (raw: string) =>
+      foldAccents(
+        raw
+          .replace(/[\u201C\u201D"]/g, '')
+          .replace(/\bOR\b/g, ' ')
+          .replace(/(?:^|\s)-\S+/g, ' ')
+          .trim(),
+      ).toLowerCase();
+
     const baseQuery =
       activeTab === 'all' && autoCorrectedFrom && effectiveQuery ? effectiveQuery : query;
-    const clean = foldAccents(
-      baseQuery
-        .replace(/[\u201C\u201D"]/g, '')
-        .replace(/\bOR\b/g, ' ')
-        .replace(/(?:^|\s)-\S+/g, ' ')
-        .trim(),
-    ).toLowerCase();
-    if (clean.length < 2) return [];
+    const clean = normalizeQuery(baseQuery);
+    const cleanTranslated =
+      translatedFromQuery && translatedQuery ? normalizeQuery(translatedQuery) : '';
+    if (clean.length < 2 && cleanTranslated.length < 2) return [];
+
     const terms = clean.split(/\s+/).filter(Boolean);
+    const translatedTerms = cleanTranslated ? cleanTranslated.split(/\s+/).filter(Boolean) : [];
 
     const scored: Array<{ book: NovelMetadata; score: number }> = [];
     for (const book of effectiveNovels) {
       if (selectedAuthor && book.author !== selectedAuthor) continue;
       if (selectedNovelId && book.id !== selectedNovelId) continue;
-      const score = scoreBookMatch(book, clean, terms);
+
+      const extraTexts =
+        language !== 'en'
+          ? [
+              getCachedPassageTranslation(language, book.title),
+              getCachedPassageTranslation(language, book.description || ''),
+            ]
+          : undefined;
+      const directScore =
+        clean.length >= 2 ? scoreBookMatch(book, clean, terms, extraTexts) : 0;
+      const translatedScore =
+        cleanTranslated.length >= 2
+          ? scoreBookMatch(book, cleanTranslated, translatedTerms)
+          : 0;
+      const score = Math.max(directScore, translatedScore);
       if (score > 0) {
         scored.push({ book, score });
       }
@@ -380,7 +409,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     effectiveNovels,
     query,
     autoCorrectedFrom,
+    translatedFromQuery,
+    translatedQuery,
     effectiveQuery,
+    language,
     selectedAuthor,
     selectedNovelId,
   ]);
@@ -418,7 +450,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     if (
       direct.length > 0 ||
       activeTab !== 'all' ||
-      !autoCorrectedFrom ||
+      !(autoCorrectedFrom || translatedFromQuery) ||
       !effectiveQuery ||
       effectiveQuery === query
     ) {
@@ -437,6 +469,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     activeTab,
     query,
     autoCorrectedFrom,
+    translatedFromQuery,
     effectiveQuery,
     effectiveHighlights,
     effectiveBookmarks,
@@ -457,7 +490,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     if (
       direct.length > 0 ||
       activeTab !== 'all' ||
-      !autoCorrectedFrom ||
+      !(autoCorrectedFrom || translatedFromQuery) ||
       !effectiveQuery ||
       effectiveQuery === query
     ) {
@@ -475,6 +508,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     activeTab,
     query,
     autoCorrectedFrom,
+    translatedFromQuery,
     effectiveQuery,
     bookChats,
     novelById,
@@ -592,6 +626,8 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     setHasMorePassages(false);
     setDidYouMean(null);
     setAutoCorrectedFrom(null);
+    setTranslatedFromQuery(null);
+    setTranslatedQuery(null);
     setEffectiveQuery('');
     setExpandedTerms([]);
     setActivePassageMode('keyword');
@@ -657,6 +693,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         if (opts.novelId) params.set('novelId', opts.novelId);
         if (opts.author) params.set('author', opts.author);
         if (opts.exact) params.set('exact', '1');
+        if (language !== 'en') params.set('lang', language);
 
         const searchUrl = resolveBackendUrl(`/api/library-search?${params.toString()}`);
         let res = await fetch(searchUrl, { signal: controller.signal });
@@ -744,7 +781,9 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         if (!opts.append) {
           setDidYouMean(data.didYouMean || null);
           setAutoCorrectedFrom(data.autoCorrectedFrom || null);
-          setEffectiveQuery(data.effectiveQuery || data.query);
+          setTranslatedFromQuery(data.translatedFromQuery || null);
+          setTranslatedQuery(data.translatedQuery || null);
+          setEffectiveQuery(data.effectiveQuery || data.translatedQuery || data.query);
           if (opts.scope === 'all' || opts.scope === 'text') {
             setExpandedTerms(Array.isArray(data.expandedTerms) ? data.expandedTerms : []);
           }
@@ -774,7 +813,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         }
       }
     },
-    [cancelSemanticStage, clearServerResults],
+    [cancelSemanticStage, clearServerResults, language],
   );
 
   // Explicit user-triggered semantic + literary query expansion search (never auto-fired on typing)
@@ -798,6 +837,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     });
     if (selectedNovelId) semParams.set('novelId', selectedNovelId);
     if (selectedAuthor) semParams.set('author', selectedAuthor);
+    if (language !== 'en') semParams.set('lang', language);
 
     try {
       const semRes = await fetch(
@@ -830,6 +870,11 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         setAutoCorrectedFrom((prev) => prev || semData.autoCorrectedFrom || null);
         setEffectiveQuery((prev) => prev || semData.effectiveQuery || semData.query);
       }
+      if (semData.translatedFromQuery && semData.translatedQuery) {
+        setTranslatedFromQuery((prev) => prev || semData.translatedFromQuery || null);
+        setTranslatedQuery((prev) => prev || semData.translatedQuery || null);
+        setEffectiveQuery((prev) => prev || semData.effectiveQuery || semData.translatedQuery || semData.query);
+      }
       if (semData.didYouMean) {
         setDidYouMean((prev) => prev || semData.didYouMean || null);
       }
@@ -848,7 +893,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
         setIsEnhancingSemantic(false);
       }
     }
-  }, [trimmedQuery, isEnhancingSemantic, selectedNovelId, selectedAuthor, cancelSemanticStage]);
+  }, [trimmedQuery, isEnhancingSemantic, selectedNovelId, selectedAuthor, language, cancelSemanticStage]);
 
   // Scoped debounced search: runs ONLY for the selected tab's item type (and fetches on demand when switching tabs)
   useEffect(() => {
@@ -1131,7 +1176,10 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     }
     return computeUnifiedRanking({
       query,
-      effectiveQuery: autoCorrectedFrom && effectiveQuery ? effectiveQuery : undefined,
+      effectiveQuery:
+        (autoCorrectedFrom || translatedFromQuery) && effectiveQuery
+          ? effectiveQuery
+          : undefined,
       books: visibleBooks,
       characters: visibleCharacters,
       saved: visibleSaved,
@@ -1144,6 +1192,7 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
     activeTab,
     query,
     autoCorrectedFrom,
+    translatedFromQuery,
     effectiveQuery,
     visibleBooks,
     visibleCharacters,
@@ -3042,6 +3091,36 @@ export const LibrarySearchModal: React.FC<LibrarySearchModalProps> = ({
                   }}
                 />
               )}
+
+              {/* Multilanguage Surface-Translation Query Notice */}
+              {isSearchActive &&
+                activeServerScope !== null &&
+                translatedFromQuery &&
+                translatedQuery && (
+                  <div
+                    className={cn(
+                      'rounded-lg border px-3 py-2 text-xs font-sans flex flex-wrap items-center justify-between gap-2',
+                      isDarkMode
+                        ? 'bg-sky-500/10 border-sky-500/25 text-sky-100'
+                        : 'bg-[#dce7ee]/90 border-sky-700/25 text-sky-950',
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <Languages className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                      <span>
+                        Translated &ldquo;{translatedFromQuery}&rdquo; &rarr;{' '}
+                        <strong className="font-semibold">&ldquo;{translatedQuery}&rdquo;</strong>
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSkipAutoCorrectForQuery(translatedFromQuery)}
+                      className="underline underline-offset-2 opacity-80 hover:opacity-100 cursor-pointer"
+                    >
+                      Search literally for &ldquo;{translatedFromQuery}&rdquo;
+                    </button>
+                  </div>
+                )}
 
               {/* Spelling Correction Notice */}
               {isSearchActive && activeServerScope !== null && autoCorrectedFrom && effectiveQuery && (

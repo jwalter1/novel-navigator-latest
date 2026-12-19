@@ -8,6 +8,7 @@ import {
   searchLibraryPassages,
   warmLibrarySearchPool,
 } from "../src/db/librarySearch.ts";
+import { translateSearchQueryToEnglish } from "./searchQueryTranslation.ts";
 import {
   getReindexJobSnapshot,
   runCatalogReindex,
@@ -171,6 +172,10 @@ export function registerSearchAndCostRoutes(
       rawMode === "hybrid" || rawMode === "semantic" ? "hybrid" : "keyword";
     const skipAutoCorrect =
       req.query.exact === "1" || req.query.exact === "true";
+    const lang =
+      typeof req.query.lang === "string"
+        ? req.query.lang.trim().toLowerCase().slice(0, 8)
+        : "";
 
     const rawLimit =
       typeof req.query.limit === "string" ? Number(req.query.limit) : 24;
@@ -232,8 +237,17 @@ export function registerSearchAndCostRoutes(
           durationMs: 0,
         });
       }
-      const result = await searchLibraryPassages({
-        query: q,
+      const translatedQuery = !skipAutoCorrect
+        ? await translateSearchQueryToEnglish({
+            query: q,
+            lang,
+            getGenAI,
+          })
+        : null;
+
+      let usedTranslatedQuery = Boolean(translatedQuery);
+      let result = await searchLibraryPassages({
+        query: translatedQuery || q,
         mode,
         scope,
         novelId,
@@ -242,6 +256,36 @@ export function registerSearchAndCostRoutes(
         offset,
         skipAutoCorrect,
       });
+
+      // If surface-translated query returned zero matches, fall back to raw query
+      // so verbatim original-language passages (e.g. Hebrew/Greek/French) still match.
+      if (
+        usedTranslatedQuery &&
+        result.characters.length === 0 &&
+        result.chapters.length === 0 &&
+        result.scenes.length === 0 &&
+        result.matches.length === 0
+      ) {
+        const rawResult = await searchLibraryPassages({
+          query: q,
+          mode,
+          scope,
+          novelId,
+          author,
+          limit,
+          offset,
+          skipAutoCorrect,
+        });
+        if (
+          rawResult.characters.length > 0 ||
+          rawResult.chapters.length > 0 ||
+          rawResult.scenes.length > 0 ||
+          rawResult.matches.length > 0
+        ) {
+          result = rawResult;
+          usedTranslatedQuery = false;
+        }
+      }
       if (hiddenSet.size > 0) {
         const filteredChars = result.characters.filter(
           (c) => !hiddenSet.has(c.novelId),
@@ -283,7 +327,12 @@ export function registerSearchAndCostRoutes(
       }
       res.setHeader("Cache-Control", "private, max-age=30");
       res.setHeader("Vary", "Authorization");
-      return res.json(result);
+      return res.json({
+        ...result,
+        query: q,
+        translatedFromQuery: usedTranslatedQuery ? q : null,
+        translatedQuery: usedTranslatedQuery ? translatedQuery : null,
+      });
     } catch (err) {
       if (isTooManyConnectionsError(err)) {
         return res.status(503).json({

@@ -30,6 +30,12 @@ import {
   type UnifiedSearchTab,
 } from '../../lib/librarySearchHelpers';
 import { CharacterSearchAvatar } from './CharacterSearchAvatar';
+import { useLanguage } from '../../contexts/LanguageContext';
+import { useTranslatedTexts } from '../../hooks/useTranslatedTexts';
+
+function stripMarkTags(text: string): string {
+  return text.replace(/<\/?mark>/gi, '');
+}
 
 export interface SearchResultsSectionsProps {
   isDarkMode: boolean;
@@ -95,6 +101,7 @@ export interface SearchResultsSectionsProps {
 export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
   isDarkMode,
   activeTab,
+  query,
   highlightQuery,
   activePassageMode,
   isLoading,
@@ -143,6 +150,41 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
   totalLoadedPassages,
   onLoadMore,
 }) => {
+  const { isNonEnglish } = useLanguage();
+
+  const surfaceTextsToTranslate = React.useMemo(() => {
+    if (!isNonEnglish) return [] as string[];
+    const list: string[] = [];
+    for (const b of visibleBooks) {
+      if (b.title) list.push(b.title);
+      if (b.description) list.push(b.description);
+    }
+    for (const c of visibleCharacters) {
+      if (c.bookTitle) list.push(c.bookTitle);
+      if (c.snippet) list.push(c.snippet);
+    }
+    for (const ch of visibleChapters) {
+      if (ch.bookTitle) list.push(ch.bookTitle);
+      if (ch.chapterTitle) list.push(ch.chapterTitle);
+    }
+    for (const sc of visibleScenes) {
+      if (sc.bookTitle) list.push(sc.bookTitle);
+      if (sc.chapterTitle) list.push(sc.chapterTitle);
+      const t = sc.sceneTitle || sc.title;
+      if (t) list.push(t);
+    }
+    for (const p of visiblePassages) {
+      if (p.bookTitle) list.push(p.bookTitle);
+      if (p.chapterTitle) list.push(p.chapterTitle);
+      if (p.sceneTitle) list.push(p.sceneTitle);
+      if (p.snippet) list.push(stripMarkTags(p.snippet));
+    }
+    return list;
+  }, [isNonEnglish, visibleBooks, visibleCharacters, visibleChapters, visibleScenes, visiblePassages]);
+
+  const tr = useTranslatedTexts(surfaceTextsToTranslate, { enabled: isNonEnglish });
+  const activeHighlight = isNonEnglish && query.trim() ? `${query} ${highlightQuery}` : highlightQuery;
+
   const renderBookCard = (book: NovelMetadata) => {
     const key = `book:${book.id}`;
     const idx = indexByKey.get(key) ?? -1;
@@ -178,7 +220,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
                 )}
               >
-                {renderPlainHighlight(book.title, highlightQuery, isDarkMode)}
+                {renderPlainHighlight(tr(book.title), activeHighlight, isDarkMode)}
               </span>
               <span
                 className={cn(
@@ -186,7 +228,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-[#9c9284]' : 'text-[#4e3621]',
                 )}
               >
-                {renderPlainHighlight(book.author, highlightQuery, isDarkMode)}
+                {renderPlainHighlight(book.author, activeHighlight, isDarkMode)}
                 {book.year ? ` · ${book.year}` : ''}
               </span>
             </div>
@@ -197,7 +239,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-[#8e8477]' : 'text-[#4e3621]',
                 )}
               >
-                {book.description}
+                {tr(book.description)}
               </p>
             )}
           </div>
@@ -340,7 +382,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
             )}
           >
-            {char.bookTitle}
+            {tr(char.bookTitle)}
             {char.bookAuthor ? ` · ${char.bookAuthor}` : ''}
           </div>
 
@@ -351,7 +393,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 isDarkMode ? 'text-[#cfc6b9]' : 'text-[#3a332b]',
               )}
             >
-              {renderPlainHighlight(char.snippet, highlightQuery, isDarkMode)}
+              {renderPlainHighlight(tr(char.snippet), activeHighlight, isDarkMode)}
             </p>
           )}
         </div>
@@ -661,7 +703,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                 isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
               )}
             >
-              {renderPlainHighlight(ch.chapterTitle, highlightQuery, isDarkMode)}
+              {renderPlainHighlight(tr(ch.chapterTitle), activeHighlight, isDarkMode)}
             </span>
           </div>
           <div
@@ -670,7 +712,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
             )}
           >
-            {ch.bookTitle} · {ch.bookAuthor}
+            {tr(ch.bookTitle)} · {ch.bookAuthor}
           </div>
         </button>
 
@@ -765,7 +807,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
             )}
           >
-            {renderPlainHighlight(sceneDisplayTitle, highlightQuery, isDarkMode)}
+            {renderPlainHighlight(tr(sceneDisplayTitle), activeHighlight, isDarkMode)}
           </div>
           <div
             className={cn(
@@ -773,8 +815,8 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               isDarkMode ? 'text-[#968c7f]' : 'text-[#4e3621]',
             )}
           >
-            {sc.bookTitle} · Ch. {sc.chapterNumber}
-            {sc.chapterTitle ? ` (${sc.chapterTitle})` : ''}
+            {tr(sc.bookTitle)} · Ch. {sc.chapterNumber}
+            {sc.chapterTitle ? ` (${tr(sc.chapterTitle)})` : ''}
           </div>
         </button>
 
@@ -873,7 +915,7 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
                   isDarkMode ? 'text-[#f2ece4]' : 'text-[#1c1814]',
                 )}
               >
-                {item.bookTitle}
+                {tr(item.bookTitle)}
               </span>
               <span
                 className={cn(
@@ -916,8 +958,8 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
             )}
           >
             Ch. {item.chapterNumber}
-            {item.chapterTitle ? ` · ${item.chapterTitle}` : ''}
-            {item.sceneTitle ? ` — ${item.sceneTitle}` : ''}
+            {item.chapterTitle ? ` · ${tr(item.chapterTitle)}` : ''}
+            {item.sceneTitle ? ` — ${tr(item.sceneTitle)}` : ''}
             {item.speakerName ? ` · ${item.speakerName}` : ''}
           </div>
 
@@ -927,9 +969,18 @@ export const SearchResultsSections: React.FC<SearchResultsSectionsProps> = ({
               isDarkMode ? 'text-[#d8d0c5]' : 'text-[#2e2822]',
             )}
           >
-            {snippetHasHit
-              ? renderMarkedSnippet(item.snippet, isDarkMode, highlightQuery)
-              : renderPlainHighlight(item.snippet, highlightQuery, isDarkMode)}
+            {(() => {
+              if (isNonEnglish) {
+                const plain = stripMarkTags(item.snippet);
+                const translated = tr(plain);
+                if (translated && translated !== plain) {
+                  return renderPlainHighlight(translated, activeHighlight, isDarkMode);
+                }
+              }
+              return snippetHasHit
+                ? renderMarkedSnippet(item.snippet, isDarkMode, highlightQuery)
+                : renderPlainHighlight(item.snippet, highlightQuery, isDarkMode);
+            })()}
           </p>
 
           {showModern && item.modernSnippet && (
