@@ -48,22 +48,52 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const INTRO_MEDIA_VERSION = 'light7';
+const INTRO_MEDIA_VERSION = 'theme8';
 
-function withIntroMediaVersion(src: string): string {
+function withIntroMediaVersion(src: string, isDarkMode = false): string {
   if (!src) return src;
-  if (src.startsWith('/images/intro/') || src.startsWith('/videos/intro/')) {
-    return src.includes('?') ? src : `${src}?v=${INTRO_MEDIA_VERSION}`;
+  let resolved = src;
+  if (isDarkMode) {
+    if (
+      resolved.startsWith('/images/intro/') &&
+      !resolved.startsWith('/images/intro/backdrops/') &&
+      !resolved.startsWith('/images/intro/dark/')
+    ) {
+      resolved = resolved.replace('/images/intro/', '/images/intro/dark/');
+    } else if (
+      resolved.startsWith('/videos/intro/') &&
+      !resolved.startsWith('/videos/intro/dark/')
+    ) {
+      resolved = resolved.replace('/videos/intro/', '/videos/intro/dark/');
+    }
   }
-  return src;
+  if (resolved.startsWith('/images/intro/') || resolved.startsWith('/videos/intro/')) {
+    return resolved.includes('?') ? resolved : `${resolved}?v=${INTRO_MEDIA_VERSION}`;
+  }
+  return resolved;
+}
+
+function fallbackIntroImageToLight(
+  e: React.SyntheticEvent<HTMLImageElement>,
+  lightSrc: string,
+): void {
+  const img = e.currentTarget;
+  const lightResolved = withIntroMediaVersion(lightSrc, false);
+  if (img.dataset.lightFallbackApplied === '1' || img.getAttribute('src') === lightResolved) {
+    return;
+  }
+  img.dataset.lightFallbackApplied = '1';
+  img.src = lightResolved;
 }
 
 interface WalkthroughPlayerProps {
   walkthroughs: VideoWalkthroughChapter[];
+  isDarkMode: boolean;
 }
 
 const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   walkthroughs,
+  isDarkMode,
 }) => {
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -72,10 +102,28 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [videoFailed, setVideoFailed] = useState<Record<string, boolean>>({});
+  const [darkVideoFallbackToLight, setDarkVideoFallbackToLight] = useState<Record<string, boolean>>({});
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const prevDarkModeRef = useRef<boolean>(isDarkMode);
+  const pendingThemeResumeRef = useRef<{ time: number; wasPlaying: boolean } | null>(null);
 
   const activeClip = walkthroughs[activeIndex] ?? walkthroughs[0];
-  const hasFailed = Boolean(videoFailed[activeClip.id]);
+  const useDarkVideo = isDarkMode && !darkVideoFallbackToLight[activeClip.id];
+  const mediaKey = `${activeClip.id}:${useDarkVideo ? 'dark' : 'light'}`;
+  const hasFailed = Boolean(videoFailed[mediaKey]);
+
+  // Preserve playback position & playing state when toggling Light <-> Dark theme
+  useEffect(() => {
+    if (prevDarkModeRef.current === isDarkMode) return;
+    prevDarkModeRef.current = isDarkMode;
+    const video = videoRef.current;
+    if (video) {
+      pendingThemeResumeRef.current = {
+        time: video.currentTime || currentTime,
+        wasPlaying: !video.paused && !video.ended,
+      };
+    }
+  }, [isDarkMode, currentTime]);
 
   const narrationSegments = useMemo(
     () => getVideoNarrations(activeClip.id),
@@ -240,10 +288,10 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
           <div className="relative aspect-video w-full overflow-hidden bg-[#eadfce] dark:bg-[#0e0c0a] group">
             {!hasFailed ? (
               <video
-                key={activeClip.id}
+                key={mediaKey}
                 ref={videoRef}
-                src={withIntroMediaVersion(activeClip.videoSrc)}
-                poster={withIntroMediaVersion(activeClip.posterSrc)}
+                src={withIntroMediaVersion(activeClip.videoSrc, useDarkVideo)}
+                poster={withIntroMediaVersion(activeClip.posterSrc, useDarkVideo)}
                 playsInline
                 muted={isMuted}
                 preload="metadata"
@@ -264,16 +312,40 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   if (Number.isFinite(vid.duration)) {
                     setDuration(vid.duration);
                   }
+                  const resume = pendingThemeResumeRef.current;
+                  if (resume) {
+                    pendingThemeResumeRef.current = null;
+                    const clamped =
+                      Number.isFinite(vid.duration) && vid.duration > 0
+                        ? Math.min(resume.time, Math.max(0, vid.duration - 0.1))
+                        : resume.time;
+                    if (clamped > 0) {
+                      vid.currentTime = clamped;
+                      setCurrentTime(clamped);
+                    }
+                    vid.playbackRate = playbackRate;
+                    if (resume.wasPlaying) {
+                      void vid.play().catch(() => {
+                        setIsPlaying(false);
+                        pauseNarration();
+                      });
+                    }
+                  }
                 }}
                 onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                onError={() =>
-                  setVideoFailed((prev) => ({ ...prev, [activeClip.id]: true }))
-                }
+                onError={() => {
+                  if (useDarkVideo) {
+                    setDarkVideoFallbackToLight((prev) => ({ ...prev, [activeClip.id]: true }));
+                  } else {
+                    setVideoFailed((prev) => ({ ...prev, [mediaKey]: true }));
+                  }
+                }}
                 className="w-full h-full object-contain cursor-pointer"
               />
             ) : (
               <img
-                src={withIntroMediaVersion(activeClip.fallbackImageSrc)}
+                src={withIntroMediaVersion(activeClip.fallbackImageSrc, isDarkMode)}
+                onError={(e) => fallbackIntroImageToLight(e, activeClip.fallbackImageSrc)}
                 alt={activeClip.title}
                 className="w-full h-full object-cover"
               />
@@ -825,7 +897,7 @@ const InteractiveReaderSandbox: React.FC<InteractiveSandboxProps> = ({
 
 export const IntroductionPage: React.FC = () => {
   const doc = INTRODUCTION_PAGE_CONTENT;
-  const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(readInitialDarkMode);
   const [editionFilter, setEditionFilter] = useState<'All' | 'The Bible' | 'Classic Literature'>('All');
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
@@ -839,6 +911,11 @@ export const IntroductionPage: React.FC = () => {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('themePreference', isDarkMode ? 'dark' : 'light');
+    } catch {
+      // Ignore storage errors
     }
   }, [isDarkMode]);
 
@@ -995,31 +1072,33 @@ export const IntroductionPage: React.FC = () => {
               <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 {[
                   {
-                    src: withIntroMediaVersion('/images/intro/stacked-reading-view.jpg'),
+                    rawSrc: '/images/intro/stacked-reading-view.jpg',
                     label: 'Stacked View',
                   },
                   {
-                    src: withIntroMediaVersion('/images/intro/hamlet-stage.jpg'),
+                    rawSrc: '/images/intro/hamlet-stage.jpg',
                     label: 'Hamlet Stage',
                   },
                   {
-                    src: withIntroMediaVersion('/images/intro/pride-prejudice-stage.jpg'),
+                    rawSrc: '/images/intro/pride-prejudice-stage.jpg',
                     label: 'Pride & Prejudice',
                   },
                   {
-                    src: withIntroMediaVersion('/images/intro/relationship-map.jpg'),
+                    rawSrc: '/images/intro/relationship-map.jpg',
                     label: 'Character Map',
                   },
                 ].map((thumb) => (
                   <button
                     key={thumb.label}
                     type="button"
-                    onClick={() => setLightboxImage({ src: thumb.src, alt: thumb.label })}
+                    onClick={() => setLightboxImage({ src: thumb.rawSrc, alt: thumb.label })}
                     className="group text-left rounded-lg overflow-hidden border border-[#ccb48d] dark:border-[#2d2620] bg-white dark:bg-[#120f0d] shadow-xs hover:border-[#854c1e] dark:hover:border-[#d8a978] transition-all cursor-pointer"
                   >
                     <div className="aspect-[16/10] overflow-hidden">
                       <img
-                        src={thumb.src}
+                        key={`${thumb.rawSrc}:${isDarkMode ? 'dark' : 'light'}`}
+                        src={withIntroMediaVersion(thumb.rawSrc, isDarkMode)}
+                        onError={(e) => fallbackIntroImageToLight(e, thumb.rawSrc)}
                         alt={thumb.label}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
@@ -1072,7 +1151,10 @@ export const IntroductionPage: React.FC = () => {
             </p>
           </div>
 
-          <InteractiveVideoWalkthroughStudio walkthroughs={doc.videoWalkthroughs} />
+          <InteractiveVideoWalkthroughStudio
+            walkthroughs={doc.videoWalkthroughs}
+            isDarkMode={isDarkMode}
+          />
         </section>
 
         {/* Ornamental Divider */}
@@ -1165,14 +1247,16 @@ export const IntroductionPage: React.FC = () => {
                       type="button"
                       onClick={() =>
                         setLightboxImage({
-                          src: withIntroMediaVersion(pillar.screenshotSrc),
+                          src: pillar.screenshotSrc,
                           alt: pillar.screenshotAlt,
                         })
                       }
                       className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
                     >
                       <img
-                        src={withIntroMediaVersion(pillar.screenshotSrc)}
+                        key={`${pillar.screenshotSrc}:${isDarkMode ? 'dark' : 'light'}`}
+                        src={withIntroMediaVersion(pillar.screenshotSrc, isDarkMode)}
+                        onError={(e) => fallbackIntroImageToLight(e, pillar.screenshotSrc)}
                         alt={pillar.screenshotAlt}
                         loading="lazy"
                         className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
@@ -1184,14 +1268,18 @@ export const IntroductionPage: React.FC = () => {
                         type="button"
                         onClick={() =>
                           setLightboxImage({
-                            src: withIntroMediaVersion(pillar.secondaryScreenshotSrc!),
+                            src: pillar.secondaryScreenshotSrc!,
                             alt: pillar.secondaryScreenshotAlt ?? pillar.title,
                           })
                         }
                         className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
                       >
                         <img
-                          src={withIntroMediaVersion(pillar.secondaryScreenshotSrc)}
+                          key={`${pillar.secondaryScreenshotSrc}:${isDarkMode ? 'dark' : 'light'}`}
+                          src={withIntroMediaVersion(pillar.secondaryScreenshotSrc, isDarkMode)}
+                          onError={(e) =>
+                            fallbackIntroImageToLight(e, pillar.secondaryScreenshotSrc!)
+                          }
                           alt={pillar.secondaryScreenshotAlt ?? pillar.title}
                           loading="lazy"
                           className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
@@ -1368,7 +1456,9 @@ export const IntroductionPage: React.FC = () => {
               <X className="w-4 h-4" />
             </button>
             <img
-              src={lightboxImage.src}
+              key={`${lightboxImage.src}:${isDarkMode ? 'dark' : 'light'}`}
+              src={withIntroMediaVersion(lightboxImage.src, isDarkMode)}
+              onError={(e) => fallbackIntroImageToLight(e, lightboxImage.src)}
               alt={lightboxImage.alt}
               className="w-full h-auto max-h-[82vh] object-contain"
             />

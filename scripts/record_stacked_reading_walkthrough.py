@@ -35,16 +35,19 @@ VIDEO_OUT_DIR = REPO_ROOT / "static-media" / "videos" / "intro"
 VIEWPORT = {"width": 1280, "height": 720}
 DEFAULT_BASE_URL = "https://novel-navigator-1044749976522.us-west1.run.app"
 
-INIT_SCRIPT = """
-localStorage.setItem('themePreference', 'light');
+def make_init_script(theme: str) -> str:
+    class_op = "add" if theme == "dark" else "remove"
+    return f"""
+localStorage.setItem('themePreference', '{theme}');
 localStorage.setItem('isAudioEnabled', 'false');
 localStorage.setItem('autoAdvance', 'true');
 localStorage.setItem('novelNavigatorIntroSeen', '1');
-try {
-  if (document.documentElement) {
-    document.documentElement.classList.remove('dark');
-  }
-} catch (e) {}
+localStorage.setItem('novel_navigator_guest_tour_dismissed_v1', '1');
+try {{
+  if (document.documentElement) {{
+    document.documentElement.classList.{class_op}('dark');
+  }}
+}} catch (e) {{}}
 """
 
 OVERLAY_INJECT_JS = """() => {
@@ -116,6 +119,18 @@ OVERLAY_INJECT_JS = """() => {
       line-height: 1.38;
       font-weight: 600;
       color: #21160c;
+    }
+    html.dark #nn-demo-thought {
+      background: linear-gradient(180deg, rgba(28, 22, 18, 0.97) 0%, rgba(20, 16, 13, 0.97) 100%);
+      border-color: #d8a978;
+      box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      color: #f4eee4;
+    }
+    html.dark #nn-demo-thought .nn-thought-kicker {
+      color: #d8a978;
+    }
+    html.dark #nn-demo-thought .nn-thought-text {
+      color: #f4eee4;
     }
     #nn-demo-thought .nn-thought-dots {
       position: absolute;
@@ -288,19 +303,12 @@ def probe_duration(path: Path) -> float:
     return float(out)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
-    args = parser.parse_args()
-
-    if not shutil.which("ffmpeg"):
-        print("ffmpeg not found", file=sys.stderr)
-        return 1
-
-    VIDEO_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    tmp_dir = Path(tempfile.mkdtemp(prefix="nn_stacked_silent_"))
-    out_mp4 = VIDEO_OUT_DIR / "stacked-continuous-reading.mp4"
-    poster_path = VIDEO_OUT_DIR / "stacked-continuous-reading-poster.jpg"
+def record_stacked_for_theme(base_url: str, theme: str) -> None:
+    out_dir = VIDEO_OUT_DIR / "dark" if theme == "dark" else VIDEO_OUT_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"nn_stacked_{theme}_"))
+    out_mp4 = out_dir / "stacked-continuous-reading.mp4"
+    poster_path = out_dir / "stacked-continuous-reading-poster.jpg"
     step_marks: list[dict[str, Any]] = []
 
     with sync_playwright() as p:
@@ -317,11 +325,11 @@ def main() -> int:
                 device_scale_factor=1,
                 record_video_dir=str(tmp_dir),
                 record_video_size=VIEWPORT,
-                color_scheme="light",
+                color_scheme=theme,
             )
             t_video_start = time.time()
             page = ctx.new_page()
-            page.add_init_script(INIT_SCRIPT)
+            page.add_init_script(make_init_script(theme))
 
             # Deterministic AI Companion reply so Step 4 is instant and never hits a 503
             def handle_chat_route(route):
@@ -343,13 +351,26 @@ def main() -> int:
 
             page.route("**/api/chat", handle_chat_route)
 
-            # Open Pride and Prejudice Chapter 1 Scene 1 in Light Mode Stacked View
+            # Open Pride and Prejudice Chapter 1 Scene 1 in Stacked View
             page.goto(
-                f"{args.base_url.rstrip('/')}/read/pride-prejudice/1/1/1?mode=stacked&version=unabridged",
+                f"{base_url.rstrip('/')}/read/pride-prejudice/1/1/1?mode=stacked&version=unabridged",
                 wait_until="domcontentloaded",
                 timeout=45000,
             )
             page.wait_for_selector("button[aria-label='Passage options']", state="visible", timeout=35000)
+            page.evaluate(
+                """(isDark) => {
+                    if (isDark) {
+                      document.documentElement.classList.add('dark');
+                    } else {
+                      document.documentElement.classList.remove('dark');
+                    }
+                    if (window.__dismissColdSplash) window.__dismissColdSplash();
+                    const splash = document.getElementById('nn-cold-splash') || document.getElementById('cold-splash');
+                    if (splash) splash.remove();
+                }""",
+                theme == "dark",
+            )
             page.wait_for_timeout(1500)
 
             page.evaluate(OVERLAY_INJECT_JS)
@@ -551,10 +572,32 @@ def main() -> int:
     subprocess.check_call(encode_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     final_dur = probe_duration(out_mp4)
     size_kb = out_mp4.stat().st_size / 1024.0
-    print(f"[done] Wrote {out_mp4} ({final_dur:.2f}s, {size_kb:.1f} KB, silent, zero browser chrome)")
-    print("TIMESTAMPS_JSON=" + json.dumps({"duration": round(final_dur, 2), "steps": step_marks}))
+    print(f"[done] Wrote [{theme}] {out_mp4} ({final_dur:.2f}s, {size_kb:.1f} KB, silent, zero browser chrome)")
+    print(f"TIMESTAMPS_JSON[{theme}]=" + json.dumps({"duration": round(final_dur, 2), "steps": step_marks}))
 
     shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Record Light and/or Dark Mode Continuous Stacked Reading walkthrough video"
+    )
+    parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
+    parser.add_argument(
+        "--theme",
+        choices=["light", "dark", "both"],
+        default="both",
+        help="Theme(s) to record (default: both)",
+    )
+    args = parser.parse_args()
+
+    if not shutil.which("ffmpeg"):
+        print("ffmpeg not found", file=sys.stderr)
+        return 1
+
+    themes = ["light", "dark"] if args.theme == "both" else [args.theme]
+    for theme in themes:
+        record_stacked_for_theme(args.base_url, theme)
     return 0
 
 

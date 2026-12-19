@@ -35,11 +35,18 @@ IMAGE_OUT_DIR = REPO_ROOT / "static-media" / "images" / "intro"
 
 VIEWPORT = {"width": 1280, "height": 720}
 
-LIGHT_INIT_SCRIPT = """
-localStorage.setItem('themePreference', 'light');
+def make_init_script(theme: str) -> str:
+    class_op = "add" if theme == "dark" else "remove"
+    return f"""
+localStorage.setItem('themePreference', '{theme}');
 localStorage.setItem('isAudioEnabled', 'false');
 localStorage.setItem('novelNavigatorIntroSeen', '1');
-document.documentElement.classList.remove('dark');
+localStorage.setItem('novel_navigator_guest_tour_dismissed_v1', '1');
+try {{
+  if (document.documentElement) {{
+    document.documentElement.classList.{class_op}('dark');
+  }}
+}} catch (e) {{}}
 """
 
 
@@ -671,22 +678,30 @@ def transcode_to_mp4(
         subprocess.run(poster_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def wait_for_app_ready(page: Page, selector: str, timeout_ms: int = 20000) -> None:
+def wait_for_app_ready(
+    page: Page, selector: str, theme: str = "light", timeout_ms: int = 20000
+) -> None:
     page.wait_for_selector(selector, state="visible", timeout=timeout_ms)
     page.evaluate(
-        """() => {
-            document.documentElement.classList.remove('dark');
+        """(isDark) => {
+            if (isDark) {
+              document.documentElement.classList.add('dark');
+            } else {
+              document.documentElement.classList.remove('dark');
+            }
             if (window.__dismissColdSplash) window.__dismissColdSplash();
-            const splash = document.getElementById('cold-splash');
+            const splash = document.getElementById('nn-cold-splash') || document.getElementById('cold-splash');
             if (splash) splash.remove();
-        }"""
+        }""",
+        theme == "dark",
     )
     page.wait_for_timeout(450)
 
 
-def save_still(page: Page, filename: str) -> None:
-    IMAGE_OUT_DIR.mkdir(parents=True, exist_ok=True)
-    page.screenshot(path=str(IMAGE_OUT_DIR / filename), type="jpeg", quality=88)
+def save_still(page: Page, filename: str, theme: str = "light") -> None:
+    out_dir = IMAGE_OUT_DIR / "dark" if theme == "dark" else IMAGE_OUT_DIR
+    out_dir.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(out_dir / filename), type="jpeg", quality=88)
 
 
 def record_clip(
@@ -696,41 +711,47 @@ def record_clip(
     catalog: dict[str, Any],
     books: dict[str, dict[str, Any]],
     action_fn: Any,
+    theme: str = "light",
 ) -> Path:
     with tempfile.TemporaryDirectory() as tmpdir:
         context = browser.new_context(
             viewport=VIEWPORT,
             record_video_dir=tmpdir,
             record_video_size=VIEWPORT,
-            color_scheme="light",
+            color_scheme=theme,
         )
         t_start = time.monotonic()
         page = context.new_page()
-        page.add_init_script(LIGHT_INIT_SCRIPT)
+        page.add_init_script(make_init_script(theme))
         install_demo_routes(page, catalog, books)
         trim_sec = 0.0
         try:
-            trim_sec = float(action_fn(page, base_url, t_start) or 0.0)
+            trim_sec = float(action_fn(page, base_url, t_start, theme) or 0.0)
         finally:
             video = page.video
             context.close()
         webm_path = Path(video.path())
-        mp4_path = VIDEO_OUT_DIR / f"{name}.mp4"
-        poster_path = VIDEO_OUT_DIR / f"{name}-poster.jpg"
+        out_dir = VIDEO_OUT_DIR / "dark" if theme == "dark" else VIDEO_OUT_DIR
+        out_dir.mkdir(parents=True, exist_ok=True)
+        mp4_path = out_dir / f"{name}.mp4"
+        poster_path = out_dir / f"{name}-poster.jpg"
         transcode_to_mp4(webm_path, mp4_path, poster_path, trim_start_sec=trim_sec)
         size_kb = mp4_path.stat().st_size / 1024
-        print(f"Recorded {mp4_path.name} ({size_kb:.1f} KB, trimmed {trim_sec:.1f}s)")
+        print(f"Recorded [{theme}] {mp4_path.name} ({size_kb:.1f} KB, trimmed {trim_sec:.1f}s)")
         return mp4_path
 
 
-def clip_library_discovery(page: Page, base_url: str, t_start: float) -> float:
+def clip_library_discovery(page: Page, base_url: str, t_start: float, theme: str) -> float:
     page.goto(f"{base_url}/", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Available Novels")
+    wait_for_app_ready(page, "text=Available Novels", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
     page.wait_for_timeout(1400)
 
+    # Capture progress-tracking screenshot (landing page with progress / Currently Reading shelf)
+    save_still(page, "progress-tracking.jpg", theme)
+
     # Switch to Covers view so interactive 3D flip cards appear
-    covers_btn = page.get_by_role("button", name="Covers")
+    covers_btn = page.get_by_role("button", name="Covers", exact=True)
     if covers_btn.count() > 0:
         covers_btn.first.click()
         page.wait_for_timeout(1200)
@@ -744,7 +765,7 @@ def clip_library_discovery(page: Page, base_url: str, t_start: float) -> float:
     if flip_cards.count() > 0:
         flip_cards.nth(0).hover()
         page.wait_for_timeout(2400)
-        save_still(page, "library-gallery.jpg")
+        save_still(page, "library-gallery.jpg", theme)
     if flip_cards.count() > 1:
         flip_cards.nth(1).hover()
         page.wait_for_timeout(2400)
@@ -763,28 +784,29 @@ def clip_library_discovery(page: Page, base_url: str, t_start: float) -> float:
         if modal_input.is_visible():
             modal_input.type("Genesis", delay=80)
             page.wait_for_timeout(1800)
-            save_still(page, "library-search.jpg")
+            save_still(page, "library-search.jpg", theme)
         page.keyboard.press("Escape")
         page.wait_for_timeout(500)
 
     # Open Genesis Title Page
     page.goto(f"{base_url}/book/genesis", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Genesis")
+    wait_for_app_ready(page, "text=Genesis", theme)
     page.wait_for_timeout(1800)
-    save_still(page, "genesis-book-menu.jpg")
+    save_still(page, "genesis-book-menu.jpg", theme)
     page.wait_for_timeout(1000)
     return trim_sec
 
 
-def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float) -> float:
+def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float, theme: str) -> float:
     # Scene 2 opens directly on "Let There Be Light"
     page.goto(
         f"{base_url}/read/genesis/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "button:has-text('Next')")
+    wait_for_app_ready(page, "button:has-text('Next')", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
     page.wait_for_timeout(1800)
+    save_still(page, "genesis-visual-light.jpg", theme)
 
     # Step through Genesis Chapter 1 verses into Scene 3: Garden Eastward in Eden
     next_btn = page.get_by_role("button", name="Next")
@@ -796,16 +818,16 @@ def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float) -> floa
         page.wait_for_timeout(1500)
         if idx == 3:
             page.wait_for_timeout(600)
-            save_still(page, "genesis-visual-eden.jpg")
+            save_still(page, "genesis-visual-eden.jpg", theme)
 
     # Open Stacked Reading View (Book View) directly and spend generous time showcasing it!
     page.goto(
         f"{base_url}/read/genesis/1/2/1?mode=stacked&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "text=In the beginning")
+    wait_for_app_ready(page, "text=In the beginning", theme)
     page.wait_for_timeout(1600)
-    save_still(page, "stacked-reading-view.jpg")
+    save_still(page, "stacked-reading-view.jpg", theme)
     page.mouse.wheel(0, 260)
     page.wait_for_timeout(2000)
     page.mouse.wheel(0, 260)
@@ -813,23 +835,22 @@ def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float) -> floa
     return trim_sec
 
 
-def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float) -> float:
+def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float, theme: str) -> float:
     page.goto(
         f"{base_url}/read/hamlet/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "button:has-text('Next')")
+    wait_for_app_ready(page, "button:has-text('Next')", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
     page.wait_for_timeout(1600)
 
-    # Ensure Modern English sidebar is visible and capture Light Mode Hamlet stage screenshot!
+    # Ensure Modern English sidebar is visible and capture Hamlet stage screenshot
     modern_btn = page.locator("button:has-text('Modern'), button[title*='Modern']")
     if modern_btn.count() > 0 and modern_btn.first.is_visible():
-        # Only click if side panel isn't already open
         if page.locator("text=THIS PASSAGE").count() == 0:
             modern_btn.first.click()
             page.wait_for_timeout(1400)
-    save_still(page, "hamlet-stage.jpg")
+    save_still(page, "hamlet-stage.jpg", theme)
     page.wait_for_timeout(1800)
 
     # Advance through Hamlet lines to show synced Modern English updates
@@ -851,9 +872,9 @@ def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float) -> flo
     return trim_sec
 
 
-def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float) -> float:
+def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float, theme: str) -> float:
     page.goto(f"{base_url}/book/hamlet", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Dramatis Personae")
+    wait_for_app_ready(page, "text=Dramatis Personae", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
     page.wait_for_timeout(1400)
 
@@ -868,7 +889,7 @@ def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float) -
         if hamlet_item.is_visible():
             hamlet_item.click()
             page.wait_for_timeout(1600)
-            save_still(page, "character-dossier.jpg")
+            save_still(page, "character-dossier.jpg", theme)
 
         # Click Ophelia & King Claudius to show switching dossiers
         ophelia_item = page.locator("button:has-text('Ophelia')").first
@@ -886,8 +907,7 @@ def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float) -
         if map_btn.is_visible():
             map_btn.click()
             page.wait_for_timeout(2400)
-            save_still(page, "relationship-map.jpg")
-            # Hover/click a character in the relationship map
+            save_still(page, "relationship-map.jpg", theme)
             svg_nodes = page.locator("svg g[role='button'], svg circle, button:has-text('Prince Hamlet')")
             if svg_nodes.count() > 0:
                 try:
@@ -898,15 +918,15 @@ def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float) -
     return trim_sec
 
 
-def clip_study_and_offline(page: Page, base_url: str, t_start: float) -> float:
+def clip_study_and_offline(page: Page, base_url: str, t_start: float, theme: str) -> float:
     page.goto(
         f"{base_url}/read/pride-prejudice/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "button:has-text('Next')")
+    wait_for_app_ready(page, "button:has-text('Next')", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
     page.wait_for_timeout(1600)
-    save_still(page, "pride-prejudice-stage.jpg")
+    save_still(page, "pride-prejudice-stage.jpg", theme)
     page.wait_for_timeout(1400)
 
     # Open Settings modal to show typography, reading speed, and Light/Dark themes
@@ -929,7 +949,7 @@ def clip_study_and_offline(page: Page, base_url: str, t_start: float) -> float:
 
     # Return to Landing Page and open Offline Library modal
     page.goto(f"{base_url}/", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Available Novels")
+    wait_for_app_ready(page, "text=Available Novels", theme)
     page.wait_for_timeout(800)
     offline_btn = page.locator("button[aria-label*='Offline'], button[title*='Offline']")
     if offline_btn.count() > 0 and offline_btn.first.is_visible():
@@ -939,9 +959,17 @@ def clip_study_and_offline(page: Page, base_url: str, t_start: float) -> float:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Record Light Mode Novel Navigator intro walkthrough videos")
+    parser = argparse.ArgumentParser(
+        description="Record Light and/or Dark Mode Novel Navigator intro walkthrough videos and screenshots"
+    )
     parser.add_argument("--base-url", default="http://localhost:3000")
     parser.add_argument("--only", default="", help="Comma-separated list of clip names to record")
+    parser.add_argument(
+        "--theme",
+        choices=["light", "dark", "both"],
+        default="both",
+        help="Theme(s) to record (default: both)",
+    )
     args = parser.parse_args()
 
     if not shutil.which("ffmpeg"):
@@ -953,6 +981,7 @@ def main() -> int:
     catalog = build_demo_catalog()
     books = build_demo_books()
     only_set = {s.strip() for s in args.only.split(",") if s.strip()}
+    themes = ["light", "dark"] if args.theme == "both" else [args.theme]
 
     clips = [
         ("library-discovery", clip_library_discovery),
@@ -971,25 +1000,26 @@ def main() -> int:
         )
         try:
             # Warm up Vite module compilation before recording
-            warm_ctx = browser.new_context(viewport=VIEWPORT, color_scheme="light")
+            warm_ctx = browser.new_context(viewport=VIEWPORT, color_scheme=themes[0])
             warm_page = warm_ctx.new_page()
-            warm_page.add_init_script(LIGHT_INIT_SCRIPT)
+            warm_page.add_init_script(make_init_script(themes[0]))
             install_demo_routes(warm_page, catalog, books)
             warm_page.goto(f"{args.base_url}/", wait_until="domcontentloaded")
             try:
-                wait_for_app_ready(warm_page, "text=Available Novels", timeout_ms=25000)
+                wait_for_app_ready(warm_page, "text=Available Novels", themes[0], timeout_ms=25000)
             except Exception:
                 pass
             warm_ctx.close()
 
-            for clip_name, clip_fn in clips:
-                if only_set and clip_name not in only_set:
-                    continue
-                record_clip(browser, clip_name, args.base_url, catalog, books, clip_fn)
+            for theme in themes:
+                for clip_name, clip_fn in clips:
+                    if only_set and clip_name not in only_set:
+                        continue
+                    record_clip(browser, clip_name, args.base_url, catalog, books, clip_fn, theme=theme)
         finally:
             browser.close()
 
-    print(f"All Light Mode walkthrough videos saved to {VIDEO_OUT_DIR}")
+    print(f"Walkthrough videos ({', '.join(themes)}) saved to {VIDEO_OUT_DIR}")
     return 0
 
 

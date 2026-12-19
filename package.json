@@ -26,6 +26,8 @@
     "check": "npm run lint && npm test && npm run index:code",
     "check:modular": "npm run lint && npm run test:modular && npm run index:code",
     "audit:live": "python3 scripts/audit_live_console.py",
+    "intro:regenerate": "python3 scripts/regenerate_intro_page.py",
+    "intro:verify": "python3 scripts/regenerate_intro_page.py --verify-only",
     "reimport:cli": "tsx skills/reimport_book/scripts/reimport_cli.ts"
   },
   "dependencies": {
