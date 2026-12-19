@@ -30,6 +30,7 @@ import {
 import { renderPrivacyPolicyHtml } from "./server/privacyPolicyHtml.ts";
 import { renderSupportPageHtml } from "./server/supportPageHtml.ts";
 import { renderMarketingPageHtml } from "./server/marketingPageHtml.ts";
+import { isIntroPagePath, renderIntroPageShell } from "./server/introPageSeo.ts";
 import { registerQuoteShareRoutes } from "./server/quoteShareCardStore.ts";
 import { registerFacebookDataDeletionRoutes } from "./server/facebookDataDeletion.ts";
 import { registerUserAndBookDataRoutes } from "./server/userAndBookDataRoutes.ts";
@@ -3513,6 +3514,16 @@ self.addEventListener("activate", (event) => {
         return res.status(404).type('text/plain').send('Asset not found');
       }
       const indexFile = path.join(resolvedDistRoot, 'index.html');
+      if (isIntroPagePath(req.path)) {
+        try {
+          const html = renderIntroPageShell(fs.readFileSync(indexFile, 'utf8'));
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          return res.status(200).send(html);
+        } catch {
+          // Fall through to the plain SPA shell
+        }
+      }
       if (sendCompressedDistFile(req, res, indexFile)) return;
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(indexFile);
