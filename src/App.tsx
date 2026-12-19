@@ -136,6 +136,10 @@ import {
 } from "./services/cacheService";
 import { clearRecentSearchItems } from "./lib/recentSearchItems";
 import { recordBookInterest } from "./services/bookInterestService";
+import {
+  getCachedPassageTranslation,
+  translatePassagesBatch,
+} from "./services/translationService";
 import { getPromptOnExitReading } from "./services/shelfService";
 import { ExitReadingShelfModal } from "./components/ExitReadingShelfModal";
 import { TitlePageMoveToShelfMenu } from "./components/TitlePageMoveToShelfMenu";
@@ -6628,27 +6632,45 @@ Keep the response concise and formatted with markdown.`;
     setIsAudioPaused(false);
     setErrorMessage(null);
     try {
+      const normalizedLang = language.toLowerCase();
+      const isNonEnglishTts = normalizedLang !== "en";
       const activeOrigLangCode =
-        language !== "en" &&
-        translateBookText &&
+        isNonEnglishTts &&
         activeTitleMetadata?.originalLanguageCode &&
-        activeTitleMetadata.originalLanguageCode.toLowerCase() === language.toLowerCase()
+        activeTitleMetadata.originalLanguageCode.toLowerCase() === normalizedLang
           ? activeTitleMetadata.originalLanguageCode.toLowerCase()
           : "";
-      const spokenText =
-        activeOrigLangCode && currentDialogue.originalLanguageText?.trim()
-          ? currentDialogue.originalLanguageText.trim()
-          : currentDialogue.text;
+      let spokenText = currentDialogue.text;
+      if (activeOrigLangCode && currentDialogue.originalLanguageText?.trim()) {
+        spokenText = currentDialogue.originalLanguageText.trim();
+      } else if (isNonEnglishTts) {
+        const cachedTranslation = getCachedPassageTranslation(
+          language,
+          currentDialogue.text,
+        );
+        if (cachedTranslation && cachedTranslation.trim()) {
+          spokenText = cachedTranslation.trim();
+        } else {
+          const batchRes = await translatePassagesBatch({
+            targetLanguage: language,
+            passages: [{ index: 0, text: currentDialogue.text }],
+            novelTitle: activeTitleMetadata?.title,
+          });
+          if (batchRes.translations[0]?.trim()) {
+            spokenText = batchRes.translations[0].trim();
+          }
+        }
+      }
       const targetVoiceChar = currentCharacter || (characters as any)?.narrator;
-      const localizedVoiceId = activeOrigLangCode
-        ? targetVoiceChar?.voicesByLanguage?.[activeOrigLangCode]?.voiceId
+      const localizedVoiceId = isNonEnglishTts
+        ? targetVoiceChar?.voicesByLanguage?.[normalizedLang]?.voiceId
         : undefined;
       const voiceOverride = currentCharacter?.id
         ? voiceOverrides[currentCharacter.id]
         : voiceOverrides["narrator"];
-      const customVoiceId = activeOrigLangCode
+      const customVoiceId = isNonEnglishTts
         ? localizedVoiceId ||
-          (activeTitleMetadata?.hasOriginalLanguageVoices
+          (activeOrigLangCode && activeTitleMetadata?.hasOriginalLanguageVoices
             ? undefined
             : currentCharacter?.id
               ? voiceIdOverrides[currentCharacter.id] || currentCharacter.voiceId
@@ -6694,7 +6716,7 @@ Keep the response concise and formatted with markdown.`;
         assetFilter,
         effectiveSpeed,
         dialogueAudioTag,
-        activeOrigLangCode ? { languageCode: activeOrigLangCode } : undefined,
+        isNonEnglishTts ? { languageCode: normalizedLang } : undefined,
       );
       clearLoadingTimer();
 
@@ -6930,6 +6952,37 @@ Keep the response concise and formatted with markdown.`;
   const pendingAutoplayRetryRef = useRef(false);
   const handlePlayAudioRef = useRef(handlePlayAudio);
   handlePlayAudioRef.current = handlePlayAudio;
+
+  // When the user switches the language selector while reading, immediately switch TTS to the new language
+  const prevTtsLanguageRef = useRef(language);
+  useEffect(() => {
+    if (prevTtsLanguageRef.current === language) return;
+    prevTtsLanguageRef.current = language;
+    const wasActivelyNarrating =
+      isAudioPlaying || isAudioLoading || isAudioStarting;
+    handleStopAudio();
+    if (
+      wasActivelyNarrating &&
+      isAudioEnabled &&
+      selectedNovelId &&
+      !isMenuOpen &&
+      !isManualPausedRef.current
+    ) {
+      const raf = window.requestAnimationFrame(() => {
+        void handlePlayAudioRef.current(false);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    }
+  }, [
+    language,
+    isAudioEnabled,
+    isAudioPlaying,
+    isAudioLoading,
+    isAudioStarting,
+    selectedNovelId,
+    isMenuOpen,
+    handleStopAudio,
+  ]);
 
   useEffect(() => {
     const retryIfBlocked = (event: Event) => {
@@ -7173,26 +7226,44 @@ Keep the response concise and formatted with markdown.`;
         const charObj = dialogue.characterId
           ? (characters as any)[dialogue.characterId]
           : undefined;
+        const normalizedLang = language.toLowerCase();
+        const isNonEnglishTts = normalizedLang !== "en";
         const activeOrigLangCode =
-          language !== "en" &&
-          translateBookText &&
+          isNonEnglishTts &&
           activeTitleMetadata?.originalLanguageCode &&
-          activeTitleMetadata.originalLanguageCode.toLowerCase() === language.toLowerCase()
+          activeTitleMetadata.originalLanguageCode.toLowerCase() === normalizedLang
             ? activeTitleMetadata.originalLanguageCode.toLowerCase()
             : "";
-        const spokenText =
-          activeOrigLangCode && dialogue.originalLanguageText?.trim()
-            ? dialogue.originalLanguageText.trim()
-            : dialogue.text;
+        let spokenText = dialogue.text;
+        if (activeOrigLangCode && dialogue.originalLanguageText?.trim()) {
+          spokenText = dialogue.originalLanguageText.trim();
+        } else if (isNonEnglishTts) {
+          const cachedTranslation = getCachedPassageTranslation(
+            language,
+            dialogue.text,
+          );
+          if (cachedTranslation && cachedTranslation.trim()) {
+            spokenText = cachedTranslation.trim();
+          } else if (!options?.cacheOnly) {
+            const batchRes = await translatePassagesBatch({
+              targetLanguage: language,
+              passages: [{ index: 0, text: dialogue.text }],
+              novelTitle: activeTitleMetadata?.title,
+            });
+            if (batchRes.translations[0]?.trim()) {
+              spokenText = batchRes.translations[0].trim();
+            }
+          }
+        }
         const voiceKey = charObj?.id || "narrator";
         const targetVoiceChar = charObj || (characters as any)?.narrator;
-        const localizedVoiceId = activeOrigLangCode
-          ? targetVoiceChar?.voicesByLanguage?.[activeOrigLangCode]?.voiceId
+        const localizedVoiceId = isNonEnglishTts
+          ? targetVoiceChar?.voicesByLanguage?.[normalizedLang]?.voiceId
           : undefined;
         const voiceOverride = voiceOverrides[voiceKey];
-        const customVoiceId = activeOrigLangCode
+        const customVoiceId = isNonEnglishTts
           ? localizedVoiceId ||
-            (activeTitleMetadata?.hasOriginalLanguageVoices
+            (activeOrigLangCode && activeTitleMetadata?.hasOriginalLanguageVoices
               ? undefined
               : voiceIdOverrides[voiceKey] || charObj?.voiceId)
           : voiceIdOverrides[voiceKey] || charObj?.voiceId;
@@ -7223,8 +7294,8 @@ Keep the response concise and formatted with markdown.`;
           assetFilter,
           effectiveSpeed,
           dialogueAudioTag,
-          activeOrigLangCode
-            ? { ...options, languageCode: activeOrigLangCode }
+          isNonEnglishTts
+            ? { ...options, languageCode: normalizedLang }
             : options,
         );
       } catch {

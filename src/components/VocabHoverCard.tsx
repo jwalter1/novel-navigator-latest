@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from "react";
+import { getCurrentLanguage } from "../contexts/LanguageContext";
+import { LANGUAGE_META_BY_CODE } from "../i18n/translations";
 import {
   ArrowRight,
   BookA,
@@ -146,6 +148,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(word);
+      utter.lang = LANGUAGE_META_BY_CODE[getCurrentLanguage()]?.bcp47 || "en-US";
       utter.rate = 0.92;
       utter.onstart = () => setIsSpeaking(true);
       utter.onend = () => setIsSpeaking(false);

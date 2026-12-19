@@ -179,6 +179,7 @@ export function registerElevenLabsTtsRoutes(
       similarityBoost,
       novelId,
       characterId,
+      languageCode,
       force,
       priority,
     } = req.body || {};
@@ -192,6 +193,15 @@ export function registerElevenLabsTtsRoutes(
       return res.status(400).json({ error: "Invalid voiceId parameter" });
     }
     const safeVoiceId = voiceId.trim();
+    const normalizedLangCode =
+      typeof languageCode === "string" && /^[a-z]{2,3}$/i.test(languageCode.trim())
+        ? languageCode.trim().toLowerCase()
+        : undefined;
+    // ElevenLabs language_code accepts 2-letter ISO 639-1 codes; omit for 3-letter ancient codes like 'arc'
+    const elevenLabsLanguageCode =
+      normalizedLangCode && normalizedLangCode.length === 2 && normalizedLangCode !== "pi"
+        ? normalizedLangCode
+        : undefined;
     const highPriority = priority !== "low";
 
     const sanitizedTts = sanitizeServerElevenLabsText(text);
@@ -221,11 +231,22 @@ export function registerElevenLabsTtsRoutes(
 
     // Hold the concurrency slot across both fetch and full response body read,
     // since ElevenLabs counts a TTS stream as active until the body finishes transferring.
-    const executeElevenLabsTts = async (ttsText: string): Promise<ElevenLabsCallResult> => {
+    const executeElevenLabsTts = async (
+      ttsText: string,
+      langCodeOverride: string | undefined = elevenLabsLanguageCode,
+    ): Promise<ElevenLabsCallResult> => {
       for (let attempt = 0; attempt <= ELEVENLABS_CONCURRENT_RETRY_DELAYS_MS.length; attempt++) {
         const result = await runWithElevenLabsLimit<ElevenLabsCallResult>(
           async () => {
             const ttsStartedAt = Date.now();
+            const requestBody: Record<string, unknown> = {
+              text: ttsText,
+              model_id: "eleven_v4",
+              voice_settings: voiceSettings,
+            };
+            if (langCodeOverride) {
+              requestBody.language_code = langCodeOverride;
+            }
             const response = await fetch(
               `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(safeVoiceId)}`,
               {
@@ -234,11 +255,7 @@ export function registerElevenLabsTtsRoutes(
                   "Content-Type": "application/json",
                   "xi-api-key": apiKey,
                 },
-                body: JSON.stringify({
-                  text: ttsText,
-                  model_id: "eleven_v4",
-                  voice_settings: voiceSettings,
-                }),
+                body: JSON.stringify(requestBody),
               },
             );
             if (!response.ok) {
@@ -294,6 +311,18 @@ export function registerElevenLabsTtsRoutes(
 
     try {
       let result = await executeElevenLabsTts(sanitizedTts.text);
+
+      // Defensive fallback if ElevenLabs rejects a specific language_code parameter
+      if (
+        !result.ok &&
+        result.status === 400 &&
+        elevenLabsLanguageCode &&
+        /language[_\s]?code/i.test(
+          String(result.errorData?.detail?.message || result.errorData?.message || ""),
+        )
+      ) {
+        result = await executeElevenLabsTts(sanitizedTts.text, undefined);
+      }
 
       if (!result.ok) {
         const rawErrMsg = String(
@@ -369,6 +398,7 @@ export function registerElevenLabsTtsRoutes(
         characterId,
         voiceIdentifier: safeVoiceId,
         text,
+        languageCode: normalizedLangCode,
       });
       if (s3Key) {
         const cacheResult = await writeTtsAudioToS3Cache({

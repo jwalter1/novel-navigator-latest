@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentLanguage } from '../contexts/LanguageContext';
+import { LANGUAGE_META_BY_CODE } from '../i18n/translations';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -412,6 +414,7 @@ export function VocabularyBuilderModal({
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(word);
+      utterance.lang = LANGUAGE_META_BY_CODE[getCurrentLanguage()]?.bcp47 || 'en-US';
       utterance.rate = 0.88;
       utterance.onstart = () => setIsSpeaking(true);
       utterance.onend = () => setIsSpeaking(false);

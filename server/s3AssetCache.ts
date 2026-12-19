@@ -58,6 +58,7 @@ export function buildValidatedTtsS3Key(params: {
   characterId?: unknown;
   voiceIdentifier?: unknown;
   text: string;
+  languageCode?: unknown;
 }): string | null {
   const { text } = params;
   if (typeof text !== "string" || !text.trim() || text.length > 5500) {
@@ -82,8 +83,16 @@ export function buildValidatedTtsS3Key(params: {
   const safeVoiceId = params.voiceIdentifier.trim();
   if (!SAFE_TOKEN_ID_RE.test(safeVoiceId)) return null;
 
+  let langSuffix = "";
+  if (typeof params.languageCode === "string" && params.languageCode.trim()) {
+    const normalizedLang = params.languageCode.trim().toLowerCase();
+    if (/^[a-z]{2,3}$/.test(normalizedLang) && normalizedLang !== "en") {
+      langSuffix = `_${normalizedLang}`;
+    }
+  }
+
   const prefix = safeNovelId ? `novels/${safeNovelId}/audio/` : "audio/";
-  const docId = `${rawCharId}_${safeVoiceId}_${hashAudioText(text)}`;
+  const docId = `${rawCharId}_${safeVoiceId}${langSuffix}_${hashAudioText(text)}`;
   return `${prefix}${docId}.pcm`;
 }
 

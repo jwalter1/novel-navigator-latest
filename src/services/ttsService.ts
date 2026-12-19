@@ -392,10 +392,14 @@ export async function generateSpeechDetailed(
     // reading speed and narrator boost are applied client-side via HTMLAudioElement.playbackRate.
     const requestedElevenLabsApiSpeed = 1.0;
     const speedSuffix = '';
+    const langSuffix =
+      requestedLangCode && /^[a-z]{2,3}$/.test(requestedLangCode) && requestedLangCode !== 'en'
+        ? `_${requestedLangCode}`
+        : '';
 
-    const defaultCacheKey = `${novelId || 'global'}:${charId}:${cacheIdentifier}:${taggedText}`;
+    const defaultCacheKey = `${novelId || 'global'}:${charId}:${cacheIdentifier}${langSuffix}:${taggedText}`;
     const cacheKey = speedSuffix
-      ? `${novelId || 'global'}:${charId}:${cacheIdentifier}${speedSuffix}:${taggedText}`
+      ? `${novelId || 'global'}:${charId}:${cacheIdentifier}${langSuffix}${speedSuffix}:${taggedText}`
       : defaultCacheKey;
     
     // Fast synchronous in-memory hit for preloaded blocks
@@ -420,8 +424,8 @@ export async function generateSpeechDetailed(
       }
     }
 
-    const defaultDocId = `${charId}_${cacheIdentifier}_${hashString(taggedText)}`;
-    const docId = `${charId}_${cacheIdentifier}${speedSuffix}_${hashString(taggedText)}`;
+    const defaultDocId = `${charId}_${cacheIdentifier}${langSuffix}_${hashString(taggedText)}`;
+    const docId = `${charId}_${cacheIdentifier}${langSuffix}${speedSuffix}_${hashString(taggedText)}`;
 
     const prefix = novelId ? `novels/${novelId}/audio/` : 'audio/';
     const defaultS3Key = `${prefix}${defaultDocId}.pcm`;
@@ -534,7 +538,7 @@ export async function generateSpeechDetailed(
       }
 
       const voiceId = actualVoiceId;
-      console.log(`[TTS] Requesting ElevenLabs proxy (eleven_v4) for voiceId: ${voiceId}${cleanTag ? ` [tag: ${cleanTag}]` : ''}`);
+      console.log(`[TTS] Requesting ElevenLabs proxy (eleven_v4) for voiceId: ${voiceId}${requestedLangCode ? ` [lang: ${requestedLangCode}]` : ''}${cleanTag ? ` [tag: ${cleanTag}]` : ''}`);
       if (onGenerationStart) onGenerationStart('ElevenLabs');
       try {
         const { response, data, isHtml, parseError } = await postTtsJsonWithRetry(
@@ -544,6 +548,7 @@ export async function generateSpeechDetailed(
             voiceId,
             novelId,
             characterId: charId,
+            languageCode: requestedLangCode || undefined,
             force,
           },
         );
