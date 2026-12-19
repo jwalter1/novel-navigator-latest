@@ -23,6 +23,8 @@ import { getReadingHistoryEntries } from "../services/readingHistoryService";
 import { generateSpeechDetailed, VoiceName } from "../services/ttsService";
 import { computeEffectiveNarrationSpeed } from "./narrationPacing";
 import { getDialogueAudioTag } from "../utils/characterMood";
+import { isAppOffline } from "../services/offlineModeService";
+import { getOfflineAssetsBundle } from "../services/offlineBooksService";
 
 export interface CachedNovelAssetMetadata {
   novelId: string;
@@ -107,6 +109,39 @@ export async function fetchNovelAssetMetadata(
   }
 
   const task = (async (): Promise<CachedNovelAssetMetadata> => {
+    if (isAppOffline()) {
+      const offlineBundle = await getOfflineAssetsBundle(novelId);
+      if (offlineBundle) {
+        const entry: CachedNovelAssetMetadata = {
+          novelId,
+          rawAssignments: offlineBundle.rawAssignments,
+          assignmentSprites: filterNonHistoryRecord(offlineBundle.assignmentSprites),
+          voiceIdOverrides: { ...offlineBundle.voiceIdOverrides },
+          s3Items: Array.isArray(offlineBundle.s3Items)
+            ? offlineBundle.s3Items.filter(
+                (item: any) =>
+                  typeof item?.key === "string" && !item.key.includes("_hist_"),
+              )
+            : [],
+          s3Sprites: { ...offlineBundle.s3Sprites },
+          fetchedAt: offlineBundle.fetchedAt,
+          hadTransientError: false,
+        };
+        NOVEL_ASSET_METADATA_CACHE.set(novelId, entry);
+        return entry;
+      }
+      return {
+        novelId,
+        rawAssignments: null,
+        assignmentSprites: {},
+        voiceIdOverrides: {},
+        s3Items: [],
+        s3Sprites: {},
+        fetchedAt: Date.now(),
+        hadTransientError: true,
+      };
+    }
+
     let hadTransientError = false;
     let rawAssignments: Record<string, any> | null = null;
     let assignmentSprites: Record<string, string> = {};

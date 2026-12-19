@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as apiAuthFetch from '../src/lib/apiAuthFetch';
 import {
   __resetOfflineModeStateForTests,
   getOfflineModeSnapshot,
@@ -11,12 +12,18 @@ import {
 } from '../src/services/offlineModeService';
 import {
   __resetOfflineBooksStateForTests,
+  buildOfflineAudioCacheKey,
   clearAllOfflineBooks,
+  downloadAllBooksForOffline,
   formatOfflineBytes,
   getAnyOfflineNovelData,
+  getOfflineAssetsBundle,
   getOfflineBookRecord,
   getOfflineNovelData,
+  getOfflineVoiceAssignments,
+  hasOfflineText,
   isNovelAvailableOffline,
+  isOfflineRecordSatisfied,
   listOfflineBooks,
   recordAutoCachedOfflineBook,
   removeOfflineBook,
@@ -210,6 +217,191 @@ describe('offlineBooksService', () => {
     expect(formatOfflineBytes(512)).toBe('512 B');
     expect(formatOfflineBytes(2048)).toBe('2 KB');
     expect(formatOfflineBytes(2.5 * 1024 * 1024)).toBe('2.5 MB');
+    expect(formatOfflineBytes(1.5 * 1024 * 1024 * 1024)).toBe('1.50 GB');
+  });
+
+  it('builds deterministic offline audio cache keys and evaluates record satisfaction accurately', () => {
+    expect(buildOfflineAudioCacheKey('novels/gatsby/audio/narrator_v1_abc.pcm')).toBe(
+      's3:novels/gatsby/audio/narrator_v1_abc.pcm',
+    );
+
+    const textOnlyExplicit = {
+      key: 'gatsby:unabridged',
+      novelId: 'gatsby',
+      version: 'unabridged' as const,
+      title: 'The Great Gatsby',
+      author: 'F. Scott Fitzgerald',
+      savedAt: Date.now(),
+      source: 'explicit' as const,
+      includesText: true,
+      includesArtwork: false,
+      artworkCount: 0,
+      chapterCount: 9,
+      estimatedBytes: 50_000,
+    };
+
+    expect(hasOfflineText(textOnlyExplicit)).toBe(true);
+    expect(isOfflineRecordSatisfied(textOnlyExplicit, { includeText: true })).toBe(true);
+    expect(
+      isOfflineRecordSatisfied(textOnlyExplicit, { includeText: true, includeArtwork: true }),
+    ).toBe(false);
+    expect(
+      isOfflineRecordSatisfied(textOnlyExplicit, { includeText: true, includeTtsAudio: true }),
+    ).toBe(false);
+
+    // Book checked for audio with 0 cached clips counts as satisfied for audio
+    const checkedNoAudio = {
+      ...textOnlyExplicit,
+      includesArtwork: true,
+      artworkCount: 10,
+      audioChecked: true,
+      includesAudio: false,
+      audioCount: 0,
+    };
+    expect(
+      isOfflineRecordSatisfied(checkedNoAudio, {
+        includeText: true,
+        includeArtwork: true,
+        includeTtsAudio: true,
+      }),
+    ).toBe(true);
+
+    // Auto-cached record does not satisfy an explicit download request
+    expect(
+      isOfflineRecordSatisfied(
+        { ...textOnlyExplicit, source: 'auto' },
+        { includeText: true },
+      ),
+    ).toBe(false);
+  });
+
+  it('caches assets-bundle metadata and voice assignments when saving a book', async () => {
+    const fetchSpy = vi
+      .spyOn(apiAuthFetch, 'apiFetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/novels/gatsby/assets-bundle')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              novelId: 'gatsby',
+              rawAssignments: {
+                novelId: 'gatsby',
+                voices: { narrator: { voiceId: 'voice-narrator-1' } },
+              },
+              assignmentSprites: {},
+              voiceIdOverrides: { narrator: 'voice-narrator-1' },
+              s3Items: [
+                {
+                  key: 'novels/gatsby/audio/narrator_voice-narrator-1_abc.pcm',
+                  url: '/api/s3/get?key=novels%2Fgatsby%2Faudio%2Fnarrator_voice-narrator-1_abc.pcm',
+                  size: 4096,
+                },
+              ],
+              s3Sprites: {},
+              hadTransientError: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('', { status: 404 });
+      });
+
+    try {
+      const novel = makeSampleNovel('gatsby', 'unabridged');
+      await saveBookForOffline(novel, { includeText: true, includeArtwork: false, includeTtsAudio: false });
+
+      const bundle = await getOfflineAssetsBundle('gatsby');
+      expect(bundle?.novelId).toBe('gatsby');
+      expect(bundle?.voiceIdOverrides.narrator).toBe('voice-narrator-1');
+
+      const voices = await getOfflineVoiceAssignments('gatsby');
+      expect(voices?.narrator?.voiceId).toBe('voice-narrator-1');
+
+      await removeOfflineBook('gatsby', 'unabridged');
+      expect(await getOfflineAssetsBundle('gatsby')).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('downloads all eligible books sequentially, skips already saved books, and continues past errors', async () => {
+    const fetchSpy = vi
+      .spyOn(apiAuthFetch, 'apiFetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/assets-bundle')) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              novelId: url.match(/novels\/([^/]+)\//)?.[1] ?? '',
+              rawAssignments: null,
+              assignmentSprites: {},
+              voiceIdOverrides: {},
+              s3Items: [],
+              s3Sprites: {},
+              hadTransientError: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('', { status: 404 });
+      });
+
+    try {
+      const novelA = makeSampleNovel('book-a', 'unabridged');
+      const novelC = makeSampleNovel('book-c', 'unabridged');
+      await saveBookForOffline(novelA, { includeText: true, includeArtwork: false });
+
+      const metas = [
+        novelA.metadata,
+        makeSampleNovel('book-b', 'unabridged').metadata,
+        novelC.metadata,
+        { ...makeSampleNovel('hidden', 'unabridged').metadata, available: false },
+      ];
+
+      const seenProgress: number[] = [];
+      const result = await downloadAllBooksForOffline({
+        novels: metas,
+        options: { includeText: true, includeArtwork: false, includeTtsAudio: false },
+        loadNovel: async (id) => {
+          if (id === 'book-b') return null; // Simulate missing book data
+          if (id === 'book-c') return novelC;
+          return novelA;
+        },
+        onProgress: (p) => seenProgress.push(p.currentIndex),
+      });
+
+      expect(result.totalBooks).toBe(3);
+      expect(result.skippedCount).toBe(1);
+      expect(result.savedCount).toBe(1);
+      expect(result.failedCount).toBe(1);
+      expect(result.failures[0].novelId).toBe('book-b');
+      expect(result.cancelled).toBe(false);
+      expect(isNovelAvailableOffline('book-c', 'unabridged')).toBe(true);
+      expect(seenProgress.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('respects AbortSignal cancellation during bulk download', async () => {
+    const controller = new AbortController();
+    const novelA = makeSampleNovel('book-1', 'unabridged');
+    const novelB = makeSampleNovel('book-2', 'unabridged');
+
+    const result = await downloadAllBooksForOffline({
+      novels: [novelA.metadata, novelB.metadata],
+      options: { includeText: true, includeArtwork: false, includeTtsAudio: false },
+      signal: controller.signal,
+      loadNovel: async (id) => {
+        controller.abort();
+        return id === 'book-1' ? novelA : novelB;
+      },
+    });
+
+    expect(result.cancelled).toBe(true);
+    expect(result.savedCount).toBe(0);
   });
 });
 

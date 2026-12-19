@@ -5,6 +5,11 @@ import { DEFAULT_NARRATOR_VOICE } from "../data/voiceAssignments";
 import { auth } from "../firebase";
 import { prepareClientTtsText } from "../lib/ttsTextSanitizer";
 import { MEMORY_BUDGET } from "../lib/memoryBudget";
+import { isAppOffline } from "./offlineModeService";
+import {
+  buildOfflineAudioCacheKey,
+  getOfflineVoiceAssignments,
+} from "./offlineBooksService";
 
 // Simple hash function for long text keys
 export function hashString(str: string): string {
@@ -349,12 +354,22 @@ export async function generateSpeechDetailed(
           let pendingConfig = IN_FLIGHT_VOICE_CONFIG.get(configCacheKey);
           if (!pendingConfig) {
             pendingConfig = (async () => {
-              const localAssignments = await loadNovelVoiceAssignments(novelId, assetFilter);
+              const offline = isAppOffline();
+              const localAssignments = offline
+                ? await getOfflineVoiceAssignments(novelId)
+                : await loadNovelVoiceAssignments(novelId, assetFilter);
               if (localAssignments) {
                 VOICE_CONFIG_CACHE[configCacheKey] = localAssignments;
+              } else if (!offline) {
+                const fallbackOffline = await getOfflineVoiceAssignments(novelId);
+                if (fallbackOffline) {
+                  VOICE_CONFIG_CACHE[configCacheKey] = fallbackOffline;
+                } else {
+                  const allConfigs = await loadAllVoiceAssignments();
+                  VOICE_CONFIG_CACHE[configCacheKey] = allConfigs ? allConfigs[novelId] : {};
+                }
               } else {
-                const allConfigs = await loadAllVoiceAssignments();
-                VOICE_CONFIG_CACHE[configCacheKey] = allConfigs ? allConfigs[novelId] : {};
+                VOICE_CONFIG_CACHE[configCacheKey] = {};
               }
               return VOICE_CONFIG_CACHE[configCacheKey];
             })().finally(() => {
@@ -450,6 +465,36 @@ export async function generateSpeechDetailed(
         }
       }
 
+      // 1b. Check offline-downloaded TTS audio keyed by S3 object key (s3:novels/.../audio/*.pcm)
+      if (targetS3Key) {
+        const offlineAudio = await getFromCache('audio', buildOfflineAudioCacheKey(targetS3Key));
+        if (offlineAudio instanceof Blob && offlineAudio.size > 0) {
+          let playableBlob = offlineAudio;
+          const mime = (offlineAudio.type || '').toLowerCase();
+          if (!mime.startsWith('audio/')) {
+            try {
+              const bytes = new Uint8Array(await offlineAudio.arrayBuffer());
+              if (bytes.byteLength > 0 && !isHtmlPayloadBytes(bytes)) {
+                playableBlob = bytesToPlayableBlob(bytes);
+              } else {
+                playableBlob = new Blob([]);
+              }
+            } catch {
+              playableBlob = new Blob([]);
+            }
+          }
+          if (playableBlob.size > 0) {
+            const blobUrl = setMemoryAudioBlob(targetCacheKey, playableBlob);
+            if (blobUrl) return { blobUrl };
+          }
+        }
+      }
+
+      // Skip network S3 audio lookup while offline
+      if (isAppOffline()) {
+        return null;
+      }
+
       // 2. Single-roundtrip S3 fetch (stores raw Blob directly — zero base64 encoding!)
       try {
         const audioResponse = await fetch(`/api/s3/get?key=${encodeURIComponent(targetS3Key)}`);
@@ -528,7 +573,7 @@ export async function generateSpeechDetailed(
             predecodedBlobUrl: cached.blobUrl,
           };
         }
-        if (options?.cacheOnly) {
+        if (options?.cacheOnly || isAppOffline()) {
           return {
             audio: null,
             appliedApiSpeed: requestedElevenLabsApiSpeed,

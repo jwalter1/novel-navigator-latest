@@ -9,12 +9,15 @@ import {
   HardDrive,
   RefreshCw,
   BookOpen,
+  FileText,
   Image as ImageIcon,
+  Volume2,
   Search,
   X,
   Loader2,
   CloudOff,
   AlertCircle,
+  DownloadCloud,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -27,10 +30,16 @@ import {
 } from '../hooks/useOfflineMode';
 import {
   clearAllOfflineBooks,
+  downloadAllBooksForOffline,
   formatOfflineBytes,
   getOfflineStorageEstimate,
+  hasOfflineText,
+  isOfflineRecordSatisfied,
   removeOfflineBook,
   saveBookForOffline,
+  type OfflineBulkProgress,
+  type OfflineBulkResult,
+  type OfflineDownloadOptions,
   type OfflineDownloadProgress,
   type OfflineStorageEstimate,
 } from '../services/offlineBooksService';
@@ -70,9 +79,15 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
   const pendingSyncCount = usePendingSyncCount(activeUserId);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [includeText, setIncludeText] = useState(true);
   const [includeArtwork, setIncludeArtwork] = useState(true);
+  const [includeTtsAudio, setIncludeTtsAudio] = useState(false);
   const [downloadProgress, setDownloadProgress] =
     useState<OfflineDownloadProgress | null>(null);
+  const [bulkProgress, setBulkProgress] =
+    useState<OfflineBulkProgress | null>(null);
+  const [bulkSummary, setBulkSummary] = useState<OfflineBulkResult | null>(null);
+  const [showBulkFailures, setShowBulkFailures] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [storageEstimate, setStorageEstimate] =
     useState<OfflineStorageEstimate | null>(null);
@@ -81,6 +96,17 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
   const [isSyncingNow, setIsSyncingNow] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isDownloadingAny = Boolean(downloadProgress || bulkProgress);
+
+  const selectedDownloadOptions: OfflineDownloadOptions = useMemo(
+    () => ({
+      includeText,
+      includeArtwork,
+      includeTtsAudio,
+    }),
+    [includeText, includeArtwork, includeTtsAudio],
+  );
+  const hasAnyDownloadOption = includeText || includeArtwork || includeTtsAudio;
 
   const refreshStorageEstimate = useCallback(async () => {
     const est = await getOfflineStorageEstimate();
@@ -127,10 +153,14 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
     return map;
   }, [offlineBooks]);
 
+  const allEligibleNovels = useMemo(
+    () => novels.filter((n) => n.available !== false),
+    [novels],
+  );
+
   const availableNovels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return novels
-      .filter((n) => n.available !== false)
+    return allEligibleNovels
       .filter((n) => {
         if (!q) return true;
         return (
@@ -146,7 +176,7 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
         }
         return a.title.localeCompare(b.title);
       });
-  }, [novels, searchQuery, selectedNovelId]);
+  }, [allEligibleNovels, searchQuery, selectedNovelId]);
 
   const resolvePreferredVersion = (meta: NovelMetadata): BookVersion => {
     if (meta.allowedVersions && meta.allowedVersions.length > 0) {
@@ -155,6 +185,24 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
     }
     return 'unabridged';
   };
+
+  const bulkCounts = useMemo(() => {
+    let satisfied = 0;
+    for (const meta of allEligibleNovels) {
+      const version = resolvePreferredVersion(meta);
+      const rec =
+        offlineBooks.find((b) => b.novelId === meta.id && b.version === version) ??
+        null;
+      if (isOfflineRecordSatisfied(rec, selectedDownloadOptions)) {
+        satisfied += 1;
+      }
+    }
+    return {
+      total: allEligibleNovels.length,
+      satisfied,
+      remaining: Math.max(0, allEligibleNovels.length - satisfied),
+    };
+  }, [allEligibleNovels, offlineBooks, selectedDownloadOptions]);
 
   const handleSaveNovel = async (meta: NovelMetadata) => {
     if (isOffline) {
@@ -165,30 +213,46 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
       );
       return;
     }
+    if (!hasAnyDownloadOption) {
+      setDownloadError('Select at least one option (Text, Images, or Cached TTS Audio).');
+      return;
+    }
 
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
     const version = resolvePreferredVersion(meta);
+    const existing = offlineBooks.find(
+      (b) => b.novelId === meta.id && b.version === version,
+    );
+    const needNovelPayload =
+      includeText || (includeArtwork && !existing);
+
     setDownloadError(null);
+    setBulkSummary(null);
     setDownloadProgress({
       novelId: meta.id,
       version,
-      phase: 'text',
+      phase: includeText ? 'text' : 'metadata',
       completed: 0,
       total: 1,
       currentLabel: `Downloading "${meta.title}"…`,
     });
 
     try {
-      const novel = await getNovelData(meta.id, version);
-      if (controller.signal.aborted) return;
-      if (!novel) {
-        throw new Error(`Could not load "${meta.title}" for offline storage.`);
+      let novel = null;
+      if (needNovelPayload) {
+        novel = await getNovelData(meta.id, version);
+        if (controller.signal.aborted) return;
+        if (!novel && includeText) {
+          throw new Error(`Could not load "${meta.title}" for offline storage.`);
+        }
       }
       await saveBookForOffline(novel, {
-        includeArtwork,
+        ...selectedDownloadOptions,
+        metadataFallback: meta,
+        version,
         signal: controller.signal,
         onProgress: (p) => setDownloadProgress(p),
       });
@@ -207,10 +271,74 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
     }
   };
 
+  const handleDownloadAllBooks = async () => {
+    if (isOffline) {
+      setDownloadError(
+        manualOfflineMode
+          ? 'Turn off Offline Mode first to download books.'
+          : 'You need an internet connection to download books for offline reading.',
+      );
+      return;
+    }
+    if (!hasAnyDownloadOption) {
+      setDownloadError('Select at least one option (Text, Images, or Cached TTS Audio).');
+      return;
+    }
+    if (allEligibleNovels.length === 0) return;
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setDownloadError(null);
+    setBulkSummary(null);
+    setShowBulkFailures(false);
+    setBulkProgress({
+      currentIndex: 0,
+      totalBooks: allEligibleNovels.length,
+      currentNovelId: '',
+      currentTitle: '',
+      bookPhase: 'metadata',
+      bookCompleted: 0,
+      bookTotal: 1,
+      currentLabel: `Preparing ${allEligibleNovels.length} books…`,
+      savedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      bytesDownloaded: 0,
+      failures: [],
+    });
+
+    try {
+      const result = await downloadAllBooksForOffline({
+        novels: allEligibleNovels,
+        options: selectedDownloadOptions,
+        resolveVersion: resolvePreferredVersion,
+        loadNovel: getNovelData,
+        signal: controller.signal,
+        onProgress: (p) => setBulkProgress(p),
+      });
+      setBulkSummary(result);
+      await refreshStorageEstimate();
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        const msg =
+          err instanceof Error ? err.message : 'Bulk offline download failed.';
+        setDownloadError(msg);
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setBulkProgress(null);
+    }
+  };
+
   const handleCancelDownload = () => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setDownloadProgress(null);
+    setBulkProgress(null);
   };
 
   const handleRemoveOffline = async (novelId: string, version: BookVersion) => {
@@ -430,6 +558,17 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                       {offlineBooks.length === 1 ? t('edition') : t('editions')} ·{' '}
                       {formatOfflineBytes(totalOfflineBytes)}
                     </div>
+                    {storageEstimate?.quotaBytes && storageEstimate.quotaBytes > 0 && (
+                      <div
+                        className={cn(
+                          'text-[10px] mt-0.5 tabular-nums',
+                          isDarkMode ? 'text-[#8c8173]' : 'text-[#7a6144]',
+                        )}
+                      >
+                        Device storage: {formatOfflineBytes(storageEstimate.usageBytes ?? 0)} /{' '}
+                        {formatOfflineBytes(storageEstimate.quotaBytes)}
+                      </div>
+                    )}
                   </div>
                   <HardDrive
                     className={cn(
@@ -491,8 +630,144 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                 </div>
               </div>
 
-              {/* Active Download Progress */}
-              {downloadProgress && (
+              {/* Active Bulk Download Progress */}
+              {bulkProgress && (
+                <div
+                  className={cn(
+                    'rounded-lg border p-3.5 space-y-2.5',
+                    isDarkMode
+                      ? 'bg-amber-950/30 border-amber-700/50'
+                      : 'bg-amber-100/80 border-amber-500/60',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500 shrink-0" />
+                      <span className="truncate font-semibold">
+                        Downloading library ({bulkProgress.currentIndex}/
+                        {bulkProgress.totalBooks})
+                        {bulkProgress.currentTitle ? ` — ${bulkProgress.currentTitle}` : ''}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelDownload}
+                      className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      {t('cancel')}
+                    </button>
+                  </div>
+
+                  {/* Overall Library Bar */}
+                  <div className="space-y-1">
+                    <div className="h-2 w-full rounded-full overflow-hidden bg-black/15 dark:bg-white/10">
+                      <div
+                        className="h-full bg-amber-500 transition-all duration-200"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.max(
+                              3,
+                              Math.round(
+                                ((Math.max(0, bulkProgress.currentIndex - 1) +
+                                  bulkProgress.bookCompleted /
+                                    Math.max(1, bulkProgress.bookTotal)) /
+                                  Math.max(1, bulkProgress.totalBooks)) *
+                                  100,
+                              ),
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <div
+                      className={cn(
+                        'flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums',
+                        isDarkMode ? 'text-[#cbbca6]' : 'text-[#5b432a]',
+                      )}
+                    >
+                      <span className="truncate">{bulkProgress.currentLabel}</span>
+                      <span className="shrink-0">
+                        {bulkProgress.savedCount} saved · {bulkProgress.skippedCount} skipped
+                        {bulkProgress.failedCount > 0
+                          ? ` · ${bulkProgress.failedCount} failed`
+                          : ''}
+                        {bulkProgress.bytesDownloaded > 0
+                          ? ` · ${formatOfflineBytes(bulkProgress.bytesDownloaded)}`
+                          : ''}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Bulk Download Summary */}
+              {!bulkProgress && bulkSummary && (
+                <div
+                  role="status"
+                  className={cn(
+                    'rounded-lg border p-3 text-xs space-y-2',
+                    bulkSummary.quotaExceeded || bulkSummary.failedCount > 0
+                      ? isDarkMode
+                        ? 'bg-amber-950/35 border-amber-700/50 text-amber-100'
+                        : 'bg-amber-50 border-amber-400 text-amber-950'
+                      : isDarkMode
+                        ? 'bg-emerald-950/35 border-emerald-700/50 text-emerald-100'
+                        : 'bg-emerald-50 border-emerald-400 text-emerald-950',
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        {bulkSummary.quotaExceeded
+                          ? 'Download paused — storage quota reached'
+                          : bulkSummary.cancelled
+                            ? 'Bulk download cancelled'
+                            : 'Library download complete'}
+                      </div>
+                      <div className="opacity-85 tabular-nums">
+                        {bulkSummary.savedCount} saved · {bulkSummary.skippedCount} already up to date
+                        {bulkSummary.failedCount > 0
+                          ? ` · ${bulkSummary.failedCount} failed`
+                          : ''}
+                        {bulkSummary.bytesDownloaded > 0
+                          ? ` · ${formatOfflineBytes(bulkSummary.bytesDownloaded)} added`
+                          : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBulkSummary(null)}
+                      className="underline opacity-80 hover:opacity-100 cursor-pointer shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  {bulkSummary.failures.length > 0 && (
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowBulkFailures((v) => !v)}
+                        className="text-[11px] underline cursor-pointer opacity-90 hover:opacity-100"
+                      >
+                        {showBulkFailures ? 'Hide error details' : `Show ${bulkSummary.failures.length} error(s)`}
+                      </button>
+                      {showBulkFailures && (
+                        <ul className="max-h-28 overflow-y-auto text-[11px] space-y-0.5 pl-4 list-disc opacity-85">
+                          {bulkSummary.failures.map((f) => (
+                            <li key={`${f.novelId}:${f.title}`}>
+                              <span className="font-medium">{f.title}:</span> {f.error}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Active Single-Book Download Progress */}
+              {!bulkProgress && downloadProgress && (
                 <div
                   className={cn(
                     'rounded-lg border p-3.5 space-y-2',
@@ -649,11 +924,15 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                                       : 'bg-[#e6d6bc] text-[#5b432a] border border-[#bca37e]',
                                 )}
                               >
-                                {rec.includesArtwork
-                                  ? 'Full Pack'
-                                  : rec.source === 'explicit'
-                                    ? 'Saved'
-                                    : 'Auto-Cached'}
+                                {rec.includesArtwork && rec.includesAudio
+                                  ? 'Text + Media + Audio'
+                                  : rec.includesArtwork
+                                    ? 'Text + Images'
+                                    : rec.includesAudio
+                                      ? 'Text + Audio'
+                                      : rec.source === 'explicit'
+                                        ? 'Saved'
+                                        : 'Auto-Cached'}
                               </span>
                             </div>
                             <div
@@ -667,10 +946,22 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                               <span className="capitalize">{rec.version}</span>
                               <span>·</span>
                               <span>{formatOfflineBytes(rec.estimatedBytes)}</span>
+                              {hasOfflineText(rec) && (
+                                <>
+                                  <span>·</span>
+                                  <span>Text</span>
+                                </>
+                              )}
                               {rec.artworkCount > 0 && (
                                 <>
                                   <span>·</span>
                                   <span>{rec.artworkCount} images</span>
+                                </>
+                              )}
+                              {(rec.audioCount ?? 0) > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>{rec.audioCount} audio</span>
                                 </>
                               )}
                             </div>
@@ -771,16 +1062,175 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                     <h3 className="text-xs font-semibold uppercase tracking-wider opacity-80">
                       Save Books for Offline Reading
                     </h3>
-                    <label className="inline-flex items-center gap-2 text-xs cursor-pointer select-none">
+                    <span
+                      className={cn(
+                        'text-[11px] tabular-nums',
+                        isDarkMode ? 'text-[#9c9284]' : 'text-[#6c5236]',
+                      )}
+                    >
+                      {bulkCounts.satisfied} of {bulkCounts.total} ready with selected options
+                    </span>
+                  </div>
+
+                  {/* Download Content Options */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <label
+                      className={cn(
+                        'rounded-lg border px-3 py-2 flex items-start gap-2.5 text-xs cursor-pointer select-none transition-colors',
+                        includeText
+                          ? isDarkMode
+                            ? 'bg-amber-950/30 border-amber-600/60 text-[#f5ebd9]'
+                            : 'bg-amber-100/80 border-amber-600/60 text-[#24160b]'
+                          : isDarkMode
+                            ? 'bg-[#1c1814] border-[#312922] text-[#9c9284]'
+                            : 'bg-[#f8efe0]/70 border-[#cdb793] text-[#6c5236]',
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeText}
+                        disabled={isDownloadingAny}
+                        onChange={(e) => setIncludeText(e.target.checked)}
+                        className="mt-0.5 rounded border-amber-600 accent-amber-600 cursor-pointer"
+                      />
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5 font-semibold">
+                          <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Text</span>
+                        </span>
+                        <span className="block text-[10px] opacity-80 mt-0.5">
+                          Chapters, dialogue &amp; profiles
+                        </span>
+                      </span>
+                    </label>
+
+                    <label
+                      className={cn(
+                        'rounded-lg border px-3 py-2 flex items-start gap-2.5 text-xs cursor-pointer select-none transition-colors',
+                        includeArtwork
+                          ? isDarkMode
+                            ? 'bg-amber-950/30 border-amber-600/60 text-[#f5ebd9]'
+                            : 'bg-amber-100/80 border-amber-600/60 text-[#24160b]'
+                          : isDarkMode
+                            ? 'bg-[#1c1814] border-[#312922] text-[#9c9284]'
+                            : 'bg-[#f8efe0]/70 border-[#cdb793] text-[#6c5236]',
+                      )}
+                    >
                       <input
                         type="checkbox"
                         checked={includeArtwork}
+                        disabled={isDownloadingAny}
                         onChange={(e) => setIncludeArtwork(e.target.checked)}
-                        className="rounded border-amber-600 accent-amber-600 cursor-pointer"
+                        className="mt-0.5 rounded border-amber-600 accent-amber-600 cursor-pointer"
                       />
-                      <ImageIcon className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Include cover, scene artwork &amp; sprites</span>
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5 font-semibold">
+                          <ImageIcon className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Images</span>
+                        </span>
+                        <span className="block text-[10px] opacity-80 mt-0.5">
+                          Covers, scenes &amp; sprites
+                        </span>
+                      </span>
                     </label>
+
+                    <label
+                      className={cn(
+                        'rounded-lg border px-3 py-2 flex items-start gap-2.5 text-xs cursor-pointer select-none transition-colors',
+                        includeTtsAudio
+                          ? isDarkMode
+                            ? 'bg-amber-950/30 border-amber-600/60 text-[#f5ebd9]'
+                            : 'bg-amber-100/80 border-amber-600/60 text-[#24160b]'
+                          : isDarkMode
+                            ? 'bg-[#1c1814] border-[#312922] text-[#9c9284]'
+                            : 'bg-[#f8efe0]/70 border-[#cdb793] text-[#6c5236]',
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={includeTtsAudio}
+                        disabled={isDownloadingAny}
+                        onChange={(e) => setIncludeTtsAudio(e.target.checked)}
+                        className="mt-0.5 rounded border-amber-600 accent-amber-600 cursor-pointer"
+                      />
+                      <span className="min-w-0">
+                        <span className="flex items-center gap-1.5 font-semibold">
+                          <Volume2 className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>Cached TTS Audio</span>
+                        </span>
+                        <span className="block text-[10px] opacity-80 mt-0.5">
+                          Pre-generated only (no credits)
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Download All Bar */}
+                  <div
+                    className={cn(
+                      'rounded-lg border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5',
+                      isDarkMode
+                        ? 'bg-[#211c17] border-[#352c23]'
+                        : 'bg-[#ecdcbe] border-[#b4966c]',
+                    )}
+                  >
+                    <div className="min-w-0 text-[11px] leading-snug">
+                      {!hasAnyDownloadOption ? (
+                        <span className="text-amber-500 font-medium">
+                          Choose at least one option above to download books.
+                        </span>
+                      ) : includeTtsAudio ? (
+                        <span className={isDarkMode ? 'text-[#cbbca6]' : 'text-[#5b432a]'}>
+                          Downloads only existing server-cached narration — never generates new TTS or uses credits. Audio may use significant storage.
+                        </span>
+                      ) : (
+                        <span className={isDarkMode ? 'text-[#cbbca6]' : 'text-[#5b432a]'}>
+                          Save your entire library ({bulkCounts.total} books) for offline access. Already-saved books matching your options are skipped automatically.
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        isOffline ||
+                        isDownloadingAny ||
+                        !hasAnyDownloadOption ||
+                        bulkCounts.remaining === 0
+                      }
+                      onClick={() => void handleDownloadAllBooks()}
+                      className={cn(
+                        'h-8 px-3.5 text-xs font-semibold gap-1.5 shrink-0',
+                        bulkCounts.remaining === 0 && hasAnyDownloadOption
+                          ? 'bg-emerald-600/20 text-emerald-500 border border-emerald-500/30 cursor-default'
+                          : isDarkMode
+                            ? 'bg-amber-600 hover:bg-amber-500 text-white cursor-pointer'
+                            : 'bg-amber-800 hover:bg-amber-700 text-amber-50 cursor-pointer',
+                      )}
+                    >
+                      {bulkProgress ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>
+                            Downloading {bulkProgress.currentIndex}/{bulkProgress.totalBooks}…
+                          </span>
+                        </>
+                      ) : bulkCounts.remaining === 0 && hasAnyDownloadOption ? (
+                        <>
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>All {bulkCounts.total} Saved</span>
+                        </>
+                      ) : (
+                        <>
+                          <DownloadCloud className="w-3.5 h-3.5" />
+                          <span>
+                            {bulkCounts.satisfied > 0
+                              ? `Download Remaining (${bulkCounts.remaining})`
+                              : `Download All (${bulkCounts.total})`}
+                          </span>
+                        </>
+                      )}
+                    </Button>
                   </div>
 
                   <div className="relative">
@@ -811,12 +1261,33 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
 
                   <div className="max-h-60 overflow-y-auto space-y-1.5 pr-0.5">
                     {availableNovels.slice(0, 40).map((meta) => {
-                      const existing = offlineByNovelId.get(meta.id);
+                      const preferredVersion = resolvePreferredVersion(meta);
+                      const existing =
+                        offlineBooks.find(
+                          (b) =>
+                            b.novelId === meta.id && b.version === preferredVersion,
+                        ) ?? offlineByNovelId.get(meta.id);
                       const isDownloadingThis =
-                        downloadProgress?.novelId === meta.id;
+                        downloadProgress?.novelId === meta.id ||
+                        bulkProgress?.currentNovelId === meta.id;
                       const alreadyFullPack =
-                        existing?.source === 'explicit' &&
-                        (!includeArtwork || existing.includesArtwork);
+                        hasAnyDownloadOption &&
+                        isOfflineRecordSatisfied(existing, selectedDownloadOptions);
+
+                      const cachedParts: string[] = [];
+                      if (existing) {
+                        if (hasOfflineText(existing)) cachedParts.push('Text');
+                        if (existing.includesArtwork) {
+                          cachedParts.push(`${existing.artworkCount} img`);
+                        } else if (existing.artworkChecked) {
+                          cachedParts.push('No img');
+                        }
+                        if (existing.includesAudio) {
+                          cachedParts.push(`${existing.audioCount ?? 0} audio`);
+                        } else if (existing.audioChecked) {
+                          cachedParts.push('No cached audio');
+                        }
+                      }
 
                       return (
                         <div
@@ -839,12 +1310,8 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                               )}
                             >
                               {meta.author}
-                              {existing
-                                ? ` · ${
-                                    existing.includesArtwork
-                                      ? 'Saved with artwork'
-                                      : 'Text cached'
-                                  }`
+                              {cachedParts.length > 0
+                                ? ` · ${cachedParts.join(' · ')}`
                                 : ''}
                             </div>
                           </div>
@@ -855,7 +1322,8 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                             variant={alreadyFullPack ? 'ghost' : 'outline'}
                             disabled={
                               isOffline ||
-                              Boolean(downloadProgress) ||
+                              isDownloadingAny ||
+                              !hasAnyDownloadOption ||
                               alreadyFullPack
                             }
                             onClick={() => void handleSaveNovel(meta)}
@@ -890,6 +1358,16 @@ export const OfflineLibraryModal: React.FC<OfflineLibraryModalProps> = ({
                         </div>
                       );
                     })}
+                    {availableNovels.length > 40 && (
+                      <div
+                        className={cn(
+                          'py-2 text-center text-[11px]',
+                          isDarkMode ? 'text-[#9c9284]' : 'text-[#6c5236]',
+                        )}
+                      >
+                        Showing 40 of {availableNovels.length} books — filter above or use Download All to save all {bulkCounts.total}.
+                      </div>
+                    )}
                     {availableNovels.length === 0 && (
                       <div className="py-6 text-center text-xs opacity-65">
                         No matching books found.
