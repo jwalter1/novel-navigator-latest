@@ -56,23 +56,33 @@ function formatTime(sec: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const INTRO_MEDIA_VERSION = 'theme8';
+const INTRO_MEDIA_VERSION = 'theme8-es1';
 
-function withIntroMediaVersion(src: string, isDarkMode = false): string {
+// Languages that have localized screenshot & walkthrough video captures under static-media/{images,videos}/intro/<lang>/
+const LOCALIZED_INTRO_MEDIA_LANGS = new Set<string>(['es']);
+
+function withIntroMediaVersion(src: string, isDarkMode = false, language = 'en'): string {
   if (!src) return src;
   let resolved = src;
-  if (isDarkMode) {
-    if (
-      resolved.startsWith('/images/intro/') &&
-      !resolved.startsWith('/images/intro/backdrops/') &&
-      !resolved.startsWith('/images/intro/dark/')
-    ) {
-      resolved = resolved.replace('/images/intro/', '/images/intro/dark/');
-    } else if (
-      resolved.startsWith('/videos/intro/') &&
-      !resolved.startsWith('/videos/intro/dark/')
-    ) {
-      resolved = resolved.replace('/videos/intro/', '/videos/intro/dark/');
+  const lang = (language || 'en').trim().toLowerCase();
+  const hasLocalized = lang !== 'en' && LOCALIZED_INTRO_MEDIA_LANGS.has(lang);
+
+  const isLocalizableImage =
+    resolved.startsWith('/images/intro/') &&
+    !resolved.startsWith('/images/intro/backdrops/') &&
+    !resolved.startsWith('/images/intro/dark/') &&
+    !(hasLocalized && resolved.startsWith(`/images/intro/${lang}/`));
+  const isLocalizableVideo =
+    resolved.startsWith('/videos/intro/') &&
+    !resolved.startsWith('/videos/intro/dark/') &&
+    !(hasLocalized && resolved.startsWith(`/videos/intro/${lang}/`));
+
+  const prefix = `${hasLocalized ? `${lang}/` : ''}${isDarkMode ? 'dark/' : ''}`;
+  if (prefix) {
+    if (isLocalizableImage) {
+      resolved = resolved.replace('/images/intro/', `/images/intro/${prefix}`);
+    } else if (isLocalizableVideo) {
+      resolved = resolved.replace('/videos/intro/', `/videos/intro/${prefix}`);
     }
   }
   if (resolved.startsWith('/images/intro/') || resolved.startsWith('/videos/intro/')) {
@@ -83,15 +93,25 @@ function withIntroMediaVersion(src: string, isDarkMode = false): string {
 
 function fallbackIntroImageToLight(
   e: React.SyntheticEvent<HTMLImageElement>,
-  lightSrc: string,
+  rawSrc: string,
+  isDarkMode = false,
+  language = 'en',
 ): void {
   const img = e.currentTarget;
-  const lightResolved = withIntroMediaVersion(lightSrc, false);
-  if (img.dataset.lightFallbackApplied === '1' || img.getAttribute('src') === lightResolved) {
-    return;
+  const step = Number(img.dataset.fallbackStep || '0');
+  const candidates = [
+    withIntroMediaVersion(rawSrc, false, language),
+    withIntroMediaVersion(rawSrc, isDarkMode, 'en'),
+    withIntroMediaVersion(rawSrc, false, 'en'),
+  ];
+  const current = img.getAttribute('src');
+  for (let i = step; i < candidates.length; i++) {
+    if (candidates[i] && candidates[i] !== current) {
+      img.dataset.fallbackStep = String(i + 1);
+      img.src = candidates[i];
+      return;
+    }
   }
-  img.dataset.lightFallbackApplied = '1';
-  img.src = lightResolved;
 }
 
 interface WalkthroughPlayerProps {
@@ -117,20 +137,28 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoFailed, setVideoFailed] = useState<Record<string, boolean>>({});
   const [darkVideoFallbackToLight, setDarkVideoFallbackToLight] = useState<Record<string, boolean>>({});
+  const [localizedVideoFallbackToEn, setLocalizedVideoFallbackToEn] = useState<Record<string, boolean>>({});
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const videoStageRef = useRef<HTMLDivElement | null>(null);
   const prevDarkModeRef = useRef<boolean>(isDarkMode);
+  const prevLanguageRef = useRef<string>(language);
   const pendingThemeResumeRef = useRef<{ time: number; wasPlaying: boolean } | null>(null);
 
   const activeClip = walkthroughs[activeIndex] ?? walkthroughs[0];
-  const useDarkVideo = isDarkMode && !darkVideoFallbackToLight[activeClip.id];
-  const mediaKey = `${activeClip.id}:${useDarkVideo ? 'dark' : 'light'}`;
+  const hasLocalizedVideo =
+    language !== 'en' &&
+    LOCALIZED_INTRO_MEDIA_LANGS.has(language.trim().toLowerCase()) &&
+    !localizedVideoFallbackToEn[`${activeClip.id}:${language}`];
+  const videoLang = hasLocalizedVideo ? language : 'en';
+  const useDarkVideo = isDarkMode && !darkVideoFallbackToLight[`${activeClip.id}:${videoLang}`];
+  const mediaKey = `${activeClip.id}:${videoLang}:${useDarkVideo ? 'dark' : 'light'}`;
   const hasFailed = Boolean(videoFailed[mediaKey]);
 
-  // Preserve playback position & playing state when toggling Light <-> Dark theme
+  // Preserve playback position & playing state when toggling Light <-> Dark theme or language
   useEffect(() => {
-    if (prevDarkModeRef.current === isDarkMode) return;
+    if (prevDarkModeRef.current === isDarkMode && prevLanguageRef.current === language) return;
     prevDarkModeRef.current = isDarkMode;
+    prevLanguageRef.current = language;
     const video = videoRef.current;
     if (video) {
       pendingThemeResumeRef.current = {
@@ -138,7 +166,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
         wasPlaying: !video.paused && !video.ended,
       };
     }
-  }, [isDarkMode, currentTime]);
+  }, [isDarkMode, language, currentTime]);
 
   const narrationSegments = useMemo(
     () => getVideoNarrations(activeClip.id, language),
@@ -376,8 +404,8 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
 
       {/* Main Studio Grid: Video Stage + Synchronized Explanation Rail */}
       <div className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr]">
-        {/* Left: Live Recorded App Video + Transport + Synchronized Step Card */}
-        <div className="flex flex-col bg-[#f2ece2] dark:bg-[#181411]">
+        {/* Left: Live Recorded App Video + Transport + Synchronized Step Card + Highlights */}
+        <div className="flex flex-col bg-[#faf6ee] dark:bg-[#1a1512]">
           {/* Fullscreen-capable video stage wrapping both video & transport bar */}
           <div
             ref={videoStageRef}
@@ -398,8 +426,8 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 <video
                   key={mediaKey}
                   ref={videoRef}
-                  src={withIntroMediaVersion(activeClip.videoSrc, useDarkVideo)}
-                  poster={withIntroMediaVersion(activeClip.posterSrc, useDarkVideo)}
+                  src={withIntroMediaVersion(activeClip.videoSrc, useDarkVideo, videoLang)}
+                  poster={withIntroMediaVersion(activeClip.posterSrc, useDarkVideo, videoLang)}
                   playsInline
                   muted={isMuted}
                   preload="metadata"
@@ -443,7 +471,15 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                   onError={() => {
                     if (useDarkVideo) {
-                      setDarkVideoFallbackToLight((prev) => ({ ...prev, [activeClip.id]: true }));
+                      setDarkVideoFallbackToLight((prev) => ({
+                        ...prev,
+                        [`${activeClip.id}:${videoLang}`]: true,
+                      }));
+                    } else if (hasLocalizedVideo) {
+                      setLocalizedVideoFallbackToEn((prev) => ({
+                        ...prev,
+                        [`${activeClip.id}:${language}`]: true,
+                      }));
                     } else {
                       setVideoFailed((prev) => ({ ...prev, [mediaKey]: true }));
                     }
@@ -452,8 +488,10 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 />
               ) : (
                 <img
-                  src={withIntroMediaVersion(activeClip.fallbackImageSrc, isDarkMode)}
-                  onError={(e) => fallbackIntroImageToLight(e, activeClip.fallbackImageSrc)}
+                  src={withIntroMediaVersion(activeClip.fallbackImageSrc, isDarkMode, language)}
+                  onError={(e) =>
+                    fallbackIntroImageToLight(e, activeClip.fallbackImageSrc, isDarkMode, language)
+                  }
                   alt={tr(activeClip.title)}
                   className="w-full h-full object-cover"
                 />
@@ -650,9 +688,9 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
             </div>
           </div>
 
-          {/* Active Step Explanation Card (sits cleanly below the video — zero obstruction, zero black void) */}
+          {/* Active Step Explanation Card (sits snugly below the transport bar — no stretched empty space) */}
           {activeOverlay && (
-            <div className="flex-1 px-5 py-4 bg-[#faf6ee] dark:bg-[#1a1512] border-t border-[#d9c8ad] dark:border-[#2b241e] flex flex-col justify-center">
+            <div className="px-5 py-4 bg-[#faf6ee] dark:bg-[#1a1512] border-t border-[#d9c8ad] dark:border-[#2b241e]">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
                   <Sparkles className="w-3.5 h-3.5" />
@@ -670,10 +708,30 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               </p>
             </div>
           )}
+
+          {/* Walkthrough Highlights (balances left column height cleanly beneath the active explanation) */}
+          {activeClip.highlights.length > 0 && (
+            <div className="px-5 py-4 border-t border-[#d9c8ad]/70 dark:border-[#2b241e]/80 bg-[#f4ece0]/65 dark:bg-[#16120f]">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#786c5f] dark:text-[#968979] mb-2.5">
+                {tr('What this walkthrough covers')}
+              </p>
+              <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-2">
+                {activeClip.highlights.map((item) => (
+                  <li
+                    key={item}
+                    className="flex items-start gap-2 text-xs leading-relaxed text-[#4f453b] dark:text-[#c2b6a6]"
+                  >
+                    <Check className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978] shrink-0 mt-0.5" />
+                    <span>{tr(item)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Right: Synchronized Interactive Step Guide */}
-        <div className="p-5 sm:p-6 flex flex-col justify-between gap-5 border-t xl:border-t-0 xl:border-s border-[#d9c8ad] dark:border-[#2b241e]">
+        <div className="p-5 sm:p-6 flex flex-col gap-4 border-t xl:border-t-0 xl:border-s border-[#d9c8ad] dark:border-[#2b241e]">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#7a4b2a] dark:text-[#d8a978]">
               {tr('Walkthrough')} {activeClip.number} · {tr(activeClip.exampleWork)}
@@ -730,18 +788,6 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
               })}
             </div>
           </div>
-
-          <ul className="pt-4 border-t border-[#d9c8ad] dark:border-[#2b241e] space-y-1.5">
-            {activeClip.highlights.map((item) => (
-              <li
-                key={item}
-                className="flex items-start gap-2 text-xs text-[#4f453b] dark:text-[#c2b6a6]"
-              >
-                <Check className="w-3.5 h-3.5 text-[#7a4b2a] dark:text-[#d8a978] shrink-0 mt-0.5" />
-                <span>{tr(item)}</span>
-              </li>
-            ))}
-          </ul>
         </div>
       </div>
     </div>
@@ -1112,6 +1158,7 @@ export const IntroductionPage: React.FC = () => {
       'Exit Full Screen',
       'Next Clip',
       'Walkthrough',
+      'What this walkthrough covers',
       'Click any moment to jump & inspect',
       // Walkthrough clip content
       ...doc.videoWalkthroughs.flatMap((clip) => [
@@ -1392,9 +1439,11 @@ export const IntroductionPage: React.FC = () => {
                   >
                     <div className="aspect-[16/10] overflow-hidden">
                       <img
-                        key={`${thumb.rawSrc}:${isDarkMode ? 'dark' : 'light'}`}
-                        src={withIntroMediaVersion(thumb.rawSrc, isDarkMode)}
-                        onError={(e) => fallbackIntroImageToLight(e, thumb.rawSrc)}
+                        key={`${thumb.rawSrc}:${language}:${isDarkMode ? 'dark' : 'light'}`}
+                        src={withIntroMediaVersion(thumb.rawSrc, isDarkMode, language)}
+                        onError={(e) =>
+                          fallbackIntroImageToLight(e, thumb.rawSrc, isDarkMode, language)
+                        }
                         alt={tr(thumb.label)}
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                       />
@@ -1552,9 +1601,11 @@ export const IntroductionPage: React.FC = () => {
                       className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
                     >
                       <img
-                        key={`${pillar.screenshotSrc}:${isDarkMode ? 'dark' : 'light'}`}
-                        src={withIntroMediaVersion(pillar.screenshotSrc, isDarkMode)}
-                        onError={(e) => fallbackIntroImageToLight(e, pillar.screenshotSrc)}
+                        key={`${pillar.screenshotSrc}:${language}:${isDarkMode ? 'dark' : 'light'}`}
+                        src={withIntroMediaVersion(pillar.screenshotSrc, isDarkMode, language)}
+                        onError={(e) =>
+                          fallbackIntroImageToLight(e, pillar.screenshotSrc, isDarkMode, language)
+                        }
                         alt={tr(pillar.screenshotAlt)}
                         loading="lazy"
                         className="w-full h-auto object-cover group-hover:scale-[1.02] transition-transform duration-300"
@@ -1573,10 +1624,15 @@ export const IntroductionPage: React.FC = () => {
                         className="group block w-full rounded-xl overflow-hidden border border-[#bfa275] dark:border-[#342b23] bg-[#faf6ee] dark:bg-[#120f0d] shadow-[0_14px_30px_-14px_rgba(42,24,8,0.38)] cursor-zoom-in"
                       >
                         <img
-                          key={`${pillar.secondaryScreenshotSrc}:${isDarkMode ? 'dark' : 'light'}`}
-                          src={withIntroMediaVersion(pillar.secondaryScreenshotSrc, isDarkMode)}
+                          key={`${pillar.secondaryScreenshotSrc}:${language}:${isDarkMode ? 'dark' : 'light'}`}
+                          src={withIntroMediaVersion(pillar.secondaryScreenshotSrc, isDarkMode, language)}
                           onError={(e) =>
-                            fallbackIntroImageToLight(e, pillar.secondaryScreenshotSrc!)
+                            fallbackIntroImageToLight(
+                              e,
+                              pillar.secondaryScreenshotSrc!,
+                              isDarkMode,
+                              language,
+                            )
                           }
                           alt={tr(pillar.secondaryScreenshotAlt ?? pillar.title)}
                           loading="lazy"
@@ -1754,9 +1810,11 @@ export const IntroductionPage: React.FC = () => {
               <X className="w-4 h-4" />
             </button>
             <img
-              key={`${lightboxImage.src}:${isDarkMode ? 'dark' : 'light'}`}
-              src={withIntroMediaVersion(lightboxImage.src, isDarkMode)}
-              onError={(e) => fallbackIntroImageToLight(e, lightboxImage.src)}
+              key={`${lightboxImage.src}:${language}:${isDarkMode ? 'dark' : 'light'}`}
+              src={withIntroMediaVersion(lightboxImage.src, isDarkMode, language)}
+              onError={(e) =>
+                fallbackIntroImageToLight(e, lightboxImage.src, isDarkMode, language)
+              }
               alt={lightboxImage.alt}
               className="w-full h-auto max-h-[82vh] object-contain"
             />

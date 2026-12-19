@@ -98,26 +98,30 @@ def collect_expected_media() -> list[str]:
     return sorted(refs)
 
 
-def to_dark_rel(rel_path: str) -> str:
+def to_variant_rel(rel_path: str, theme: str, lang: str = "en") -> str:
+    prefix = "" if lang == "en" else f"{lang}/"
+    theme_prefix = f"{prefix}dark/" if theme == "dark" else prefix
+    if not theme_prefix:
+        return rel_path
     if rel_path.startswith("/images/intro/"):
-        return rel_path.replace("/images/intro/", "/images/intro/dark/", 1)
+        return rel_path.replace("/images/intro/", f"/images/intro/{theme_prefix}", 1)
     if rel_path.startswith("/videos/intro/"):
-        return rel_path.replace("/videos/intro/", "/videos/intro/dark/", 1)
+        return rel_path.replace("/videos/intro/", f"/videos/intro/{theme_prefix}", 1)
     return rel_path
 
 
-def verify_intro_assets(themes: list[str]) -> bool:
+def verify_intro_assets(themes: list[str], lang: str = "en") -> bool:
     expected = collect_expected_media()
     missing: list[str] = []
     total_bytes = 0
 
-    print(f"\n[verify] Checking {len(expected)} intro media assets across themes: {', '.join(themes)}")
+    print(f"\n[verify] Checking {len(expected)} intro media assets [{lang}] across themes: {', '.join(themes)}")
     for rel in expected:
         for theme in themes:
-            target_rel = to_dark_rel(rel) if theme == "dark" else rel
+            target_rel = to_variant_rel(rel, theme, lang)
             disk_path = STATIC_MEDIA_DIR / target_rel.lstrip("/")
             if not disk_path.is_file() or disk_path.stat().st_size == 0:
-                missing.append(f"  MISSING [{theme}]: static-media{target_rel}")
+                missing.append(f"  MISSING [{lang}/{theme}]: static-media{target_rel}")
             else:
                 total_bytes += disk_path.stat().st_size
 
@@ -128,7 +132,7 @@ def verify_intro_assets(themes: list[str]) -> bool:
         return False
 
     print(
-        f"[verify] OK — All {len(expected) * len(themes)} theme-matched assets present "
+        f"[verify] OK — All {len(expected) * len(themes)} [{lang}] theme-matched assets present "
         f"({total_bytes / (1024 * 1024):.2f} MB total)."
     )
     return True
@@ -167,6 +171,11 @@ def main() -> int:
         help="Theme(s) to record and verify (default: both)",
     )
     parser.add_argument(
+        "--lang",
+        default="en",
+        help="UI/content language code to record and verify (default: en)",
+    )
+    parser.add_argument(
         "--base-url",
         default=DEFAULT_BASE_URL,
         help=f"Running app URL to record against (default: {DEFAULT_BASE_URL}; auto-starts local dev server if unreachable)",
@@ -194,9 +203,10 @@ def main() -> int:
     args = parser.parse_args()
 
     themes = ["light", "dark"] if args.theme == "both" else [args.theme]
+    lang = args.lang.strip().lower() or "en"
 
     if args.verify_only:
-        return 0 if verify_intro_assets(themes) else 1
+        return 0 if verify_intro_assets(themes, lang=lang) else 1
 
     missing = check_prereqs(need_narration=args.with_narration)
     if missing:
@@ -230,7 +240,7 @@ def main() -> int:
 
         if run_stacked:
             run_step(
-                f"Recording Clip 01: stacked-continuous-reading ({args.theme})",
+                f"Recording Clip 01: stacked-continuous-reading ({lang}/{args.theme})",
                 [
                     sys.executable,
                     str(REPO_ROOT / "scripts" / "record_stacked_reading_walkthrough.py"),
@@ -238,6 +248,8 @@ def main() -> int:
                     args.base_url,
                     "--theme",
                     args.theme,
+                    "--lang",
+                    lang,
                 ],
             )
 
@@ -249,10 +261,12 @@ def main() -> int:
                 args.base_url,
                 "--theme",
                 args.theme,
+                "--lang",
+                lang,
             ]
             if other_clips:
                 cmd.extend(["--only", ",".join(other_clips)])
-            run_step(f"Recording Clips 02-06 + screenshots ({args.theme})", cmd)
+            run_step(f"Recording Clips 02-06 + screenshots ({lang}/{args.theme})", cmd)
 
         if args.with_narration:
             run_step(
@@ -263,7 +277,7 @@ def main() -> int:
         if args.bump_version:
             bump_intro_media_version()
 
-        ok = verify_intro_assets(["light", "dark"] if args.theme == "both" else themes)
+        ok = verify_intro_assets(["light", "dark"] if args.theme == "both" else themes, lang=lang)
         return 0 if ok else 1
     finally:
         if dev_proc is not None and dev_proc.poll() is None:

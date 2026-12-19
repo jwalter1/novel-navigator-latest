@@ -35,10 +35,18 @@ IMAGE_OUT_DIR = REPO_ROOT / "static-media" / "images" / "intro"
 
 VIEWPORT = {"width": 1280, "height": 720}
 
-def make_init_script(theme: str) -> str:
+def make_init_script(theme: str, lang: str = "en") -> str:
     class_op = "add" if theme == "dark" else "remove"
+    translate_block = (
+        "localStorage.setItem('novelNavigator.translateBookText', 'true');\n"
+        "localStorage.setItem('novelNavigator.bilingualTranslation', 'true');"
+        if lang != "en"
+        else ""
+    )
     return f"""
 localStorage.setItem('themePreference', '{theme}');
+localStorage.setItem('novelNavigator.language', '{lang}');
+{translate_block}
 localStorage.setItem('isAudioEnabled', 'false');
 localStorage.setItem('novelNavigatorIntroSeen', '1');
 localStorage.setItem('novel_navigator_guest_tour_dismissed_v1', '1');
@@ -48,6 +56,11 @@ try {{
   }}
 }} catch (e) {{}}
 """
+
+
+def resolve_out_dir(base: Path, theme: str, lang: str = "en") -> Path:
+    lang_base = base if lang == "en" else base / lang
+    return lang_base / "dark" if theme == "dark" else lang_base
 
 
 def build_demo_catalog() -> dict[str, Any]:
@@ -678,6 +691,16 @@ def transcode_to_mp4(
         subprocess.run(poster_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def wait_for_translation_settled(page: Page, lang: str, timeout_ms: int = 8000) -> None:
+    if lang == "en":
+        return
+    try:
+        page.wait_for_selector("button:has-text('Traduciendo')", state="hidden", timeout=timeout_ms)
+    except Exception:
+        pass
+    page.wait_for_timeout(800)
+
+
 def wait_for_app_ready(
     page: Page, selector: str, theme: str = "light", timeout_ms: int = 20000
 ) -> None:
@@ -698,8 +721,8 @@ def wait_for_app_ready(
     page.wait_for_timeout(450)
 
 
-def save_still(page: Page, filename: str, theme: str = "light") -> None:
-    out_dir = IMAGE_OUT_DIR / "dark" if theme == "dark" else IMAGE_OUT_DIR
+def save_still(page: Page, filename: str, theme: str = "light", lang: str = "en") -> None:
+    out_dir = resolve_out_dir(IMAGE_OUT_DIR, theme, lang)
     out_dir.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(out_dir / filename), type="jpeg", quality=88)
 
@@ -712,46 +735,49 @@ def record_clip(
     books: dict[str, dict[str, Any]],
     action_fn: Any,
     theme: str = "light",
+    lang: str = "en",
 ) -> Path:
+    locale = "es-ES" if lang == "es" else "en-US"
     with tempfile.TemporaryDirectory() as tmpdir:
         context = browser.new_context(
             viewport=VIEWPORT,
             record_video_dir=tmpdir,
             record_video_size=VIEWPORT,
             color_scheme=theme,
+            locale=locale,
         )
         t_start = time.monotonic()
         page = context.new_page()
-        page.add_init_script(make_init_script(theme))
+        page.add_init_script(make_init_script(theme, lang))
         install_demo_routes(page, catalog, books)
         trim_sec = 0.0
         try:
-            trim_sec = float(action_fn(page, base_url, t_start, theme) or 0.0)
+            trim_sec = float(action_fn(page, base_url, t_start, theme, lang) or 0.0)
         finally:
             video = page.video
             context.close()
         webm_path = Path(video.path())
-        out_dir = VIDEO_OUT_DIR / "dark" if theme == "dark" else VIDEO_OUT_DIR
+        out_dir = resolve_out_dir(VIDEO_OUT_DIR, theme, lang)
         out_dir.mkdir(parents=True, exist_ok=True)
         mp4_path = out_dir / f"{name}.mp4"
         poster_path = out_dir / f"{name}-poster.jpg"
         transcode_to_mp4(webm_path, mp4_path, poster_path, trim_start_sec=trim_sec)
         size_kb = mp4_path.stat().st_size / 1024
-        print(f"Recorded [{theme}] {mp4_path.name} ({size_kb:.1f} KB, trimmed {trim_sec:.1f}s)")
+        print(f"Recorded [{lang}/{theme}] {mp4_path.name} ({size_kb:.1f} KB, trimmed {trim_sec:.1f}s)")
         return mp4_path
 
 
-def clip_library_discovery(page: Page, base_url: str, t_start: float, theme: str) -> float:
+def clip_library_discovery(page: Page, base_url: str, t_start: float, theme: str, lang: str = "en") -> float:
     page.goto(f"{base_url}/", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Available Novels", theme)
+    wait_for_app_ready(page, "text=/Available Novels|Novelas disponibles/", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(1400)
+    page.wait_for_timeout(2000 if lang != "en" else 1400)
 
     # Capture progress-tracking screenshot (landing page with progress / Currently Reading shelf)
-    save_still(page, "progress-tracking.jpg", theme)
+    save_still(page, "progress-tracking.jpg", theme, lang)
 
     # Switch to Covers view so interactive 3D flip cards appear
-    covers_btn = page.get_by_role("button", name="Covers", exact=True)
+    covers_btn = page.locator("button:text-is('Covers'), button:text-is('Portadas')")
     if covers_btn.count() > 0:
         covers_btn.first.click()
         page.wait_for_timeout(1200)
@@ -765,7 +791,7 @@ def clip_library_discovery(page: Page, base_url: str, t_start: float, theme: str
     if flip_cards.count() > 0:
         flip_cards.nth(0).hover()
         page.wait_for_timeout(2400)
-        save_still(page, "library-gallery.jpg", theme)
+        save_still(page, "library-gallery.jpg", theme, lang)
     if flip_cards.count() > 1:
         flip_cards.nth(1).hover()
         page.wait_for_timeout(2400)
@@ -776,40 +802,44 @@ def clip_library_discovery(page: Page, base_url: str, t_start: float, theme: str
     # Scroll back up and open Universal Library Search
     page.mouse.wheel(0, -320)
     page.wait_for_timeout(700)
-    search_btn = page.locator("input[placeholder*='Search'], button:has-text('Search books')")
+    search_btn = page.locator(
+        "input[placeholder*='Search'], button:has-text('Search books'), "
+        "input[placeholder*='Buscar'], button:has-text('Buscar')"
+    )
     if search_btn.count() > 0:
         search_btn.first.click()
         page.wait_for_timeout(800)
         modal_input = page.locator("input[type='search'], input[type='text']").last
         if modal_input.is_visible():
-            modal_input.type("Genesis", delay=80)
+            modal_input.type("Génesis" if lang == "es" else "Genesis", delay=80)
             page.wait_for_timeout(1800)
-            save_still(page, "library-search.jpg", theme)
+            save_still(page, "library-search.jpg", theme, lang)
         page.keyboard.press("Escape")
         page.wait_for_timeout(500)
 
     # Open Genesis Title Page
     page.goto(f"{base_url}/book/genesis", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Genesis", theme)
-    page.wait_for_timeout(1800)
-    save_still(page, "genesis-book-menu.jpg", theme)
+    wait_for_app_ready(page, "text=/Genesis|Génesis/", theme)
+    page.wait_for_timeout(2200 if lang != "en" else 1800)
+    save_still(page, "genesis-book-menu.jpg", theme, lang)
     page.wait_for_timeout(1000)
     return trim_sec
 
 
-def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float, theme: str) -> float:
+def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float, theme: str, lang: str = "en") -> float:
     # Scene 2 opens directly on "Let There Be Light"
     page.goto(
         f"{base_url}/read/genesis/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "button:has-text('Next')", theme)
+    wait_for_app_ready(page, "button:has-text('Next'), button:has-text('Siguiente')", theme)
+    wait_for_translation_settled(page, lang)
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(1800)
-    save_still(page, "genesis-visual-light.jpg", theme)
+    page.wait_for_timeout(1600)
+    save_still(page, "genesis-visual-light.jpg", theme, lang)
 
     # Step through Genesis Chapter 1 verses into Scene 3: Garden Eastward in Eden
-    next_btn = page.get_by_role("button", name="Next")
+    next_btn = page.locator("button:has-text('Next'), button:has-text('Siguiente')")
     for idx in range(4):
         if next_btn.count() > 0 and next_btn.first.is_visible():
             next_btn.first.click()
@@ -817,17 +847,18 @@ def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float, theme: 
             page.keyboard.press("ArrowRight")
         page.wait_for_timeout(1500)
         if idx == 3:
-            page.wait_for_timeout(600)
-            save_still(page, "genesis-visual-eden.jpg", theme)
+            wait_for_translation_settled(page, lang, timeout_ms=5000)
+            save_still(page, "genesis-visual-eden.jpg", theme, lang)
 
     # Open Stacked Reading View (Book View) directly and spend generous time showcasing it!
     page.goto(
         f"{base_url}/read/genesis/1/2/1?mode=stacked&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "text=In the beginning", theme)
-    page.wait_for_timeout(1600)
-    save_still(page, "stacked-reading-view.jpg", theme)
+    wait_for_app_ready(page, "text=/In the beginning|En el principio/", theme)
+    wait_for_translation_settled(page, lang)
+    page.wait_for_timeout(1400)
+    save_still(page, "stacked-reading-view.jpg", theme, lang)
     page.mouse.wheel(0, 260)
     page.wait_for_timeout(2000)
     page.mouse.wheel(0, 260)
@@ -835,26 +866,30 @@ def clip_genesis_visual_stage(page: Page, base_url: str, t_start: float, theme: 
     return trim_sec
 
 
-def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float, theme: str) -> float:
+def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float, theme: str, lang: str = "en") -> float:
     page.goto(
         f"{base_url}/read/hamlet/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "button:has-text('Next')", theme)
+    wait_for_app_ready(page, "button:has-text('Next'), button:has-text('Siguiente')", theme)
+    wait_for_translation_settled(page, lang)
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(1600)
+    page.wait_for_timeout(1400)
 
     # Ensure Modern English sidebar is visible and capture Hamlet stage screenshot
-    modern_btn = page.locator("button:has-text('Modern'), button[title*='Modern']")
+    modern_btn = page.locator(
+        "button:has-text('Modern'), button[title*='Modern'], "
+        "button:has-text('Moderno'), button[title*='Moderno']"
+    )
     if modern_btn.count() > 0 and modern_btn.first.is_visible():
-        if page.locator("text=THIS PASSAGE").count() == 0:
+        if page.locator("text=/THIS PASSAGE|ESTE PASAJE/").count() == 0:
             modern_btn.first.click()
-            page.wait_for_timeout(1400)
-    save_still(page, "hamlet-stage.jpg", theme)
+            page.wait_for_timeout(1600)
+    save_still(page, "hamlet-stage.jpg", theme, lang)
     page.wait_for_timeout(1800)
 
     # Advance through Hamlet lines to show synced Modern English updates
-    next_btn = page.get_by_role("button", name="Next")
+    next_btn = page.locator("button:has-text('Next'), button:has-text('Siguiente')")
     for _ in range(3):
         if next_btn.count() > 0 and next_btn.first.is_visible():
             next_btn.first.click()
@@ -862,8 +897,11 @@ def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float, theme:
             page.keyboard.press("ArrowRight")
         page.wait_for_timeout(1900)
 
-    # Open Language selector to showcase all 16 languages (including Greek / Ελληνικά!)
-    lang_btn = page.locator("button:has-text('EN'), button[aria-label*='Language']")
+    # Open Language selector to showcase all 16 languages (with Spanish active when lang='es')
+    lang_btn = page.locator(
+        f"button:has-text('{lang.upper()}'), button:has-text('EN'), button:has-text('ES'), "
+        "button[aria-label*='Language'], button[aria-label*='idioma'], button[aria-label*='Idioma']"
+    )
     if lang_btn.count() > 0 and lang_btn.first.is_visible():
         lang_btn.first.click()
         page.wait_for_timeout(2600)
@@ -872,42 +910,56 @@ def clip_hamlet_modern_english(page: Page, base_url: str, t_start: float, theme:
     return trim_sec
 
 
-def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float, theme: str) -> float:
+def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float, theme: str, lang: str = "en") -> float:
     page.goto(f"{base_url}/book/hamlet", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Dramatis Personae", theme)
+    wait_for_app_ready(page, "text=/Hamlet/", theme)
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(1400)
+    page.wait_for_timeout(1600 if lang != "en" else 1400)
 
-    # Open Dramatis Personae (Character Dossier)
-    dp_btn = page.get_by_role("button", name="Dramatis Personae")
+    # Open Dramatis Personae (Character Dossier) — handle localized button labels
+    dp_btn = page.locator(
+        "button:has-text('Dramatis Personae'), button:has-text('Personajes'), "
+        "button:has-text('Elenco'), button:has-text('Reparto')"
+    )
+    if dp_btn.count() == 0:
+        page.mouse.wheel(0, 420)
+        page.wait_for_timeout(700)
+        dp_btn = page.locator(
+            "button:has-text('Dramatis Personae'), button:has-text('Personajes'), "
+            "button:has-text('Elenco'), button:has-text('Reparto')"
+        )
     if dp_btn.count() > 0:
+        try:
+            dp_btn.first.scroll_into_view_if_needed(timeout=4000)
+        except Exception:
+            pass
         dp_btn.first.click()
         page.wait_for_timeout(1800)
 
         # Click Prince Hamlet to display full dossier
-        hamlet_item = page.locator("button:has-text('Prince Hamlet')").first
-        if hamlet_item.is_visible():
+        hamlet_item = page.locator("button:has-text('Prince Hamlet'), button:has-text('Príncipe Hamlet')").first
+        if hamlet_item.count() > 0 and hamlet_item.is_visible():
             hamlet_item.click()
-            page.wait_for_timeout(1600)
-            save_still(page, "character-dossier.jpg", theme)
+            page.wait_for_timeout(1800 if lang != "en" else 1600)
+            save_still(page, "character-dossier.jpg", theme, lang)
 
         # Click Ophelia & King Claudius to show switching dossiers
-        ophelia_item = page.locator("button:has-text('Ophelia')").first
-        if ophelia_item.is_visible():
+        ophelia_item = page.locator("button:has-text('Ophelia'), button:has-text('Ofelia')").first
+        if ophelia_item.count() > 0 and ophelia_item.is_visible():
             ophelia_item.click()
             page.wait_for_timeout(1800)
 
-        claudius_item = page.locator("button:has-text('King Claudius')").first
-        if claudius_item.is_visible():
+        claudius_item = page.locator("button:has-text('King Claudius'), button:has-text('Rey Claudio')").first
+        if claudius_item.count() > 0 and claudius_item.is_visible():
             claudius_item.click()
-            page.wait_for_timeout(1600)
+            page.wait_for_timeout(1800)
 
         # Switch directly to Character Relationship Map from inside Dramatis Personae!
-        map_btn = page.locator("button:has-text('Relationship Map')").last
-        if map_btn.is_visible():
+        map_btn = page.locator("button:has-text('Relationship Map'), button:has-text('Mapa de relaciones')").last
+        if map_btn.count() > 0 and map_btn.is_visible():
             map_btn.click()
             page.wait_for_timeout(2400)
-            save_still(page, "relationship-map.jpg", theme)
+            save_still(page, "relationship-map.jpg", theme, lang)
             svg_nodes = page.locator("svg g[role='button'], svg circle, button:has-text('Prince Hamlet')")
             if svg_nodes.count() > 0:
                 try:
@@ -918,29 +970,36 @@ def clip_characters_dossier_and_map(page: Page, base_url: str, t_start: float, t
     return trim_sec
 
 
-def clip_study_and_offline(page: Page, base_url: str, t_start: float, theme: str) -> float:
+def clip_study_and_offline(page: Page, base_url: str, t_start: float, theme: str, lang: str = "en") -> float:
     page.goto(
         f"{base_url}/read/pride-prejudice/1/2/1?mode=visual&version=unabridged",
         wait_until="domcontentloaded",
     )
-    wait_for_app_ready(page, "button:has-text('Next')", theme)
+    wait_for_app_ready(page, "button:has-text('Next'), button:has-text('Siguiente')", theme)
+    wait_for_translation_settled(page, lang)
     trim_sec = max(0.0, time.monotonic() - t_start)
-    page.wait_for_timeout(1600)
-    save_still(page, "pride-prejudice-stage.jpg", theme)
+    page.wait_for_timeout(1400)
+    save_still(page, "pride-prejudice-stage.jpg", theme, lang)
     page.wait_for_timeout(1400)
 
-    # Open Settings modal to show typography, reading speed, and Light/Dark themes
-    settings_btn = page.locator("button[aria-label*='Settings'], button[title*='Settings']")
+    # Open Settings modal to show typography, reading speed, Language (Español!), and Light/Dark themes
+    settings_btn = page.locator(
+        "button[aria-label*='Settings'], button[title*='Settings'], "
+        "button[aria-label*='Configuración'], button[title*='Configuración']"
+    )
     if settings_btn.count() > 0 and settings_btn.first.is_visible():
         settings_btn.first.click()
-        page.wait_for_timeout(2000)
+        page.wait_for_timeout(2200)
         page.mouse.wheel(0, 260)
         page.wait_for_timeout(1500)
         page.keyboard.press("Escape")
         page.wait_for_timeout(700)
 
     # Open Companion modal
-    companion_btn = page.locator("button:has-text('Companion'), button[title*='Companion']")
+    companion_btn = page.locator(
+        "button:has-text('Companion'), button[title*='Companion'], "
+        "button:has-text('Compañero'), button[title*='Compañero']"
+    )
     if companion_btn.count() > 0 and companion_btn.first.is_visible():
         companion_btn.first.click()
         page.wait_for_timeout(2000)
@@ -949,9 +1008,12 @@ def clip_study_and_offline(page: Page, base_url: str, t_start: float, theme: str
 
     # Return to Landing Page and open Offline Library modal
     page.goto(f"{base_url}/", wait_until="domcontentloaded")
-    wait_for_app_ready(page, "text=Available Novels", theme)
+    wait_for_app_ready(page, "text=/Available Novels|Novelas disponibles/", theme)
     page.wait_for_timeout(800)
-    offline_btn = page.locator("button[aria-label*='Offline'], button[title*='Offline']")
+    offline_btn = page.locator(
+        "button[aria-label*='Offline'], button[title*='Offline'], "
+        "button[aria-label*='sin conexión'], button[title*='sin conexión']"
+    )
     if offline_btn.count() > 0 and offline_btn.first.is_visible():
         offline_btn.first.click()
         page.wait_for_timeout(2400)
@@ -970,12 +1032,18 @@ def main() -> int:
         default="both",
         help="Theme(s) to record (default: both)",
     )
+    parser.add_argument(
+        "--lang",
+        default="en",
+        help="UI/content language code to record (default: en)",
+    )
     args = parser.parse_args()
 
     if not shutil.which("ffmpeg"):
         print("Error: ffmpeg is required to transcode recordings to MP4.", file=sys.stderr)
         return 1
 
+    lang = args.lang.strip().lower() or "en"
     VIDEO_OUT_DIR.mkdir(parents=True, exist_ok=True)
     IMAGE_OUT_DIR.mkdir(parents=True, exist_ok=True)
     catalog = build_demo_catalog()
@@ -1000,13 +1068,17 @@ def main() -> int:
         )
         try:
             # Warm up Vite module compilation before recording
-            warm_ctx = browser.new_context(viewport=VIEWPORT, color_scheme=themes[0])
+            warm_ctx = browser.new_context(
+                viewport=VIEWPORT,
+                color_scheme=themes[0],
+                locale="es-ES" if lang == "es" else "en-US",
+            )
             warm_page = warm_ctx.new_page()
-            warm_page.add_init_script(make_init_script(themes[0]))
+            warm_page.add_init_script(make_init_script(themes[0], lang))
             install_demo_routes(warm_page, catalog, books)
             warm_page.goto(f"{args.base_url}/", wait_until="domcontentloaded")
             try:
-                wait_for_app_ready(warm_page, "text=Available Novels", themes[0], timeout_ms=25000)
+                wait_for_app_ready(warm_page, "text=/Available Novels|Novelas disponibles/", themes[0], timeout_ms=25000)
             except Exception:
                 pass
             warm_ctx.close()
@@ -1015,11 +1087,11 @@ def main() -> int:
                 for clip_name, clip_fn in clips:
                     if only_set and clip_name not in only_set:
                         continue
-                    record_clip(browser, clip_name, args.base_url, catalog, books, clip_fn, theme=theme)
+                    record_clip(browser, clip_name, args.base_url, catalog, books, clip_fn, theme=theme, lang=lang)
         finally:
             browser.close()
 
-    print(f"Walkthrough videos ({', '.join(themes)}) saved to {VIDEO_OUT_DIR}")
+    print(f"Walkthrough videos ({lang}: {', '.join(themes)}) saved to {VIDEO_OUT_DIR if lang == 'en' else VIDEO_OUT_DIR / lang}")
     return 0
 
 
