@@ -15,6 +15,7 @@ import { lazyWithRetry } from "../lib/lazyWithRetry";
 import { useUIStore } from "../stores/useUIStore";
 import { useReaderStore } from "../stores/useReaderStore";
 import { useAppDomain } from "../contexts/AppDomainContext";
+import { useLanguage } from "../contexts/LanguageContext";
 import { ModalCloseButton, ModalMaximizeButton } from "./ModalMaximizeButton";
 import { CharacterHoverCard } from "./CharacterHoverCard";
 import { VocabHoverCard, type VocabHoverWindowState } from "./VocabHoverCard";
@@ -587,6 +588,7 @@ export function AppModalsHost({
   handleSelectBookmarkFromSearch,
   handleSelectChatFromSearch,
 }: AppModalsHostProps) {
+  const { language } = useLanguage();
   const {
     isDarkMode,
     setIsDarkMode,
@@ -1197,6 +1199,7 @@ export function AppModalsHost({
                         version: activeBookVersion,
                         entry,
                         uid: user?.uid,
+                        language: entry.language || language,
                       });
                       setVocabSummary(res.summary);
                       setReaderVocabEntries((prev) =>
@@ -2238,6 +2241,7 @@ export function AppModalsHost({
               version: target.version,
               entry,
               uid: user?.uid,
+              language: entry.language || language,
             });
             if (
               target.novelId === selectedNovelId &&

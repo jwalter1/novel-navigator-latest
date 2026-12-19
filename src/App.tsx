@@ -5182,6 +5182,7 @@ Keep the response concise and formatted with markdown.`;
           dialogueIndex: highlight.dialogueIndex,
         },
         uid: user?.uid,
+        language,
       });
 
       if (
@@ -5290,6 +5291,7 @@ Keep the response concise and formatted with markdown.`;
         },
         preloadedEntry: activePreviewEntry,
         uid: user?.uid,
+        language,
       });
 
       if (res.summary) {
@@ -5349,7 +5351,7 @@ Keep the response concise and formatted with markdown.`;
       return;
     }
     let cancelled = false;
-    void getLocalVocabCountSummary(selectedNovelId, activeBookVersion)
+    void getLocalVocabCountSummary(selectedNovelId, activeBookVersion, language)
       .then((summary) => {
         if (!cancelled) {
           setVocabSummary(summary);
@@ -5359,7 +5361,7 @@ Keep the response concise and formatted with markdown.`;
     return () => {
       cancelled = true;
     };
-  }, [selectedNovelId, activeBookVersion, isMenuOpen]);
+  }, [selectedNovelId, activeBookVersion, isMenuOpen, language]);
 
   useEffect(() => {
     if (!novel || !selectedNovelId) {
@@ -5367,7 +5369,7 @@ Keep the response concise and formatted with markdown.`;
       return;
     }
     let cancelled = false;
-    void loadReaderVocabEntries(novel, activeBookVersion, user?.uid)
+    void loadReaderVocabEntries(novel, activeBookVersion, user?.uid, language)
       .then((entries) => {
         if (!cancelled) {
           setReaderVocabEntries(entries);
@@ -5377,7 +5379,7 @@ Keep the response concise and formatted with markdown.`;
     return () => {
       cancelled = true;
     };
-  }, [novel, selectedNovelId, activeBookVersion, user?.uid]);
+  }, [novel, selectedNovelId, activeBookVersion, user?.uid, language]);
 
   const readerVocabLookup = useMemo(
     () => buildReaderVocabLookup(readerVocabEntries),
@@ -5491,6 +5493,7 @@ Keep the response concise and formatted with markdown.`;
           dialogueIndex: dIdx,
         },
         signal: controller.signal,
+        language,
       });
 
       if (

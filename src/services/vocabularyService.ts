@@ -1,7 +1,10 @@
 import { apiFetch as fetch } from '../lib/apiAuthFetch';
 import { auth } from '../firebase';
 import { BookVersion, Novel } from '../types';
+import type { SupportedLanguage } from '../i18n/translations';
+import { getCachedPassageTranslation } from './translationService';
 import {
+  buildUnicodeWordRegex,
   extractBookVocabularyCandidates,
   extractSingleVocabWord,
   findWordContextsInNovel,
@@ -17,11 +20,19 @@ import {
   isCommonEnglishWord,
 } from '../lib/top10000CommonWords';
 
+function makeLineResolver(
+  language: SupportedLanguage,
+): ((text: string) => string | null) | undefined {
+  if (!language || language === 'en') return undefined;
+  return (text: string) => getCachedPassageTranslation(language, text);
+}
+
 const CATALOG_FILTER_VERSION = 3;
 
 export interface StoredVocabCatalog {
   novelId: string;
   version: BookVersion;
+  language?: SupportedLanguage;
   filterVersion?: number;
   generatedAt: number;
   totalBookWords: number;
@@ -35,6 +46,7 @@ export interface UserVocabProgressRecord {
   id: string;
   uid?: string;
   novelId: string;
+  language?: SupportedLanguage;
   word: string;
   status: VocabStudyStatus;
   isSaved: boolean;
@@ -87,23 +99,36 @@ function openVocabDB(): Promise<IDBDatabase> {
   });
 }
 
-function getCatalogKey(novelId: string, version: BookVersion): string {
-  return `${novelId}__${version}`;
+function getCatalogKey(
+  novelId: string,
+  version: BookVersion,
+  language: SupportedLanguage = 'en',
+): string {
+  return language === 'en'
+    ? `${novelId}__${version}`
+    : `${novelId}__${version}__${language}`;
 }
 
-function getUserProgressKey(novelId: string, uid?: string): string {
-  return `${uid || 'guest'}__${novelId}`;
+function getUserProgressKey(
+  novelId: string,
+  uid?: string,
+  language: SupportedLanguage = 'en',
+): string {
+  return language === 'en'
+    ? `${uid || 'guest'}__${novelId}`
+    : `${uid || 'guest'}__${novelId}__${language}`;
 }
 
 export async function getCachedVocabCatalog(
   novelId: string,
   version: BookVersion,
+  language: SupportedLanguage = 'en',
 ): Promise<StoredVocabCatalog | null> {
   try {
     const idb = await openVocabDB();
     return await new Promise((resolve) => {
       const tx = idb.transaction(STORE_CATALOGS, 'readonly');
-      const req = tx.objectStore(STORE_CATALOGS).get(getCatalogKey(novelId, version));
+      const req = tx.objectStore(STORE_CATALOGS).get(getCatalogKey(novelId, version, language));
       req.onsuccess = () => resolve((req.result as StoredVocabCatalog) || null);
       req.onerror = () => resolve(null);
     });
@@ -119,7 +144,7 @@ export async function saveCachedVocabCatalog(catalog: StoredVocabCatalog): Promi
       const tx = idb.transaction(STORE_CATALOGS, 'readwrite');
       tx.objectStore(STORE_CATALOGS).put(
         catalog,
-        getCatalogKey(catalog.novelId, catalog.version),
+        getCatalogKey(catalog.novelId, catalog.version, catalog.language || 'en'),
       );
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -132,9 +157,10 @@ export async function saveCachedVocabCatalog(catalog: StoredVocabCatalog): Promi
 export async function getLocalVocabCountSummary(
   novelId: string,
   version: BookVersion,
+  language: SupportedLanguage = 'en',
 ): Promise<{ total: number; mastered: number; saved: number } | null> {
   try {
-    const catalog = await getCachedVocabCatalog(novelId, version);
+    const catalog = await getCachedVocabCatalog(novelId, version, language);
     if (
       !catalog ||
       (catalog.filterVersion ?? 1) < CATALOG_FILTER_VERSION ||
@@ -157,12 +183,15 @@ export async function getLocalVocabCountSummary(
 async function getLocalUserVocabMap(
   novelId: string,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<Record<string, UserVocabProgressRecord>> {
   try {
     const idb = await openVocabDB();
     return await new Promise((resolve) => {
       const tx = idb.transaction(STORE_USER_PROGRESS, 'readonly');
-      const req = tx.objectStore(STORE_USER_PROGRESS).get(getUserProgressKey(novelId, uid));
+      const req = tx
+        .objectStore(STORE_USER_PROGRESS)
+        .get(getUserProgressKey(novelId, uid, language));
       req.onsuccess = () =>
         resolve((req.result as Record<string, UserVocabProgressRecord>) || {});
       req.onerror = () => resolve({});
@@ -176,12 +205,16 @@ async function saveLocalUserVocabMap(
   novelId: string,
   map: Record<string, UserVocabProgressRecord>,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<void> {
   try {
     const idb = await openVocabDB();
     await new Promise<void>((resolve) => {
       const tx = idb.transaction(STORE_USER_PROGRESS, 'readwrite');
-      tx.objectStore(STORE_USER_PROGRESS).put(map, getUserProgressKey(novelId, uid));
+      tx.objectStore(STORE_USER_PROGRESS).put(
+        map,
+        getUserProgressKey(novelId, uid, language),
+      );
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -200,8 +233,9 @@ function sanitizeFirestoreVocabRecord(
   entry: VocabEntry,
   novelId: string,
   uid: string,
+  language: SupportedLanguage = 'en',
 ): UserVocabProgressRecord {
-  const safeId = sanitizeVocabWordId(entry.id || entry.word).slice(0, 100);
+  const safeId = sanitizeVocabWordId(entry.id || entry.word, language).slice(0, 100);
   const now = Date.now();
   const createdAt =
     typeof entry.createdAt === 'number' && entry.createdAt > 0 ? entry.createdAt : now;
@@ -214,6 +248,7 @@ function sanitizeFirestoreVocabRecord(
     id: safeId,
     uid: uid.slice(0, 128),
     novelId: novelId.slice(0, 128),
+    language: entry.language || language,
     word: (entry.word || safeId).trim().slice(0, 120),
     status:
       entry.status === 'learning' || entry.status === 'mastered'
@@ -250,16 +285,18 @@ function sanitizeFirestoreVocabRecord(
 export async function syncUserVocabProgressFromCloud(
   novelId: string,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<Record<string, UserVocabProgressRecord>> {
-  const localMap = await getLocalUserVocabMap(novelId, uid);
+  const localMap = await getLocalUserVocabMap(novelId, uid, language);
   if (!uid || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return localMap;
   }
 
   try {
-    const res = await fetch(`/api/user/vocabulary/${encodeURIComponent(novelId)}`, {
-      method: 'GET',
-    });
+    const res = await fetch(
+      `/api/user/vocabulary/${encodeURIComponent(novelId)}?language=${encodeURIComponent(language)}`,
+      { method: 'GET' },
+    );
     if (!res.ok) {
       return localMap;
     }
@@ -277,7 +314,7 @@ export async function syncUserVocabProgressFromCloud(
       }
     }
 
-    await saveLocalUserVocabMap(novelId, merged, uid);
+    await saveLocalUserVocabMap(novelId, merged, uid, language);
     return merged;
   } catch (error) {
     console.warn('Vocabulary cloud sync failed:', error);
@@ -289,20 +326,24 @@ export async function persistUserVocabEntry(
   novelId: string,
   entry: VocabEntry,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<VocabEntry> {
   const now = Date.now();
+  const effectiveLang = entry.language || language;
   const nextEntry: VocabEntry = {
     ...entry,
-    id: sanitizeVocabWordId(entry.id || entry.word),
+    language: effectiveLang,
+    id: sanitizeVocabWordId(entry.id || entry.word, effectiveLang),
     createdAt: entry.createdAt > 0 ? entry.createdAt : now,
     updatedAt: Math.max(now, entry.createdAt || now),
   };
 
-  const localMap = await getLocalUserVocabMap(novelId, uid);
+  const localMap = await getLocalUserVocabMap(novelId, uid, effectiveLang);
   const record: UserVocabProgressRecord = {
     id: nextEntry.id,
     ...(uid ? { uid } : {}),
     novelId,
+    language: effectiveLang,
     word: nextEntry.word,
     status: nextEntry.status,
     isSaved: nextEntry.isSaved,
@@ -320,10 +361,10 @@ export async function persistUserVocabEntry(
     updatedAt: nextEntry.updatedAt,
   };
   localMap[nextEntry.id] = record;
-  await saveLocalUserVocabMap(novelId, localMap, uid);
+  await saveLocalUserVocabMap(novelId, localMap, uid, effectiveLang);
 
   if (uid && (typeof navigator === 'undefined' || navigator.onLine)) {
-    const sanitized = sanitizeFirestoreVocabRecord(nextEntry, novelId, uid);
+    const sanitized = sanitizeFirestoreVocabRecord(nextEntry, novelId, uid, effectiveLang);
     try {
       await fetch(
         `/api/user/vocabulary/${encodeURIComponent(novelId)}/${encodeURIComponent(sanitized.id)}`,
@@ -345,11 +386,12 @@ export async function removeUserVocabEntry(
   novelId: string,
   wordId: string,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<void> {
-  const safeId = sanitizeVocabWordId(wordId);
-  const localMap = await getLocalUserVocabMap(novelId, uid);
+  const safeId = sanitizeVocabWordId(wordId, language);
+  const localMap = await getLocalUserVocabMap(novelId, uid, language);
   delete localMap[safeId];
-  await saveLocalUserVocabMap(novelId, localMap, uid);
+  await saveLocalUserVocabMap(novelId, localMap, uid, language);
 
   if (uid && (typeof navigator === 'undefined' || navigator.onLine)) {
     try {
@@ -363,18 +405,25 @@ export async function removeUserVocabEntry(
   }
 }
 
-function getS3VocabKey(novelId: string, version: BookVersion): string {
-  return `metadata/vocabulary/${novelId}_${version}_v${CATALOG_FILTER_VERSION}.json`;
+function getS3VocabKey(
+  novelId: string,
+  version: BookVersion,
+  language: SupportedLanguage = 'en',
+): string {
+  return language === 'en'
+    ? `metadata/vocabulary/${novelId}_${version}_v${CATALOG_FILTER_VERSION}.json`
+    : `metadata/vocabulary/${novelId}_${version}_${language}_v${CATALOG_FILTER_VERSION}.json`;
 }
 
 async function fetchS3VocabCatalog(
   novelId: string,
   version: BookVersion,
+  language: SupportedLanguage = 'en',
 ): Promise<StoredVocabCatalog | null> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
   try {
     const res = await fetch(
-      `/api/s3/get?key=${encodeURIComponent(getS3VocabKey(novelId, version))}`,
+      `/api/s3/get?key=${encodeURIComponent(getS3VocabKey(novelId, version, language))}`,
     );
     if (!res.ok) return null;
     const data = await res.json();
@@ -392,7 +441,7 @@ async function saveS3VocabCatalog(catalog: StoredVocabCatalog): Promise<void> {
   if (auth.currentUser?.email?.toLowerCase() !== 'jwalter1@gmail.com') return;
   try {
     await fetch(
-      `/api/s3/upload-json?key=${encodeURIComponent(getS3VocabKey(catalog.novelId, catalog.version))}`,
+      `/api/s3/upload-json?key=${encodeURIComponent(getS3VocabKey(catalog.novelId, catalog.version, catalog.language || 'en'))}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -412,8 +461,14 @@ function buildSurroundingContextText(occ: VocabOccurrence): string {
   return parts.join(' | ');
 }
 
-function getS3VocabAiCacheKey(novelId: string, version: BookVersion): string {
-  return `metadata/vocabulary/${novelId}_${version}_ai_cache_v3.json`;
+function getS3VocabAiCacheKey(
+  novelId: string,
+  version: BookVersion,
+  language: SupportedLanguage = 'en',
+): string {
+  return language === 'en'
+    ? `metadata/vocabulary/${novelId}_${version}_ai_cache_v3.json`
+    : `metadata/vocabulary/${novelId}_${version}_${language}_ai_cache_v3.json`;
 }
 
 const SERVER_VOCAB_AI_CACHE = new Map<string, Record<string, AiCuratedWordResponse>>();
@@ -425,8 +480,9 @@ const IN_FLIGHT_SERVER_VOCAB_CACHE = new Map<
 async function fetchServerVocabAiCache(
   novelId: string,
   version: BookVersion,
+  language: SupportedLanguage = 'en',
 ): Promise<Record<string, AiCuratedWordResponse>> {
-  const key = `${novelId}__${version}`;
+  const key = `${novelId}__${version}__${language}`;
   const existing = SERVER_VOCAB_AI_CACHE.get(key);
   if (existing) return existing;
 
@@ -440,7 +496,7 @@ async function fetchServerVocabAiCache(
   const promise = (async () => {
     try {
       const res = await fetch(
-        `/api/s3/get?key=${encodeURIComponent(getS3VocabAiCacheKey(novelId, version))}`,
+        `/api/s3/get?key=${encodeURIComponent(getS3VocabAiCacheKey(novelId, version, language))}`,
       );
       if (!res.ok) {
         const empty: Record<string, AiCuratedWordResponse> = {};
@@ -465,9 +521,10 @@ async function fetchServerVocabAiCache(
 
 function normalizeCacheWordKey(raw: string): string {
   return raw
+    .normalize('NFC')
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9'-]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}'-]/gu, '')
     .slice(0, 80);
 }
 
@@ -478,6 +535,8 @@ async function callCurateApi(
   mode: 'curate' | 'lookup' | 'details',
   targetCount: number,
   signal?: AbortSignal,
+  language: SupportedLanguage = 'en',
+  wordLanguage: SupportedLanguage = 'en',
 ): Promise<{ entries: AiCuratedWordResponse[]; error?: string; aborted?: boolean }> {
   if (signal?.aborted) {
     return { entries: [], aborted: true };
@@ -487,7 +546,7 @@ async function callCurateApi(
 
   // Check server-managed shared S3 vocabulary AI cache before spending Gemini quota
   if ((mode === 'lookup' || mode === 'details') && candidates.length === 1) {
-    const serverCache = await fetchServerVocabAiCache(novelId, version);
+    const serverCache = await fetchServerVocabAiCache(novelId, version, language);
     const wordKey = normalizeCacheWordKey(candidates[0].word);
     const cached = serverCache[wordKey];
     if (cached) {
@@ -537,6 +596,8 @@ async function callCurateApi(
         candidates: payload,
         mode,
         targetCount,
+        language,
+        wordLanguage,
       }),
     });
 
@@ -553,7 +614,7 @@ async function callCurateApi(
       : [];
 
     if (returnedEntries.length > 0) {
-      const cacheMapKey = `${novelId}__${version}`;
+      const cacheMapKey = `${novelId}__${version}__${language}`;
       const existingMap = SERVER_VOCAB_AI_CACHE.get(cacheMapKey) || {};
       for (const item of returnedEntries) {
         const wKey = normalizeCacheWordKey(item.sourceWord || item.headword || '');
@@ -602,7 +663,7 @@ function normalizeLookupKey(raw?: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[’‘]/g, "'")
     .trim()
-    .replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '')
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
     .toLowerCase();
 }
 
@@ -610,11 +671,12 @@ function mergeAiCurationsWithCandidates(
   curated: AiCuratedWordResponse[],
   candidates: VocabCandidate[],
   excludeCommonWords = true,
+  language: SupportedLanguage = 'en',
 ): VocabEntry[] {
   const byExact = new Map<string, VocabCandidate>();
   const byNormalized = new Map<string, VocabCandidate>();
   candidates.forEach((c) => {
-    byExact.set(c.word.toLowerCase(), c);
+    byExact.set(c.word.normalize('NFC').toLowerCase(), c);
     const norm = normalizeLookupKey(c.word);
     if (norm) byNormalized.set(norm, c);
   });
@@ -624,7 +686,10 @@ function mergeAiCurationsWithCandidates(
   const seenIds = new Set<string>();
 
   for (const item of curated) {
-    const rawSrc = String(item.sourceWord || item.headword || '').trim().toLowerCase();
+    const rawSrc = String(item.sourceWord || item.headword || '')
+      .normalize('NFC')
+      .trim()
+      .toLowerCase();
     const normSrc = normalizeLookupKey(item.sourceWord || item.headword);
     const normHead = normalizeLookupKey(item.headword);
     const matched =
@@ -634,11 +699,17 @@ function mergeAiCurationsWithCandidates(
       (candidates.length === 1 ? candidates[0] : undefined);
     if (!matched) continue;
 
-    const displayWord = String(item.headword || matched.word).trim().toLowerCase() || matched.word;
-    if (excludeCommonWords && (isCommonEnglishWord(displayWord) || isCommonEnglishWord(matched.word))) {
+    const displayWord =
+      String(item.headword || matched.word).normalize('NFC').trim().toLowerCase() ||
+      matched.word;
+    if (
+      language === 'en' &&
+      excludeCommonWords &&
+      (isCommonEnglishWord(displayWord) || isCommonEnglishWord(matched.word))
+    ) {
       continue;
     }
-    const id = sanitizeVocabWordId(matched.id || displayWord);
+    const id = sanitizeVocabWordId(matched.id || displayWord, language);
     if (seenIds.has(id)) continue;
     seenIds.add(id);
 
@@ -650,6 +721,7 @@ function mergeAiCurationsWithCandidates(
     result.push({
       id,
       word: displayWord,
+      language,
       partOfSpeech: item.partOfSpeech?.trim() || undefined,
       phonetic: item.phonetic?.trim() || undefined,
       difficulty: normalizeDifficulty(item.difficulty),
@@ -736,12 +808,16 @@ export async function persistVocabCatalogSnapshot(
   entries: VocabEntry[],
   syncToCloud = true,
   removedWordIds?: string[],
+  language: SupportedLanguage = 'en',
 ): Promise<void> {
-  const existing = removedWordIds ? null : await getCachedVocabCatalog(novelId, version);
+  const existing = removedWordIds
+    ? null
+    : await getCachedVocabCatalog(novelId, version, language);
   const resolvedRemoved = removedWordIds ?? existing?.removedWordIds;
   const snapshot: StoredVocabCatalog = {
     novelId,
     version,
+    language,
     filterVersion: CATALOG_FILTER_VERSION,
     generatedAt: Date.now(),
     totalBookWords,
@@ -762,25 +838,34 @@ export async function loadBookVocabularyWorkspace(
   novel: Novel,
   version: BookVersion,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<{
   entries: VocabEntry[];
   totalBookWords: number;
   candidates: VocabCandidate[];
   scannedCandidateIds: string[];
   userMap: Record<string, UserVocabProgressRecord>;
+  extractedLanguage: SupportedLanguage;
 }> {
   const novelId = novel.metadata.id;
   await ensureCommonWordsLoaded();
-  const { totalBookWords, candidates } = extractBookVocabularyCandidates(novel, {
-    maxCandidates: 240,
-    maxOccurrencesPerWord: 20,
-  });
+  const resolveLineText = makeLineResolver(language);
+  const { totalBookWords, candidates, extractedLanguage } = extractBookVocabularyCandidates(
+    novel,
+    {
+      maxCandidates: 240,
+      maxOccurrencesPerWord: 20,
+      language,
+      resolveLineText,
+    },
+  );
 
-  const userMap = await syncUserVocabProgressFromCloud(novelId, uid);
+  const userMap = await syncUserVocabProgressFromCloud(novelId, uid, language);
   const candidateIdSet = new Set(candidates.map((c) => c.id));
+  const checkCommon = language === 'en';
 
   // 1. Check local IndexedDB catalog cache (must match current filterVersion)
-  const localCatalog = await getCachedVocabCatalog(novelId, version);
+  const localCatalog = await getCachedVocabCatalog(novelId, version, language);
   if (
     localCatalog &&
     (localCatalog.filterVersion ?? 1) >= CATALOG_FILTER_VERSION &&
@@ -792,7 +877,7 @@ export async function loadBookVocabularyWorkspace(
     const filteredEntries = localCatalog.entries.filter(
       (e) =>
         !removedSet.has(e.id) &&
-        (e.isCustom || !isCommonEnglishWord(e.word)),
+        (e.isCustom || !checkCommon || !isCommonEnglishWord(e.word)),
     );
     const merged = mergeWithUserProgress(novel, filteredEntries, userMap);
     const rawScanned =
@@ -809,18 +894,19 @@ export async function loadBookVocabularyWorkspace(
       candidates,
       scannedCandidateIds,
       userMap,
+      extractedLanguage,
     };
   }
 
   // 2. Check shared S3 catalog cache
-  const s3Catalog = await fetchS3VocabCatalog(novelId, version);
+  const s3Catalog = await fetchS3VocabCatalog(novelId, version, language);
   if (
     s3Catalog &&
     (s3Catalog.filterVersion ?? 1) >= CATALOG_FILTER_VERSION &&
     s3Catalog.entries.length > 0
   ) {
     const filteredEntries = s3Catalog.entries.filter(
-      (e) => e.isCustom || !isCommonEnglishWord(e.word),
+      (e) => e.isCustom || !checkCommon || !isCommonEnglishWord(e.word),
     );
     const rawScanned =
       Array.isArray(s3Catalog.scannedCandidateIds) &&
@@ -833,6 +919,7 @@ export async function loadBookVocabularyWorkspace(
     if (filteredEntries.length > 0) {
       const normalizedS3: StoredVocabCatalog = {
         ...s3Catalog,
+        language,
         filterVersion: CATALOG_FILTER_VERSION,
         scannedCandidateIds,
         entries: filteredEntries,
@@ -845,6 +932,7 @@ export async function loadBookVocabularyWorkspace(
         candidates,
         scannedCandidateIds,
         userMap,
+        extractedLanguage,
       };
     }
   }
@@ -857,6 +945,7 @@ export async function loadBookVocabularyWorkspace(
     candidates,
     scannedCandidateIds: [],
     userMap,
+    extractedLanguage,
   };
 }
 
@@ -864,12 +953,14 @@ export async function loadReaderVocabEntries(
   novel: Novel,
   version: BookVersion,
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<VocabEntry[]> {
   const novelId = novel.metadata.id;
   await ensureCommonWordsLoaded();
-  const userMap = await syncUserVocabProgressFromCloud(novelId, uid);
+  const userMap = await syncUserVocabProgressFromCloud(novelId, uid, language);
+  const checkCommon = language === 'en';
 
-  const localCatalog = await getCachedVocabCatalog(novelId, version);
+  const localCatalog = await getCachedVocabCatalog(novelId, version, language);
   if (
     localCatalog &&
     (localCatalog.filterVersion ?? 1) >= CATALOG_FILTER_VERSION &&
@@ -881,23 +972,24 @@ export async function loadReaderVocabEntries(
     const filteredEntries = localCatalog.entries.filter(
       (e) =>
         !removedSet.has(e.id) &&
-        (e.isCustom || !isCommonEnglishWord(e.word)),
+        (e.isCustom || !checkCommon || !isCommonEnglishWord(e.word)),
     );
     return mergeWithUserProgress(novel, filteredEntries, userMap);
   }
 
-  const s3Catalog = await fetchS3VocabCatalog(novelId, version);
+  const s3Catalog = await fetchS3VocabCatalog(novelId, version, language);
   if (
     s3Catalog &&
     (s3Catalog.filterVersion ?? 1) >= CATALOG_FILTER_VERSION &&
     s3Catalog.entries.length > 0
   ) {
     const filteredEntries = s3Catalog.entries.filter(
-      (e) => e.isCustom || !isCommonEnglishWord(e.word),
+      (e) => e.isCustom || !checkCommon || !isCommonEnglishWord(e.word),
     );
     if (filteredEntries.length > 0) {
       const normalizedS3: StoredVocabCatalog = {
         ...s3Catalog,
+        language,
         filterVersion: CATALOG_FILTER_VERSION,
         entries: filteredEntries,
       };
@@ -919,6 +1011,8 @@ export async function scanNextVocabBatch(params: {
   userMap: Record<string, UserVocabProgressRecord>;
   batchSize?: number;
   signal?: AbortSignal;
+  language?: SupportedLanguage;
+  wordLanguage?: SupportedLanguage;
 }): Promise<{
   entries: VocabEntry[];
   scannedCandidateIds: string[];
@@ -938,11 +1032,13 @@ export async function scanNextVocabBatch(params: {
     userMap,
     batchSize = 20,
     signal,
+    language = 'en',
+    wordLanguage = 'en',
   } = params;
   const novelId = novel.metadata.id;
   await ensureCommonWordsLoaded();
 
-  const cachedCatalog = await getCachedVocabCatalog(novelId, version);
+  const cachedCatalog = await getCachedVocabCatalog(novelId, version, language);
   const removedSet = new Set(cachedCatalog?.removedWordIds || []);
   const scannedSet = new Set(scannedCandidateIds);
   const existingIds = new Set(existingEntries.map((e) => e.id));
@@ -976,6 +1072,8 @@ export async function scanNextVocabBatch(params: {
     'curate',
     Math.min(18, batch.length),
     signal,
+    language,
+    wordLanguage,
   );
 
   if (aborted || signal?.aborted) {
@@ -1000,7 +1098,7 @@ export async function scanNextVocabBatch(params: {
     };
   }
 
-  const newlyEnriched = mergeAiCurationsWithCandidates(curated, batch, true);
+  const newlyEnriched = mergeAiCurationsWithCandidates(curated, batch, true, language);
   const combined = [...existingEntries];
   const seen = new Set(combined.map((e) => e.id));
   let addedCount = 0;
@@ -1031,6 +1129,8 @@ export async function scanNextVocabBatch(params: {
     nextScannedIds,
     merged,
     done,
+    undefined,
+    language,
   );
 
   return {
@@ -1049,6 +1149,7 @@ export async function enrichWordDetailsOnFirstView(
   entry: VocabEntry,
   existingEntries: VocabEntry[],
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<{
   entry: VocabEntry;
   entries: VocabEntry[];
@@ -1059,10 +1160,12 @@ export async function enrichWordDetailsOnFirstView(
   }
 
   const novelId = novel.metadata.id;
+  const effectiveLang = entry.language || language;
+  const resolveLineText = makeLineResolver(effectiveLang);
   const occurrences =
     entry.occurrences.length > 0
       ? entry.occurrences
-      : findWordContextsInNovel(novel, entry.word).occurrences;
+      : findWordContextsInNovel(novel, entry.word, 20, resolveLineText).occurrences;
 
   const candidate: VocabCandidate = {
     id: entry.id,
@@ -1078,6 +1181,9 @@ export async function enrichWordDetailsOnFirstView(
     [candidate],
     'details',
     1,
+    undefined,
+    effectiveLang,
+    entry.language && entry.language !== 'en' ? entry.language : 'en',
   );
 
   if (aiError && detailed.length === 0) {
@@ -1122,7 +1228,7 @@ export async function enrichWordDetailsOnFirstView(
     e.id === entry.id ? updatedEntry : e,
   );
 
-  const cached = await getCachedVocabCatalog(novelId, version);
+  const cached = await getCachedVocabCatalog(novelId, version, effectiveLang);
   const baseCatalogEntries =
     cached && cached.entries.length > 0
       ? cached.entries.some((e) => e.id === entry.id)
@@ -1133,6 +1239,7 @@ export async function enrichWordDetailsOnFirstView(
   const nextCatalog: StoredVocabCatalog = {
     novelId,
     version,
+    language: effectiveLang,
     filterVersion: CATALOG_FILTER_VERSION,
     generatedAt: cached?.generatedAt || now,
     totalBookWords: cached?.totalBookWords || 0,
@@ -1149,7 +1256,7 @@ export async function enrichWordDetailsOnFirstView(
     updatedEntry.isCustom ||
     Boolean(updatedEntry.note)
   ) {
-    await persistUserVocabEntry(novelId, updatedEntry, uid);
+    await persistUserVocabEntry(novelId, updatedEntry, uid, effectiveLang);
   }
 
   return {
@@ -1165,18 +1272,20 @@ export async function lookupAndAddBookWord(
   rawQuery: string,
   existingEntries: VocabEntry[],
   uid?: string,
+  language: SupportedLanguage = 'en',
 ): Promise<{
   entry?: VocabEntry;
   entries: VocabEntry[];
   alreadyExists?: boolean;
   error?: string;
 }> {
-  const cleanWord = rawQuery.trim().toLowerCase();
+  const cleanWord = rawQuery.trim().normalize('NFC').toLowerCase();
   if (!cleanWord) {
     return { entries: existingEntries, error: 'Enter a word to look up.' };
   }
 
-  const found = findWordContextsInNovel(novel, cleanWord);
+  const resolveLineText = makeLineResolver(language);
+  const found = findWordContextsInNovel(novel, cleanWord, 20, resolveLineText);
   if (found.occurrences.length === 0) {
     return {
       entries: existingEntries,
@@ -1185,10 +1294,12 @@ export async function lookupAndAddBookWord(
   }
 
   const headword = found.matchedHeadword || cleanWord;
-  const wordId = sanitizeVocabWordId(headword);
+  const wordId = sanitizeVocabWordId(headword, language);
+  const wordLanguage: SupportedLanguage =
+    language !== 'en' && found.matchedInResolvedText ? language : 'en';
 
   const existing = existingEntries.find(
-    (e) => e.id === wordId || e.word.toLowerCase() === headword,
+    (e) => e.id === wordId || e.word.normalize('NFC').toLowerCase() === headword,
   );
   if (
     existing &&
@@ -1214,27 +1325,31 @@ export async function lookupAndAddBookWord(
     [candidate],
     'lookup',
     1,
+    undefined,
+    language,
+    wordLanguage,
   );
 
-  const mergedAi = mergeAiCurationsWithCandidates(curated, [candidate], false);
+  const mergedAi = mergeAiCurationsWithCandidates(curated, [candidate], false, language);
   const newEntry: VocabEntry =
     mergedAi[0]
-      ? { ...mergedAi[0], isCustom: true, isSaved: true }
-      : { ...candidateToFallbackEntry(candidate), isCustom: true, isSaved: true };
+      ? { ...mergedAi[0], language, isCustom: true, isSaved: true }
+      : { ...candidateToFallbackEntry(candidate), language, isCustom: true, isSaved: true };
 
-  const persisted = await persistUserVocabEntry(novel.metadata.id, newEntry, uid);
+  const persisted = await persistUserVocabEntry(novel.metadata.id, newEntry, uid, language);
 
   const updatedList = existing
     ? existingEntries.map((e) => (e.id === existing.id ? persisted : e))
     : [persisted, ...existingEntries];
 
-  const cached = await getCachedVocabCatalog(novel.metadata.id, version);
+  const cached = await getCachedVocabCatalog(novel.metadata.id, version, language);
   const removedWordIds = (cached?.removedWordIds || []).filter(
     (id) => id !== persisted.id && id !== wordId,
   );
   const nextCatalog: StoredVocabCatalog = {
     novelId: novel.metadata.id,
     version,
+    language,
     filterVersion: CATALOG_FILTER_VERSION,
     generatedAt: Date.now(),
     totalBookWords: cached?.totalBookWords || 0,
@@ -1281,8 +1396,10 @@ function buildPreferredLocationOccurrence(
     chapterIndex: number;
     sceneIndex: number;
     dialogueIndex: number;
+    lineText?: string;
   },
-): { occurrence?: VocabOccurrence; matchedExact: boolean } {
+  resolveLineText?: (text: string) => string | null,
+): { occurrence?: VocabOccurrence; matchedExact: boolean; matchedInResolvedText?: boolean } {
   if (!preferredLocation) return { matchedExact: false };
   const ch = novel.chapters?.[preferredLocation.chapterIndex];
   const sc = ch?.scenes?.[preferredLocation.sceneIndex];
@@ -1292,10 +1409,27 @@ function buildPreferredLocationOccurrence(
   const speakerName = dlg.characterId
     ? novel.characters?.[dlg.characterId]?.name || dlg.characterId
     : 'Narrator';
+  const translatedLine =
+    preferredLocation.lineText?.trim() || resolveLineText?.(dlg.text)?.trim() || '';
+  const candidateLine = translatedLine || dlg.text;
+  const wordRegex = buildUnicodeWordRegex(cleanWord, 'iu');
+  let targetLine = candidateLine;
+  let m = wordRegex.exec(candidateLine);
+  let matchedInResolved = Boolean(translatedLine && m);
+  if (!m && translatedLine && candidateLine !== dlg.text) {
+    m = wordRegex.exec(dlg.text);
+    if (m) {
+      targetLine = dlg.text;
+      matchedInResolved = false;
+    }
+  }
   const escaped = cleanWord.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const wordRegex = new RegExp(`\\b(${escaped})\\b`, 'i');
-  const m = wordRegex.exec(dlg.text) || new RegExp(`(${escaped})`, 'i').exec(dlg.text);
-  const matchedExact = Boolean(m && m[1].toLowerCase() === cleanWord);
+  if (!m) {
+    m = new RegExp(`(${escaped})`, 'iu').exec(targetLine);
+  }
+  const matchedExact = Boolean(
+    m && m[1].normalize('NFC').toLowerCase() === cleanWord.normalize('NFC').toLowerCase(),
+  );
   const matchStart = m ? m.index : 0;
   const matchedForm = m ? m[1] : cleanWord;
   const dialogueList = sc.dialogue || [];
@@ -1310,7 +1444,7 @@ function buildPreferredLocationOccurrence(
         speakerName: prevDlg.characterId
           ? novel.characters?.[prevDlg.characterId]?.name || prevDlg.characterId
           : 'Narrator',
-        text: prevDlg.text,
+        text: (matchedInResolved && resolveLineText?.(prevDlg.text)) || prevDlg.text,
       });
     }
   }
@@ -1323,13 +1457,14 @@ function buildPreferredLocationOccurrence(
         speakerName: nextDlg.characterId
           ? novel.characters?.[nextDlg.characterId]?.name || nextDlg.characterId
           : 'Narrator',
-        text: nextDlg.text,
+        text: (matchedInResolved && resolveLineText?.(nextDlg.text)) || nextDlg.text,
       });
     }
   }
 
   return {
     matchedExact,
+    matchedInResolvedText: matchedInResolved,
     occurrence: {
       chapterIndex: preferredLocation.chapterIndex,
       chapterTitle: ch.title || `Chapter ${preferredLocation.chapterIndex + 1}`,
@@ -1338,7 +1473,7 @@ function buildPreferredLocationOccurrence(
       dialogueIndex: preferredLocation.dialogueIndex,
       speakerId: dlg.characterId || 'narrator',
       speakerName,
-      lineText: dlg.text,
+      lineText: targetLine,
       matchedForm,
       matchStart,
       matchEnd: matchStart + matchedForm.length,
@@ -1358,8 +1493,10 @@ export async function lookupWordDefinitionPreview(params: {
     chapterIndex: number;
     sceneIndex: number;
     dialogueIndex: number;
+    lineText?: string;
   };
   signal?: AbortSignal;
+  language?: SupportedLanguage;
 }): Promise<{
   entry?: VocabEntry;
   alreadyInVocab?: boolean;
@@ -1367,18 +1504,28 @@ export async function lookupWordDefinitionPreview(params: {
   error?: string;
   aborted?: boolean;
 }> {
-  const { novel, version, rawWord, existingEntries = [], preferredLocation, signal } = params;
+  const {
+    novel,
+    version,
+    rawWord,
+    existingEntries = [],
+    preferredLocation,
+    signal,
+    language = 'en',
+  } = params;
   const novelId = novel.metadata.id;
   const extracted = extractSingleVocabWord(rawWord);
-  const cleanWord = extracted || rawWord.trim().toLowerCase();
+  const cleanWord = extracted || rawWord.trim().normalize('NFC').toLowerCase();
   if (!cleanWord || /\s/.test(cleanWord)) {
     return { error: 'Select a single word to view its definition.' };
   }
 
-  const wordId = sanitizeVocabWordId(cleanWord);
+  const wordId = sanitizeVocabWordId(cleanWord, language);
   const existing = existingEntries.find((e) => {
-    if (e.id === wordId || e.word.toLowerCase() === cleanWord) return true;
-    return e.occurrences?.some((occ) => occ.matchedForm.toLowerCase() === cleanWord);
+    if (e.id === wordId || e.word.normalize('NFC').toLowerCase() === cleanWord) return true;
+    return e.occurrences?.some(
+      (occ) => occ.matchedForm.normalize('NFC').toLowerCase() === cleanWord,
+    );
   });
 
   if (
@@ -1393,7 +1540,7 @@ export async function lookupWordDefinitionPreview(params: {
     };
   }
 
-  const cacheKey = `${novelId}:${version}:${cleanWord}`;
+  const cacheKey = `${novelId}:${version}:${language}:${cleanWord}`;
   const cachedPreview = previewDefinitionCache.get(cacheKey);
   if (
     cachedPreview &&
@@ -1408,19 +1555,30 @@ export async function lookupWordDefinitionPreview(params: {
     };
   }
 
-  const preferredCtx = buildPreferredLocationOccurrence(novel, cleanWord, preferredLocation);
+  const resolveLineText = makeLineResolver(language);
+  const preferredCtx = buildPreferredLocationOccurrence(
+    novel,
+    cleanWord,
+    preferredLocation,
+    resolveLineText,
+  );
   let occurrences: VocabOccurrence[] = preferredCtx.occurrence ? [preferredCtx.occurrence] : [];
   let frequency = occurrences.length;
+  let matchedInResolved = Boolean(preferredCtx.matchedInResolvedText);
 
   if (occurrences.length === 0) {
-    const found = findWordContextsInNovel(novel, cleanWord, 4);
+    const found = findWordContextsInNovel(novel, cleanWord, 4, resolveLineText);
     occurrences = found.occurrences;
     frequency = found.frequency || occurrences.length;
+    matchedInResolved = Boolean(found.matchedInResolvedText);
   }
 
   if (occurrences.length === 0) {
     return { error: `"${cleanWord}" could not be matched in ${novel.metadata.title}.` };
   }
+
+  const wordLanguage: SupportedLanguage =
+    language !== 'en' && matchedInResolved ? language : 'en';
 
   const candidate: VocabCandidate = {
     id: existing?.id || wordId,
@@ -1437,12 +1595,14 @@ export async function lookupWordDefinitionPreview(params: {
     'lookup',
     1,
     signal,
+    language,
+    wordLanguage,
   );
   if (aborted || signal?.aborted) {
     return { aborted: true };
   }
 
-  const mergedAi = mergeAiCurationsWithCandidates(curated, [candidate], false);
+  const mergedAi = mergeAiCurationsWithCandidates(curated, [candidate], false, language);
   const aiEntry = mergedAi[0];
   if (!aiEntry) {
     return {
@@ -1455,6 +1615,7 @@ export async function lookupWordDefinitionPreview(params: {
 
   const previewEntry: VocabEntry = {
     ...aiEntry,
+    language,
     partOfSpeech: aiEntry.partOfSpeech || existing?.partOfSpeech,
     phonetic: aiEntry.phonetic || existing?.phonetic,
     definition: aiEntry.definition || existing?.definition,
@@ -1473,7 +1634,7 @@ export async function lookupWordDefinitionPreview(params: {
 
   if (previewEntry.definition?.trim()) {
     previewDefinitionCache.set(cacheKey, previewEntry);
-    const headwordKey = `${novelId}:${version}:${previewEntry.word.toLowerCase()}`;
+    const headwordKey = `${novelId}:${version}:${language}:${previewEntry.word.normalize('NFC').toLowerCase()}`;
     previewDefinitionCache.set(headwordKey, previewEntry);
   }
 
@@ -1495,26 +1656,38 @@ export async function addHighlightedWordToVocabulary(params: {
     chapterIndex: number;
     sceneIndex: number;
     dialogueIndex: number;
+    lineText?: string;
   };
   preloadedEntry?: VocabEntry;
   uid?: string;
+  language?: SupportedLanguage;
 }): Promise<{
   entry?: VocabEntry;
   alreadyExists?: boolean;
   summary?: { total: number; mastered: number; saved: number };
   error?: string;
 }> {
-  const { novel, version, rawWord, preferredLocation, preloadedEntry, uid } = params;
+  const {
+    novel,
+    version,
+    rawWord,
+    preferredLocation,
+    preloadedEntry,
+    uid,
+    language = 'en',
+  } = params;
   const novelId = novel.metadata.id;
   const extracted = extractSingleVocabWord(rawWord);
-  const cleanWord = extracted || rawWord.trim().toLowerCase();
+  const cleanWord = extracted || rawWord.trim().normalize('NFC').toLowerCase();
   if (!cleanWord || /\s/.test(cleanWord)) {
     return { error: 'Highlight a single word to add it to your vocabulary.' };
   }
 
-  const found = findWordContextsInNovel(novel, cleanWord);
+  const resolveLineText = makeLineResolver(language);
+  const found = findWordContextsInNovel(novel, cleanWord, 20, resolveLineText);
   let occurrences = [...found.occurrences];
   let preferredMatchedExact = false;
+  let matchedInResolved = Boolean(found.matchedInResolvedText);
 
   if (preferredLocation) {
     const exactLocIdx = occurrences.findIndex(
@@ -1527,18 +1700,20 @@ export async function addHighlightedWordToVocabulary(params: {
       const [preferred] = occurrences.splice(exactLocIdx, 1);
       occurrences.unshift(preferred);
       preferredMatchedExact =
-        preferred.matchedForm.toLowerCase() === cleanWord;
+        preferred.matchedForm.normalize('NFC').toLowerCase() === cleanWord;
     } else if (exactLocIdx === 0) {
       preferredMatchedExact =
-        occurrences[0].matchedForm.toLowerCase() === cleanWord;
+        occurrences[0].matchedForm.normalize('NFC').toLowerCase() === cleanWord;
     } else if (exactLocIdx === -1) {
       const preferredCtx = buildPreferredLocationOccurrence(
         novel,
         cleanWord,
         preferredLocation,
+        resolveLineText,
       );
       if (preferredCtx.occurrence) {
         preferredMatchedExact = preferredCtx.matchedExact;
+        matchedInResolved = Boolean(preferredCtx.matchedInResolvedText);
         occurrences.unshift(preferredCtx.occurrence);
       }
     }
@@ -1551,11 +1726,13 @@ export async function addHighlightedWordToVocabulary(params: {
   }
 
   const headword = preferredMatchedExact ? cleanWord : found.matchedHeadword || cleanWord;
-  const wordId = sanitizeVocabWordId(headword);
-  const altWordId = sanitizeVocabWordId(cleanWord);
+  const wordId = sanitizeVocabWordId(headword, language);
+  const altWordId = sanitizeVocabWordId(cleanWord, language);
+  const wordLanguage: SupportedLanguage =
+    language !== 'en' && matchedInResolved ? language : 'en';
 
-  const cached = await getCachedVocabCatalog(novelId, version);
-  const userMap = await getLocalUserVocabMap(novelId, uid);
+  const cached = await getCachedVocabCatalog(novelId, version, language);
+  const userMap = await getLocalUserVocabMap(novelId, uid, language);
   const baseEntries =
     cached && (cached.filterVersion ?? 1) >= CATALOG_FILTER_VERSION
       ? cached.entries
@@ -1566,8 +1743,8 @@ export async function addHighlightedWordToVocabulary(params: {
     (e) =>
       e.id === wordId ||
       e.id === altWordId ||
-      e.word.toLowerCase() === headword ||
-      e.word.toLowerCase() === cleanWord,
+      e.word.normalize('NFC').toLowerCase() === headword ||
+      e.word.normalize('NFC').toLowerCase() === cleanWord,
   );
 
   const hasCompleteLexicon = Boolean(
@@ -1582,13 +1759,15 @@ export async function addHighlightedWordToVocabulary(params: {
     if (!existing.isSaved) {
       const updated = await persistUserVocabEntry(
         novelId,
-        { ...existing, isSaved: true, isCustom: existing.isCustom ?? true },
+        { ...existing, language, isSaved: true, isCustom: existing.isCustom ?? true },
         uid,
+        language,
       );
       const updatedList = currentEntries.map((e) => (e.id === existing.id ? updated : e));
       await saveCachedVocabCatalog({
         novelId,
         version,
+        language,
         filterVersion: CATALOG_FILTER_VERSION,
         generatedAt: cached?.generatedAt || Date.now(),
         totalBookWords: cached?.totalBookWords || 0,
@@ -1635,9 +1814,17 @@ export async function addHighlightedWordToVocabulary(params: {
       [candidate],
       'lookup',
       1,
+      undefined,
+      language,
+      wordLanguage,
     );
     aiError = curatedRes.error;
-    const mergedAi = mergeAiCurationsWithCandidates(curatedRes.entries, [candidate], false);
+    const mergedAi = mergeAiCurationsWithCandidates(
+      curatedRes.entries,
+      [candidate],
+      false,
+      language,
+    );
     aiEntry = mergedAi[0];
   }
 
@@ -1654,6 +1841,7 @@ export async function addHighlightedWordToVocabulary(params: {
   const newEntry: VocabEntry = aiEntry
     ? {
         ...aiEntry,
+        language,
         id: existing?.id || aiEntry.id || wordId,
         word: aiEntry.word || existing?.word || headword,
         frequency: Math.max(aiEntry.frequency || 0, found.frequency || occurrences.length),
@@ -1675,6 +1863,7 @@ export async function addHighlightedWordToVocabulary(params: {
       }
     : {
         ...(existing || candidateToFallbackEntry(fallbackCandidate)),
+        language,
         occurrences: occurrences.length > 0 ? occurrences : existing?.occurrences || [],
         status: existing?.status || 'unreviewed',
         note: existing?.note,
@@ -1682,7 +1871,7 @@ export async function addHighlightedWordToVocabulary(params: {
         isSaved: true,
       };
 
-  const persisted = await persistUserVocabEntry(novelId, newEntry, uid);
+  const persisted = await persistUserVocabEntry(novelId, newEntry, uid, language);
   const updatedList = existing
     ? currentEntries.map((e) => (e.id === existing.id ? persisted : e))
     : [persisted, ...currentEntries];
@@ -1693,6 +1882,7 @@ export async function addHighlightedWordToVocabulary(params: {
   await saveCachedVocabCatalog({
     novelId,
     version,
+    language,
     filterVersion: CATALOG_FILTER_VERSION,
     generatedAt: cached?.generatedAt || Date.now(),
     totalBookWords: cached?.totalBookWords || 0,
@@ -1725,6 +1915,7 @@ export async function removeBookVocabWord(params: {
   totalBookWords?: number;
   candidatePoolCount?: number;
   scannedCandidateIds?: string[];
+  language?: SupportedLanguage;
 }): Promise<{
   entries: VocabEntry[];
   summary: { total: number; mastered: number; saved: number };
@@ -1738,23 +1929,24 @@ export async function removeBookVocabWord(params: {
     totalBookWords,
     candidatePoolCount,
     scannedCandidateIds,
+    language = 'en',
   } = params;
 
-  const targetId = sanitizeVocabWordId(entry.id || entry.word);
-  const altId = sanitizeVocabWordId(entry.word);
+  const targetId = sanitizeVocabWordId(entry.id || entry.word, language);
+  const altId = sanitizeVocabWordId(entry.word, language);
   const idsToRemove = new Set<string>([entry.id, targetId, altId]);
 
-  await removeUserVocabEntry(novelId, targetId, uid);
+  await removeUserVocabEntry(novelId, targetId, uid, language);
   if (altId !== targetId) {
-    await removeUserVocabEntry(novelId, altId, uid);
+    await removeUserVocabEntry(novelId, altId, uid, language);
   }
 
-  const cached = await getCachedVocabCatalog(novelId, version);
+  const cached = await getCachedVocabCatalog(novelId, version, language);
   const baseEntries = existingEntries ?? cached?.entries ?? [];
   const updatedEntries = baseEntries.filter(
     (item) =>
       !idsToRemove.has(item.id) &&
-      item.word.toLowerCase() !== entry.word.toLowerCase(),
+      item.word.normalize('NFC').toLowerCase() !== entry.word.normalize('NFC').toLowerCase(),
   );
 
   const nextRemovedIds = Array.from(
@@ -1764,6 +1956,7 @@ export async function removeBookVocabWord(params: {
   const nextCatalog: StoredVocabCatalog = {
     novelId,
     version,
+    language,
     filterVersion: CATALOG_FILTER_VERSION,
     generatedAt: cached?.generatedAt || Date.now(),
     totalBookWords: totalBookWords ?? cached?.totalBookWords ?? 0,

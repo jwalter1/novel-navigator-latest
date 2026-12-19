@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { VocabEntry } from "../lib/vocabularyExtractor";
 import { SelectionAnchorRect } from "../lib/textSelection";
+import { useLanguage } from "../contexts/LanguageContext";
 
 interface VocabWordTooltipProps {
   entry: VocabEntry;
@@ -15,6 +16,7 @@ export const VocabWordTooltip: React.FC<VocabWordTooltipProps> = ({
   anchorRect,
   isDarkMode,
 }) => {
+  const { t } = useLanguage();
   const tooltipRef = useRef<HTMLDivElement | null>(null);
   const [coords, setCoords] = useState<{
     left: number;
@@ -152,7 +154,7 @@ export const VocabWordTooltip: React.FC<VocabWordTooltipProps> = ({
             isDarkMode ? "text-[#b6a48e]" : "text-[#7a654b]",
           )}
         >
-          No definition saved yet.
+          {t("vocabNoDefinitionYet")}
         </p>
       )}
 
@@ -168,12 +170,12 @@ export const VocabWordTooltip: React.FC<VocabWordTooltipProps> = ({
             isDarkMode ? "text-[#b6a48e]" : "text-[#7a654b]",
           )}
         >
-          Synonyms:
+          {t("vocabSynonyms")}:
         </span>
         {synonyms.length > 0 ? (
           <span>{synonyms.join(", ")}</span>
         ) : (
-          <span className="italic opacity-80">None listed</span>
+          <span className="italic opacity-80">{t("vocabNoneListed")}</span>
         )}
       </p>
     </div>,

@@ -153,6 +153,7 @@ export const userVocabulary = pgTable(
       .references(() => users.uid, { onDelete: 'cascade' }),
     novelId: text('novel_id').notNull(),
     wordId: text('word_id').notNull(),
+    language: text('language').notNull().default('en'),
     word: text('word').notNull(),
     status: text('status').notNull().default('unreviewed'),
     isSaved: boolean('is_saved').notNull().default(false),

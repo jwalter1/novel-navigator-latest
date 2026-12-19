@@ -1262,8 +1262,11 @@ export function registerUserAndBookDataRoutes(
       if (!SAFE_NOVEL_ID_RE.test(novelId)) {
         return res.status(400).json({ error: "INVALID_NOVEL_ID" });
       }
+      const rawLanguage =
+        typeof req.query.language === "string" ? req.query.language.trim().toLowerCase() : "";
+      const safeLanguage = /^[a-z]{2,4}$/.test(rawLanguage) ? rawLanguage : undefined;
       try {
-        const entries = await listVocabularyFromNeon(user.uid, novelId);
+        const entries = await listVocabularyFromNeon(user.uid, novelId, safeLanguage);
         res.setHeader("Cache-Control", "no-store");
         return res.status(200).json({ entries });
       } catch (err: any) {

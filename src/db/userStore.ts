@@ -81,6 +81,7 @@ export interface NeonVocabularyRecord {
   id: string;
   uid: string;
   novelId: string;
+  language?: string;
   word: string;
   status: 'unreviewed' | 'learning' | 'mastered';
   isSaved: boolean;
@@ -293,6 +294,7 @@ const USER_STORE_DDL_STATEMENTS: string[] = [
     uid TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
     novel_id TEXT NOT NULL,
     word_id TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT 'en',
     word TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'unreviewed',
     is_saved BOOLEAN NOT NULL DEFAULT FALSE,
@@ -310,7 +312,9 @@ const USER_STORE_DDL_STATEMENTS: string[] = [
     updated_at BIGINT NOT NULL,
     PRIMARY KEY (uid, novel_id, word_id)
   )`,
+  `ALTER TABLE user_vocabulary ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT 'en'`,
   `CREATE INDEX IF NOT EXISTS user_vocabulary_uid_novel_idx ON user_vocabulary (uid, novel_id)`,
+  `CREATE INDEX IF NOT EXISTS user_vocabulary_uid_novel_lang_idx ON user_vocabulary (uid, novel_id, language)`,
 
   `CREATE TABLE IF NOT EXISTS user_reading_goals (
     uid TEXT PRIMARY KEY REFERENCES users(uid) ON DELETE CASCADE,
@@ -701,6 +705,10 @@ function mapVocabRow(row: any): NeonVocabularyRecord {
     item.synonyms = row.synonyms.map(String);
   }
   if (row.note) item.note = String(row.note);
+  item.language =
+    typeof row.language === 'string' && row.language.trim()
+      ? row.language.trim().toLowerCase()
+      : 'en';
   return item;
 }
 
@@ -1278,12 +1286,22 @@ export async function getAllAnnotationsFromNeon(uid: string): Promise<{
 export async function listVocabularyFromNeon(
   uid: string,
   novelId: string,
+  language?: string,
 ): Promise<NeonVocabularyRecord[]> {
   await ensureUserNeonSchema();
-  const res = await queryWithRetry(
-    `SELECT * FROM user_vocabulary WHERE uid = $1 AND novel_id = $2 ORDER BY updated_at DESC LIMIT 1000`,
-    [uid, novelId],
-  );
+  const safeLang =
+    typeof language === 'string' && language.trim()
+      ? language.trim().toLowerCase().slice(0, 12)
+      : '';
+  const res = safeLang
+    ? await queryWithRetry(
+        `SELECT * FROM user_vocabulary WHERE uid = $1 AND novel_id = $2 AND language = $3 ORDER BY updated_at DESC LIMIT 1000`,
+        [uid, novelId, safeLang],
+      )
+    : await queryWithRetry(
+        `SELECT * FROM user_vocabulary WHERE uid = $1 AND novel_id = $2 ORDER BY updated_at DESC LIMIT 1000`,
+        [uid, novelId],
+      );
   return res.rows.map(mapVocabRow);
 }
 
@@ -1298,6 +1316,10 @@ export async function upsertVocabularyInNeon(
   await ensureUserRowExists(uid);
   const safeWordId = wordId.trim().slice(0, 120);
   const safeNovelId = novelId.trim().slice(0, 128);
+  const language =
+    typeof record.language === 'string' && record.language.trim()
+      ? record.language.trim().toLowerCase().slice(0, 12)
+      : 'en';
   const word = String(record.word || safeWordId).trim().slice(0, 120);
   const status =
     record.status === 'learning' || record.status === 'mastered'
@@ -1353,11 +1375,12 @@ export async function upsertVocabularyInNeon(
 
   await queryWithRetry(
     `INSERT INTO user_vocabulary (
-       uid, novel_id, word_id, word, status, is_saved, is_custom,
+       uid, novel_id, word_id, language, word, status, is_saved, is_custom,
        part_of_speech, phonetic, difficulty, definition, contextual_nuance,
        etymology, example_sentence, synonyms, note, created_at, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
      ON CONFLICT (uid, novel_id, word_id) DO UPDATE SET
+       language = EXCLUDED.language,
        word = EXCLUDED.word,
        status = EXCLUDED.status,
        is_saved = EXCLUDED.is_saved,
@@ -1376,6 +1399,7 @@ export async function upsertVocabularyInNeon(
       uid,
       safeNovelId,
       safeWordId,
+      language,
       word,
       status,
       isSaved,

@@ -712,6 +712,24 @@ Guidelines:
   });
 
   // Curate & Enrich Book Vocabulary Builder Route
+  const VOCAB_LANGUAGE_NAMES: Record<string, string> = {
+    es: "Spanish (Español)",
+    fr: "French (Français)",
+    de: "German (Deutsch)",
+    it: "Italian (Italiano)",
+    pt: "Portuguese (Português)",
+    ru: "Russian (Русский)",
+    uk: "Ukrainian (Українська)",
+    el: "Greek (Ελληνικά)",
+    ja: "Japanese (日本語)",
+    zh: "Simplified Chinese (简体中文)",
+    ko: "Korean (한국어)",
+    ar: "Arabic (العربية)",
+    he: "Hebrew (עברית)",
+    arc: "Classical Literary Aramaic (ארמית)",
+    pi: "Pāli (Romanized IAST)",
+  };
+
   app.post("/api/vocabulary/curate", async (req, res) => {
     const {
       novelId,
@@ -722,6 +740,8 @@ Guidelines:
       candidates,
       mode = "curate",
       targetCount = 24,
+      language = "en",
+      wordLanguage,
     } = req.body || {};
 
     if (!Array.isArray(candidates) || candidates.length === 0) {
@@ -761,9 +781,19 @@ Guidelines:
         : isLookup
           ? "lookup"
           : "curate";
+      const rawLang = typeof language === "string" ? language.trim().toLowerCase() : "en";
+      const safeLang = rawLang in VOCAB_LANGUAGE_NAMES ? rawLang : "en";
+      const languageName = VOCAB_LANGUAGE_NAMES[safeLang];
+      const safeWordLang =
+        typeof wordLanguage === "string" && wordLanguage.trim().toLowerCase() === safeLang
+          ? safeLang
+          : "en";
+      const isNonEnglish = safeLang !== "en" && Boolean(languageName);
+      const isNativeTargetWords = isNonEnglish && safeWordLang === safeLang;
+
       const cappedTarget = Math.min(Math.max(Number(targetCount) || 24, 1), safeCandidates.length);
       const forceRefresh = Boolean(req.body?.forceRefresh) && Boolean(req.authUser?.isAdmin);
-      const vocabCacheTarget = buildValidatedVocabAiCacheKey(novelId, version);
+      const vocabCacheTarget = buildValidatedVocabAiCacheKey(novelId, version, safeLang);
 
       // Check shared persistent S3 vocabulary cache BEFORE invoking Gemini
       if (vocabCacheTarget && !forceRefresh) {
@@ -784,27 +814,42 @@ Guidelines:
         }
       }
 
+      const langDirective = isNonEnglish
+        ? isNativeTargetWords
+          ? `\nLANGUAGE REQUIREMENT: Write ALL explanatory fields ("partOfSpeech", "definition", "synonyms", "etymology", "exampleSentence") natively and naturally in ${languageName}. Set "headword" to the canonical dictionary lemma in ${languageName} and provide accurate IPA "phonetic" for ${languageName}. Keep "difficulty" strictly as one of the exact English enum tokens: "Elevated", "Literary", or "Arcane".`
+          : `\nLANGUAGE REQUIREMENT: The candidate words are from the source text, and the reader's language is ${languageName}. Keep "headword" as the canonical word form from the text with its accurate IPA "phonetic", and write ALL explanatory fields ("partOfSpeech", "definition", "synonyms", "etymology", "exampleSentence") natively and naturally in ${languageName} (include the closest ${languageName} literary equivalents in "synonyms"). Keep "difficulty" strictly as one of the exact English enum tokens: "Elevated", "Literary", or "Arcane".`
+        : "";
+
       const systemInstruction = isDetails
         ? `You are a distinguished literary lexicographer providing origin, etymology, and a modern usage example for a specific word from "${novelTitle || "this book"}"${author ? ` by ${author}` : ""}${year ? ` (${year})` : ""}.
 Provide:
 1. "etymology": concise, accurate word origin and root history (1-2 sentences, e.g. Latin/Greek/Old French roots and semantic evolution).
 2. "exampleSentence": a clear, natural modern usage example sentence showing how the word is used in contemporary writing or speech today (not a quote from the book).
 3. Also provide accurate "definition", "partOfSpeech", "phonetic" (IPA), "difficulty" ("Elevated", "Literary", or "Arcane"), and 3-4 "synonyms" grounded in the passage context.
-4. Match "sourceWord" EXACTLY to the input candidate's "word" field.`
+4. Match "sourceWord" EXACTLY to the input candidate's "word" field.${langDirective}`
         : isLookup
           ? `You are a distinguished literary lexicographer helping a reader understand a specific word from "${novelTitle || "this book"}"${author ? ` by ${author}` : ""}${year ? ` (${year})` : ""}.
 Rules:
 1. ALWAYS return exactly 1 entry in "entries" for the requested candidate word — NEVER omit or skip it, even if it is an everyday word, inflected form, dialect/archaic spelling, hyphenated compound, or proper-like term.
 2. Match "sourceWord" EXACTLY (character-for-character) to the input candidate's "word" field.
-3. ALWAYS provide a clear, non-empty "definition" (1-2 crisp sentences grounded in the passage and scene context), accurate "partOfSpeech", IPA "phonetic", "difficulty" strictly one of "Elevated", "Literary", or "Arcane", and ALWAYS provide 3-4 accurate, non-empty "synonyms" matching this contextual sense (if the word is archaic, dialectal, or proper-adjacent, supply 3-4 closest contextual equivalents or descriptive single-word/short-phrase synonyms).`
-          : `You are a distinguished literary lexicographer curating a Vocabulary Builder for "${novelTitle || "this book"}"${author ? ` by ${author}` : ""}${year ? ` (${year})` : ""}.
+3. ALWAYS provide a clear, non-empty "definition" (1-2 crisp sentences grounded in the passage and scene context), accurate "partOfSpeech", IPA "phonetic", "difficulty" strictly one of "Elevated", "Literary", or "Arcane", and ALWAYS provide 3-4 accurate, non-empty "synonyms" matching this contextual sense (if the word is archaic, dialectal, or proper-adjacent, supply 3-4 closest contextual equivalents or descriptive single-word/short-phrase synonyms).${langDirective}`
+          : isNativeTargetWords
+            ? `You are a distinguished literary lexicographer curating a native ${languageName} Vocabulary Builder for "${novelTitle || "this book"}"${author ? ` by ${author}` : ""}${year ? ` (${year})` : ""}.
+From the candidate words extracted verbatim from the ${languageName} text, select up to ${cappedTarget} of the most rewarding, challenging, literary, archaic, philosophical, or evocative words that an educated ${languageName} reader might not immediately know or might want to master.
+
+Selection rules:
+1. STRICTLY exclude everyday common ${languageName} words (including simple inflections and familiar terms) as well as proper nouns (character names, cities, countries, rivers, nationalities).
+2. Prefer genuinely rare, advanced, literary, archaic, philosophical, or specialized vocabulary whose meaning deepens comprehension of the scene.
+3. Match "sourceWord" EXACTLY (character-for-character, lowercase) to the input candidate's "word" field so results map back reliably.
+4. Ground the definition in the exact passage and surrounding scene provided. Keep definitions crisp (1-2 sentences), synonyms to 3-4 accurate words, and difficulty strictly one of: "Elevated", "Literary", or "Arcane".${langDirective}`
+            : `You are a distinguished literary lexicographer curating a Vocabulary Builder for "${novelTitle || "this book"}"${author ? ` by ${author}` : ""}${year ? ` (${year})` : ""}.
 From the candidate words extracted verbatim from the book, select up to ${cappedTarget} of the most rewarding, challenging, literary, archaic, philosophical, or evocative words that an educated reader might not immediately know or might want to master.
 
 Selection rules:
 1. STRICTLY exclude any word that is among the 100,000 most common English words (including simple inflections and everyday or moderately familiar words) as well as proper nouns (character names, cities, countries, rivers, nationalities).
 2. Prefer genuinely rare, advanced, literary, archaic, philosophical, or specialized vocabulary whose meaning deepens comprehension of the scene.
 3. Match "sourceWord" EXACTLY (character-for-character, lowercase) to the input candidate's "word" field so results map back reliably.
-4. Ground the definition in the exact passage and surrounding scene provided. Keep definitions crisp (1-2 sentences), synonyms to 3-4 accurate words, and difficulty strictly one of: "Elevated", "Literary", or "Arcane".`;
+4. Ground the definition in the exact passage and surrounding scene provided. Keep definitions crisp (1-2 sentences), synonyms to 3-4 accurate words, and difficulty strictly one of: "Elevated", "Literary", or "Arcane".${langDirective}`;
 
       const promptPayload = safeCandidates
         .map(
@@ -906,6 +951,7 @@ Selection rules:
           bucket: getS3Bucket(),
           novelId: vocabCacheTarget.novelId,
           bookVersion: vocabCacheTarget.bookVersion,
+          language: vocabCacheTarget.language,
           key: vocabCacheTarget.key,
           entries,
           allowOverwrite: Boolean(req.authUser?.isAdmin),

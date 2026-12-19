@@ -1,4 +1,5 @@
 import { Character, Novel } from '../types';
+import type { SupportedLanguage } from '../i18n/translations';
 import { isCommonEnglishWord } from './top10000CommonWords';
 import { MEMORY_BUDGET } from './memoryBudget';
 
@@ -32,6 +33,7 @@ export interface VocabOccurrence {
 export interface VocabEntry {
   id: string;
   word: string;
+  language?: SupportedLanguage;
   partOfSpeech?: string;
   phonetic?: string;
   difficulty?: VocabDifficulty;
@@ -59,32 +61,54 @@ export interface VocabCandidate {
   occurrences: VocabOccurrence[];
 }
 
-export function sanitizeVocabWordId(raw: string): string {
-  const normalized = raw
+export function buildUnicodeWordRegex(word: string, flags = 'giu'): RegExp {
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{M}])(${escaped})(?![\\p{L}\\p{M}])`, flags);
+}
+
+export function sanitizeVocabWordId(raw: string, language?: SupportedLanguage): string {
+  const rawTrimmed = (raw || '').trim();
+  const safeLang =
+    language && language !== 'en' ? language.trim().toLowerCase().slice(0, 8) : '';
+  const alreadyPrefixed =
+    safeLang && rawTrimmed.toLowerCase().startsWith(`${safeLang}__`);
+
+  const normalized = rawTrimmed
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/[^a-z0-9_]+/g, '_')
     .replace(/^_+|_+$/g, '');
-  const trimmed = normalized.slice(0, 96);
-  return trimmed || `word_${Math.abs(hashStringSimple(raw))}`;
+  const baseId = (normalized || `word_${Math.abs(hashStringSimple(rawTrimmed))}`).slice(
+    0,
+    safeLang && !alreadyPrefixed ? 96 - (safeLang.length + 2) : 96,
+  );
+  if (safeLang && !alreadyPrefixed) {
+    return `${safeLang}__${baseId}`.slice(0, 96);
+  }
+  return baseId;
 }
 
 /**
  * Extracts a single clean vocabulary word from highlighted/selected text.
- * Returns null when selection is empty, contains multiple words, or is not an alphabetic word.
+ * Supports Latin/accented (Spanish, French, German, etc.), Cyrillic, Greek, Arabic, Hebrew, and CJK.
+ * Returns null when selection is empty, contains multiple words, or is not a valid word.
  */
 export function extractSingleVocabWord(rawText: string): string | null {
   const trimmed = (rawText || '').trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
   const stripped = trimmed
-    .replace(/^[^A-Za-zÀ-ÖØ-öø-ÿ]+|[^A-Za-zÀ-ÖØ-öø-ÿ]+$/g, '')
+    .replace(/^[^\p{L}\p{M}]+|[^\p{L}\p{M}]+$/gu, '')
     .replace(/['’]s$/i, '');
-  if (!stripped || stripped.length < 2) return null;
-  if (!/^[A-Za-zÀ-ÖØ-öø-ÿ]+(?:-[A-Za-zÀ-ÖØ-öø-ÿ]+)*$/.test(stripped)) {
+  if (!stripped) return null;
+  const hasCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(
+    stripped,
+  );
+  if (!hasCjk && stripped.length < 2) return null;
+  if (!/^[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*$/u.test(stripped)) {
     return null;
   }
-  return stripped.toLowerCase();
+  return stripped.normalize('NFC').toLowerCase();
 }
 
 function hashStringSimple(str: string): number {
@@ -592,6 +616,55 @@ const LITERARY_BONUS_WORDS = new Set([
 const COMPLEX_SUFFIX_REGEX =
   /(?:escence|escent|itude|tude|loquy|loquence|mancy|phobia|cracy|archy|esque|itious|aceous|aneous|acious|iferous|arious|orious|uous|eous|ious|osis|asis|ism|ist|ity|ment|ence|ance|ary|ory|ical|ize|ise|ate|ify|able|ible|less|ness|ward|fold)$/i;
 
+const SPANISH_COMPLEX_SUFFIX_REGEX =
+  /(?:ción|sión|miento|dad|tad|eza|anza|encia|ancia|ismo|ista|ible|able|oso|osa|ivo|iva|ario|aria|orio|oria|tud|umbre|esco|esca|íaco|íaca)$/iu;
+
+const SPANISH_COMMON_WORDS = new Set([
+  'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'de', 'del', 'al', 'en', 'y', 'o',
+  'que', 'es', 'por', 'para', 'con', 'sin', 'sobre', 'entre', 'hasta', 'desde', 'hacia', 'bajo',
+  'contra', 'según', 'durante', 'mediante', 'como', 'más', 'menos', 'muy', 'mucho', 'mucha',
+  'muchos', 'muchas', 'poco', 'poca', 'pocos', 'pocas', 'todo', 'toda', 'todos', 'todas',
+  'otro', 'otra', 'otros', 'otras', 'mismo', 'misma', 'mismos', 'mismas', 'tanto', 'tanta',
+  'tantos', 'tantas', 'pero', 'sino', 'aunque', 'porque', 'pues', 'entonces', 'mientras',
+  'cuando', 'donde', 'quien', 'quienes', 'cual', 'cuales', 'cuyo', 'cuya', 'cuanto', 'cuanta',
+  'este', 'esta', 'estos', 'estas', 'ese', 'esa', 'esos', 'esas', 'aquel', 'aquella', 'aquellos',
+  'aquellas', 'esto', 'eso', 'aquello', 'mi', 'tu', 'su', 'mis', 'tus', 'sus', 'nuestro',
+  'nuestra', 'nuestros', 'nuestras', 'vuestro', 'vuestra', 'yo', 'tú', 'él', 'ella', 'nosotros',
+  'vosotros', 'ellos', 'ellas', 'usted', 'ustedes', 'me', 'te', 'se', 'nos', 'os', 'le', 'les',
+  'lo', 'sí', 'no', 'ni', 'ya', 'aún', 'todavía', 'siempre', 'nunca', 'jamás', 'también',
+  'tampoco', 'solo', 'sólo', 'aquí', 'allí', 'allá', 'ahí', 'ahora', 'antes', 'después',
+  'luego', 'pronto', 'tarde', 'temprano', 'ayer', 'hoy', 'mañana', 'bien', 'mal', 'mejor',
+  'peor', 'casi', 'quizá', 'quizás', 'tal', 'vez', 'acaso', 'demasiado', 'bastante', 'algo',
+  'nada', 'alguien', 'nadie', 'alguno', 'alguna', 'algunos', 'algunas', 'ninguno', 'ninguna',
+  'cada', 'ambos', 'ambas', 'ser', 'estar', 'haber', 'tener', 'hacer', 'poder', 'decir', 'ir',
+  'ver', 'dar', 'saber', 'querer', 'llegar', 'pasar', 'deber', 'poner', 'parecer', 'quedar',
+  'creer', 'hablar', 'llevar', 'dejar', 'seguir', 'encontrar', 'llamar', 'venir', 'pensar',
+  'salir', 'volver', 'tomar', 'conocer', 'vivir', 'sentir', 'tratar', 'mirar', 'contar',
+  'empezar', 'esperar', 'buscar', 'existir', 'entrar', 'trabajar', 'escribir', 'perder',
+  'entender', 'pedir', 'recibir', 'recordar', 'terminar', 'permitir', 'aparecer', 'conseguir',
+  'comenzar', 'servir', 'sacar', 'necesitar', 'mantener', 'resultar', 'leer', 'caer', 'cambiar',
+  'era', 'eran', 'fue', 'fueron', 'sido', 'siendo', 'soy', 'eres', 'somos', 'son', 'sea',
+  'estaba', 'estaban', 'estuvo', 'están', 'está', 'estoy', 'estamos', 'esté', 'había', 'habían',
+  'hubo', 'hay', 'habrá', 'tenía', 'tenían', 'tuvo', 'tiene', 'tienen', 'tengo', 'teniendo',
+  'hablando', 'dicho', 'dijo', 'dijeron', 'dice', 'dicen', 'digo', 'hacía', 'hizo', 'hace',
+  'hacen', 'hecho', 'puede', 'pueden', 'podía', 'pudo', 'quiere', 'quieren', 'quería', 'quiso',
+  'sabe', 'saben', 'sabía', 'supo', 'va', 'van', 'iba', 'iban', 'fui', 'fue', 'viene', 'vienen',
+  'venía', 'vino', 'vio', 'vieron', 'veía', 'verá', 'dio', 'dieron', 'daba', 'pasa', 'pasó',
+  'parece', 'parecía', 'pareció', 'queda', 'quedó', 'quedaba', 'cree', 'creía', 'creyó',
+  'grande', 'grandes', 'gran', 'pequeño', 'pequeña', 'pequeños', 'pequeñas', 'bueno', 'buena',
+  'buenos', 'buenas', 'buen', 'malo', 'mala', 'malos', 'malas', 'nuevo', 'nueva', 'nuevos',
+  'nuevas', 'viejo', 'vieja', 'viejos', 'viejas', 'largo', 'larga', 'corto', 'corta', 'alto',
+  'alta', 'bajo', 'baja', 'joven', 'jóvenes', 'primer', 'primero', 'primera', 'segundo',
+  'segunda', 'último', 'última', 'propio', 'propia', 'cierto', 'cierta', 'mayor', 'menor',
+  'igual', 'diferente', 'hombre', 'hombres', 'mujer', 'mujeres', 'niño', 'niña', 'casa',
+  'casas', 'vida', 'tiempo', 'años', 'día', 'días', 'noche', 'noches', 'mano', 'manos', 'ojos',
+  'cara', 'cabeza', 'corazón', 'mundo', 'país', 'ciudad', 'parte', 'cosa', 'cosas', 'forma',
+  'caso', 'lugar', 'hora', 'horas', 'momento', 'manera', 'punto', 'palabra', 'palabras',
+  'nombre', 'señor', 'señora', 'padre', 'madre', 'hijo', 'hija', 'hermano', 'hermana', 'amigo',
+  'amiga', 'gente', 'pueblo', 'agua', 'fuego', 'tierra', 'cielo', 'libro', 'puerta', 'camino',
+  'voz', 'voces', 'dinero', 'verdad', 'razón', 'modo', 'hecho', 'historia', 'grupo', 'número',
+]);
+
 function buildExcludedProperNouns(characters: Record<string, Character>): Set<string> {
   const excluded = new Set<string>();
   Object.values(characters || {}).forEach((char) => {
@@ -631,197 +704,233 @@ function getSpeakerName(
  */
 export function extractBookVocabularyCandidates(
   novel: Novel,
-  options?: { maxCandidates?: number; maxOccurrencesPerWord?: number },
+  options?: {
+    maxCandidates?: number;
+    maxOccurrencesPerWord?: number;
+    language?: SupportedLanguage;
+    resolveLineText?: (text: string) => string | null;
+  },
 ): {
   totalBookWords: number;
   candidates: VocabCandidate[];
+  extractedLanguage: SupportedLanguage;
 } {
   const maxCandidates = options?.maxCandidates ?? 140;
   const maxOccurrencesPerWord = options?.maxOccurrencesPerWord ?? 20;
+  const targetLanguage: SupportedLanguage = options?.language ?? 'en';
+  const resolveLineText = options?.resolveLineText;
   const properNouns = buildExcludedProperNouns(novel.characters);
 
-  interface WordAccum {
-    word: string;
-    lowercaseHits: number;
-    capitalizedHits: number;
-    totalHits: number;
-    occurrences: VocabOccurrence[];
-  }
+  const scanPass = (scanLang: SupportedLanguage, useResolvedText: boolean) => {
+    interface WordAccum {
+      word: string;
+      lowercaseHits: number;
+      capitalizedHits: number;
+      totalHits: number;
+      occurrences: VocabOccurrence[];
+    }
 
-  const wordMap = new Map<string, WordAccum>();
-  let totalBookWords = 0;
+    const wordMap = new Map<string, WordAccum>();
+    let totalBookWords = 0;
+    const isEnglishScan = scanLang === 'en';
+    const isSpanishScan = scanLang === 'es';
+    const idLang = targetLanguage !== 'en' ? targetLanguage : undefined;
 
-  novel.chapters.forEach((chapter, cIdx) => {
-    const chapterTitle = chapter.title || `Chapter ${cIdx + 1}`;
-    chapter.scenes.forEach((scene, sIdx) => {
-      const sceneTitle = scene.title || `Scene ${sIdx + 1}`;
-      const dialogue = scene.dialogue || [];
+    novel.chapters.forEach((chapter, cIdx) => {
+      const chapterTitle = chapter.title || `Chapter ${cIdx + 1}`;
+      chapter.scenes.forEach((scene, sIdx) => {
+        const sceneTitle = scene.title || `Scene ${sIdx + 1}`;
+        const dialogue = scene.dialogue || [];
 
-      dialogue.forEach((line, dIdx) => {
-        const text = line.text || '';
-        if (!text) return;
-
-        // Rough book word tally
-        const rawWords = text.trim().split(/\s+/).filter(Boolean);
-        totalBookWords += rawWords.length;
-
-        // Match alphabetic word tokens (supporting accented Latin letters and internal hyphens for hyphenless base check)
-        const tokenRegex = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’][A-Za-z]+)?/g;
-        let match: RegExpExecArray | null;
-        const seenInLine = new Set<string>();
-
-        while ((match = tokenRegex.exec(text)) !== null) {
-          const rawToken = match[0];
-          const cleaned = normalizeToken(rawToken);
-          if (!cleaned || cleaned.length < 4) continue;
-          // Skip contractions (e.g., they're, didn't, 'tis), Roman numerals, or all-caps abbreviations
-          if (/['’]/.test(cleaned) || /^[IVXLCDM]+$/.test(cleaned) || /^[A-Z]{2,}$/.test(cleaned)) {
-            continue;
+        dialogue.forEach((line, dIdx) => {
+          const originalText = line.text || '';
+          if (!originalText) return;
+          let text = originalText;
+          if (useResolvedText && resolveLineText) {
+            const resolved = resolveLineText(originalText);
+            if (!resolved || !resolved.trim()) return;
+            text = resolved;
           }
 
-          const lower = cleaned.toLowerCase();
-          // Strictly exclude proper nouns, structural words, and any word in the 10,000+ most common English words
-          if (COMMON_WORDS.has(lower) || properNouns.has(lower) || isCommonEnglishWord(lower)) {
-            continue;
-          }
+          const rawWords = text.trim().split(/\s+/).filter(Boolean);
+          totalBookWords += rawWords.length;
 
-          const isWhitelisted =
-            LITERARY_BONUS_WORDS.has(lower) || SHORT_LITERARY_WHITELIST.has(lower);
-          if (!isWhitelisted && lower.length < 5) continue;
+          const tokenRegex = /[\p{L}\p{M}]+(?:['’][\p{L}\p{M}]+)?/gu;
+          let match: RegExpExecArray | null;
+          const seenInLine = new Set<string>();
 
-          // Determine if token started lowercase or sentence-start vs mid-sentence capitalized proper noun
-          const beforeText = text.slice(0, match.index).trimEnd();
-          const atSentenceStart =
-            beforeText.length === 0 || /[.!?…"“'’\n:—–-]$/.test(beforeText);
-          const startsUppercase = /^[A-ZÀ-ÖØ-Þ]/.test(cleaned);
-
-          let entry = wordMap.get(lower);
-          if (!entry) {
-            entry = {
-              word: lower,
-              lowercaseHits: 0,
-              capitalizedHits: 0,
-              totalHits: 0,
-              occurrences: [],
-            };
-            wordMap.set(lower, entry);
-          }
-
-          entry.totalHits += 1;
-          if (!startsUppercase) {
-            entry.lowercaseHits += 1;
-          } else if (!atSentenceStart) {
-            entry.capitalizedHits += 1;
-          }
-
-          if (!seenInLine.has(lower) && entry.occurrences.length < maxOccurrencesPerWord) {
-            seenInLine.add(lower);
-
-            const prevLines: VocabContextLine[] = [];
-            for (let p = Math.max(0, dIdx - 2); p < dIdx; p++) {
-              const pl = dialogue[p];
-              if (pl?.text) {
-                prevLines.push({
-                  speakerName: getSpeakerName(pl.characterId, novel.characters),
-                  speakerId: pl.characterId,
-                  text: pl.text,
-                  dialogueIndex: p,
-                });
-              }
+          while ((match = tokenRegex.exec(text)) !== null) {
+            const rawToken = match[0];
+            const cleaned = normalizeToken(rawToken);
+            if (!cleaned) continue;
+            const hasCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(cleaned);
+            if (!hasCjk && cleaned.length < 4) continue;
+            if (/['’]/.test(cleaned) || /^[IVXLCDM]+$/.test(cleaned) || /^[A-Z]{2,}$/.test(cleaned)) {
+              continue;
             }
 
-            const nextLines: VocabContextLine[] = [];
-            for (let n = dIdx + 1; n <= Math.min(dialogue.length - 1, dIdx + 2); n++) {
-              const nl = dialogue[n];
-              if (nl?.text) {
-                nextLines.push({
-                  speakerName: getSpeakerName(nl.characterId, novel.characters),
-                  speakerId: nl.characterId,
-                  text: nl.text,
-                  dialogueIndex: n,
-                });
-              }
+            const lower = cleaned.normalize('NFC').toLowerCase();
+            if (properNouns.has(lower)) continue;
+            if (isEnglishScan) {
+              if (COMMON_WORDS.has(lower) || isCommonEnglishWord(lower)) continue;
+              const isWhitelisted =
+                LITERARY_BONUS_WORDS.has(lower) || SHORT_LITERARY_WHITELIST.has(lower);
+              if (!isWhitelisted && lower.length < 5) continue;
+            } else if (isSpanishScan) {
+              if (SPANISH_COMMON_WORDS.has(lower) || COMMON_WORDS.has(lower)) continue;
+              if (lower.length < 5) continue;
+            } else if (!hasCjk && lower.length < 5) {
+              continue;
             }
 
-            entry.occurrences.push({
-              chapterIndex: cIdx,
-              chapterTitle,
-              sceneIndex: sIdx,
-              sceneTitle,
-              dialogueIndex: dIdx,
-              speakerId: line.characterId || 'narrator',
-              speakerName: getSpeakerName(line.characterId, novel.characters),
-              lineText: text,
-              matchedForm: cleaned,
-              matchStart: match.index,
-              matchEnd: match.index + cleaned.length,
-              prevLines,
-              nextLines,
-              background: scene.background,
-            });
+            const beforeText = text.slice(0, match.index).trimEnd();
+            const atSentenceStart =
+              beforeText.length === 0 || /[.!?…"“'’\n:—–¿¡-]$/.test(beforeText);
+            const startsUppercase = /^\p{Lu}/u.test(cleaned);
+
+            let entry = wordMap.get(lower);
+            if (!entry) {
+              entry = {
+                word: lower,
+                lowercaseHits: 0,
+                capitalizedHits: 0,
+                totalHits: 0,
+                occurrences: [],
+              };
+              wordMap.set(lower, entry);
+            }
+
+            entry.totalHits += 1;
+            if (!startsUppercase) {
+              entry.lowercaseHits += 1;
+            } else if (!atSentenceStart) {
+              entry.capitalizedHits += 1;
+            }
+
+            if (!seenInLine.has(lower) && entry.occurrences.length < maxOccurrencesPerWord) {
+              seenInLine.add(lower);
+              const prevLines: VocabContextLine[] = [];
+              for (let p = Math.max(0, dIdx - 2); p < dIdx; p++) {
+                const pl = dialogue[p];
+                if (pl?.text) {
+                  prevLines.push({
+                    speakerName: getSpeakerName(pl.characterId, novel.characters),
+                    speakerId: pl.characterId,
+                    text: (useResolvedText && resolveLineText?.(pl.text)) || pl.text,
+                    dialogueIndex: p,
+                  });
+                }
+              }
+
+              const nextLines: VocabContextLine[] = [];
+              for (let n = dIdx + 1; n <= Math.min(dialogue.length - 1, dIdx + 2); n++) {
+                const nl = dialogue[n];
+                if (nl?.text) {
+                  nextLines.push({
+                    speakerName: getSpeakerName(nl.characterId, novel.characters),
+                    speakerId: nl.characterId,
+                    text: (useResolvedText && resolveLineText?.(nl.text)) || nl.text,
+                    dialogueIndex: n,
+                  });
+                }
+              }
+
+              entry.occurrences.push({
+                chapterIndex: cIdx,
+                chapterTitle,
+                sceneIndex: sIdx,
+                sceneTitle,
+                dialogueIndex: dIdx,
+                speakerId: line.characterId || 'narrator',
+                speakerName: getSpeakerName(line.characterId, novel.characters),
+                lineText: text,
+                matchedForm: cleaned,
+                matchStart: match.index,
+                matchEnd: match.index + cleaned.length,
+                prevLines,
+                nextLines,
+                background: scene.background,
+              });
+            }
           }
-        }
+        });
       });
     });
-  });
 
-  const scored: VocabCandidate[] = [];
+    const scored: VocabCandidate[] = [];
+    wordMap.forEach((acc, lower) => {
+      if (acc.occurrences.length === 0) return;
+      if (isEnglishScan && isCommonEnglishWord(lower)) return;
 
-  wordMap.forEach((acc, lower) => {
-    if (acc.occurrences.length === 0) return;
-    if (isCommonEnglishWord(lower)) return;
+      const isWhitelisted =
+        isEnglishScan &&
+        (LITERARY_BONUS_WORDS.has(lower) || SHORT_LITERARY_WHITELIST.has(lower));
+      if (acc.lowercaseHits === 0 && acc.capitalizedHits > 0 && !isWhitelisted) {
+        return;
+      }
 
-    // Filter out mid-sentence capitalized proper nouns (e.g. places, people not in characters.json)
-    // Allow if it appeared lowercase at least once OR is in our curated literary list
-    const isWhitelisted =
-      LITERARY_BONUS_WORDS.has(lower) || SHORT_LITERARY_WHITELIST.has(lower);
-    if (acc.lowercaseHits === 0 && acc.capitalizedHits > 0 && !isWhitelisted) {
-      return;
-    }
+      let score = 0;
+      if (isEnglishScan) {
+        if (LITERARY_BONUS_WORDS.has(lower)) score += 30;
+        else if (SHORT_LITERARY_WHITELIST.has(lower)) score += 18;
+      }
 
-    // Score word richness
-    let score = 0;
-    if (LITERARY_BONUS_WORDS.has(lower)) score += 30;
-    else if (SHORT_LITERARY_WHITELIST.has(lower)) score += 18;
+      if (lower.length >= 11) score += 16;
+      else if (lower.length >= 9) score += 12;
+      else if (lower.length >= 7) score += 8;
+      else if (lower.length >= 5) score += 4;
+      else score += 2;
 
-    if (lower.length >= 11) score += 16;
-    else if (lower.length >= 9) score += 12;
-    else if (lower.length >= 7) score += 8;
-    else if (lower.length >= 5) score += 4;
-    else score += 2;
+      if (isEnglishScan && COMPLEX_SUFFIX_REGEX.test(lower)) score += 8;
+      if (isSpanishScan && SPANISH_COMPLEX_SUFFIX_REGEX.test(lower)) score += 10;
 
-    if (COMPLEX_SUFFIX_REGEX.test(lower)) score += 8;
+      if (acc.totalHits >= 2 && acc.totalHits <= 8) score += 5;
+      else if (acc.totalHits > 8) score += 2;
 
-    // Modest bonus for appearing multiple times (meaningful to the book's texture)
-    if (acc.totalHits >= 2 && acc.totalHits <= 8) score += 5;
-    else if (acc.totalHits > 8) score += 2;
+      if (isEnglishScan && !isWhitelisted && /(?:ing|ed|ly|ers|ies|ings)$/i.test(lower)) {
+        score -= 3;
+      }
+      if (isSpanishScan && /(?:mente|ando|iendo|aron|ieron)$/iu.test(lower)) {
+        score -= 2;
+      }
 
-    // Mild preference for base lemmas over inflected forms
-    if (!isWhitelisted && /(?:ing|ed|ly|ers|ies|ings)$/i.test(lower)) {
-      score -= 3;
-    }
+      if (score < 1) return;
 
-    if (score < 1) return;
-
-    scored.push({
-      id: sanitizeVocabWordId(lower),
-      word: lower,
-      score,
-      frequency: acc.totalHits,
-      occurrences: acc.occurrences,
+      scored.push({
+        id: sanitizeVocabWordId(lower, idLang),
+        word: lower,
+        score,
+        frequency: acc.totalHits,
+        occurrences: acc.occurrences,
+      });
     });
-  });
 
-  // Sort primarily by richness score, then early narrative prominence / frequency
-  scored.sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;
-    if (b.frequency !== a.frequency) return b.frequency - a.frequency;
-    return a.word.localeCompare(b.word);
-  });
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.frequency !== a.frequency) return b.frequency - a.frequency;
+      return a.word.localeCompare(b.word);
+    });
 
+    return {
+      totalBookWords,
+      candidates: scored.slice(0, maxCandidates),
+    };
+  };
+
+  if (targetLanguage !== 'en' && resolveLineText) {
+    const nativePass = scanPass(targetLanguage, true);
+    if (nativePass.candidates.length >= 8) {
+      return {
+        ...nativePass,
+        extractedLanguage: targetLanguage,
+      };
+    }
+  }
+
+  const fallbackPass = scanPass('en', false);
   return {
-    totalBookWords,
-    candidates: scored.slice(0, maxCandidates),
+    ...fallbackPass,
+    extractedLanguage: 'en',
   };
 }
 
@@ -833,120 +942,136 @@ export function findWordContextsInNovel(
   novel: Novel,
   queryWord: string,
   maxOccurrences = 20,
+  resolveLineText?: (text: string) => string | null,
 ): {
   frequency: number;
   occurrences: VocabOccurrence[];
   matchedHeadword: string;
+  matchedInResolvedText?: boolean;
 } {
-  const cleanQuery = normalizeToken(queryWord.trim()).toLowerCase();
+  const cleanQuery = normalizeToken(queryWord.trim()).normalize('NFC').toLowerCase();
   if (!cleanQuery) {
     return { frequency: 0, occurrences: [], matchedHeadword: '' };
   }
 
-  const escaped = cleanQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const exactRegex = new RegExp(`\\b(${escaped})\\b`, 'gi');
+  const exactRegex = buildUnicodeWordRegex(cleanQuery, 'giu');
   const stem = cleanQuery.length >= 5 ? cleanQuery.slice(0, Math.max(4, cleanQuery.length - 1)) : cleanQuery;
   const stemEscaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const looseRegex = new RegExp(`\\b(${stemEscaped}[a-zÀ-ÖØ-öø-ÿ]{0,5})\\b`, 'gi');
+  const looseRegex = new RegExp(`(?<![\\p{L}\\p{M}])(${stemEscaped}[\\p{L}\\p{M}]{0,5})(?![\\p{L}\\p{M}])`, 'giu');
 
-  const exactOccurrences: VocabOccurrence[] = [];
-  const looseOccurrences: VocabOccurrence[] = [];
-  let exactFreq = 0;
-  let looseFreq = 0;
+  const runSearchPass = (useResolved: boolean) => {
+    const exactOccurrences: VocabOccurrence[] = [];
+    const looseOccurrences: VocabOccurrence[] = [];
+    let exactFreq = 0;
+    let looseFreq = 0;
 
-  novel.chapters.forEach((chapter, cIdx) => {
-    const chapterTitle = chapter.title || `Chapter ${cIdx + 1}`;
-    chapter.scenes.forEach((scene, sIdx) => {
-      const sceneTitle = scene.title || `Scene ${sIdx + 1}`;
-      const dialogue = scene.dialogue || [];
+    novel.chapters.forEach((chapter, cIdx) => {
+      const chapterTitle = chapter.title || `Chapter ${cIdx + 1}`;
+      chapter.scenes.forEach((scene, sIdx) => {
+        const sceneTitle = scene.title || `Scene ${sIdx + 1}`;
+        const dialogue = scene.dialogue || [];
 
-      dialogue.forEach((line, dIdx) => {
-        const text = line.text || '';
-        if (!text) return;
+        dialogue.forEach((line, dIdx) => {
+          const rawText = line.text || '';
+          if (!rawText) return;
+          const text = useResolved && resolveLineText ? resolveLineText(rawText) || '' : rawText;
+          if (!text) return;
 
-        const buildContext = (matchedForm: string, matchStart: number): VocabOccurrence => {
-          const prevLines: VocabContextLine[] = [];
-          for (let p = Math.max(0, dIdx - 2); p < dIdx; p++) {
-            const pl = dialogue[p];
-            if (pl?.text) {
-              prevLines.push({
-                speakerName: getSpeakerName(pl.characterId, novel.characters),
-                speakerId: pl.characterId,
-                text: pl.text,
-                dialogueIndex: p,
-              });
+          const buildContext = (matchedForm: string, matchStart: number): VocabOccurrence => {
+            const prevLines: VocabContextLine[] = [];
+            for (let p = Math.max(0, dIdx - 2); p < dIdx; p++) {
+              const pl = dialogue[p];
+              if (pl?.text) {
+                prevLines.push({
+                  speakerName: getSpeakerName(pl.characterId, novel.characters),
+                  speakerId: pl.characterId,
+                  text: (useResolved && resolveLineText?.(pl.text)) || pl.text,
+                  dialogueIndex: p,
+                });
+              }
             }
-          }
-          const nextLines: VocabContextLine[] = [];
-          for (let n = dIdx + 1; n <= Math.min(dialogue.length - 1, dIdx + 2); n++) {
-            const nl = dialogue[n];
-            if (nl?.text) {
-              nextLines.push({
-                speakerName: getSpeakerName(nl.characterId, novel.characters),
-                speakerId: nl.characterId,
-                text: nl.text,
-                dialogueIndex: n,
-              });
+            const nextLines: VocabContextLine[] = [];
+            for (let n = dIdx + 1; n <= Math.min(dialogue.length - 1, dIdx + 2); n++) {
+              const nl = dialogue[n];
+              if (nl?.text) {
+                nextLines.push({
+                  speakerName: getSpeakerName(nl.characterId, novel.characters),
+                  speakerId: nl.characterId,
+                  text: (useResolved && resolveLineText?.(nl.text)) || nl.text,
+                  dialogueIndex: n,
+                });
+              }
             }
-          }
-          return {
-            chapterIndex: cIdx,
-            chapterTitle,
-            sceneIndex: sIdx,
-            sceneTitle,
-            dialogueIndex: dIdx,
-            speakerId: line.characterId || 'narrator',
-            speakerName: getSpeakerName(line.characterId, novel.characters),
-            lineText: text,
-            matchedForm,
-            matchStart,
-            matchEnd: matchStart + matchedForm.length,
-            prevLines,
-            nextLines,
-            background: scene.background,
+            return {
+              chapterIndex: cIdx,
+              chapterTitle,
+              sceneIndex: sIdx,
+              sceneTitle,
+              dialogueIndex: dIdx,
+              speakerId: line.characterId || 'narrator',
+              speakerName: getSpeakerName(line.characterId, novel.characters),
+              lineText: text,
+              matchedForm,
+              matchStart,
+              matchEnd: matchStart + matchedForm.length,
+              prevLines,
+              nextLines,
+              background: scene.background,
+            };
           };
-        };
 
-        exactRegex.lastIndex = 0;
-        let mExact: RegExpExecArray | null;
-        let lineHadExact = false;
-        while ((mExact = exactRegex.exec(text)) !== null) {
-          exactFreq += 1;
-          if (!lineHadExact && exactOccurrences.length < maxOccurrences) {
-            lineHadExact = true;
-            exactOccurrences.push(buildContext(mExact[1], mExact.index));
-          }
-        }
-
-        if (!lineHadExact) {
-          looseRegex.lastIndex = 0;
-          let mLoose: RegExpExecArray | null;
-          let lineHadLoose = false;
-          while ((mLoose = looseRegex.exec(text)) !== null) {
-            looseFreq += 1;
-            if (!lineHadLoose && looseOccurrences.length < maxOccurrences) {
-              lineHadLoose = true;
-              looseOccurrences.push(buildContext(mLoose[1], mLoose.index));
+          exactRegex.lastIndex = 0;
+          let mExact: RegExpExecArray | null;
+          let lineHadExact = false;
+          while ((mExact = exactRegex.exec(text)) !== null) {
+            exactFreq += 1;
+            if (!lineHadExact && exactOccurrences.length < maxOccurrences) {
+              lineHadExact = true;
+              exactOccurrences.push(buildContext(mExact[1], mExact.index));
             }
           }
-        }
+
+          if (!lineHadExact) {
+            looseRegex.lastIndex = 0;
+            let mLoose: RegExpExecArray | null;
+            let lineHadLoose = false;
+            while ((mLoose = looseRegex.exec(text)) !== null) {
+              looseFreq += 1;
+              if (!lineHadLoose && looseOccurrences.length < maxOccurrences) {
+                lineHadLoose = true;
+                looseOccurrences.push(buildContext(mLoose[1], mLoose.index));
+              }
+            }
+          }
+        });
       });
     });
-  });
 
-  if (exactOccurrences.length > 0) {
+    if (exactOccurrences.length > 0) {
+      return {
+        frequency: exactFreq,
+        occurrences: exactOccurrences,
+        matchedHeadword: cleanQuery,
+        matchedInResolvedText: useResolved,
+      };
+    }
+
     return {
-      frequency: exactFreq,
-      occurrences: exactOccurrences,
-      matchedHeadword: cleanQuery,
+      frequency: looseFreq,
+      occurrences: looseOccurrences,
+      matchedHeadword: looseOccurrences[0]?.matchedForm?.normalize('NFC').toLowerCase() || cleanQuery,
+      matchedInResolvedText: useResolved,
     };
+  };
+
+  if (resolveLineText) {
+    const resolvedResult = runSearchPass(true);
+    if (resolvedResult.occurrences.length > 0) {
+      return resolvedResult;
+    }
   }
 
-  return {
-    frequency: looseFreq,
-    occurrences: looseOccurrences,
-    matchedHeadword: looseOccurrences[0]?.matchedForm?.toLowerCase() || cleanQuery,
-  };
+  return runSearchPass(false);
 }
 
 export interface ReaderVocabLookup {
@@ -964,8 +1089,10 @@ export function buildReaderVocabLookup(entries: VocabEntry[]): ReaderVocabLookup
     (e.synonyms && e.synonyms.length > 0 ? 1 : 0);
 
   const registerForm = (rawForm: string | undefined, entry: VocabEntry) => {
-    const clean = (rawForm || '').trim().toLowerCase();
-    if (!clean || clean.length < 2) return;
+    const clean = (rawForm || '').trim().normalize('NFC').toLowerCase();
+    if (!clean) return;
+    const hasCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(clean);
+    if (!hasCjk && clean.length < 2) return;
     const existing = byForm.get(clean);
     if (!existing || scorePriority(entry) > scorePriority(existing)) {
       byForm.set(clean, entry);
@@ -989,7 +1116,7 @@ export function buildReaderVocabLookup(entries: VocabEntry[]): ReaderVocabLookup
   return { byId, byForm };
 }
 
-const READER_WORD_TOKEN_RE = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:['’-][A-Za-zÀ-ÖØ-öø-ÿ]+)*/g;
+const READER_WORD_TOKEN_RE = /[\p{L}\p{M}]+(?:['’-][\p{L}\p{M}]+)*/gu;
 
 type VocabTextInterval = { start: number; end: number; vocabId: string };
 const MAX_VOCAB_INTERVAL_CACHE_PER_LOOKUP = MEMORY_BUDGET.maxVocabIntervalEntries;
@@ -1025,10 +1152,13 @@ export function findVocabIntervalsInText(
 
     const hasPossessive = /['’]s$/i.test(rawToken);
     const tokenWithoutPossessive = hasPossessive ? rawToken.slice(0, -2) : rawToken;
-    const lower = tokenWithoutPossessive.toLowerCase();
+    const lower = tokenWithoutPossessive.normalize('NFC').toLowerCase();
     if (lower.length < 2) continue;
 
     let entry = lookup.byForm.get(lower);
+    if (!entry && lower.length >= 5 && lower.endsWith('es')) {
+      entry = lookup.byForm.get(lower.slice(0, -2));
+    }
     if (!entry && lower.length >= 5 && lower.endsWith('s') && !lower.endsWith('ss')) {
       entry = lookup.byForm.get(lower.slice(0, -1));
     }

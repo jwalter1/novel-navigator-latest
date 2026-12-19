@@ -105,7 +105,7 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
       );
 
       const intervals = useMemo<TextHighlightInterval[]>(() => {
-        if (!rawText || isTranslatedText) return [];
+        if (!rawText) return [];
         const result: TextHighlightInterval[] = [];
 
         const activeStart = touchSelectionRange
@@ -130,7 +130,7 @@ export const VisualImmersiveDialogueText: React.FC<VisualImmersiveDialogueTextPr
             recentlyAppliedHighlight.text.length > 0,
         );
 
-        if (currentDialogueHighlights.length > 0) {
+        if (!isTranslatedText && currentDialogueHighlights.length > 0) {
           const spans = findSavedHighlightSpansInText(
             rawText,
             currentDialogueHighlights.map((h) => h.text),

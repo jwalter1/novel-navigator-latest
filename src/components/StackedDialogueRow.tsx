@@ -254,7 +254,7 @@ const LiveImmersiveRowText: React.FC<LiveImmersiveRowTextProps> = React.memo(
         }
       }
 
-      if (!isTranslated && vocabLookup && vocabLookup.byForm.size > 0) {
+      if (vocabLookup && vocabLookup.byForm.size > 0) {
         const vocabMatches = findVocabIntervalsInText(rawText, vocabLookup);
         for (const vm of vocabMatches) {
           result.push({

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCurrentLanguage } from '../contexts/LanguageContext';
-import { LANGUAGE_META_BY_CODE } from '../i18n/translations';
+import { useLanguage } from '../contexts/LanguageContext';
+import { LANGUAGE_META_BY_CODE, type SupportedLanguage } from '../i18n/translations';
+import { useTranslatedTexts } from '../hooks/useTranslatedTexts';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -28,6 +29,7 @@ import { BookVersion, Novel } from '../types';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
+  buildUnicodeWordRegex,
   VocabCandidate,
   VocabEntry,
   VocabOccurrence,
@@ -83,8 +85,7 @@ function renderHighlightedPassage(
     end <= start ||
     candidateSlice.toLowerCase() !== occ.matchedForm.toLowerCase()
   ) {
-    const escaped = occ.matchedForm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regex = new RegExp(`\\b(${escaped})\\b`, 'i');
+    const regex = buildUnicodeWordRegex(occ.matchedForm, 'iu');
     const match = regex.exec(text);
     if (match) {
       start = match.index;
@@ -141,10 +142,12 @@ export function VocabularyBuilderModal({
   onVocabEntriesUpdated,
   initialWordId,
 }: VocabularyBuilderModalProps) {
+  const { language, isNonEnglish, t } = useLanguage();
   const { isMaximized, toggleMaximize } = useModalMaximize(isOpen);
   const [entries, setEntries] = useState<VocabEntry[]>([]);
   const [totalBookWords, setTotalBookWords] = useState(0);
   const [candidates, setCandidates] = useState<VocabCandidate[]>([]);
+  const [extractedLanguage, setExtractedLanguage] = useState<SupportedLanguage>('en');
   const [scannedCandidateIds, setScannedCandidateIds] = useState<string[]>([]);
   const [userMap, setUserMap] = useState<Record<string, UserVocabProgressRecord>>({});
   const [isLoading, setIsLoading] = useState(false);
@@ -241,7 +244,7 @@ export function VocabularyBuilderModal({
     const run = async () => {
       setIsLoading(true);
       try {
-        const result = await loadBookVocabularyWorkspace(novel, version, uid);
+        const result = await loadBookVocabularyWorkspace(novel, version, uid, language);
         if (cancelled) return;
         entriesRef.current = result.entries;
         scannedIdsRef.current = result.scannedCandidateIds;
@@ -250,6 +253,7 @@ export function VocabularyBuilderModal({
         setEntries(result.entries);
         setTotalBookWords(result.totalBookWords);
         setCandidates(result.candidates);
+        setExtractedLanguage(result.extractedLanguage);
         setScannedCandidateIds(result.scannedCandidateIds);
         setUserMap(result.userMap);
 
@@ -293,7 +297,7 @@ export function VocabularyBuilderModal({
         window.speechSynthesis.cancel();
       }
     };
-  }, [isOpen, novel, version, uid, initialWordId]);
+  }, [isOpen, novel, version, uid, initialWordId, language]);
 
   // Escape key closes modal
   useEffect(() => {
@@ -409,21 +413,25 @@ export function VocabularyBuilderModal({
     return activeEntry.occurrences[Math.max(0, bounded)] || null;
   }, [activeEntry, selectedOccIndex]);
 
-  const speakWord = useCallback((word: string) => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(word);
-      utterance.lang = LANGUAGE_META_BY_CODE[getCurrentLanguage()]?.bcp47 || 'en-US';
-      utterance.rate = 0.88;
-      utterance.onstart = () => setIsSpeaking(true);
-      utterance.onend = () => setIsSpeaking(false);
-      utterance.onerror = () => setIsSpeaking(false);
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      setIsSpeaking(false);
-    }
-  }, []);
+  const speakWord = useCallback(
+    (word: string, entryLanguage?: SupportedLanguage) => {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(word);
+        const targetLang = entryLanguage || language;
+        utterance.lang = LANGUAGE_META_BY_CODE[targetLang]?.bcp47 || 'en-US';
+        utterance.rate = 0.88;
+        utterance.onstart = () => setIsSpeaking(true);
+        utterance.onend = () => setIsSpeaking(false);
+        utterance.onerror = () => setIsSpeaking(false);
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        setIsSpeaking(false);
+      }
+    },
+    [language],
+  );
 
   const updateEntryState = useCallback(
     async (
@@ -501,6 +509,7 @@ export function VocabularyBuilderModal({
           entry,
           entriesRef.current,
           uid,
+          language,
         );
         if (res.entry) {
           setEntries((prev) => {
@@ -590,6 +599,8 @@ export function VocabularyBuilderModal({
           userMap: userMapRef.current,
           batchSize: 20,
           signal: controller.signal,
+          language,
+          wordLanguage: extractedLanguage,
         });
 
         if (res.aborted || scanControlRef.current !== 'run') {
@@ -643,7 +654,7 @@ export function VocabularyBuilderModal({
       scanAbortRef.current = null;
       scanSessionActiveRef.current = false;
     }
-  }, [novel, version, totalBookWords, candidates]);
+  }, [novel, version, totalBookWords, candidates, language, extractedLanguage]);
 
   const handleStartOrResumeScan = useCallback(() => {
     void runScanLoop();
@@ -662,9 +673,11 @@ export function VocabularyBuilderModal({
         scannedIdsRef.current,
         entriesRef.current,
         true,
+        undefined,
+        language,
       );
     }
-  }, [novelId, version, totalBookWords, candidates.length]);
+  }, [novelId, version, totalBookWords, candidates.length, language]);
 
   const handleEndScan = useCallback(() => {
     scanControlRef.current = 'end';
@@ -681,12 +694,14 @@ export function VocabularyBuilderModal({
         scannedIdsRef.current,
         entriesRef.current,
         true,
+        undefined,
+        language,
       );
     }
     setAiNotice(
       `Scan ended · ${entriesRef.current.length} ${entriesRef.current.length === 1 ? 'word' : 'words'} cataloged (${scannedIdsRef.current.length} of ${candidates.length} candidates scanned).`,
     );
-  }, [novelId, version, totalBookWords, candidates.length]);
+  }, [novelId, version, totalBookWords, candidates.length, language]);
 
   const handleLookupSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -701,6 +716,7 @@ export function VocabularyBuilderModal({
           lookupInput.trim(),
           entriesRef.current,
           uid,
+          language,
         );
         entriesRef.current = res.entries;
         setEntries(res.entries);
@@ -808,6 +824,7 @@ export function VocabularyBuilderModal({
         totalBookWords,
         candidatePoolCount: candidates.length,
         scannedCandidateIds: scannedIdsRef.current,
+        language,
       });
 
       onCatalogUpdated?.(res.summary);
@@ -827,6 +844,25 @@ export function VocabularyBuilderModal({
       onCatalogUpdated,
     ],
   );
+
+  const modalTextsToTranslate = useMemo(() => {
+    if (!isOpen || !isNonEnglish) return [] as string[];
+    const list: string[] = [];
+    if (novelTitle) list.push(novelTitle);
+    if (activeOccurrence?.chapterTitle) list.push(activeOccurrence.chapterTitle);
+    if (activeOccurrence?.sceneTitle) list.push(activeOccurrence.sceneTitle);
+    return list;
+  }, [isOpen, isNonEnglish, novelTitle, activeOccurrence?.chapterTitle, activeOccurrence?.sceneTitle]);
+  const trModal = useTranslatedTexts(modalTextsToTranslate, {
+    enabled: isOpen && isNonEnglish,
+  });
+
+  const getDifficultyLabel = (diff?: string) => {
+    if (diff === 'Arcane') return t('vocabDiffArcane');
+    if (diff === 'Elevated') return t('vocabDiffElevated');
+    if (diff === 'Literary') return t('vocabDiffLiterary');
+    return diff;
+  };
 
   if (!isOpen || !novel) return null;
 
@@ -875,7 +911,7 @@ export function VocabularyBuilderModal({
           transition={{ duration: 0.2 }}
           role="dialog"
           aria-modal="true"
-          aria-label={`Vocabulary Builder for ${novelTitle}`}
+          aria-label={`${t('vocabBuilderTitle')} — ${trModal(novelTitle)}`}
           className={cn(
             'relative w-full max-w-6xl h-[92vh] max-h-[min(880px,var(--modal-safe-max-h))] flex flex-col overflow-hidden border shadow-2xl',
             isDarkMode
@@ -901,7 +937,7 @@ export function VocabularyBuilderModal({
                     isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                   )}
                 >
-                  <span>Vocabulary Builder</span>
+                  <span>{t('vocabBuilderTitle')}</span>
                   {novelAuthor && (
                     <span className="hidden sm:inline-flex items-center gap-2">
                       <span aria-hidden="true">·</span>
@@ -919,10 +955,10 @@ export function VocabularyBuilderModal({
                     {counts.all} {counts.all === 1 ? 'Word' : 'Words'}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{counts.mastered} Mastered</span>
+                  <span className="tabular-nums">{t('vocabMasteredCount', { count: counts.mastered })}</span>
                 </div>
                 <h2 className="text-lg sm:text-2xl font-serif font-bold tracking-tight truncate mt-0.5">
-                  {novelTitle}
+                  {trModal(novelTitle)}
                 </h2>
               </div>
 
@@ -961,7 +997,7 @@ export function VocabularyBuilderModal({
                         : 'text-[#665949] hover:text-[#241910]',
                   )}
                 >
-                  Word Catalog
+                  {t('vocabWordCatalog')}
                 </button>
                 <button
                   type="button"
@@ -982,7 +1018,7 @@ export function VocabularyBuilderModal({
                         : 'text-[#665949] hover:text-[#241910]',
                   )}
                 >
-                  Flashcard Practice
+                  {t('vocabFlashcardPractice')}
                 </button>
               </div>
 
@@ -1046,14 +1082,14 @@ export function VocabularyBuilderModal({
                     )}
                     <span>
                       {scanStatus === 'scanning'
-                        ? 'Scanning Book'
+                        ? t('vocabScanningBook')
                         : scanStatus === 'paused'
-                          ? 'Scan Paused'
+                          ? t('vocabScanPaused')
                           : scanStatus === 'completed'
-                            ? 'Scan Complete'
+                            ? t('vocabScanComplete')
                             : scannedCount > 0
-                              ? 'Scan Stopped'
-                              : 'Ready to Scan'}
+                              ? t('vocabScanStopped')
+                              : t('vocabReadyToScan')}
                     </span>
                   </span>
                   <span aria-hidden="true" className="opacity-40">
@@ -1096,7 +1132,7 @@ export function VocabularyBuilderModal({
                         )}
                       >
                         <Pause className="w-3.5 h-3.5" />
-                        <span>Pause Scan</span>
+                        <span>{t('vocabPauseScan')}</span>
                       </Button>
                       <Button
                         type="button"
@@ -1110,7 +1146,7 @@ export function VocabularyBuilderModal({
                         )}
                       >
                         <Square className="w-3 h-3 fill-current" />
-                        <span>End Scan</span>
+                        <span>{t('vocabEndScan')}</span>
                       </Button>
                     </>
                   ) : scanStatus === 'paused' ? (
@@ -1127,7 +1163,7 @@ export function VocabularyBuilderModal({
                         )}
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Resume Scan</span>
+                        <span>{t('vocabResumeScan')}</span>
                       </Button>
                       <Button
                         type="button"
@@ -1141,7 +1177,7 @@ export function VocabularyBuilderModal({
                         )}
                       >
                         <Square className="w-3 h-3 fill-current" />
-                        <span>End Scan</span>
+                        <span>{t('vocabEndScan')}</span>
                       </Button>
                     </>
                   ) : remainingCandidateCount > 0 ? (
@@ -1156,7 +1192,7 @@ export function VocabularyBuilderModal({
                       )}
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      <span>Start Scan</span>
+                      <span>{t('vocabStartScan')}</span>
                     </Button>
                   ) : (
                     <span
@@ -1261,8 +1297,8 @@ export function VocabularyBuilderModal({
                   >
                     {(
                       [
-                        { key: 'study', label: 'Saved & Learning' },
-                        { key: 'unreviewed', label: 'Unreviewed' },
+                        { key: 'study', label: t('vocabDeckStudy') },
+                        { key: 'unreviewed', label: t('vocabDeckUnreviewed') },
                         { key: 'all', label: 'All Words' },
                       ] as const
                     ).map((opt) => (
@@ -1359,7 +1395,7 @@ export function VocabularyBuilderModal({
                     >
                       Reviewed {sessionReviewedCount}{' '}
                       {sessionReviewedCount === 1 ? 'word' : 'words'} · Marked{' '}
-                      {sessionMasteredCount} mastered
+                      {t('vocabReviewedCount', { count: sessionMasteredCount })}
                     </p>
                     <div className="flex items-center justify-center gap-3 pt-2">
                       <Button
@@ -1382,7 +1418,7 @@ export function VocabularyBuilderModal({
                         onClick={() => setMode('catalog')}
                         className="rounded-none h-10 px-5 font-sans text-xs uppercase tracking-wider cursor-pointer"
                       >
-                        Back to Catalog
+                        {t('vocabBackToCatalog')}
                       </Button>
                     </div>
                   </div>
@@ -1431,7 +1467,7 @@ export function VocabularyBuilderModal({
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={() => speakWord(activeFlashcard.word)}
+                          onClick={() => speakWord(activeFlashcard.word, activeFlashcard.language)}
                           className={cn(
                             'h-9 px-3.5 rounded-none text-xs font-sans inline-flex items-center gap-2 cursor-pointer',
                             isDarkMode
@@ -1440,7 +1476,7 @@ export function VocabularyBuilderModal({
                           )}
                         >
                           <Volume2 className={cn('w-3.5 h-3.5', isSpeaking && 'text-amber-500')} />
-                          <span>Pronounce</span>
+                          <span>{t('vocabPronounce')}</span>
                         </Button>
                         <Button
                           type="button"
@@ -1537,7 +1573,7 @@ export function VocabularyBuilderModal({
                               : 'bg-[#1c1917] text-white hover:bg-stone-800',
                           )}
                         >
-                          Reveal Meaning &amp; Context
+                          {t('vocabRevealMeaning')}
                         </Button>
                         <button
                           type="button"
@@ -1550,7 +1586,7 @@ export function VocabularyBuilderModal({
                             isDarkMode ? 'text-[#9e8f7c]' : 'text-[#6e5f4d]',
                           )}
                         >
-                          Skip for now
+                          {t('vocabSkipForNow')}
                         </button>
                       </div>
                     ) : (
@@ -1588,7 +1624,7 @@ export function VocabularyBuilderModal({
                                 isDarkMode ? 'text-[#9e8f7c]' : 'text-[#6e5f4d]',
                               )}
                             >
-                              Synonyms:
+                              {t('vocabSynonyms')}:
                             </span>
                             <span>{activeFlashcard.synonyms.join(' · ')}</span>
                           </div>
@@ -1606,7 +1642,7 @@ export function VocabularyBuilderModal({
                                 : 'border-[#c9beae] text-amber-900 hover:bg-[#c5a87a]',
                             )}
                           >
-                            Still Learning
+                            {t('vocabStillLearning')}
                           </Button>
                           <Button
                             type="button"
@@ -1619,7 +1655,7 @@ export function VocabularyBuilderModal({
                             )}
                           >
                             <Check className="w-3.5 h-3.5" />
-                            <span>Mark Mastered</span>
+                            <span>{t('vocabMarkMastered')}</span>
                           </Button>
                         </div>
                       </div>
@@ -1697,7 +1733,7 @@ export function VocabularyBuilderModal({
                     {(
                       [
                         { key: 'all', label: `All (${counts.all})` },
-                        { key: 'saved', label: `Saved (${counts.saved})` },
+                        { key: 'saved', label: `${t('vocabFilterSaved')} (${counts.saved})` },
                         { key: 'learning', label: `Study (${counts.learning})` },
                         { key: 'mastered', label: `Known (${counts.mastered})` },
                       ] as const
@@ -1741,7 +1777,7 @@ export function VocabularyBuilderModal({
                           : 'bg-[#decaa9] border-[#9b7d53] text-[#1b1109]',
                       )}
                     >
-                      <option value="all">All Chapters</option>
+                      <option value="all">{t('vocabAllChapters')}</option>
                       {chapterOptions.map((ch) => (
                         <option key={ch.index} value={String(ch.index)}>
                           {ch.title}
@@ -1755,7 +1791,7 @@ export function VocabularyBuilderModal({
                         setIsLookupOpen((v) => !v);
                         setLookupFeedback(null);
                       }}
-                      title="Look up any word from this book"
+                      title={t('vocabLookUpTooltip')}
                       className={cn(
                         'h-8 px-2.5 border text-xs font-sans font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors',
                         isLookupOpen
@@ -2009,7 +2045,7 @@ export function VocabularyBuilderModal({
                           )}
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Start Scan</span>
+                          <span>{t('vocabStartScan')}</span>
                         </Button>
                       </>
                     ) : (
@@ -2036,7 +2072,7 @@ export function VocabularyBuilderModal({
                         )}
                       >
                         <ChevronLeft className="w-4 h-4" />
-                        <span>Word List</span>
+                        <span>{t('vocabWordList')}</span>
                       </button>
 
                       <div className="ml-auto flex items-center gap-1.5 font-sans text-xs">
@@ -2089,7 +2125,7 @@ export function VocabularyBuilderModal({
                             isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                           )}
                         >
-                          {activeEntry.difficulty && <span>{activeEntry.difficulty}</span>}
+                          {activeEntry.difficulty && <span>{getDifficultyLabel(activeEntry.difficulty)}</span>}
                           {activeEntry.partOfSpeech && (
                             <>
                               {activeEntry.difficulty && <span aria-hidden="true">·</span>}
@@ -2106,8 +2142,9 @@ export function VocabularyBuilderModal({
                           )}
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums">
-                            Appears {activeEntry.frequency}{' '}
-                            {activeEntry.frequency === 1 ? 'time' : 'times'}
+                            {activeEntry.frequency === 1
+                              ? t('vocabAppearsOnce')
+                              : t('vocabAppearsTimes', { count: activeEntry.frequency })}
                           </span>
                         </div>
 
@@ -2121,7 +2158,7 @@ export function VocabularyBuilderModal({
                         <Button
                           type="button"
                           variant="outline"
-                          onClick={() => speakWord(activeEntry.word)}
+                          onClick={() => speakWord(activeEntry.word, activeEntry.language)}
                           className={cn(
                             'h-9 px-3.5 rounded-none text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer',
                             isDarkMode
@@ -2130,7 +2167,7 @@ export function VocabularyBuilderModal({
                           )}
                         >
                           <Volume2 className={cn('w-3.5 h-3.5', isSpeaking && 'text-amber-500')} />
-                          <span>Pronounce</span>
+                          <span>{t('vocabPronounce')}</span>
                         </Button>
 
                         <Button
@@ -2151,7 +2188,7 @@ export function VocabularyBuilderModal({
                           <Bookmark
                             className={cn('w-3.5 h-3.5', activeEntry.isSaved && 'fill-current')}
                           />
-                          <span>{activeEntry.isSaved ? 'Saved for Review' : 'Save for Review'}</span>
+                          <span>{activeEntry.isSaved ? t('vocabSavedForReview') : t('vocabSaveForReview')}</span>
                         </Button>
 
                         {/* Study Status Segmented Selector */}
@@ -2165,9 +2202,9 @@ export function VocabularyBuilderModal({
                         >
                           {(
                             [
-                              { key: 'unreviewed', label: 'New' },
-                              { key: 'learning', label: 'Learning' },
-                              { key: 'mastered', label: 'Mastered' },
+                              { key: 'unreviewed', label: t('vocabFilterNew') },
+                              { key: 'learning', label: t('vocabFilterLearning') },
+                              { key: 'mastered', label: t('vocabFilterMastered') },
                             ] as const
                           ).map((st) => (
                             <button
@@ -2261,7 +2298,7 @@ export function VocabularyBuilderModal({
                             ) : (
                               <Sparkles className="w-3.5 h-3.5 mr-1.5" />
                             )}
-                            <span>Enrich Entry</span>
+                            <span>{t('vocabEnrichEntry')}</span>
                           </Button>
                         </div>
                       )}
@@ -2283,7 +2320,7 @@ export function VocabularyBuilderModal({
                                 isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                               )}
                             >
-                              Full Passage Context
+                              {t('vocabFullPassageContext')}
                             </h4>
                             <p
                               className={cn(
@@ -2291,7 +2328,7 @@ export function VocabularyBuilderModal({
                                 isDarkMode ? 'text-[#d9d0c3]' : 'text-[#443c32]',
                               )}
                             >
-                              {activeOccurrence.chapterTitle} · {activeOccurrence.sceneTitle}
+                              {trModal(activeOccurrence.chapterTitle)} · {trModal(activeOccurrence.sceneTitle)}
                             </p>
                           </div>
 
@@ -2363,7 +2400,7 @@ export function VocabularyBuilderModal({
                                     : 'border-[#b8ab98] bg-[#decaa9] text-amber-900 hover:bg-[#bca076]',
                                 )}
                               >
-                                <span>Open Passage in Reader</span>
+                                <span>{t('vocabOpenInReader')}</span>
                                 <ArrowRight className="w-3.5 h-3.5" />
                               </Button>
                             )}
@@ -2446,7 +2483,7 @@ export function VocabularyBuilderModal({
                             isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                           )}
                         >
-                          Origin &amp; Etymology
+                          {t('vocabOriginEtymology')}
                         </h4>
                         {activeEntry.etymology ? (
                           <p
@@ -2465,7 +2502,7 @@ export function VocabularyBuilderModal({
                             )}
                           >
                             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                            <span>Generating origin &amp; etymology...</span>
+                            <span>{t('vocabGeneratingDetails')}</span>
                           </p>
                         ) : detailErrors[activeEntry.id] ? (
                           <div className="space-y-2">
@@ -2511,7 +2548,7 @@ export function VocabularyBuilderModal({
                               isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                             )}
                           >
-                            Related &amp; Synonyms
+                            {t('vocabRelatedSynonyms')}
                           </h4>
                           <p
                             className={cn(
@@ -2531,7 +2568,7 @@ export function VocabularyBuilderModal({
                             isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                           )}
                         >
-                          Modern Usage Example
+                          {t('vocabModernUsageExample')}
                         </h4>
                         {activeEntry.exampleSentence ? (
                           <p
@@ -2580,7 +2617,7 @@ export function VocabularyBuilderModal({
                             isDarkMode ? 'text-[#a89985]' : 'text-[#6e5f4d]',
                           )}
                         >
-                          Personal Study Note
+                          {t('vocabPersonalStudyNote')}
                         </label>
                         {noteSavedFlag && (
                           <span
@@ -2598,7 +2635,7 @@ export function VocabularyBuilderModal({
                         rows={2}
                         value={noteDraft}
                         onChange={(e) => setNoteDraft(e.target.value)}
-                        placeholder="Jot down a memory cue or reflection..."
+                        placeholder={t('vocabNotePlaceholder')}
                         className={cn(
                           'w-full p-3 text-sm font-sans border outline-none resize-y',
                           isDarkMode
@@ -2622,7 +2659,7 @@ export function VocabularyBuilderModal({
                               : 'border-[#c9beae] bg-[#decaa9] text-[#1b1109] hover:bg-[#bca076]',
                           )}
                         >
-                          {isSavingNote ? 'Saving...' : 'Save Note'}
+                          {isSavingNote ? t('vocabSaving') : t('vocabSaveNote')}
                         </Button>
                       </div>
                     </div>

@@ -27,10 +27,15 @@ export interface ServerVocabAiCacheEntry {
   updatedAt: number;
 }
 
+const SUPPORTED_VOCAB_LANGUAGES = new Set([
+  "en", "es", "fr", "de", "it", "pt", "ru", "uk", "el", "ja", "zh", "ko", "ar", "he", "arc", "pi",
+]);
+
 export interface ServerVocabAiCacheFile {
   version: 3;
   novelId: string;
-  bookVersion: "abridged" | "full";
+  bookVersion: "abridged" | "unabridged" | "full";
+  language?: string;
   updatedAt: number;
   entries: Record<string, ServerVocabAiCacheEntry>;
   curatedWords?: string[];
@@ -176,26 +181,39 @@ export async function writeTtsAudioToS3Cache(params: {
 export function buildValidatedVocabAiCacheKey(
   novelId: unknown,
   version: unknown,
-): { key: string; novelId: string; bookVersion: "abridged" | "full" } | null {
+  language: unknown = "en",
+): { key: string; novelId: string; bookVersion: "abridged" | "unabridged"; language: string } | null {
   if (typeof novelId !== "string") return null;
   const safeNovelId = novelId.trim().toLowerCase();
   if (!SAFE_NOVEL_ID_RE.test(safeNovelId)) return null;
 
-  if (version !== "abridged" && version !== "full") return null;
+  if (version !== "abridged" && version !== "unabridged" && version !== "full") return null;
+  const normalizedVersion: "abridged" | "unabridged" =
+    version === "full" ? "unabridged" : version;
+
+  const rawLang = typeof language === "string" ? language.trim().toLowerCase() : "en";
+  const safeLang = SUPPORTED_VOCAB_LANGUAGES.has(rawLang) ? rawLang : "en";
+
+  const key =
+    safeLang === "en"
+      ? `metadata/vocabulary/${safeNovelId}_${normalizedVersion}_ai_cache_v3.json`
+      : `metadata/vocabulary/${safeNovelId}_${normalizedVersion}_${safeLang}_ai_cache_v3.json`;
 
   return {
-    key: `metadata/vocabulary/${safeNovelId}_${version}_ai_cache_v3.json`,
+    key,
     novelId: safeNovelId,
-    bookVersion: version,
+    bookVersion: normalizedVersion,
+    language: safeLang,
   };
 }
 
-function sanitizeNormalizedWordKey(raw: unknown): string {
+export function sanitizeNormalizedWordKey(raw: unknown): string {
   if (typeof raw !== "string") return "";
   return raw
+    .normalize("NFC")
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9'-]/g, "")
+    .replace(/[^\p{L}\p{M}\p{N}'-]/gu, "")
     .slice(0, 80);
 }
 
@@ -394,7 +412,8 @@ export async function mergeServerVocabAiCache(params: {
   s3Client: S3Client | null;
   bucket?: string;
   novelId: string;
-  bookVersion: "abridged" | "full";
+  bookVersion: "abridged" | "unabridged" | "full";
+  language?: string;
   key: string;
   entries: Array<Record<string, unknown>>;
   allowOverwrite: boolean;
@@ -405,6 +424,7 @@ export async function mergeServerVocabAiCache(params: {
     bucket,
     novelId,
     bookVersion,
+    language = "en",
     key,
     entries,
     allowOverwrite,
@@ -488,6 +508,7 @@ export async function mergeServerVocabAiCache(params: {
     version: 3,
     novelId,
     bookVersion,
+    ...(language && language !== "en" ? { language } : {}),
     updatedAt: now,
     entries: map,
     ...(nextCuratedWords && nextCuratedWords.length > 0

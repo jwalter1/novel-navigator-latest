@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { getCurrentLanguage } from "../contexts/LanguageContext";
-import { LANGUAGE_META_BY_CODE } from "../i18n/translations";
+import { useLanguage } from "../contexts/LanguageContext";
+import { LANGUAGE_META_BY_CODE, type SupportedLanguage } from "../i18n/translations";
 import {
   ArrowRight,
   BookA,
@@ -129,6 +129,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
   onRemove,
   onOpenInVocabBuilder,
 }) => {
+  const { t, language } = useLanguage();
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isRemoving, setIsRemoving] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
@@ -143,12 +144,13 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
     };
   }, [state.requestId]);
 
-  const speakWord = (word: string) => {
+  const speakWord = (word: string, entryLanguage?: SupportedLanguage) => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(word);
-      utter.lang = LANGUAGE_META_BY_CODE[getCurrentLanguage()]?.bcp47 || "en-US";
+      const targetLang = entryLanguage || entry?.language || language;
+      utter.lang = LANGUAGE_META_BY_CODE[targetLang]?.bcp47 || "en-US";
       utter.rate = 0.92;
       utter.onstart = () => setIsSpeaking(true);
       utter.onend = () => setIsSpeaking(false);
@@ -186,13 +188,22 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
               : "#059669"
         : "#dc2626";
 
+  const difficultyLabel = entry?.difficulty
+    ? entry.difficulty === "Arcane"
+      ? t("vocabDiffArcane")
+      : entry.difficulty === "Elevated"
+        ? t("vocabDiffElevated")
+        : t("vocabDiffLiterary")
+    : null;
   const firstOcc = entry?.occurrences?.[0];
   const metaParts = [
-    entry?.difficulty,
+    difficultyLabel,
     entry?.partOfSpeech,
     entry?.phonetic,
     entry?.frequency
-      ? `${entry.frequency} ${entry.frequency === 1 ? "use" : "uses"}`
+      ? entry.frequency === 1
+        ? t("vocabUsesSingular", { count: entry.frequency })
+        : t("vocabUsesPlural", { count: entry.frequency })
       : null,
   ].filter(Boolean);
 
@@ -259,8 +270,8 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                     )}
                   >
                     {state.isPreview
-                      ? "Looking up definition…"
-                      : "Adding to Vocabulary Builder…"}
+                      ? t("vocabLookingUp")
+                      : t("vocabAddingToBuilder")}
                   </span>
                 </>
               ) : state.removed ? (
@@ -277,7 +288,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       isDarkMode ? "text-[#b6a48e]" : "text-[#7a654b]",
                     )}
                   >
-                    Removed from Vocabulary
+                    {t("vocabRemovedFromVocab")}
                   </span>
                 </>
               ) : entry ? (
@@ -295,7 +306,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                         isDarkMode ? "text-amber-300" : "text-amber-800",
                       )}
                     >
-                      {state.isPreview ? "In Vocabulary Builder" : "Already in Vocabulary Builder"}
+                      {state.isPreview ? t("vocabInBuilder") : t("vocabAlreadyInBuilder")}
                     </span>
                   </>
                 ) : state.isPreview ? (
@@ -312,7 +323,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                         isDarkMode ? "text-amber-300" : "text-amber-800",
                       )}
                     >
-                      Word Definition
+                      {t("vocabWordDefinition")}
                     </span>
                   </>
                 ) : (
@@ -329,7 +340,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                         isDarkMode ? "text-emerald-400" : "text-emerald-800",
                       )}
                     >
-                      Added to Vocabulary Builder
+                      {t("vocabAddedToBuilder")}
                     </span>
                   </>
                 )
@@ -347,7 +358,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       isDarkMode ? "text-rose-300" : "text-rose-700",
                     )}
                   >
-                    Vocabulary Lookup
+                    {t("vocabLookupTitle")}
                   </span>
                 </>
               )}
@@ -373,9 +384,9 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
             {!state.isLoading && displayWord && (
               <button
                 type="button"
-                onClick={() => speakWord(displayWord)}
-                aria-label={`Pronounce ${displayWord}`}
-                title="Pronounce word"
+                onClick={() => speakWord(displayWord, entry?.language)}
+                aria-label={`${t("vocabPronounce")} ${displayWord}`}
+                title={t("vocabPronounce")}
                 className={cn(
                   "h-6 w-6 flex items-center justify-center transition-colors cursor-pointer",
                   isSpeaking
@@ -418,7 +429,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                 isDarkMode ? "text-[#cfc5b7]" : "text-[#4a3e30]",
               )}
             >
-              Matching word context in the book and fetching its literary definition…
+              {t("vocabMatchingContext")}
             </p>
           ) : state.removed ? (
             <p
@@ -427,7 +438,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                 isDarkMode ? "text-[#cfc5b7]" : "text-[#4a3e30]",
               )}
             >
-              “{displayWord}” has been removed from your Vocabulary Builder.
+              {t("vocabRemovedWordNotice", { word: displayWord })}
             </p>
           ) : entry ? (
             <>
@@ -439,7 +450,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       isDarkMode ? "text-[#9f8d77]" : "text-[#8b7355]",
                     )}
                   >
-                    Definition
+                    {t("vocabDefinition")}
                   </span>
                   <p
                     className={cn(
@@ -459,7 +470,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                         isDarkMode ? "text-[#9f8d77]" : "text-[#8b7355]",
                       )}
                     >
-                      Passage Context
+                      {t("vocabPassageContext")}
                     </span>
                     <p
                       className={cn(
@@ -481,7 +492,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       isDarkMode ? "text-[#9f8d77]" : "text-[#8b7355]",
                     )}
                   >
-                    In This Passage
+                    {t("vocabInThisPassage")}
                   </span>
                   <p
                     className={cn(
@@ -502,7 +513,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       isDarkMode ? "text-[#9f8d77]" : "text-[#8b7355]",
                     )}
                   >
-                    Synonyms
+                    {t("vocabSynonyms")}
                   </span>
                   <p
                     className={cn(
@@ -534,7 +545,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       isDarkMode ? "text-[#9f8d77]" : "text-[#8b7355]",
                     )}
                   >
-                    Origin
+                    {t("vocabOriginEtymology")}
                   </span>
                   <p
                     className={cn(
@@ -591,7 +602,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                   )}
                 >
                   <RotateCw className="w-3 h-3" />
-                  <span>Retry Lookup</span>
+                  <span>{t("vocabRetryLookup")}</span>
                 </button>
               )}
             </>
@@ -617,7 +628,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                   )}
                 >
                   <RotateCw className="w-3 h-3" />
-                  <span>Retry Lookup</span>
+                  <span>{t("vocabRetryLookup")}</span>
                 </button>
               )}
             </div>
@@ -658,7 +669,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                     )}
                   >
                     <BookA className="w-3 h-3" />
-                    <span>{isAdding ? "Adding…" : "Add to Vocab"}</span>
+                    <span>{isAdding ? t("vocabAdding") : t("vocabAddToVocab")}</span>
                   </button>
                 ) : (
                   (!state.isPreview || state.alreadyExists) &&
@@ -683,7 +694,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       )}
                     >
                       <Trash2 className="w-3 h-3" />
-                      <span>{isRemoving ? "Removing…" : "Remove"}</span>
+                      <span>{isRemoving ? t("vocabRemoving") : t("vocabRemove")}</span>
                     </button>
                   )
                 )}
@@ -709,7 +720,7 @@ export const VocabHoverCard: React.FC<VocabHoverCardProps> = ({
                       : "text-amber-800 hover:text-amber-950",
                   )}
                 >
-                  <span>Open Builder</span>
+                  <span>{t("vocabOpenBuilder")}</span>
                   <ArrowRight className="w-3 h-3" />
                 </button>
               )}
