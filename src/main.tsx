@@ -20,7 +20,12 @@ import {installGlobalClientErrorCapture} from './services/errorRepositoryService
 
 const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
 if (typeof window !== 'undefined' && /^\/introduction\/?$/i.test(pathname)) {
-  window.location.replace(`/intro${window.location.search}${window.location.hash}`);
+  const host = window.location.hostname.toLowerCase();
+  const target =
+    host === 'novelnavigator.app' || host === 'www.novelnavigator.app'
+      ? `https://www.novelnavigator.app/intro${window.location.search}${window.location.hash}`
+      : `/intro${window.location.search}${window.location.hash}`;
+  window.location.replace(target);
 }
 const standalonePage = /^\/privacy(?:-policy)?\/?$/i.test(pathname)
   ? 'privacy'

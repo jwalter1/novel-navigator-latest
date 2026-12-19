@@ -2009,7 +2009,15 @@ async function startServer() {
   app.get(/^\/introduction\/?$/i, (req, res) => {
     const queryIndex = req.originalUrl.indexOf("?");
     const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
-    res.redirect(301, `/intro${query}`);
+    const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    const target =
+      rawHost === "novelnavigator.app" || rawHost === "www.novelnavigator.app"
+        ? `https://www.novelnavigator.app/intro${query}`
+        : `/intro${query}`;
+    res.redirect(301, target);
   });
 
   if (shouldUseViteDev) {
