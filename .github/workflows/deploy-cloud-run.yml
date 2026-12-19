@@ -68,16 +68,25 @@ jobs:
         with:
           project_id: ${{ steps.config.outputs.project_id }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Prepare Artifact Registry and Docker auth
-        id: registry
+      - name: Build, push image, and deploy to Cloud Run
         shell: bash
         env:
           PROJECT_ID: ${{ steps.config.outputs.project_id }}
           REGION: ${{ steps.config.outputs.region }}
           SERVICE_NAME: ${{ steps.config.outputs.service_name }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION || secrets.AWS_REGION }}
+          AWS_S3_BUCKET_NAME: ${{ vars.AWS_S3_BUCKET_NAME || secrets.AWS_S3_BUCKET_NAME }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          META_API_KEY: ${{ secrets.META_API_KEY }}
+          META_MUSE_TOKEN: ${{ secrets.META_MUSE_TOKEN }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          NEON_DATABASE_URL_UNPOOLED: ${{ secrets.NEON_DATABASE_URL_UNPOOLED }}
+          CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS || secrets.CORS_ALLOWED_ORIGINS }}
+          ADMIN_SERVICE_TOKEN: ${{ secrets.ADMIN_SERVICE_TOKEN }}
         run: |
           REPO_NAME="cloud-run-source-deploy"
           IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:${GITHUB_SHA}"
@@ -94,38 +103,10 @@ jobs:
           fi
 
           gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
 
-      - name: Build and push Docker image (with GHA layer cache)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.registry.outputs.image }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
 
-      - name: Deploy image to Cloud Run
-        shell: bash
-        env:
-          PROJECT_ID: ${{ steps.config.outputs.project_id }}
-          REGION: ${{ steps.config.outputs.region }}
-          SERVICE_NAME: ${{ steps.config.outputs.service_name }}
-          IMAGE: ${{ steps.registry.outputs.image }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION: ${{ vars.AWS_REGION || secrets.AWS_REGION }}
-          AWS_S3_BUCKET_NAME: ${{ vars.AWS_S3_BUCKET_NAME || secrets.AWS_S3_BUCKET_NAME }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          META_API_KEY: ${{ secrets.META_API_KEY }}
-          META_MUSE_TOKEN: ${{ secrets.META_MUSE_TOKEN }}
-          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-          NEON_DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
-          NEON_DATABASE_URL_UNPOOLED: ${{ secrets.NEON_DATABASE_URL_UNPOOLED }}
-          CORS_ALLOWED_ORIGINS: ${{ vars.CORS_ALLOWED_ORIGINS || secrets.CORS_ALLOWED_ORIGINS }}
-          ADMIN_SERVICE_TOKEN: ${{ secrets.ADMIN_SERVICE_TOKEN }}
-        run: |
           # Use --update-env-vars with a pipe delimiter (^|^) so commas and '@' in Postgres URLs are safe,
           # and any existing env vars or Secret Manager bindings already on the Cloud Run service are preserved.
           ENV_PAIRS=("NODE_ENV=production")
