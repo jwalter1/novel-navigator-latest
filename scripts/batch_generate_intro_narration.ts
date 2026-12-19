@@ -25,13 +25,51 @@ interface NarrationSegment {
   endSec: number;
   text: string;
   durationSec: number;
+  voiceSpeed?: number;
   elevenlabsVoiceId: string;
 }
 
 interface VideoNarrations {
   title: string;
   videoSrc: string;
+  audioVersion?: string;
   narrations: NarrationSegment[];
+}
+
+function measureMp3DurationSec(data: Buffer): number {
+  let pos = 0;
+  if (data.subarray(0, 3).toString("ascii") === "ID3") {
+    const size =
+      ((data[6] & 0x7f) << 21) |
+      ((data[7] & 0x7f) << 14) |
+      ((data[8] & 0x7f) << 7) |
+      (data[9] & 0x7f);
+    pos = 10 + size;
+  }
+  const bitratesV1L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+  const sratesV1 = [44100, 48000, 32000, 0];
+  let totalSec = 0;
+  while (pos + 4 <= data.length) {
+    if (data[pos] === 0xff && (data[pos + 1] & 0xe0) === 0xe0) {
+      const b1 = data[pos + 1];
+      const b2 = data[pos + 2];
+      const ver = (b1 >> 3) & 3;
+      const layer = (b1 >> 1) & 3;
+      const brIdx = (b2 >> 4) & 0xf;
+      const srIdx = (b2 >> 2) & 3;
+      const pad = (b2 >> 1) & 1;
+      if (ver === 3 && layer === 1 && brIdx > 0 && brIdx < 15 && srIdx < 3) {
+        const br = bitratesV1L3[brIdx] * 1000;
+        const sr = sratesV1[srIdx];
+        const flen = Math.floor((144 * br) / sr) + pad;
+        totalSec += 1152 / sr;
+        pos += flen;
+        continue;
+      }
+    }
+    pos += 1;
+  }
+  return totalSec;
 }
 
 const API_KEY = process.env.ELEVENLABS_API_KEY;
@@ -103,9 +141,11 @@ function makeRequest(
 async function generateAudioViaElevenLabs(
   text: string,
   voiceId: string,
+  voiceSpeed: number = 1.0,
 ): Promise<Buffer | null> {
   try {
-    console.log(`  🎙️  Generating audio: "${text.substring(0, 50)}..."`);
+    const clampedSpeed = Math.max(0.7, Math.min(1.2, voiceSpeed));
+    console.log(`  🎙️  Generating audio (${clampedSpeed}x): "${text.substring(0, 60)}..."`);
 
     const response = await makeRequest(
       "POST",
@@ -116,6 +156,7 @@ async function generateAudioViaElevenLabs(
         voice_settings: {
           stability: 0.5,
           similarity_boost: 0.75,
+          speed: clampedSpeed,
         },
       },
       true, // isBinary = true for audio response
@@ -129,7 +170,8 @@ async function generateAudioViaElevenLabs(
     }
 
     if (response.data instanceof Buffer) {
-      console.log(`    ✅ Audio generated successfully`);
+      const actualSec = measureMp3DurationSec(response.data);
+      console.log(`    ✅ Audio generated (${actualSec.toFixed(2)}s, ${response.data.length} bytes)`);
       return response.data;
     }
 
@@ -188,6 +230,11 @@ async function generateAllNarrations() {
     fs.readFileSync(manifestPath, "utf-8"),
   );
 
+  const onlyArg = process.argv.find((arg) => arg.startsWith("--only="));
+  const onlyIds = onlyArg
+    ? new Set(onlyArg.slice("--only=".length).split(",").map((s) => s.trim()).filter(Boolean))
+    : null;
+
   let totalGenerated = 0;
   let totalFailed = 0;
 
@@ -196,19 +243,23 @@ async function generateAllNarrations() {
     console.log(`   ${videoData.title}\n`);
 
     for (const segment of videoData.narrations) {
+      if (onlyIds && !onlyIds.has(segment.id)) continue;
       try {
         const audioBuffer = await generateAudioViaElevenLabs(
           segment.text,
           segment.elevenlabsVoiceId,
+          segment.voiceSpeed ?? 1.0,
         );
 
         if (audioBuffer) {
+          const actualSec = measureMp3DurationSec(audioBuffer);
+          const fitMark = actualSec <= segment.durationSec ? "✅ fits" : `⚠️ +${(actualSec - segment.durationSec).toFixed(2)}s over`;
           const s3Key = `backgrounds/intro-narration/${segment.id}.mp3`;
           const uploaded = await uploadToS3(audioBuffer, s3Key);
 
           if (uploaded) {
             totalGenerated++;
-            console.log(`    └─ ${segment.id}: ✅`);
+            console.log(`    └─ ${segment.id}: ${actualSec.toFixed(2)}s / ${segment.durationSec.toFixed(2)}s (${fitMark})`);
           } else {
             totalFailed++;
             console.log(`    └─ ${segment.id}: ⚠️ (upload failed)`);

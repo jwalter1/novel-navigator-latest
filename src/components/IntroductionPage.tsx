@@ -26,7 +26,7 @@ import {
 import {
   useNarrationAudio,
   NarrationToggleButton,
-  fetchVideoNarrations,
+  getVideoNarrations,
 } from '../lib/narrationAudio';
 
 function readInitialDarkMode(): boolean {
@@ -72,28 +72,30 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
   const [videoFailed, setVideoFailed] = useState<Record<string, boolean>>({});
-  const [narrationSegments, setNarrationSegments] = useState<any[]>([]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeClip = walkthroughs[activeIndex] ?? walkthroughs[0];
   const hasFailed = Boolean(videoFailed[activeClip.id]);
+
+  const narrationSegments = useMemo(
+    () => getVideoNarrations(activeClip.id),
+    [activeClip.id],
+  );
 
   // Initialize narration audio
   const {
     narrationEnabled,
     isLoadingNarration,
     syncNarration,
+    playAtTime: playNarrationAtTime,
+    seekToTime: seekNarrationToTime,
+    pauseNarration,
+    onVideoEnded: onNarrationVideoEnded,
+    resetNarration,
     toggleNarration,
+    setNarrationMuted,
+    setNarrationPlaybackRate,
   } = useNarrationAudio(activeClip.id, narrationSegments);
-
-  // Load narration segments when video changes
-  useEffect(() => {
-    const loadNarrations = async () => {
-      const segments = await fetchVideoNarrations(activeClip.id);
-      setNarrationSegments(segments);
-    };
-    loadNarrations();
-  }, [activeClip.id]);
 
   // Synchronize narration with video playback
   useEffect(() => {
@@ -110,11 +112,14 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!video) return;
-    video.playbackRate = playbackRate;
-  }, [playbackRate, activeClip.id]);
+    if (video) {
+      video.playbackRate = playbackRate;
+    }
+    setNarrationPlaybackRate(playbackRate);
+  }, [playbackRate, activeClip.id, setNarrationPlaybackRate]);
 
   const handleSelectWalkthrough = (idx: number) => {
+    resetNarration();
     setActiveIndex(idx);
     setCurrentTime(0);
     setDuration(0);
@@ -125,10 +130,25 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
     const video = videoRef.current;
     if (!video || hasFailed) return;
     if (video.paused) {
-      void video.play().then(() => setIsPlaying(true)).catch(() => {});
+      const wasEnded = video.ended;
+      const startTime = wasEnded ? 0 : video.currentTime;
+      if (wasEnded) {
+        video.currentTime = 0;
+        setCurrentTime(0);
+      }
+      // Call synchronously inside user click gesture so Safari/iOS/mobile allow audio playback
+      playNarrationAtTime(startTime, {
+        forceRestart: wasEnded || startTime <= 0.05,
+      });
+      setIsPlaying(true);
+      void video.play().catch(() => {
+        setIsPlaying(false);
+        pauseNarration();
+      });
     } else {
       video.pause();
       setIsPlaying(false);
+      pauseNarration();
     }
   };
 
@@ -137,16 +157,30 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
     if (!video || hasFailed) return;
     video.currentTime = 0;
     setCurrentTime(0);
-    void video.play().then(() => setIsPlaying(true)).catch(() => {});
+    playNarrationAtTime(0, { forceRestart: true });
+    setIsPlaying(true);
+    void video.play().catch(() => {
+      setIsPlaying(false);
+      pauseNarration();
+    });
   };
 
   const jumpToStep = (step: WalkthroughOverlayStep) => {
-    setCurrentTime(step.startSec + 0.05);
+    const nextTime = step.startSec + 0.05;
+    setCurrentTime(nextTime);
     const video = videoRef.current;
     if (!video || hasFailed) return;
-    const target = duration > 0 ? Math.min(step.startSec + 0.05, Math.max(0, duration - 0.3)) : step.startSec;
+    const target =
+      duration > 0
+        ? Math.min(nextTime, Math.max(0, duration - 0.3))
+        : nextTime;
     video.currentTime = target;
-    void video.play().then(() => setIsPlaying(true)).catch(() => {});
+    playNarrationAtTime(nextTime, { forceRestart: true });
+    setIsPlaying(true);
+    void video.play().catch(() => {
+      setIsPlaying(false);
+      pauseNarration();
+    });
   };
 
   const handleScrub = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -155,6 +189,7 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
     if (videoRef.current && !hasFailed) {
       videoRef.current.currentTime = nextTime;
     }
+    seekNarrationToTime(nextTime, isPlaying);
   };
 
   const cycleSpeed = () => {
@@ -214,8 +249,16 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 preload="metadata"
                 onClick={togglePlay}
                 onPlay={() => setIsPlaying(true)}
-                onPause={() => setIsPlaying(false)}
-                onEnded={() => setIsPlaying(false)}
+                onPause={(e) => {
+                  setIsPlaying(false);
+                  if (!e.currentTarget.ended) {
+                    pauseNarration();
+                  }
+                }}
+                onEnded={() => {
+                  setIsPlaying(false);
+                  onNarrationVideoEnded();
+                }}
                 onLoadedMetadata={(e) => {
                   const vid = e.currentTarget;
                   if (Number.isFinite(vid.duration)) {
@@ -323,10 +366,12 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setIsMuted((prev) => {
-                      const next = !prev;
-                      if (videoRef.current) videoRef.current.muted = next;
-                      return next;
+                    const nextMuted = !isMuted;
+                    setIsMuted(nextMuted);
+                    if (videoRef.current) videoRef.current.muted = nextMuted;
+                    setNarrationMuted(nextMuted, {
+                      currentTime: videoRef.current?.currentTime ?? currentTime,
+                      isPlaying,
                     });
                   }}
                   className="inline-flex items-center gap-1 rounded-md border border-[#bfa57d] dark:border-[#3a3027] bg-[#f7f2e8] hover:bg-[#efe6d6] dark:bg-transparent dark:hover:bg-[#241e19] text-[#2c2219] dark:text-[#dcd1c1] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
@@ -346,9 +391,19 @@ const InteractiveVideoWalkthroughStudio: React.FC<WalkthroughPlayerProps> = ({
                 </button>
                 {narrationSegments.length > 0 && (
                   <NarrationToggleButton
-                    enabled={narrationEnabled}
+                    enabled={narrationEnabled && !isMuted}
                     loading={isLoadingNarration}
-                    onToggle={toggleNarration}
+                    onToggle={(nextEnabled) => {
+                      if (nextEnabled && isMuted) {
+                        setIsMuted(false);
+                        if (videoRef.current) videoRef.current.muted = false;
+                        setNarrationMuted(false);
+                      }
+                      toggleNarration(nextEnabled, {
+                        currentTime: videoRef.current?.currentTime ?? currentTime,
+                        isPlaying,
+                      });
+                    }}
                   />
                 )}
               </div>

@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isStandaloneUtilityPath } from '../src/lib/appRouter';
 import { INTRODUCTION_PAGE_CONTENT } from '../src/data/introductionPageContent';
+import {
+  findNarrationSegmentAtTime,
+  getVideoNarrations,
+} from '../src/lib/narrationAudio';
 
 describe('Introduction Page routing & content', () => {
   it('routes /intro, /introduction, and /welcome as standalone utility pages', () => {
@@ -67,6 +71,45 @@ describe('Introduction Page routing & content', () => {
           expect(step.startSec).toBeGreaterThanOrEqual(clip.overlays[i - 1].startSec);
         }
       }
+    }
+  });
+
+  it('resolves non-overlapping narration segments synchronously for every walkthrough clip', () => {
+    for (const clip of INTRODUCTION_PAGE_CONTENT.videoWalkthroughs) {
+      const segments = getVideoNarrations(clip.id);
+      expect(segments.length).toBe(clip.overlays.length);
+
+      for (let i = 0; i < segments.length; i++) {
+        const seg = segments[i];
+        const overlay = clip.overlays[i];
+        expect(seg.id).toBe(overlay.id);
+        expect(seg.startSec).toBe(overlay.startSec);
+        expect(seg.endSec).toBeGreaterThan(seg.startSec);
+        expect(seg.audioUrl).toContain(`backgrounds/intro-narration/${seg.id}.mp3`);
+        expect(seg.fallbackAudioUrl).toContain(
+          `/api/s3/get?key=${encodeURIComponent(`backgrounds/intro-narration/${seg.id}.mp3`)}`,
+        );
+
+        const audioPath = path.join(
+          process.cwd(),
+          'data',
+          'intro-narration-audio-generated',
+          `${seg.id}.mp3`,
+        );
+        expect(fs.existsSync(audioPath)).toBe(true);
+        expect(fs.statSync(audioPath).size).toBeGreaterThan(10_000);
+
+        if (i > 0) {
+          expect(seg.startSec).toBeGreaterThanOrEqual(segments[i - 1].endSec);
+        }
+      }
+
+      // t=0 must select Step 1 (never shadowed by an overlapping intro clip)
+      expect(findNarrationSegmentAtTime(segments, 0)?.id).toBe(clip.overlays[0].id);
+      // t past final endSec returns undefined
+      expect(
+        findNarrationSegmentAtTime(segments, segments[segments.length - 1].endSec + 1),
+      ).toBeUndefined();
     }
   });
 });

@@ -1,242 +1,218 @@
 [
   {
     "videoId": "stacked-continuous-reading",
-    "segmentId": "stacked-continuous-reading-intro",
-    "startSec": 0,
-    "endSec": 5,
-    "text": "Continuous Stacked Reading with Audio, Auto-Scroll, Companion & Cast Map. Listen to live multi-voice narration as passages flow continuously with Auto-Scroll and Auto-Next—then highlight a line, share a quote card, ask the AI Companion, click any character for their dossier, and explore the Relationship Map.",
-    "durationSec": 5
-  },
-  {
-    "videoId": "stacked-continuous-reading",
     "segmentId": "stk-1",
     "startSec": 0,
     "endSec": 5.6,
-    "text": "Smooth Continuous Reading with Auto-Scroll & Auto-Next. Read continuously in Light Mode Stacked View as passages flow cleanly down the page with Auto-Scroll and Auto-Next ready whenever you want hands-free pacing.",
-    "durationSec": 5.6
+    "text": "Read continuously in Light Mode Stacked View with hands-free Auto-Scroll and Auto-Next.",
+    "durationSec": 5.6,
+    "voiceSpeed": 1.05
   },
   {
     "videoId": "stacked-continuous-reading",
     "segmentId": "stk-2",
     "startSec": 5.6,
     "endSec": 12.2,
-    "text": "Save Memorable Lines Directly in Stacked View. Open the passage options menu on any line and click Highlight to mark favorite sentences in warm gold and save them to your personal study notebook.",
-    "durationSec": 6.6
+    "text": "Open any passage menu and click Highlight to save favorite lines in warm gold.",
+    "durationSec": 6.6,
+    "voiceSpeed": 1.05
   },
   {
     "videoId": "stacked-continuous-reading",
     "segmentId": "stk-3",
     "startSec": 12.2,
     "endSec": 18.4,
-    "text": "Generate & Share a Formatted Literary Quote Card. Turn any passage into a beautifully typeset quote card with book-cover wash styling—ready to download, copy, or share in one click.",
-    "durationSec": 6.199999999999999
+    "text": "Turn any passage into a formatted literary quote card ready to download or share.",
+    "durationSec": 6.2,
+    "voiceSpeed": 1.05
   },
   {
     "videoId": "stacked-continuous-reading",
     "segmentId": "stk-4",
     "startSec": 18.4,
     "endSec": 28.4,
-    "text": "Ask Context-Aware Questions About Any Line. Open Companion from the toolbar to ask about irony, themes, or historical context—grounded in the exact chapter and passage you are reading.",
-    "durationSec": 10
+    "text": "Open Companion from the toolbar to ask about irony, themes, or historical context—grounded in the exact chapter and passage you are reading.",
+    "durationSec": 10,
+    "voiceSpeed": 1
   },
   {
     "videoId": "stacked-continuous-reading",
     "segmentId": "stk-5",
     "startSec": 28.4,
     "endSec": 32.5,
-    "text": "Tap Any Character Badge Inline to Inspect Their Profile. Click a speaker’s portrait right beside their dialogue to jump straight into their Dramatis Personae dossier—personality, relationships, and literary role.",
-    "durationSec": 4.100000000000001
+    "text": "Tap any speaker portrait inline for their full dossier.",
+    "durationSec": 4.1,
+    "voiceSpeed": 1.08
   },
   {
     "videoId": "stacked-continuous-reading",
     "segmentId": "stk-6",
     "startSec": 32.5,
-    "endSec": 47,
-    "text": "Explore Family, Romantic & Social Ties Visually. Switch directly from any character dossier into the interactive Relationship Map to trace how every figure in the novel connects.",
-    "durationSec": 14.5
-  },
-  {
-    "videoId": "library-discovery",
-    "segmentId": "library-discovery-intro",
-    "startSec": 0,
-    "endSec": 5,
-    "text": "Interactive 3D Flip Covers, Library Filters & Universal Search. Browse illustrated covers in warm paper mode, hover any book to flip it over and inspect its curated inside-flap premise, and search across every book, verse, character, and note at once.",
-    "durationSec": 5
+    "endSec": 46.77,
+    "text": "Switch directly from any character dossier into the interactive Relationship Map to trace how every family, romantic, and social tie in the novel connects.",
+    "durationSec": 14.27,
+    "voiceSpeed": 1
   },
   {
     "videoId": "library-discovery",
     "segmentId": "lib-1",
     "startSec": 0,
     "endSec": 2.6,
-    "text": "Switch Instantly to Visual Covers View. Every work—from Genesis and Psalms to Shakespeare, Homer, and Austen—sits on a calm parchment shelf with progress tracking and reading goals.",
-    "durationSec": 2.6
+    "text": "Switch to Visual Covers view.",
+    "durationSec": 2.6,
+    "voiceSpeed": 1.12
   },
   {
     "videoId": "library-discovery",
     "segmentId": "lib-2",
     "startSec": 2.6,
     "endSec": 8.6,
-    "text": "Hover Any Cover to Read the Inside Flap. Covers smoothly flip in 3D on hover or tap, revealing the curated literary premise, author details, and one-click edition actions without leaving the shelf.",
-    "durationSec": 6
+    "text": "Hover any cover to flip it in 3D and read its inside-flap premise.",
+    "durationSec": 6,
+    "voiceSpeed": 1.05
   },
   {
     "videoId": "library-discovery",
     "segmentId": "lib-3",
     "startSec": 8.6,
     "endSec": 12.6,
-    "text": "Find Any Verse, Character, or Quote. Type \"Genesis\" or any character name into Universal Library Search to jump directly to books, chapters, scenes, passages, or saved highlights.",
-    "durationSec": 4
+    "text": "Search every book, verse, character, and highlight at once.",
+    "durationSec": 4,
+    "voiceSpeed": 1.08
   },
   {
     "videoId": "library-discovery",
     "segmentId": "lib-4",
     "startSec": 12.6,
-    "endSec": 30,
-    "text": "Choose Edition & Reading View. Every Title Page lets you pick Unabridged or Abridged, launch Visual Stage or Stacked Reading View, and inspect Dramatis Personae or Relationship Maps.",
-    "durationSec": 17.4
-  },
-  {
-    "videoId": "genesis-visual-stage",
-    "segmentId": "genesis-visual-stage-intro",
-    "startSec": 0,
-    "endSec": 5,
-    "text": "The Book of Genesis: Visual Stage & Stacked Reading View. Experience Creation and Eden on an illustrated Visual Stage, then switch with one click into continuous Stacked Reading View (Book View) to scroll smoothly through passages like a finely typeset book.",
-    "durationSec": 5
+    "endSec": 24.44,
+    "text": "Every Title Page lets you pick Unabridged or Abridged, launch Visual Stage or Stacked Reading View, and inspect Dramatis Personae or Relationship Maps.",
+    "durationSec": 11.84,
+    "voiceSpeed": 1
   },
   {
     "videoId": "genesis-visual-stage",
     "segmentId": "gen-1",
     "startSec": 0,
     "endSec": 4,
-    "text": "Genesis Chapter 1 on the Visual Stage. “In the beginning God created the heaven and the earth.” Every scene pairs verbatim scripture with atmospheric artwork and clear, calm typography.",
-    "durationSec": 4
+    "text": "Genesis chapter one pairs verbatim Scripture with illustrated scenes.",
+    "durationSec": 4,
+    "voiceSpeed": 1.08
   },
   {
     "videoId": "genesis-visual-stage",
     "segmentId": "gen-2",
     "startSec": 4,
     "endSec": 9.2,
-    "text": "Flow Naturally Into the Garden of Eden. Step verse by verse—or turn on Full-Cast Voice Narration and Auto-Next—as artwork shifts seamlessly from Creation’s first light into the rivers of Eden.",
-    "durationSec": 5.199999999999999
+    "text": "Step verse by verse as artwork transitions seamlessly from Creation into Eden.",
+    "durationSec": 5.2,
+    "voiceSpeed": 1.05
   },
   {
     "videoId": "genesis-visual-stage",
     "segmentId": "gen-3",
     "startSec": 9.2,
     "endSec": 13.5,
-    "text": "Switch to Continuous Stacked Reading View. Click Stacked View in the top toolbar to read an entire scene as a continuous vertical scroll—ideal for skimming ahead, rereading, or long-form study.",
-    "durationSec": 4.300000000000001
+    "text": "Switch to Stacked View anytime for smooth, continuous book scrolling.",
+    "durationSec": 4.3,
+    "voiceSpeed": 1.08
   },
   {
     "videoId": "genesis-visual-stage",
     "segmentId": "gen-4",
     "startSec": 13.5,
-    "endSec": 30,
-    "text": "Tap Any Passage to Narrate, Highlight, or Explain. Every passage row in Stacked Reading View keeps inline Read Here narration, highlights, bookmarks, and quick-explain tools right at your fingertips.",
-    "durationSec": 16.5
-  },
-  {
-    "videoId": "hamlet-modern-english",
-    "segmentId": "hamlet-modern-english-intro",
-    "startSec": 0,
-    "endSec": 5,
-    "text": "Shakespeare’s Hamlet: Elsinore Stage, Modern English & 16 Languages. Read Shakespeare’s original First Folio verse on the moonlit battlements of Elsinore alongside a synchronized Modern English panel—or switch across 16 languages including Greek.",
-    "durationSec": 5
+    "endSec": 29.8,
+    "text": "Every passage row in Stacked Reading View keeps inline Read Here narration, highlights, bookmarks, and quick-explain study tools right at your fingertips.",
+    "durationSec": 16.3,
+    "voiceSpeed": 1
   },
   {
     "videoId": "hamlet-modern-english",
     "segmentId": "ham-1",
     "startSec": 0,
     "endSec": 4,
-    "text": "Original Shakespearean Verse in Context. Watch the midnight watch at Elsinore unfold against moonlit battlements with distinct speaker attribution for Marcellus, Horatio, and Prince Hamlet.",
-    "durationSec": 4
+    "text": "Read Shakespeare’s original First Folio verse at Elsinore.",
+    "durationSec": 4,
+    "voiceSpeed": 1.08
   },
   {
     "videoId": "hamlet-modern-english",
     "segmentId": "ham-2",
     "startSec": 4,
     "endSec": 9.8,
-    "text": "Clarify Archaic Lines Without Losing the Poetry. The Modern English companion stays locked in sync as you step through each beat, letting you switch between This Passage and Full Scene anytime.",
-    "durationSec": 5.800000000000001
+    "text": "The Modern English companion stays locked in sync for each passage or scene.",
+    "durationSec": 5.8,
+    "voiceSpeed": 1.05
   },
   {
     "videoId": "hamlet-modern-english",
     "segmentId": "ham-3",
     "startSec": 9.8,
-    "endSec": 30,
-    "text": "Read & Translate Across 16 Global Languages. Switch the interface and live book translation between English, Spanish, French, German, Italian, Portuguese, Russian, Ukrainian, Greek, Japanese, Chinese, Korean, Arabic, Hebrew, Aramaic, and Pali.",
-    "durationSec": 20.2
-  },
-  {
-    "videoId": "characters-dossier-and-map",
-    "segmentId": "characters-dossier-and-map-intro",
-    "startSec": 0,
-    "endSec": 5,
-    "text": "Character Dossier (Dramatis Personae) & Relationship Map. Never lose track of large casts in Shakespeare, Tolstoy, or scripture. Inspect full character dossiers—personality, significance, and voice casting—then explore the interactive Character Relationship Map.",
-    "durationSec": 5
+    "endSec": 11.84,
+    "text": "Translate across sixteen languages.",
+    "durationSec": 2.04,
+    "voiceSpeed": 1.15
   },
   {
     "videoId": "characters-dossier-and-map",
     "segmentId": "char-1",
     "startSec": 0,
     "endSec": 4.5,
-    "text": "Click Any Speaker Portrait Inline to Inspect the Cast. Tap a character’s portrait directly beside their dialogue—or from the Title Page—to open the complete illustrated cast without leaving your chapter.",
-    "durationSec": 4.5
+    "text": "Click any speaker portrait inline to inspect the illustrated cast.",
+    "durationSec": 4.5,
+    "voiceSpeed": 1.08
   },
   {
     "videoId": "characters-dossier-and-map",
     "segmentId": "char-2",
     "startSec": 4.5,
     "endSec": 12.5,
-    "text": "Deep Dossiers: Portrait, Personality & Literary Role. Select Elizabeth Bennet, Mr. Darcy, or Mrs. Bennet to inspect their painted portrait, temperament, social connections, and literary significance.",
-    "durationSec": 8
+    "text": "Select Elizabeth Bennet, Mr. Darcy, or Mrs. Bennet to inspect their painted portrait, temperament, and literary role.",
+    "durationSec": 8,
+    "voiceSpeed": 1.02
   },
   {
     "videoId": "characters-dossier-and-map",
     "segmentId": "char-3",
     "startSec": 12.5,
-    "endSec": 22,
-    "text": "Interactive Visual Web of Every Connection. Switch directly to the Relationship Map to see how characters connect across families, romances, and rivalries—click any portrait node to spotlight their ties.",
-    "durationSec": 9.5
-  },
-  {
-    "videoId": "study-and-offline",
-    "segmentId": "study-and-offline-intro",
-    "startSec": 0,
-    "endSec": 5,
-    "text": "Pride & Prejudice: Pemberley Stage, Settings, Companion & Offline. Read Jane Austen in a sunlit Regency drawing room, tune typography and themes in Settings, ask the spoiler-aware Companion about the scene, and save books for offline travel.",
-    "durationSec": 5
+    "endSec": 20.17,
+    "text": "Switch to the Relationship Map and click any portrait node to spotlight family, romantic, and rival ties.",
+    "durationSec": 7.67,
+    "voiceSpeed": 1.02
   },
   {
     "videoId": "study-and-offline",
     "segmentId": "std-1",
     "startSec": 0,
     "endSec": 3.4,
-    "text": "Warm Regency Atmosphere in Light Mode. Pride and Prejudice pairs Jane Austen’s iconic opening lines with luminous Georgian interiors, character labels, and tap-to-define vocabulary.",
-    "durationSec": 3.4
+    "text": "Read Jane Austen in warm Regency light.",
+    "durationSec": 3.4,
+    "voiceSpeed": 1.1
   },
   {
     "videoId": "study-and-offline",
     "segmentId": "std-2",
     "startSec": 3.4,
     "endSec": 7.4,
-    "text": "Tailor Typography, Pacing & Soundscapes. Adjust serif/sans typography, Light Paper or Dark Walnut mode, variable narration pacing, character voices, and independent ambient audio sliders.",
-    "durationSec": 4
+    "text": "Customize typography, themes, pacing, and ambient soundscapes.",
+    "durationSec": 4,
+    "voiceSpeed": 1.1
   },
   {
     "videoId": "study-and-offline",
     "segmentId": "std-3",
     "startSec": 7.4,
     "endSec": 10.8,
-    "text": "Spoiler-Aware Study & Historical Context. Ask the in-book Companion about themes, Regency etiquette, or character motives—strictly bounded to the chapters you have already read.",
-    "durationSec": 3.4000000000000004
+    "text": "Ask the spoiler-aware Companion about this scene.",
+    "durationSec": 3.4,
+    "voiceSpeed": 1.1
   },
   {
     "videoId": "study-and-offline",
     "segmentId": "std-4",
     "startSec": 10.8,
-    "endSec": 30,
-    "text": "Download Books for Offline Reading. Save entire classics locally from the Offline Library modal so your books, bookmarks, and highlights remain ready even without Wi-Fi.",
-    "durationSec": 19.2
+    "endSec": 17.4,
+    "text": "Download entire classics locally so books, bookmarks, and highlights stay ready offline.",
+    "durationSec": 6.6,
+    "voiceSpeed": 1.02
   }
 ]
