@@ -19,6 +19,9 @@ import {AppErrorBoundary} from './components/AppErrorBoundary';
 import {installGlobalClientErrorCapture} from './services/errorRepositoryService';
 
 const pathname = typeof window !== 'undefined' ? window.location.pathname : '/';
+if (typeof window !== 'undefined' && /^\/introduction\/?$/i.test(pathname)) {
+  window.location.replace(`/intro${window.location.search}${window.location.hash}`);
+}
 const standalonePage = /^\/privacy(?:-policy)?\/?$/i.test(pathname)
   ? 'privacy'
   : /^\/(?:support|help)\/?$/i.test(pathname)

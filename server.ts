@@ -2006,6 +2006,12 @@ async function startServer() {
     void runGracefulShutdown("SIGTERM");
   });
 
+  app.get(/^\/introduction\/?$/i, (req, res) => {
+    const queryIndex = req.originalUrl.indexOf("?");
+    const query = queryIndex >= 0 ? req.originalUrl.slice(queryIndex) : "";
+    res.redirect(301, `/intro${query}`);
+  });
+
   if (shouldUseViteDev) {
     const isHmrDisabled = process.env.DISABLE_HMR === "true";
     const httpServer = http.createServer(app);
